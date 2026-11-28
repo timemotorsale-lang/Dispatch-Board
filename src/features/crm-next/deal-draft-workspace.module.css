@@ -77,7 +77,7 @@
 .badge { display: inline-block; padding: 4px 6px; background: #edf1f5; border-radius: 4px; }
 .badge[data-status="SOLD"] { background: #fff2c2; color: #725400; }
 .badge[data-finalized="true"], .badge[data-status="COMPLETED"] { background: #dcefe2; color: #195333; }
-.library button[data-completion="pending"], .toolbar button[data-completion="pending"] { background: #fff2c2; border-color: #cba13c; color: #634900; }
+.library button[data-completion="pending"], .library .rowActionBar > a[data-completion="pending"], .toolbar button[data-completion="pending"] { background: #fff2c2; border-color: #cba13c; color: #634900; }
 .library button[data-completion="finalized"] { background: #dcefe2; border-color: #328160; color: #195333; }
 .badge[data-status="LOST"], .badge[data-status="CANCELLED"] { background: #fae6e6; color: #8f3038; }
 .library footer { justify-content: flex-end; padding-top: 12px; font-size: 12px; }

@@ -130,7 +130,7 @@ export function DealDocumentWorkspace({ jacket, canManage, disabled = false, onS
         const canReview = proof && !(proof.source === "GENERATED" && item.signed);
         const detail = item.waiver?.reason || (item.noChargeInvoiceId ? "Reviewed $0 repair document. No payment was recorded." : notNeeded ? item.notNeeded?.reason : item.ready ? "Proof accepted" : !proof ? item.required ? "Missing" : "Only needed if it applies to this deal" : !canReview ? "Signed copy missing" : proof.reviewed ? "Signature verification needed" : "Uploaded — review needed");
         const repairPayment = jacket.pathway === "repairs" && item.id === "payment-proof";
-        return <li key={item.id} className={styles.checklistRow}>
+        return <li key={item.id} id={fullPage ? `paperwork-item-${item.id}` : undefined} tabIndex={fullPage ? -1 : undefined} className={styles.checklistRow}>
           <div className={styles.checklistDocument}>
             <strong>{item.label}</strong>
             {proof && <small>{proof.fileName}</small>}

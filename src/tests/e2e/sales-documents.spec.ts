@@ -77,7 +77,7 @@ test("a sold deal without a packet opens paperwork for that exact deal", async (
     try {
       await db.vehicle.create({ data: { organizationId: "org-time-motor-sales", vehicleNumber: vehicleReference, make: "Synthetic" } });
     } finally { await db.$disconnect(); }
-    const created = await page.request.post(endpoint, { data: { id, revision: 0, pathway: "retail-sale", customerName, vehicleReference, snapshot: { "desk:form": { vehicle: vehicleReference } } } });
+    const created = await page.request.post(endpoint, { data: { id, revision: 0, pathway: "lease-to-own", customerName, vehicleReference, snapshot: { "desk:form": { vehicle: vehicleReference } } } });
     expect(created.ok(), await created.text()).toBe(true);
     const draft = await created.json();
     const marked = await page.request.patch(endpoint, { data: { id, revision: draft.revision, action: "MARK_SOLD" } });
@@ -94,7 +94,7 @@ test("a sold deal without a packet opens paperwork for that exact deal", async (
   await page.route("**/api/coo-workbook/rhythm*", route => route.fulfill({ status: 503, json: {} }));
   await page.goto(listing);
   const row = page.getByRole("row").filter({ hasText: firstVehicle });
-  await row.getByRole("link", { name: `Pending Deal — Open deal paperwork for ${customerName}`, exact: true }).click();
+  await row.getByRole("link", { name: "Complete paperwork", exact: true }).click();
   const target = `/sales-documents?draftId=${first.id}`;
   await expect(page).toHaveURL(url => url.pathname + url.search === target);
   await expect(page.getByRole("heading", { name: "Sold paperwork", exact: true })).toBeVisible();
@@ -108,7 +108,7 @@ test("a sold deal without a packet opens paperwork for that exact deal", async (
   await expect(page.getByRole("region", { name: "Required documents and proofs" })).toBeVisible();
   await expect(page).toHaveURL(url => url.pathname + url.search === target);
   await expect(page.getByRole("button", { name: "Camera / scan", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Finalize packet", exact: true })).toBeDisabled();
+  await expect(page.getByRole("link", { name: "Go to DMV / title transfer paperwork" })).toBeVisible();
   const prepared = await read(first.id);
   expect(prepared.jacketId).toBeTruthy();
   const packetUrl = `/api/sales-documents/${prepared.jacketId}`;
@@ -129,6 +129,7 @@ test("a sold deal without a packet opens paperwork for that exact deal", async (
     const uploaded = await page.request.post(`${packetUrl}/documents`, { multipart: { documentType: item.id, revision: String(current.revision), file: { name: file, mimeType: "application/pdf", buffer } } });
     expect(uploaded.ok(), await uploaded.text()).toBe(true);
     current = await uploaded.json();
+    if (item.id === "funding-proof") continue;
     const reviewed = await page.request.patch(packetUrl, { data: { action: "REVIEW", revision: current.revision, documentId: current.documents.find((doc: { fileName: string }) => doc.fileName === file).id, signed: item.signed } });
     expect(reviewed.ok(), await reviewed.text()).toBe(true);
     current = await reviewed.json();
@@ -143,9 +144,22 @@ test("a sold deal without a packet opens paperwork for that exact deal", async (
   } finally { await db.$disconnect(); }
   expect((await read(first.id)).jacketId).toBeNull();
   await page.reload();
-  await page.getByRole("button", { name: "Finalize packet", exact: true }).click();
+  const completion = page.getByRole("region", { name: "Complete sold deal" });
+  await expect(completion.getByRole("button", { name: "Complete sold deal", exact: true })).toHaveCount(0);
+  const blocked = await page.request.patch(endpoint, { data: { action: "FINISH", id: first.id, revision: prepared.draftRevision, jacketId: prepared.jacketId, jacketRevision: current.revision, disposition: "CLOSED" } });
+  expect(blocked.status(), await blocked.text()).toBe(409);
+  expect((await read(first.id)).draftRevision).toBe(prepared.draftRevision);
+  await completion.getByRole("link", { name: "Go to Payment / funding proof" }).click();
+  const fundingRow = page.locator("#paperwork-item-funding-proof");
+  await expect(fundingRow).toBeFocused();
+  await fundingRow.getByRole("button", { name: "Review & accept Payment / funding proof", exact: true }).click();
+  const accept = page.getByRole("form", { name: "Accept deal document" });
+  await accept.getByRole("checkbox", { name: /I checked/ }).check();
+  await accept.getByRole("button", { name: "Accept reviewed document" }).click();
+  const complete = completion.getByRole("button", { name: "Complete sold deal", exact: true });
+  await expect(complete).toBeEnabled();
   const finish = page.waitForResponse(response => response.url().endsWith(endpoint) && response.request().method() === "PATCH");
-  await page.getByRole("button", { name: "Finalize packet", exact: true }).last().click();
+  await complete.click();
   const finished = await finish;
   expect(finished.ok(), await finished.text()).toBe(true);
   await expect(page.getByText("Paperwork finalized for this sold deal.", { exact: true })).toBeVisible();
@@ -153,12 +167,14 @@ test("a sold deal without a packet opens paperwork for that exact deal", async (
   await page.getByRole("button", { name: "Open addendum", exact: true }).click();
   await page.getByLabel("Addendum reason").fill("Synthetic correction");
   await page.getByRole("button", { name: "Open addendum", exact: true }).last().click();
-  await page.getByRole("button", { name: "Finalize packet", exact: true }).click();
-  await page.getByRole("button", { name: "Finalize packet", exact: true }).last().click();
+  await complete.click();
   await expect(page.getByRole("button", { name: "Final Packets (2)", exact: true })).toBeVisible();
   await expect(page).toHaveURL(url => url.pathname + url.search === target);
   await expect(page.getByRole("heading", { name: customerName, exact: true })).toBeVisible();
   expect(await read(other.id)).toMatchObject({ jacketId: null, draftRevision: other.revision });
+  await page.goto(listing);
+  await expect(row.locator('[data-status="SOLD"][data-finalized="true"]')).toHaveText("Sold · finalized");
+  await expect(page.getByRole("row").filter({ hasText: otherVehicle }).locator('[data-status="SOLD"]')).toHaveAttribute("data-finalized", "false");
   console.log(`[sold-paperwork-preview] ${listing} | ${target} | /sales-documents?draftId=${other.id}`);
 });
 
