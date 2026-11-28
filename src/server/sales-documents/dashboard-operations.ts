@@ -5,16 +5,19 @@ import { toAuthenticatedUser, type AuthenticatedUser } from "@/server/auth/store
 import { canManageAssignments } from "@/server/policies/access";
 import { evaluateUnifiedCrmCustomerReadPolicy } from "@/server/policies/unified-crm-customer-read";
 import { dealOrganization } from "@/server/deal-continuity/identities";
+import { requireOwnDealUser } from "@/server/deal-continuity/own-deal-access";
 import { resolveDocumentStorageRuntimeFromEnv } from "@/server/document-library/storage-config";
 import { createManualTask } from "@/server/services/task-create-service";
 import { createTaskCreateRepository } from "@/server/repositories/task-create-repository";
 import { businessDate, moneyToday } from "@/lib/money-resources";
+import { dealGroup } from "@/lib/deal-dashboard";
 import { isRentalPathway } from "@/lib/rental-operations";
 import { canWorkRentalIncidentClaims, connectRentalIncidentClaim } from "@/server/claims-workspace/rental-incident";
 import { financialEntry, financialEntryError, record, summarizeDealFinancials, taskDealLink, type DealFinancialKind, type DealMilestone } from "@/lib/deal-dashboard-enterprise";
 import { getRentalReceipt, RENTAL_PAYMENT_METHODS, rentalReceiptAdjustment, validRentalPaymentReference, type RentalPaymentMethod, type RentalReceipt } from "@/lib/rental-payment";
 import { requireSalesDocumentsUser } from "./service";
 import { SalesDocumentsError } from "./domain";
+import { resolveSoldPaperworkPacket } from "./sold-paperwork-packet";
 
 const org = () => resolveDocumentStorageRuntimeFromEnv().organizationId;
 const text = (value: unknown, max = 240) => typeof value === "string" ? value.trim().slice(0, max) : "";
@@ -64,6 +67,20 @@ async function resolveDeal(actor: AuthenticatedUser, input: Record<string, unkno
   )) throw new SalesDocumentsError("This deal no longer matches this customer. Reopen it from the customer record.", 409);
   return { draft, jacket, organizationId, subjectId: draft?.id || jacket!.id };
 }
+export async function readSoldDealPaperwork(actor: AuthenticatedUser | null, draftId: string) {
+  const user = requireSalesDocumentsUser(requireOwnDealUser(actor?.dealsRestricted ? null : actor));
+  const organizationId = org();
+  const draft = await prisma.dealDeskDraft.findFirst({ where: { id: draftId, organizationId, ...(!canManageDeals(user) ? { ownerUserId: user.id } : {}) } });
+  if (!draft || draft.status !== "SOLD" || !["SALES", "LEASING"].includes(dealGroup(draft.pathway))) {
+    throw new SalesDocumentsError("The selected deal is not available for sold paperwork.", 404);
+  }
+  const jacket = await resolveSoldPaperworkPacket(prisma, organizationId, draft);
+  return {
+    id: draft.id, revision: draft.revision, dealNumber: String(draft.dealNumber), pathway: draft.pathway,
+    customerName: draft.customerName, vehicleReference: draft.vehicleReference, jacketId: jacket?.id ?? null,
+  };
+}
+
 export async function readDealOperations(actor: AuthenticatedUser | null, input: Record<string, unknown>) {
   const user = requireSalesDocumentsUser(actor), resolved = await resolveDeal(user, input, prisma);
   const { draft, jacket, organizationId, subjectId } = resolved;

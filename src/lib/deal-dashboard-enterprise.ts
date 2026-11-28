@@ -14,6 +14,9 @@ export function dealAgeDays(value: string | null, now = new Date()) {
 export function dealDocumentHref(jacketId: string, requirementId?: string) {
   return `/sales-documents?${new URLSearchParams({ jacketId, ...(requirementId ? { requirementId } : {}) })}${requirementId ? "#deal-document-action" : ""}`;
 }
+export function soldDealPaperworkHref(draftId: string, requirementId?: string) {
+  return `/sales-documents?${new URLSearchParams({ draftId, ...(requirementId ? { requirementId } : {}) })}${requirementId ? "#deal-document-action" : ""}`;
+}
 export const FINANCIAL_KINDS = { AGREED_AMOUNT: "Agreed amount", PAYMENT: "Verified payment", REFUND: "Verified refund", REVERSAL: "Verified reversal" } as const;
 export type DealFinancialKind = keyof typeof FINANCIAL_KINDS;
 export type DealFinancialEntry = { id: string; kind: DealFinancialKind; amountCents: number; businessDate: string; reference: string; evidence: string; reason: string; originalId: string | null; actorName: string; recordedAt: string };

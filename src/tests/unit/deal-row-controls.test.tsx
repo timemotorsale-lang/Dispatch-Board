@@ -9,14 +9,32 @@ describe("compact deal row controls", () => {
     expect(actions({ ...deal, status: "IN_PROGRESS", stage: "Working" })).toContain("Change revenue pathway");
     expect(actions(deal)).toContain("Change revenue pathway");
   });
-  it("keeps completion as a deliberate action and shows progress without an editable status selector", () => {
+  it("opens full-page paperwork and keeps completion as a separate action", () => {
     const html = renderToStaticMarkup(<DealRowStatus deal={deal} onDetails={noop} />);
-    expect(html).toContain('aria-haspopup="dialog"'); expect(html).not.toContain("<select");
-    expect(html).toContain("Signed copy needed"); expect(html).toContain("Funding"); expect(html).toContain("Delivery");
+    expect(html).not.toContain('aria-haspopup="dialog"'); expect(html).not.toContain("<select");
+    expect(html).toContain('href="/sales-documents?draftId=draft-one"');
     expect(html).toContain("requirementId=lease-agreement#deal-document-action");
     const markup = actions();
     expect(markup).toContain('data-completion="pending"'); expect(markup).toContain("Complete paperwork");
     expect(markup).toContain('role="menu"'); expect(markup).not.toContain("Mark sold");
+  });
+  it("keeps a sold deal without a packet out of the working deal editor", () => {
+    const html = renderToStaticMarkup(<DealRowStatus deal={{ ...deal, jacketId: null, nextAction: "Start paperwork checklist" }} onDetails={noop} />);
+    expect(html).toContain('href="/sales-documents?draftId=draft-one"');
+    expect(html).not.toContain("/crm-next/deals/start");
+  });
+  it("opens the same editable draft when a packet is not linked and never creates a packet from the row", () => {
+    const draft = { ...deal, jacketId: null, status: "IN_PROGRESS" as const };
+    expect(renderToStaticMarkup(<DealRowStatus deal={draft} onDetails={noop} />)).toContain("/crm-next/deals/start?draftId=draft-one&amp;section=documents");
+    expect(renderToStaticMarkup(<DealRowStatus deal={{ ...draft, status: "ARCHIVED" }} onDetails={noop} />)).not.toContain("section=documents");
+    const readOnly = { ...draft, indicators: { canEdit: false } } as DealLibraryRow;
+    expect(renderToStaticMarkup(<DealRowStatus deal={readOnly} onDetails={noop} />)).not.toContain("section=documents");
+  });
+  it("keeps the vehicle-use status control even before the booking is linked", () => {
+    const rental = { ...deal, pathway: "daily-rental" };
+    const html = renderToStaticMarkup(<DealRowStatus deal={rental} onDetails={noop} />);
+    expect(html).toContain('aria-haspopup="dialog"');
+    expect(html).not.toContain("Open deal paperwork for");
   });
   it("keeps Continue primary for working deals and offers Mark sold within the action menu", () => {
     const html = actions({ ...deal, status: "IN_PROGRESS", stage: "Working" });

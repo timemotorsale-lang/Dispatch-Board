@@ -18,4 +18,14 @@
 .workspace label:has(input[type="checkbox"]) { display: block; }
 .workspace button, .workspace input, .workspace select, .workspace textarea { font-size: 12px; max-width: 100%; box-sizing: border-box; }
 .audit { margin-top: 16px; padding-top: 8px; border-top: 1px solid #b8c5ce; }
+.fullPage { font: inherit; display: grid; gap: 16px; }
+.fullPage h3 { font-size: 18px; }
+.fullPage p, .fullPage a, .fullPage .requirements strong { font-size: 14px; }
+.fullPage .requirements small { font-size: 13px; }
+.fullPage .requirements > li { padding: 12px 0; align-items: flex-start; }
+.fullPage .editor { margin: 0; padding: 16px; scroll-margin-top: 7rem; }
+.fullPage .editor h4 { font-size: 16px; }
+.uploaded { border-top: 1px solid #dce3e9; padding-top: 12px; }
+.uploaded h3 span { color: #59636c; font-weight: normal; }
+.uploaded h4 { margin-top: 14px; text-transform: capitalize; }
 @media(max-width:600px) { .requirements > li { flex-direction: column; }.workspace header { align-items: start; }.workspace input[type="file"] { width: 100%; } }

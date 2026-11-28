@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { ArrowRight } from "lucide-react";
 import { dealGroup } from "@/lib/deal-dashboard";
-import { dealDocumentHref, type DealWorkIndicators } from "@/lib/deal-dashboard-enterprise";
+import { dealDocumentHref, soldDealPaperworkHref, type DealWorkIndicators } from "@/lib/deal-dashboard-enterprise";
 import { SAVED_DEAL_STATUSES, type SavedDealStatus } from "@/lib/saved-deal-status";
 import { rentalActionHref, rentalActionLabel, rentalTime, type RentalWork } from "@/lib/rental-operations";
 import { DealRowPopover } from "./deal-row-popover";
@@ -13,12 +14,17 @@ export type DealLibraryRow = { id: string; draftId?: string | null; draftRevisio
 export function dealRowStatus(deal: DealLibraryRow) { return deal.rental?.status ?? (deal.stage === "Completed" && deal.status === "SOLD" ? "Sold · finalized" : deal.status === "SOLD" && !deal.stage ? "Sold · paperwork pending" : deal.stage || SAVED_DEAL_STATUSES[deal.status] || deal.status); }
 export function DealRowStatus({ deal, onDetails }: { deal: DealLibraryRow; onDetails: () => void }) {
   const repair = deal.pathway === "repairs";
+  const use = dealGroup(deal.pathway) === "USE" || Boolean(deal.rental);
+  const soldDraft = deal.status === "SOLD" && ["SALES", "LEASING"].includes(dealGroup(deal.pathway)) ? deal.draftId : null;
+  const paperworkHref = soldDraft ? soldDealPaperworkHref(soldDraft) : !repair && !use && deal.jacketId ? dealDocumentHref(deal.jacketId)
+    : !repair && !use && deal.draftId && deal.indicators?.canEdit !== false && !["ARCHIVED", "CANCELLED", "LOST"].includes(deal.status)
+      ? `/crm-next/deals/start?${new URLSearchParams({ draftId: deal.draftId, section: "documents" })}` : null;
   const nextDocument = deal.documentChecklist?.find(item => item.label === deal.nextAction);
-  const nextHref = deal.rental ? null : deal.taskHref || (deal.jacketId && nextDocument ? dealDocumentHref(deal.jacketId, nextDocument.id) : null);
+  const nextHref = deal.rental ? null : deal.taskHref || (soldDraft && (nextDocument || !deal.jacketId) ? soldDealPaperworkHref(soldDraft, nextDocument?.id) : deal.jacketId && nextDocument ? dealDocumentHref(deal.jacketId, nextDocument.id) : null);
   const alerts = deal.indicators?.alerts || [];
   const milestone = (value: DealWorkIndicators["funding"]) => value?.state === "VERIFIED" ? "Verified" : value?.state === "NOT_REQUIRED" ? "Not required · reason recorded" : "Pending / not verified";
   return <div className={styles.rowStatus}>
-    <DealRowPopover label={`Status details for ${deal.customerName}`} trigger={dealRowStatus(deal)} triggerClassName={`${styles.badge} ${styles.rowStatusTrigger}`} status={deal.status} finalized={deal.status === "SOLD" && deal.stage === "Completed"}>
+    {paperworkHref ? <Link href={paperworkHref} aria-label={`Open deal paperwork for ${deal.customerName}`} className={`${styles.badge} ${styles.rowStatusTrigger}`} data-status={deal.status} data-finalized={deal.status === "SOLD" && deal.stage === "Completed"}>{dealRowStatus(deal)} <ArrowRight size={14} aria-hidden="true" /></Link> : <DealRowPopover label={`Status details for ${deal.customerName}`} trigger={dealRowStatus(deal)} triggerClassName={`${styles.badge} ${styles.rowStatusTrigger}`} status={deal.status} finalized={deal.status === "SOLD" && deal.stage === "Completed"}>
       <p><strong>{dealRowStatus(deal)}</strong></p>{!deal.rental && deal.dealStage && <p>Deal stage: {deal.dealStage}</p>}
       <small>Last saved: {new Date(deal.updatedAt).toLocaleString("en-US", { timeZone: "America/Chicago" })} Central</small>
       {deal.rental ? <dl className={styles.rowProgress}><dt>Vehicle custody</dt><dd>{deal.rental.occupancy}</dd><dt>Actual checkout</dt><dd>{rentalTime(deal.rental.checkedOutAt)}</dd><dt>Actual return</dt><dd>{rentalTime(deal.rental.returnedAt)}</dd><dt>Due back</dt><dd>{rentalTime(deal.rental.dueBack)}</dd></dl> : repair ? <p>Estimate, authorization and closeout are recorded on the repair order.</p> : <dl className={styles.rowProgress}><dt>Paperwork</dt><dd>{deal.packetState === "CLOSED" ? "Finalized" : deal.documentsTotal ? `${deal.documentsReady ?? 0}/${deal.documentsTotal} reviewed` : "Checklist not prepared"}</dd><dt>Funding</dt><dd>{milestone(deal.indicators?.funding || null)}</dd><dt>Delivery</dt><dd>{milestone(deal.indicators?.delivery || null)}</dd><dt>Title</dt><dd>{milestone(deal.indicators?.title || null)}</dd></dl>}
@@ -26,7 +32,7 @@ export function DealRowStatus({ deal, onDetails }: { deal: DealLibraryRow; onDet
       {alerts.length > 0 && <ul className={styles.dealFlags}>{alerts.map(alert => <li key={alert}>{alert}</li>)}</ul>}
       {Boolean(deal.outstandingItems?.length) && <p>Outstanding: {deal.outstandingItems?.join(" · ")}</p>}
       <button type="button" onClick={onDetails}>{deal.outstandingItems?.length ? repair ? "Review repair handoff" : "Review outstanding checks" : "View full deal details"}</button>
-    </DealRowPopover>
+    </DealRowPopover>}
     {deal.rental ? <small>Actual checkout · {rentalTime(deal.rental.checkedOutAt)}</small> : deal.dealStage && <small>Deal stage: {deal.dealStage}</small>}{deal.nextAction && <small className={styles.rowNextAction}>{nextHref ? <Link href={nextHref}>{deal.nextAction}</Link> : deal.nextAction}</small>}
     {alerts.length > 0 && <small className={styles.dealAlert} title={alerts.join(" · ")}>{alerts[0]}{alerts.length > 1 ? ` · +${alerts.length - 1}` : ""}</small>}
   </div>;

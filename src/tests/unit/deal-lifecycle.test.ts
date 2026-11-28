@@ -1,13 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthenticatedUser } from "@/server/auth/store";
-const mocks = vi.hoisted(() => ({ transaction: vi.fn(), draft: vi.fn(), jacket: vi.fn(), draftUpdate: vi.fn(), draftSnapshot: vi.fn(), jacketLock: vi.fn(), jacketUpdate: vi.fn(), jacketExisting: vi.fn(), jacketCreate: vi.fn(), packetCreate: vi.fn(), version: vi.fn(), audit: vi.fn() }));
+const mocks = vi.hoisted(() => ({ transaction: vi.fn(), draft: vi.fn(), jacket: vi.fn(), jacketMatches: vi.fn(), draftUpdate: vi.fn(), draftSnapshot: vi.fn(), jacketLock: vi.fn(), jacketUpdate: vi.fn(), jacketExisting: vi.fn(), jacketCreate: vi.fn(), packetCreate: vi.fn(), version: vi.fn(), audit: vi.fn() }));
 vi.mock("@/server/db/client", () => ({ prisma: { $transaction: mocks.transaction } }));
 vi.mock("@/server/document-library/storage-config", () => ({ resolveDocumentStorageRuntimeFromEnv: () => ({ organizationId: "test-org" }) }));
 import { manageDealLifecycle } from "@/server/sales-documents/deal-lifecycle";
 const actor = (roles = ["Manager"]): AuthenticatedUser => ({ id: "staff-1", name: "Staff", email: "staff@test.local", isActive: true, roles, duties: { direct: [], roleDefaults: [], all: [] } });
 const request = (action = "FINISH") => ({ action, id: "draft-1", jacketId: "jacket-1", revision: 3, jacketRevision: 5, note: "Reviewed with the customer." });
 let draft: { id: string; dealNumber: number; status: string; revision: number; pathway: string; customerId: string; customerName: string; vehicleReference: string; snapshot: unknown; statusHistory: unknown[] };
-let jacket: { id: string; organizationId: string; packetId: string; pathway: string; customerId: string; state: string; revision: number; requirements: unknown[]; versions: Array<{ version: number; disposition: string; phase: string; finalizedAt: Date }>; packet: { documents: unknown[]; auditEvents: unknown[] }; updatedAt: Date };
+let jacket: { id: string; organizationId: string; packetId: string; pathway: string; customerId: string; customerName: string; vehicleReference: string; state: string; revision: number; requirements: unknown[]; versions: Array<{ version: number; disposition: string; phase: string; finalizedAt: Date }>; packet: { documents: unknown[]; auditEvents: unknown[] }; updatedAt: Date };
 describe("existing-deal lifecycle transaction", () => {
   it("keeps a saved vehicle-only draft from being marked sold until its shared customer is linked", async () => {
     Object.assign(draft, { status: "IN_PROGRESS", customerId: null, customerName: "Typed customer", snapshot: { "desk:identity": { vehicleId: "vehicle-1" } } });
@@ -17,7 +17,8 @@ describe("existing-deal lifecycle transaction", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     draft = { id: "draft-1", dealNumber: 1234, status: "SOLD", revision: 3, pathway: "lease-to-own", customerId: "buyer-1", customerName: "Buyer", vehicleReference: "Vehicle", snapshot: { jackets: { "lease-to-own": "jacket-1" } }, statusHistory: [] };
-    jacket = { id: "jacket-1", organizationId: "test-org", packetId: "packet-1", pathway: "lease-to-own", customerId: "buyer-1", state: "WORKING", revision: 5, requirements: [], versions: [], packet: { documents: [], auditEvents: [] }, updatedAt: new Date() };
+    jacket = { id: "jacket-1", organizationId: "test-org", packetId: "packet-1", pathway: "lease-to-own", customerId: "buyer-1", customerName: "Buyer", vehicleReference: "Vehicle", state: "WORKING", revision: 5, requirements: [], versions: [], packet: { documents: [], auditEvents: [] }, updatedAt: new Date() };
+    mocks.jacketMatches.mockResolvedValue([]);
     mocks.draft.mockImplementation(async () => structuredClone(draft)); mocks.jacket.mockImplementation(async () => structuredClone(jacket));
     mocks.draftUpdate.mockImplementation(async ({ data }) => { Object.assign(draft, { status: data.status ?? draft.status, statusHistory: data.statusHistory, revision: draft.revision + 1 }); return { count: 1 }; });
     mocks.draftSnapshot.mockImplementation(async ({ data }) => Object.assign(draft, data));
@@ -28,7 +29,7 @@ describe("existing-deal lifecycle transaction", () => {
     mocks.version.mockImplementation(async ({ data }) => jacket.versions.unshift({ ...data, finalizedAt: new Date() }));
     mocks.transaction.mockImplementation(async run => {
       const before = structuredClone({ draft, jacket });
-      try { return await run({ dealDeskDraft: { findFirst: mocks.draft, updateMany: mocks.draftUpdate, update: mocks.draftSnapshot }, salesDocumentJacket: { findFirst: mocks.jacket, findUnique: mocks.jacketExisting, create: mocks.jacketCreate, updateMany: mocks.jacketLock, update: mocks.jacketUpdate }, documentLibraryPacket: { create: mocks.packetCreate }, salesDocumentPacketVersion: { create: mocks.version }, documentLibraryAuditEvent: { create: mocks.audit } }); }
+      try { return await run({ dealDeskDraft: { findFirst: mocks.draft, updateMany: mocks.draftUpdate, update: mocks.draftSnapshot }, salesDocumentJacket: { findFirst: mocks.jacket, findMany: mocks.jacketMatches, findUnique: mocks.jacketExisting, create: mocks.jacketCreate, updateMany: mocks.jacketLock, update: mocks.jacketUpdate }, documentLibraryPacket: { create: mocks.packetCreate }, salesDocumentPacketVersion: { create: mocks.version }, documentLibraryAuditEvent: { create: mocks.audit } }); }
       catch (error) { draft = before.draft; jacket = before.jacket; throw error; }
     });
   });
@@ -45,11 +46,53 @@ describe("existing-deal lifecycle transaction", () => {
     await expect(manageDealLifecycle(actor(), request())).rejects.toThrow("Signed lease");
     expect(draft.status).toBe("SOLD"); expect(draft.revision).toBe(3); expect(jacket.state).toBe("WORKING"); expect(jacket.versions).toHaveLength(0);
   });
+  it("keeps the finance funding-pending exception restricted to managers with a reason", async () => {
+    draft.pathway = jacket.pathway = "finance";
+    draft.snapshot = { jackets: { finance: jacket.id } };
+    jacket.requirements = [{ id: "funding-proof", label: "Payment / funding proof", phase: "CLOSING", required: true, signed: false }];
+    const pending = { ...request(), disposition: "DELIVERED_FUNDING_PENDING" };
+    await expect(manageDealLifecycle(actor(["Sales"]), pending)).rejects.toMatchObject({ status: 403 });
+    await expect(manageDealLifecycle(actor(), { ...pending, note: "" })).rejects.toThrow("why delivery is permitted");
+    await expect(manageDealLifecycle(actor(), pending)).resolves.toMatchObject({ state: "DELIVERED_FUNDING_PENDING", revision: 4 });
+    expect(jacket.versions).toHaveLength(1);
+  });
   it("rejects stale revisions and unrelated packets before writing", async () => {
     await expect(manageDealLifecycle(actor(), { ...request(), revision: 2 })).rejects.toMatchObject({ status: 409 });
     draft.snapshot = { jackets: { "lease-to-own": "another-jacket" } };
     await expect(manageDealLifecycle(actor(), request())).rejects.toMatchObject({ status: 409 });
     expect(mocks.draftUpdate).not.toHaveBeenCalled();
+  });
+  it("rejects a different vehicle or ambiguous references before preparing paperwork", async () => {
+    jacket.vehicleReference = "Another vehicle for the same buyer";
+    await expect(manageDealLifecycle(actor(), request())).rejects.toThrow("does not match");
+    draft.snapshot = { references: { active: "one", alternate: "two" } };
+    mocks.jacketMatches.mockResolvedValue([jacket, { ...jacket, id: "jacket-2" }]);
+    await expect(manageDealLifecycle(actor(), { action: "PREPARE_PAPERWORK", id: draft.id, revision: draft.revision })).rejects.toThrow("Multiple packets");
+    expect(mocks.draftUpdate).not.toHaveBeenCalled();
+  });
+  it("rejects conflicting VINs even when the customer and display label match", async () => {
+    draft.snapshot = { jackets: { "lease-to-own": jacket.id }, "lease-to-own:vehicleFacts": { vin: "1HGCM82633A004352" } };
+    Object.assign(jacket, { vin: "1HGCM82633A004353" });
+    await expect(manageDealLifecycle(actor(), request())).rejects.toThrow("VIN");
+    expect(mocks.draftUpdate).not.toHaveBeenCalled();
+  });
+  it("validates and relinks an existing canonical packet instead of creating another one", async () => {
+    draft.snapshot = {};
+    const canonical = { ...jacket, dealReference: draft.id };
+    mocks.jacketMatches.mockResolvedValue([{ ...canonical, customerId: "different-buyer" }]);
+    const prepare = { action: "PREPARE_PAPERWORK", id: draft.id, revision: draft.revision };
+    await expect(manageDealLifecycle(actor(), prepare)).rejects.toThrow("does not match");
+    mocks.jacketMatches.mockResolvedValue([canonical]);
+    await expect(manageDealLifecycle(actor(), prepare)).resolves.toMatchObject({ jacketId: jacket.id, revision: 4 });
+    expect(mocks.jacketMatches.mock.calls[0][0].where.dealReference.in).toContain(draft.id);
+    expect(mocks.jacketCreate).not.toHaveBeenCalled();
+  });
+  it("writes the recovered canonical link when finishing without a saved draft link", async () => {
+    draft.snapshot = {};
+    mocks.jacketMatches.mockResolvedValue([{ ...jacket, dealReference: draft.id }]);
+    await expect(manageDealLifecycle(actor(), request())).resolves.toMatchObject({ jacketId: jacket.id, state: "CLOSED" });
+    expect(mocks.draftUpdate.mock.calls[0][0].data.snapshot).toMatchObject({ jackets: { "lease-to-own": jacket.id } });
+    expect(mocks.jacketCreate).not.toHaveBeenCalled();
   });
   it("requires manager permission and a reason to reopen, preserving original signed versions", async () => {
     jacket.state = "CLOSED"; draft.status = "SOLD"; jacket.versions = [{ version: 1, disposition: "CLOSED", phase: "CLOSING", finalizedAt: new Date("2026-10-15T18:00:00Z") }];
