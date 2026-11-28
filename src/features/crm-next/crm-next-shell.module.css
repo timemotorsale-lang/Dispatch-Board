@@ -7127,26 +7127,6 @@
   gap: 8px;
 }
 
-.leaseSigningTarget { display: grid; gap: 8px; min-width: 0; }
-.leaseSigningInput { position: relative; min-width: 0; }
-.leaseSigningInput input { width: 100%; box-sizing: border-box; padding-inline-end: 48px; }
-.leaseSigningInput button {
-  position: absolute; inset-block: 1px; inset-inline-end: 1px; width: 40px;
-  display: grid; place-items: center; padding: 0; cursor: pointer;
-  background: #2259b4; color: #fff; border: 0; border-radius: 0 6px 6px 0;
-}
-.leaseSigningInput button span {
-  width: 9px; height: 9px; border: solid currentColor; border-width: 0 2px 2px 0;
-  transform: translateY(-2px) rotate(45deg);
-}
-.leaseSigningInput button[aria-expanded="true"] span { transform: translateY(2px) rotate(225deg); }
-.leaseSigningSplit {
-  margin-block: 12px; padding: 12px; border: 1px solid var(--app-border, #bdc8d9);
-  background: var(--app-surface, #f5f7fb); border-radius: 6px;
-}
-.leaseSigningSplit .retailFieldGrid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr)); }
-.leaseSigningSplit p { margin-block: 8px 0; }
-
 .retailFieldGrid label button {
   background: #eef4ff;
   border: 1px solid #bfd0ef;

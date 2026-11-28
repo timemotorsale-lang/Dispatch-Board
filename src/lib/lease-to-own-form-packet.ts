@@ -368,51 +368,8 @@ export const DEFAULT_LEASE_CALCULATOR_FIELDS = {
   paymentFrequency: "Monthly" as LeasePaymentFrequency, registrationFee: "$516.00", salesTaxRate: "6.875",
   signingPaymentMode: "CAPITALIZED_REDUCTION" as "DOWN_PAYMENT" | "CAPITALIZED_REDUCTION", titleFee: "$102.80",
   warrantyCost: "$0.00", wholesaleCost: "$0.00", securityDeposit: "$0.00", otherUpfrontCharges: "$0.00",
-  tradeAllowance: "", tradePayoff: "",
-  signingCashReceived: "", deferredDownPayment: "", deferredPaymentMode: "COUNT",
-  deferredPaymentCount: "", deferredPaymentAmount: "", deferredPaymentFrequency: ""
+  tradeAllowance: "", tradePayoff: ""
 };
-
-function splitMoney(value: string | undefined): number {
-  const text = (value ?? "").trim().replace(/[$,]/g, "");
-  const cents = /^\d+(\.\d{1,2})?$/.test(text) ? Math.round(Number(text) * 100) : NaN;
-  return Number.isSafeInteger(cents) ? cents : NaN;
-}
-
-export function leaseSigningTargetFromSplit(fields: Record<string, string>): number | undefined {
-  const total = splitMoney(fields.signingCashReceived) + splitMoney(fields.deferredDownPayment);
-  return Number.isSafeInteger(total) && total > 0 ? total : undefined;
-}
-
-// A proposed collection split of signing cash, not an input to the lease calculation.
-export function leaseSigningCashSplit(fields: Record<string, string>, targetCents: number | undefined) {
-  const active = [fields.signingCashReceived, fields.deferredDownPayment, fields.deferredPaymentCount, fields.deferredPaymentAmount, fields.deferredPaymentFrequency].some(value => value?.trim());
-  if (!active) return { active: false as const };
-  const fail = (error: string, deferredCents: number | null = null) => ({ active: true as const, error, deferredCents });
-  const receivedCents = splitMoney(fields.signingCashReceived);
-  if (!Number.isSafeInteger(receivedCents)) return fail("Enter cash received at signing. Use 0 if none was received.");
-  const enteredDeferred = fields.deferredDownPayment?.trim() ? splitMoney(fields.deferredDownPayment) : undefined;
-  if (enteredDeferred !== undefined && !Number.isSafeInteger(enteredDeferred)) return fail("Enter a valid deferred down payment amount.");
-  if (targetCents === undefined || !Number.isSafeInteger(targetCents) || targetCents <= 0) return fail("Enter the deferred down payment here or a positive cash due at signing target above.");
-  if (receivedCents > targetCents) return fail("Enter cash received between zero and the signing target.");
-  const deferredCents = targetCents - receivedCents;
-  if (enteredDeferred !== undefined && enteredDeferred !== deferredCents) return fail("Cash received plus deferred down payment must equal the signing target. Update either amount or the target to match.", deferredCents);
-  if (!deferredCents) return { active: true as const, deferredCents, count: 0, regularCents: 0, finalCents: 0, frequency: "" };
-  let count: number, regularCents: number;
-  if (fields.deferredPaymentMode === "AMOUNT") {
-    regularCents = splitMoney(fields.deferredPaymentAmount);
-    if (!Number.isSafeInteger(regularCents) || regularCents < 1 || regularCents > deferredCents) return fail("Enter a positive amount per payment no greater than the deferred balance.", deferredCents);
-    count = Math.ceil(deferredCents / regularCents);
-  } else {
-    const countText = (fields.deferredPaymentCount ?? "").trim();
-    count = /^\d+$/.test(countText) ? Number(countText) : NaN;
-    if (!Number.isSafeInteger(count) || count < 1 || count > deferredCents) return fail("Enter a whole number of payments, or choose Amount per payment to enter a dollar amount.", deferredCents);
-    regularCents = Math.floor(deferredCents / count);
-  }
-  const frequency = fields.deferredPaymentFrequency;
-  if (frequency !== "Weekly" && frequency !== "BiWeekly" && frequency !== "Monthly") return fail("Choose how often the deferred payments will be due.", deferredCents);
-  return { active: true as const, deferredCents, count, regularCents, finalCents: deferredCents - regularCents * (count - 1), frequency };
-}
 
 // Shared conversion for the editable calculator and its saved-deal summary.
 export function leaseCalculatorInputFromFields(savedFields: Record<string, string>): LeaseToOwnCalculatorInput {
@@ -422,22 +379,20 @@ export function leaseCalculatorInputFromFields(savedFields: Record<string, strin
     return !normalized ? 0 : /^\d+(\.\d{1,2})?$/.test(normalized) ? Math.round(Number(normalized) * 100) : NaN;
   };
   const multiplier = Number((fields.multiplier ?? "").trim());
-  const manualTarget = fields.signingPaymentMode === "DOWN_PAYMENT";
-  const signingTarget = manualTarget ? money("downPayment") : leaseSigningTargetFromSplit(fields);
   return {
     agreedPriceCents: fields.agreedPrice?.trim() ? money("agreedPrice") : undefined,
     calculationMode: fields.calculationMode === "PAYMENT_AMOUNT" ? "PAYMENT_AMOUNT" : "TERM",
     targetPaymentCents: money("targetPayment"), additionalItemsCents: money("additionalItems"),
     capitalizedCostReductionCents: money("capitalizedCostReduction"), contractLength: Number(fields.contractLength) || 0,
     documentPreparationFeeCents: money("documentPreparationFee"),
-    ...(signingTarget !== undefined ? { downPaymentCents: signingTarget } : {}),
+    ...(fields.signingPaymentMode === "DOWN_PAYMENT" ? { downPaymentCents: money("downPayment") } : {}),
     tradeAllowanceCents: money("tradeAllowance"), tradePayoffCents: money("tradePayoff"),
     securityDepositCents: money("securityDeposit"), otherUpfrontChargesCents: money("otherUpfrontCharges"),
     gpsCostCents: money("gpsCost"), multiplierBasisPoints: Number.isFinite(multiplier) ? Math.round(multiplier * 10000) : 10000,
     originationFeeCents: money("originationFee"), otherRoadWorthyCostCents: money("otherRoadWorthyCost"),
     paymentFrequency: fields.paymentFrequency === "Weekly" ? "Weekly" : fields.paymentFrequency === "BiWeekly" ? "BiWeekly" : "Monthly",
     registrationFeeCents: money("registrationFee"), salesTaxRateBasisPoints: Number((fields.salesTaxRate ?? "").replace("%", "")) * 100,
-    signingPaymentMode: signingTarget !== undefined ? "DOWN_PAYMENT" : "CAPITALIZED_REDUCTION",
+    signingPaymentMode: fields.signingPaymentMode === "DOWN_PAYMENT" ? "DOWN_PAYMENT" : "CAPITALIZED_REDUCTION",
     titleFeeCents: money("titleFee"), warrantyCostCents: money("warrantyCost"), wholesaleCostCents: money("wholesaleCost")
   };
 }

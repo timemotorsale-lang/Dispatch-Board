@@ -12,6 +12,9 @@ for (const legacyFee of [undefined, "$375.00"]) {
     const packet = { packetId: "compact-preview", packetNumber: "COMPACT-SAMPLE", generatedAt: new Date().toISOString(), documents: [{ formId: "lease-summary", label: "Sample lease summary", html: "<h1>Sample lease</h1>" }, revisedPoa], delivery: { downloadReady: true, printReady: true, emailReady: false, textReady: false } };
     const oldPacket = { ...packet, packetId: "legacy-preview", packetNumber: "LEGACY-SAMPLE", documents: [{ formId: "power-of-attorney", label: "Power of attorney / title authority", contentType: "text/html", html: "<h1>Older title authority</h1>" }] };
     saved.snapshot["lease-to-own:generatedPacketId"] = oldPacket.packetId;
+    if (legacyFee) Object.assign(saved.snapshot["lease-to-own:leaseInputs"] as Record<string, string>, {
+      signingCashReceived: "7500", deferredDownPayment: "1500", deferredPaymentCount: "3", deferredPaymentFrequency: "BiWeekly"
+    });
     await page.route("**/api/coo-workbook/rhythm*", route => route.fulfill({ status: 503, json: { error: "Outside compact calculator test" } }));
     await page.route("**/api/crm/v1/deal-drafts*", route => {
       const params = new URL(route.request().url()).searchParams;
@@ -29,6 +32,8 @@ for (const legacyFee of [undefined, "$375.00"]) {
         expect(body.leaseCalculator.securityDepositCents).toBe(50000); expect(body.leaseCalculator.otherUpfrontChargesCents).toBe(15000);
         expect(body.leaseCalculator.tradeAllowanceCents).toBe(250000); expect(body.leaseCalculator.tradePayoffCents).toBe(150000);
         expect(body.leaseCalculator).not.toHaveProperty("downPaymentCents");
+        expect(body).not.toHaveProperty("leaseDeferred");
+        expect(body.preparedFormIds).not.toContain("lease-deferred-down-payment-addendum");
         expect(body.leaseFacts.insurancePolicyNumber).toBe("POLICY-SAMPLE-123"); expect(body.leaseFacts.insuranceExpirationDate).toBe("2027-11-01");
       }
       return route.fulfill({ status: route.request().method() === "POST" ? 201 : 200, json: route.request().url().endsWith("/legacy-preview") ? oldPacket : packet });
@@ -41,6 +46,8 @@ for (const legacyFee of [undefined, "$375.00"]) {
     await expect(calculator.getByLabel("Agreed price", { exact: true })).toHaveValue("$20,000.00");
     await expect(calculator.getByText("Amount Due at Signing", { exact: true })).toBeVisible();
     await expect(calculator.getByLabel("Cash due at signing target", { exact: true })).toBeVisible();
+    await expect(calculator.getByRole("button", { name: "Deferred down payment details" })).toHaveCount(0);
+    await expect(calculator.getByLabel("Cash received at signing", { exact: true })).toHaveCount(0);
     await expect(calculator.getByLabel("Wholesale cost", { exact: true })).toHaveCount(0);
     await page.getByLabel("Insurance company", { exact: true }).fill("Example Insurance");
     await page.getByLabel("Insurance policy number", { exact: true }).fill("POLICY-SAMPLE-123"); await page.getByLabel("Insurance expiration date", { exact: true }).fill("2027-11-01");
@@ -57,49 +64,8 @@ for (const legacyFee of [undefined, "$375.00"]) {
     await tradeVin.fill("1hgcm82633a004352");
     await expect(tradeVin).toHaveAttribute("aria-invalid", "false");
     const cashTarget = calculator.getByLabel("Cash due at signing target", { exact: true });
-    const cashDue = calculator.locator("span").filter({ hasText: /^Cash Due at Signing$/ }).locator("..").locator("strong");
-    const splitToggle = calculator.getByRole("button", { name: "Deferred down payment details" });
-    const cashReceived = calculator.getByLabel("Cash received at signing", { exact: true });
-    await cashTarget.fill("9000");
-    await expect(splitToggle).toHaveAttribute("aria-expanded", "false");
-    await expect(cashReceived).toBeHidden();
-    const inputBox = (await cashTarget.boundingBox())!, arrowBox = (await splitToggle.boundingBox())!;
-    expect(arrowBox.x + arrowBox.width).toBeLessThanOrEqual(inputBox.x + inputBox.width);
-    expect(arrowBox.x).toBeGreaterThan(inputBox.x + inputBox.width / 2);
-    await splitToggle.click();
-    await cashReceived.fill("7500");
-    await calculator.getByLabel("Deferred payment count", { exact: true }).fill("3");
-    await calculator.getByLabel(/^Deferred payment frequency/).selectOption("BiWeekly");
-    const deferred = calculator.getByLabel("Deferred down payment", { exact: true });
-    await expect(deferred).toHaveAttribute("placeholder", "$1,500.00");
-    await expect(calculator.getByText("3 payments of $500.00 every two weeks.", { exact: true })).toBeVisible();
-    await expect(regular).toHaveText("$500.00");
-    await expect(cashDue).toHaveText("$9,000.00");
-    await cashTarget.clear();
-    await expect(calculator.getByText(/Enter the deferred down payment here/)).toBeVisible();
-    await deferred.fill("1500");
-    await calculator.getByLabel("Split by", { exact: true }).selectOption("AMOUNT");
-    await calculator.getByLabel("Amount per payment ($)", { exact: true }).fill("500");
-    await expect(calculator.getByText("3 payments of $500.00 every two weeks.", { exact: true })).toBeVisible();
-    await expect(cashDue).toHaveText("$9,000.00");
-    await expect(regular).toHaveText("$500.00");
-    await cashTarget.fill("9100");
-    await expect(calculator.getByText(/must equal the signing target/)).toBeVisible();
-    await cashTarget.clear();
-    await splitToggle.click();
-    await expect(cashReceived).toBeHidden();
-    await expect(cashTarget).toHaveAttribute("placeholder", "$9,000.00");
-    await page.getByRole("region", { name: "Saved deal drafts" }).getByRole("button", { name: "Save draft", exact: true }).click();
-    await expect.poll(() => (saved.snapshot["lease-to-own:leaseInputs"] as Record<string, string>).signingCashReceived).toBe("7500");
-    await page.reload();
-    await splitToggle.click();
-    await expect(cashReceived).toHaveValue("7500");
-    await expect(deferred).toHaveValue("1500");
-    await expect(calculator.getByLabel("Amount per payment ($)", { exact: true })).toHaveValue("500");
-    await expect(calculator.getByText("3 payments of $500.00 every two weeks.", { exact: true })).toBeVisible();
-    await calculator.getByRole("button", { name: "Clear split" }).click();
-    await splitToggle.click();
     await cashTarget.fill("5000");
+    const cashDue = calculator.locator("span").filter({ hasText: /^Cash Due at Signing$/ }).locator("..").locator("strong");
     await expect(cashDue).toHaveText("$5,000.00");
     await calculator.getByText("Adjust fees and payment schedule", { exact: true }).click();
     await calculator.getByLabel("Registration fee", { exact: true }).fill("417");
