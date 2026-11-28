@@ -40,6 +40,16 @@ describe("billing UI request boundaries", () => {
   const estimateDocument = { documentId: "document-1", documentHash: "a".repeat(64) };
   const readyBilling = { ...billing, readiness: { mismatchCodes: [], estimateId: "estimate-1", estimateVersion: 1, estimateDocument },
     packages: [{ id: "package-1", billingMode: "NATIVE", mismatchCodes: [], preview: { lines: [{ key: "labor", description: "Authorized labor", quantity: 1, totalCents: 2500 }], subtotalCents: 2500, discountCents: 0, taxCents: 0, totalCents: 2500 } }] };
+  it("uses the issued zero-dollar repair invoice for handoff without asking for payment", () => {
+    hooks.values[4] = { ...readyBilling, invoices: [{ id: "invoice-1", packageId: "package-1", status: "POSTED", invoiceNumber: "INV-0", totalCents: 0, version: 1, entries: [], ledger: { lines: [] }, balance: { balanceCents: 0, settlement: "SETTLED" } }] };
+    hooks.values[8] = "PAYMENT";
+    hooks.values[9] = "invoice-1";
+    const html = renderToStaticMarkup(render({ returnTo: handoff }));
+    expect(html).toContain("No payment needed. Use this $0 invoice as the closeout record.");
+    expect(html).toContain("Continue to vehicle handoff");
+    expect(html).not.toContain("Record invoice payment &amp; generate receipt");
+    expect(fetch).not.toHaveBeenCalled();
+  });
 
   it("issues the reviewed estimate and opens its exact frozen document before payment", async () => {
     hooks.values[4] = readyBilling;

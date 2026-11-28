@@ -30,6 +30,7 @@ export type SalesDocumentRequirement = {
   signed: boolean;
   waiver?: { by: string; at: string; reason: string };
   notNeeded?: { by: string; at: string; reason: string };
+  noChargeRepair?: { invoiceId: string; invoiceVersionId: string; by: string; at: string };
   workStatus?: { status: PaperworkWorkStatus; by: string; at: string; note: string };
 };
 

@@ -35,6 +35,7 @@ export function RepairDealOrderLinks({ repairOrderId, draftId }: { repairOrderId
     <Link href={`/diagnostics/labor-guide?${order}`}>Open Labor Guide</Link>
     <Link href={`/vehicles/repair-workbench?${order}`}>Open repair workbench</Link>
     <Link href={`/vehicles/service-billing?${order}`}>Billing &amp; receipts</Link>
+    <p>For covered warranty work with no money due, issue the $0 invoice in Billing. Keep it with the repair order. Do not record a payment.</p>
     <Link href={`/service-documents?${new URLSearchParams({ repairOrderId, workspace: "1", returnTo })}`}>Open repair documents</Link>
   </nav>;
 }

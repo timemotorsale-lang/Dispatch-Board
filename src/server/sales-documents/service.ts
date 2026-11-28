@@ -11,7 +11,7 @@ import { resolveDocumentStorageRuntimeFromEnv } from "@/server/document-library/
 import { SALES_DOCUMENT_PATHWAYS, isSalesDocumentPathway, salesDocumentRequirements, normalizeSalesDocumentType, type PacketPhase, type SalesDocumentRequirement } from "@/lib/sales-document-pathways";
 import { LIMITED_POA_ID, SECURE_POA_ID, PAPERWORK_WORK_STATUSES, currentSalesDocumentRequirements, type PaperworkWorkStatus } from "@/lib/sales-document-pathways";
 import type { UnifiedCrmContractPacketInput, UnifiedCrmContractPacketResult } from "@/server/unified-crm/contract-packet-contract";
-import { closingChecklist, SalesDocumentsError, type JacketDocument } from "./domain";
+import { closingChecklist, currentRepairInvoice, SalesDocumentsError, type JacketDocument } from "./domain";
 import { closingReviewSummary, suggestedClosingPathway, type ClosingReview } from "@/lib/deal-closing";
 import { prepareClosingReview } from "./closing-review";
 import { MAX_SALES_SCAN_PAGES } from "@/features/mobile-capture/document-pdf";
@@ -79,6 +79,14 @@ function documents(jacket: Jacket, excluded = false): JacketDocument[] {
     const meta = metadata(document.classificationSnapshot);
     return { id: document.id, type: document.documentType, reviewed: document.status === "ACCEPTED", signed: meta.signed === true, source: document.source, versionId: document.currentVersionId ?? "", checksum: document.checksumSha256 ?? "", fileName: document.fileName, contentType: document.contentType ?? "application/octet-stream" };
   });
+}
+
+async function repairChargeRecorded(db: Transaction, jacket: Jacket) {
+  return Boolean(await db.documentLibraryAuditEvent.findFirst({
+    where: { packetId: jacket.packetId, organizationId: jacket.organizationId, action: "DEAL_FINANCIAL_RECORDED",
+      OR: [{ metadata: { path: ["kind"], equals: "PAYMENT" } }, { metadata: { path: ["kind"], equals: "AGREED_AMOUNT" }, NOT: { metadata: { path: ["amountCents"], equals: 0 } } }] },
+    select: { id: true }
+  }));
 }
 
 function view(jacket: Jacket) {
@@ -230,7 +238,7 @@ export async function saveSalesDocument(actor: AuthenticatedUser | null, id: str
 }
 
 export async function updateSalesDocumentJacket(actor: AuthenticatedUser | null, id: string, raw: Record<string, unknown>, transaction?: Transaction) {
-  const user = requireSalesDocumentsUser(actor, ["WAIVE", "MARK_NOT_NEEDED", "CLOSING_REVIEW", "ADDENDUM", "REQUEST_UNWIND"].includes(String(raw.action)));
+  const user = requireSalesDocumentsUser(actor, ["WAIVE", "MARK_NOT_NEEDED", "CONFIRM_NO_CHARGE_REPAIR", "CLOSING_REVIEW", "ADDENDUM", "REQUEST_UNWIND"].includes(String(raw.action)));
   const execute = async (db: Transaction) => {
     const jacket = await findJacket(id, db);
     await lock(db, jacket, raw.revision);
@@ -299,6 +307,17 @@ export async function updateSalesDocumentJacket(actor: AuthenticatedUser | null,
         if (raw.poaVerified === true && [SECURE_POA_ID, LIMITED_POA_ID].includes(type)) {
           await audit(db, jacket, user, "POA_VERIFIED", type === SECURE_POA_ID ? "Official form, identity, disclosures, signatures, dates and original verified." : "Legal and receiving-agency acceptance confirmed for this signed Limited POA.");
         }
+      } else if (raw.action === "CONFIRM_NO_CHARGE_REPAIR") {
+        if (jacket.pathway !== "repairs") throw new SalesDocumentsError("Use this action on the separate warranty repair packet. It does not replace proof of funding on a sale or lease.", 409);
+        const reqs = requirements(jacket), payment = reqs.find(item => item.id === "payment-proof");
+        const docs = documents(jacket), invoice = currentRepairInvoice(docs);
+        if (!payment || !invoice || invoice.id !== raw.documentId) throw new SalesDocumentsError("Upload and accept the current final repair invoice or work order first.", 409);
+        if (raw.confirmed !== true) throw new SalesDocumentsError("Confirm that the reviewed invoice shows no amount due and no payment was received.");
+        if (docs.some(doc => doc.type === "payment-proof") || await repairChargeRecorded(db, jacket)) throw new SalesDocumentsError("This packet already has payment or a charge recorded. Review that evidence instead.", 409);
+        payment.noChargeRepair = { invoiceId: invoice.id, invoiceVersionId: invoice.versionId, by: user.id, at: new Date().toISOString() };
+        delete payment.workStatus;
+        await db.salesDocumentJacket.update({ where: { id }, data: { requirements: json(reqs) } });
+        await audit(db, jacket, user, "NO_CHARGE_REPAIR_CONFIRMED", `Confirmed no charge against ${invoice.fileName}. No payment was posted.`, { documentId: invoice.id, versionId: invoice.versionId });
       } else if (raw.action === "WAIVE" || raw.action === "APPLICABILITY" || raw.action === "MARK_NOT_NEEDED" || raw.action === "SET_PAPERWORK_WORK_STATUS") {
         const reqs = requirements(jacket);
         const requirement = reqs.find((item) => item.id === raw.requirementId);
@@ -340,6 +359,9 @@ export async function updateSalesDocumentJacket(actor: AuthenticatedUser | null,
         await audit(db, jacket, user, raw.action, `${requirement.label}: ${detail}`);
       } else if (raw.action === "FINALIZE") {
         const current = view(jacket), phase = current.phase;
+        if (jacket.pathway === "repairs" && current.checklist.some(item => item.noChargeInvoiceId) && await repairChargeRecorded(db, jacket)) {
+          throw new SalesDocumentsError("A charge or payment is now recorded. Upload and review the payment or settlement proof on this repair before finalizing.", 409);
+        }
         if (isRentalPathway(jacket.pathway) && phase === "CHECKOUT") await lockRentalCheckoutDraft(db, jacket);
         if (["daily-rental", "vehicle-loaner"].includes(jacket.pathway) && phase === "RETURN" && !await db.vehicleUseBooking.count({ where: { agreementJacketId: jacket.id, checkedOutAt: { not: null }, returnedAt: { not: null }, status: { in: ["RETURNED", "RETURNED_REVIEW"] } } })) throw new SalesDocumentsError("Record actual checkout and return on the linked assignment before finalizing return paperwork.", 409);
         if (phase === "RETURN" && !jacket.versions.some((item) => item.phase === "CHECKOUT")) throw new SalesDocumentsError("Finalize checkout before receiving the vehicle.");

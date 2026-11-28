@@ -3,6 +3,66 @@ import { PDFDocument } from "pdf-lib";
 import { randomUUID } from "node:crypto";
 import { PrismaClient, type Prisma } from "@prisma/client";
 
+test("keeps lease funding separate from a no-charge warranty repair", async ({ page, playwright, baseURL }) => {
+  test.skip(process.env.PLAYWRIGHT_CAMERA_PREVIEW !== "isolated" || process.env.PLAYWRIGHT_BASE_URL !== "http://127.0.0.1:3212", "Requires the isolated local preview.");
+  test.setTimeout(60000);
+  expect((await page.request.post("/api/auth/login", { data: { email: "morgan.manager@local.test", password: "dispatch123!" } })).ok()).toBe(true);
+  await page.route("**/api/coo-workbook/rhythm*", route => route.fulfill({ status: 503, json: {} }));
+  const customerName = `Warranty paperwork preview ${randomUUID().slice(0, 8)}`;
+  async function packet(pathway: string) {
+    const response = await page.request.post("/api/sales-documents", { data: { pathway, customerName, vehicleReference: "Synthetic warranty vehicle" } });
+    expect(response.status(), await response.text()).toBe(201);
+    return response.json();
+  }
+  const lease = await packet("lease-to-own");
+  const leaseApi = `/api/sales-documents/${lease.id}`;
+  const leasePage = `/sales-documents?jacketId=${lease.id}`;
+  await page.goto(leasePage);
+  await page.getByText("Working on a warranty repair instead?", { exact: true }).click();
+  await expect(page.getByRole("link", { name: "Start linked warranty repair" })).toHaveAttribute("href", `/crm-next/deals/start?new=1&pathway=repairs&sourceJacketId=${lease.id}`);
+  await expect(page.getByText(/Use the payment receipt, verified transfer record/)).toBeVisible();
+  await page.getByRole("link", { name: "Start linked warranty repair" }).click();
+  await expect(page.getByText(`Related original deal · ${customerName}`, { exact: true })).toBeVisible();
+  expect((await page.request.patch(leaseApi, { data: { action: "CONFIRM_NO_CHARGE_REPAIR", revision: lease.revision, confirmed: true } })).status()).toBe(409);
+  const repair = await packet("repairs");
+  const repairApi = `/api/sales-documents/${repair.id}`, repairPage = `/sales-documents?jacketId=${repair.id}`;
+  const pdf = await PDFDocument.create();
+  pdf.addPage().drawText("Synthetic warranty repair — $0 due");
+  const buffer = Buffer.from(await pdf.save());
+  let current = repair;
+  for (const type of ["repair-authorization", "repair-invoice"]) {
+    const posted = await page.request.post(`${repairApi}/documents`, { multipart: { documentType: type, revision: String(current.revision), file: { name: `${type}.pdf`, mimeType: "application/pdf", buffer } } });
+    expect(posted.ok(), await posted.text()).toBe(true);
+    current = await posted.json();
+    const reviewed = await page.request.patch(repairApi, { data: { action: "REVIEW", documentId: current.documents.find((doc: { type: string }) => doc.type === type).id, revision: current.revision, signed: type === "repair-authorization" } });
+    expect(reviewed.ok(), await reviewed.text()).toBe(true);
+    current = await reviewed.json();
+  }
+  const invoiceId = current.documents.find((doc: { type: string }) => doc.type === "repair-invoice").id;
+  const action = { action: "CONFIRM_NO_CHARGE_REPAIR", revision: current.revision, documentId: invoiceId, confirmed: true };
+  const staff = await playwright.request.newContext({ baseURL });
+  try {
+    expect((await staff.post("/api/auth/login", { data: { email: "jordan.sales@local.test", password: "dispatch123!" } })).ok()).toBe(true);
+    expect((await staff.patch(repairApi, { data: action })).status()).toBe(403);
+  } finally { await staff.dispose(); }
+  await page.goto(repairPage);
+  await page.getByRole("button", { name: "Confirm no charge", exact: true }).click();
+  const confirm = page.getByRole("form", { name: "Confirm no-charge repair" });
+  await expect(confirm.getByRole("link", { name: "Open repair-invoice.pdf" })).toHaveAttribute("href", `${repairApi}/documents/${invoiceId}`);
+  await confirm.getByRole("checkbox").check();
+  await confirm.getByRole("button", { name: "Save no-charge confirmation" }).click();
+  const noCharge = page.getByRole("region", { name: "Required documents and proofs" }).getByText("No charge confirmed", { exact: true });
+  await expect(noCharge).toBeVisible();
+  await page.reload();
+  await expect(noCharge).toBeVisible();
+  await page.getByRole("button", { name: "Finalize packet", exact: true }).click();
+  await page.getByRole("button", { name: "Finalize packet", exact: true }).last().click();
+  await expect(page.getByRole("button", { name: "Final Packets (1)", exact: true })).toBeVisible();
+  const savedLease = await (await page.request.get(leaseApi)).json();
+  expect(savedLease.checklist.find((item: { id: string }) => item.id === "funding-proof")).toMatchObject({ ready: false });
+  console.log(`[warranty-paperwork-preview] ${leasePage} | ${repairPage}`);
+});
+
 test("a sold deal without a packet opens paperwork for that exact deal", async ({ page }) => {
   test.skip(process.env.PLAYWRIGHT_CAMERA_PREVIEW !== "isolated" || process.env.PLAYWRIGHT_BASE_URL !== "http://127.0.0.1:3212", "Requires the isolated local preview.");
   test.setTimeout(90000);

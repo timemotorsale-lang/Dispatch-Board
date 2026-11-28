@@ -67,6 +67,17 @@ describe("Sales Documents closing controls", () => {
     expect(checklist[0].waiver?.reason).toBe("Documented exception");
     expect(checklist.find((item) => item.id === "trade-documents")?.blocker).toBeNull();
   });
+  it("recognizes no charge only with the same reviewed current repair invoice", () => {
+    const reqs = salesDocumentRequirements("repairs");
+    const payment = reqs.find(item => item.id === "payment-proof")!;
+    payment.noChargeRepair = { invoiceId: "invoice", invoiceVersionId: "v1", by: "manager", at: "2026-11-28" };
+    const invoice = document({ id: "invoice", type: "repair-invoice" });
+    const row = (docs: JacketDocument[]) => closingChecklist(reqs, docs, "CLOSING").find(item => item.id === payment.id);
+    expect(row([invoice])).toMatchObject({ ready: true, noChargeInvoiceId: "invoice" });
+    for (const docs of [[], [{ ...invoice, reviewed: false }], [{ ...invoice, versionId: "v2" }], [document({ type: "payment-proof", reviewed: false }), invoice]]) {
+      expect(row(docs)).toMatchObject({ ready: false, noChargeInvoiceId: null });
+    }
+  });
   it("maps existing BHPH and lease forms into the shared checklist", () => {
     expect(normalizeSalesDocumentType("bhph-installment-contract")).toBe("retail-installment-contract");
     expect(normalizeSalesDocumentType("bhph-payment-schedule-servicing")).toBe("payment-schedule");
