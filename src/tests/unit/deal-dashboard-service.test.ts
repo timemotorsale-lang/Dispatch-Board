@@ -17,6 +17,20 @@ import { salesDocumentRequirements } from "@/lib/sales-document-pathways";
 const actor = { id: "staff-1", name: "Staff", isActive: true } as AuthenticatedUser;
 const row = (id: string, status = "IN_PROGRESS") => ({ id, draftId: id, draftRevision: 1, jacketId: null, customerId: "customer-1", ownerId: actor.id, ownerName: actor.name, customerName: "Buyer", pathway: "retail-sale", status, packetState: null, createdAt: new Date("2026-10-01"), updatedAt: new Date("2026-11-01"), statusHistory: [] });
 describe("scoped deal dashboard", () => {
+  it("uses the accepted repair invoice version to show the same no-charge state as the packet", async () => {
+    const requirements = salesDocumentRequirements("repairs");
+    requirements.find(item => item.id === "payment-proof")!.noChargeRepair = { invoiceId: "invoice", invoiceVersionId: "invoice-v1", by: "manager", at: "2026-11-28" };
+    for (const packetState of ["WORKING", "CLOSED"]) {
+      mocks.query.mockResolvedValue([{ ...row("repair"), pathway: "repairs", jacketId: "repair-packet", packetState }]);
+      mocks.jackets.mockResolvedValue([{ id: "repair-packet", requirements, versions: [], packet: { auditEvents: [], documents: [
+        { document: { id: "invoice", documentType: "repair-invoice", status: "ACCEPTED", source: "MANUAL_UPLOAD", currentVersionId: "invoice-v1", createdAt: new Date() } },
+        { document: { id: "authorization", documentType: "repair-authorization", status: "ACCEPTED", source: "MANUAL_UPLOAD", classificationSnapshot: { signed: true }, currentVersionId: "auth-v1", createdAt: new Date() } }
+      ] } }]);
+      const result = await buildDealDashboard(actor, Prisma.sql`SELECT 1`, new URLSearchParams("area=all"));
+      expect(result.items[0].documentChecklist).toEqual(expect.arrayContaining([expect.objectContaining({ id: "payment-proof", status: "No charge confirmed" })]));
+      if (packetState === "CLOSED") expect(result.items[0].stage).toBe("Completed");
+    }
+  });
   it("uses the same shortened checklist for saved lease counts and next actions", async () => {
     const removed = ["sales-agreement", "delivery-documents", "tax-fee-receipt", "buyers-guide", "binding-contract-disclosure"];
     const saved = [...removed.map(id => ({ id, label: id, phase: "CLOSING" as const, required: true, signed: true })), ...salesDocumentRequirements("lease-to-own")];

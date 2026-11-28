@@ -12,8 +12,10 @@ describe("dashboard document correction links", () => {
     const html = render("lease-agreement");
     expect(html).toContain('id="deal-document-action"');
     expect(html).toContain('value="lease-agreement" selected=""');
-    expect(html).toContain("Selected step:");
-    expect(html.match(/<input[^>]*name="signed"[^>]*>/)?.[0]).not.toContain("checked");
+    expect(html).toContain("<h4>Upload files · Signed lease agreement</h4>");
+    const signature = html.match(/<input[^>]*name="signed"[^>]*>/)?.[0];
+    expect(signature).toBeDefined();
+    expect(signature).not.toContain("checked");
   });
   it("ignores unknown requirements and retains read-only finalized packets", () => {
     expect(render("unknown-field")).toContain('value="supplemental" selected=""');

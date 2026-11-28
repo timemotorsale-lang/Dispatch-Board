@@ -12,10 +12,15 @@ for (const legacyFee of [undefined, "$375.00"]) {
     const packet = { packetId: "compact-preview", packetNumber: "COMPACT-SAMPLE", generatedAt: new Date().toISOString(), documents: [{ formId: "lease-summary", label: "Sample lease summary", html: "<h1>Sample lease</h1>" }, revisedPoa], delivery: { downloadReady: true, printReady: true, emailReady: false, textReady: false } };
     const oldPacket = { ...packet, packetId: "legacy-preview", packetNumber: "LEGACY-SAMPLE", documents: [{ formId: "power-of-attorney", label: "Power of attorney / title authority", contentType: "text/html", html: "<h1>Older title authority</h1>" }] };
     saved.snapshot["lease-to-own:generatedPacketId"] = oldPacket.packetId;
+    if (legacyFee) Object.assign(saved.snapshot["lease-to-own:leaseInputs"] as Record<string, string>, {
+      signingCashReceived: "7500", deferredDownPayment: "1500", deferredPaymentCount: "3", deferredPaymentFrequency: "BiWeekly"
+    });
     await page.route("**/api/coo-workbook/rhythm*", route => route.fulfill({ status: 503, json: { error: "Outside compact calculator test" } }));
     await page.route("**/api/crm/v1/deal-drafts*", route => {
+      const params = new URL(route.request().url()).searchParams;
+      if (params.get("view") === "operations") return route.fulfill({ json: { milestones: {}, staff: [], tasks: [] } });
       if (route.request().method() === "POST") saved = { ...route.request().postDataJSON(), revision: saved.revision + 1, updatedAt: new Date().toISOString() };
-      return route.fulfill({ json: route.request().method() === "POST" || new URL(route.request().url()).searchParams.has("id") ? saved : [saved] });
+      return route.fulfill({ json: route.request().method() === "POST" || params.has("id") ? saved : [saved] });
     });
     await page.route("**/api/crm/v1/contract-packets**", route => {
       if (route.request().method() === "POST") {
@@ -27,18 +32,22 @@ for (const legacyFee of [undefined, "$375.00"]) {
         expect(body.leaseCalculator.securityDepositCents).toBe(50000); expect(body.leaseCalculator.otherUpfrontChargesCents).toBe(15000);
         expect(body.leaseCalculator.tradeAllowanceCents).toBe(250000); expect(body.leaseCalculator.tradePayoffCents).toBe(150000);
         expect(body.leaseCalculator).not.toHaveProperty("downPaymentCents");
+        expect(body).not.toHaveProperty("leaseDeferred");
+        expect(body.preparedFormIds).not.toContain("lease-deferred-down-payment-addendum");
         expect(body.leaseFacts.insurancePolicyNumber).toBe("POLICY-SAMPLE-123"); expect(body.leaseFacts.insuranceExpirationDate).toBe("2027-11-01");
       }
       return route.fulfill({ status: route.request().method() === "POST" ? 201 : 200, json: route.request().url().endsWith("/legacy-preview") ? oldPacket : packet });
     });
     await page.goto("/login"); await page.getByLabel("Email").fill("morgan.manager@local.test"); await page.getByLabel("Password", { exact: true }).fill("dispatch123!");
     const login = page.waitForResponse(response => response.url().endsWith("/api/auth/login")); await page.getByRole("button", { name: "Sign in", exact: true }).click(); expect((await login).ok()).toBe(true);
-    await page.goto("/crm-next/deals/start?draftId=compact-lease-draft");
+    await page.goto("/crm-next/deals/start?draftId=compact-lease-draft&section=terms");
     const calculator = page.locator("#lease-calculator");
     await expect(calculator.getByRole("button", { name: "Compact", exact: true })).toHaveAttribute("aria-pressed", "true");
     await expect(calculator.getByLabel("Agreed price", { exact: true })).toHaveValue("$20,000.00");
     await expect(calculator.getByText("Amount Due at Signing", { exact: true })).toBeVisible();
     await expect(calculator.getByLabel("Cash due at signing target", { exact: true })).toBeVisible();
+    await expect(calculator.getByRole("button", { name: "Deferred down payment details" })).toHaveCount(0);
+    await expect(calculator.getByLabel("Cash received at signing", { exact: true })).toHaveCount(0);
     await expect(calculator.getByLabel("Wholesale cost", { exact: true })).toHaveCount(0);
     await page.getByLabel("Insurance company", { exact: true }).fill("Example Insurance");
     await page.getByLabel("Insurance policy number", { exact: true }).fill("POLICY-SAMPLE-123"); await page.getByLabel("Insurance expiration date", { exact: true }).fill("2027-11-01");
@@ -74,7 +83,7 @@ for (const legacyFee of [undefined, "$375.00"]) {
     await expect(page.getByText("This archived packet contains the older title-authority form.", { exact: false })).toBeVisible();
     await page.getByRole("button", { name: "Preview generated packet" }).click();
     const preview = page.getByRole("complementary", { name: "Lease packet preview" });
-    await preview.getByRole("button", { name: "Generate revised Limited POA" }).click();
+    await preview.getByRole("button", { name: "Generate revised Limited POA" }).press("Enter");
     await expect(preview.locator('iframe[title="Limited Motor Vehicle Power of Attorney"]')).toHaveAttribute("src", /application\/pdf/);
     await expect(page.locator('[aria-label="Generated lease packet archive"]')).toContainText("COMPACT-SAMPLE");
     await expect.poll(() => saved.snapshot["lease-to-own:generatedPacketId"]).toBe("compact-preview"); expect(generated).toBe(1);

@@ -5,7 +5,7 @@ import { PrismaClient } from "@prisma/client";
 test.skip(process.env.PLAYWRIGHT_CAMERA_PREVIEW !== "isolated" || process.env.PLAYWRIGHT_BASE_URL !== "http://127.0.0.1:3212", "Requires the isolated local preview.");
 test.use({ actionTimeout: 15000 });
 
-test("balance cards lead to the right draft and posting updates only its own balance", async ({ page }) => {
+test("compact vendor billing routes drafts to the correct balance", async ({ page }) => {
   const dbUrl = new URL(process.env.DATABASE_URL!);
   if (dbUrl.hostname !== "127.0.0.1" || dbUrl.port !== "55435" || dbUrl.pathname !== "/camera_preview") throw new Error("Isolated database required.");
   const db = new PrismaClient();
@@ -19,12 +19,28 @@ test("balance cards lead to the right draft and posting updates only its own bal
     const panel = page.getByRole("region", { name: "Vendor billing and agreements" });
     const receivable = panel.getByRole("region", { name: "They owe us", exact: true });
     const payable = panel.getByRole("region", { name: "We owe them", exact: true });
+    const tabs = panel.getByRole("navigation", { name: "Vendor billing views" });
+    const newAction = panel.getByLabel("New vendor billing action");
+    for (const label of ["They owe us", "We owe them", "Collect through today", "Pay through today"]) {
+      const tile = panel.getByRole("region", { name: label, exact: true });
+      await expect(tile).toHaveText(label + "$0.00");
+    }
+    await expect(tabs.getByRole("button")).toHaveText(["Invoices", "Agreements", "Payments", "Work review", "History", "Reports"]);
+    const tileTop = (await receivable.boundingBox())?.y;
+    expect(tileTop).toBeDefined();
+    for (const label of ["We owe them", "Collect through today", "Pay through today"]) {
+      expect((await panel.getByRole("region", { name: label, exact: true }).boundingBox())?.y).toBe(tileTop);
+    }
+    await tabs.getByRole("button", { name: "Reports", exact: true }).click();
+    const reportHref = await panel.getByRole("link", { name: "Open printable statement" }).getAttribute("href");
+    expect((await page.request.get(reportHref!)).ok()).toBe(true);
+    await tabs.getByRole("button", { name: "Invoices", exact: true }).click();
     for (const incoming of [false, true]) {
       const card = incoming ? payable : receivable;
       const other = incoming ? receivable : payable;
       const label = incoming ? "Receive vendor bill" : "Bill vendor";
       const number = tag + (incoming ? "-IN" : "-OUT");
-      await card.getByRole("button", { name: label, exact: true }).click();
+      await newAction.selectOption({ label });
       const invoice = panel.getByRole("dialog", { name: label });
       await invoice.getByLabel(incoming ? "Vendor invoice number" : "Our invoice number").fill(number);
       await invoice.getByLabel("Description", { exact: true }).first().fill("Synthetic invoice");
@@ -35,9 +51,12 @@ test("balance cards lead to the right draft and posting updates only its own bal
       await invoice.getByRole("button", { name: label, exact: true }).click();
       await expect(panel.getByRole("status").filter({ hasText: "Not included in the balance yet" })).toBeVisible();
       await expect(card.getByText("$0.00", { exact: true })).toBeVisible();
-      if (incoming) await page.reload();
-      const review = card.getByRole("button", { name: incoming ? "Review vendor bill drafts (1)" : "Review outgoing drafts (1)" });
-      await review.click();
+      if (incoming) {
+        await page.reload();
+        await panel.getByRole("combobox", { name: /^Period/ }).selectOption("ALL");
+        await panel.getByRole("combobox", { name: /^Direction/ }).selectOption("PAYABLE");
+        await panel.getByLabel("Drafts only").check();
+      }
       await expect(panel.getByLabel("Drafts only")).toBeChecked();
       if (incoming) await panel.getByLabel(`Actions for ${number}`).selectOption("POST_DOCUMENT");
       else await panel.getByRole("button", { name: `Review saved draft ${number}` }).click();
@@ -53,6 +72,11 @@ test("balance cards lead to the right draft and posting updates only its own bal
     await expect(payable.getByText("$75.00", { exact: true })).toBeVisible();
     expect(await db.vendorBillingDocument.count({ where: { vendorId: vendor.id, status: "POSTED" } })).toBe(2);
     expect(await db.vendorBillingSettlement.count({ where: { vendorId: vendor.id } })).toBe(0);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const tabPositions = await tabs.getByRole("button").evaluateAll(buttons => buttons.map(button => Math.round(button.getBoundingClientRect().top)));
+    expect(new Set(tabPositions).size).toBe(1);
+    await tabs.getByRole("button", { name: "Reports", exact: true }).click();
+    await expect(panel.getByRole("link", { name: "Open printable statement" })).toBeVisible();
   } finally {
     await db.$disconnect();
   }
@@ -83,7 +107,7 @@ test("a vendor repair payment and company loan principal remain separately recor
     }
     await page.goto(path);
     const panel = page.getByRole("region", { name: "Vendor billing and agreements" });
-    await panel.getByRole("region", { name: "They owe us" }).getByRole("button", { name: "Record existing loan" }).click();
+    await panel.getByLabel("New vendor billing action").selectOption({ label: "Record existing loan" });
     const setup = page.getByRole("dialog", { name: "Set up company loan schedule" });
     for (const [label, value] of [
       ["Loan name", "Synthetic company loan"], ["Principal to record", "60000"], ["Monthly principal installment", "10000"],
@@ -112,6 +136,7 @@ test("a vendor repair payment and company loan principal remain separately recor
       amount: "10000", principal: "60000", principalDate: "2026-07-15", startDate: "2026-07-01", terms: tag + "-BAD-DATE" } });
     expect(badDate.status()).toBe(400);
     expect(await badDate.text()).toContain("cannot precede");
+    await panel.getByRole("button", { name: "Invoices", exact: true }).click();
     await panel.getByRole("button", { name: "Record repair batch payment" }).click();
     const batch = page.getByRole("dialog", { name: "Record repair batch payment" });
     await batch.getByLabel("Payment date").fill("2026-07-16");
@@ -132,6 +157,7 @@ test("a vendor repair payment and company loan principal remain separately recor
     expect(payment.allocations.map(row => row.amountCents).sort((a,b)=>a-b)).toEqual([10000,40000]);
     expect(payment.allocations.some(row => row.documentId === principal.id)).toBe(false);
 
+    await panel.getByRole("button", { name: "Agreements", exact: true }).click();
     await panel.getByRole("button", { name: "Record loan principal received" }).click();
     const receipt = page.getByRole("dialog", { name: "Record loan principal received" });
     await receipt.getByLabel("Principal received").fill("10000");

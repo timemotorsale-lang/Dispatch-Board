@@ -30,13 +30,13 @@ export async function connectRentalIncidentClaim(db: Prisma.TransactionClient, a
   ];
   if (claimId) {
     const claim = await db.insuranceClaim.findFirst({
-      where: { id: claimId, organizationId, OR: vehicleMatch, AND: [{ OR: [{ customerId }, { customerId: null, customerName: { equals: customerName, mode: "insensitive" } }] }] },
+      where: { id: claimId, organizationId, status: "OPEN", OR: vehicleMatch, AND: [{ OR: [{ customerId }, { customerId: null, customerName: { equals: customerName, mode: "insensitive" } }] }] },
       select: { id: true, version: true }
     });
-    if (!claim) throw new SalesDocumentsError("Choose a Claims Desk record for this rental's verified vehicle and customer.", 409);
+    if (!claim) throw new SalesDocumentsError("Choose an open Claims Desk record for this rental's verified vehicle and customer.", 409);
     const now = new Date();
     const updated = await db.insuranceClaim.updateMany({
-      where: { id: claim.id, organizationId, version: claim.version },
+      where: { id: claim.id, organizationId, version: claim.version, status: "OPEN" },
       data: { lastActivityAt: now, version: { increment: 1 } }
     });
     if (updated.count !== 1) throw new SalesDocumentsError("The claim changed. Review it in Claims Desk before retrying.", 409);

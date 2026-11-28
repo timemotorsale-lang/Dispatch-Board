@@ -11,9 +11,9 @@ import { SECURE_POA_ID, SECURE_POA_GUIDANCE } from "@/lib/sales-document-pathway
 import type { SalesDocumentJacketView } from "@/server/sales-documents/service";
 import styles from "./sales-documents-workspace.module.css";
 
-export function SalesDocumentScan({ jacket, initialScan = false, initialRequirementId = "", phoneOrigin = "", onSaved, onBusyChange }: {
+export function SalesDocumentScan({ jacket, initialScan = false, initialRequirementId = "", phoneOrigin = "", onSaved, onRefresh, onBusyChange, onPendingChange }: {
   jacket: SalesDocumentJacketView; initialScan?: boolean; initialRequirementId?: string; phoneOrigin?: string;
-  onSaved: (jacket: SalesDocumentJacketView) => void; onBusyChange: (busy: boolean) => void;
+  onSaved: (jacket: SalesDocumentJacketView) => void; onRefresh?: (jacket: SalesDocumentJacketView) => void; onBusyChange: (busy: boolean) => void; onPendingChange?: (pending: boolean) => void;
 }) {
   const locked = ["CLOSED", "DELIVERED_FUNDING_PENDING", "UNWIND_PENDING"].includes(jacket.state);
   const [scanner, setScanner] = useState(initialScan && !locked);
@@ -30,7 +30,7 @@ export function SalesDocumentScan({ jacket, initialScan = false, initialRequirem
   const [qr, setQr] = useState("");
   const sending = useRef(false);
   const reviewRef = useRef<HTMLDivElement>(null);
-  function updateFile(next:File|null){setFile(next);setPreview(next?URL.createObjectURL(next):"");}
+  function updateFile(next:File|null){setFile(next);setPreview(next?URL.createObjectURL(next):"");onPendingChange?.(Boolean(next));}
   useEffect(()=>()=>{if(preview)URL.revokeObjectURL(preview);},[preview]);
   useEffect(() => {
     if (!file) return;
@@ -67,14 +67,14 @@ export function SalesDocumentScan({ jacket, initialScan = false, initialRequirem
       const body = await response.json();
       if (response.status === 409) {
         const refreshed = await fetch(`/api/sales-documents/${encodeURIComponent(jacket.id)}`, { cache: "no-store" });
-        if (refreshed.ok) onSaved(await refreshed.json());
+        if (refreshed.ok) (onRefresh ?? onSaved)(await refreshed.json());
       }
       if (!response.ok) throw new Error(body.error || "The scan could not be saved.");
       onSaved(body);
       updateFile(null); setReviewed(false); setSigned(false);
       setReceipt("Scan saved to this deal jacket. Pending staff review.");
     } catch (failure) {
-      setError(`${failure instanceof Error ? failure.message : "Upload interrupted."} Your scan remains here. Retry the same file to recover safely.`);
+      setError(failure instanceof Error ? failure.message : "Upload interrupted.");
     } finally { sending.current = false; setBusy(false); onBusyChange(false); }
   }
   return <section className={styles.form} aria-label="Optional sales document scanning">
@@ -90,6 +90,7 @@ export function SalesDocumentScan({ jacket, initialScan = false, initialRequirem
       <p>{(file.size / 1024 / 1024).toFixed(2)} MB · PDF · held in this session until saved</p>
       <PurchasePdfPreview file={file} label="Scanned sales document preview" />
       {preview && <a href={preview} target="_blank" rel="noreferrer">Open PDF in your device’s viewer</a>}
+      {preview && <a href={preview} download={name.trim().replace(/\.pdf$/i, "") + ".pdf"}>Download unsaved scan</a>}
       <fieldset disabled={busy || locked} className={styles.form}>
         <label>Document name<input maxLength={180} value={name} onChange={event => setName(event.target.value)} /></label>
         <label>Document type<select aria-label="Document type" value={documentType} onChange={event => { setDocumentType(event.target.value); setReviewed(false); }}>{jacket.requirements.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}<option value="supplemental">Additional document / photo</option></select></label>
@@ -100,7 +101,7 @@ export function SalesDocumentScan({ jacket, initialScan = false, initialRequirem
       </fieldset>
     </div>}
     {receipt && <p role="status" className={styles.status}>{receipt}</p>}
-    {error && <p role="alert" className={styles.error}>{error}</p>}
+    {error && <p role="alert" className={styles.error}>{error}{file ? locked ? " Your scan is still here. Download it before closing." : " Your scan is still here. Retry the same file to recover safely." : ""}</p>}
     {scanner && <DocumentScanner maxPages={MAX_SALES_SCAN_PAGES} initialPaperSize="LETTER" onClose={() => setScanner(false)} onComplete={scanned => {
       if (scanned.type !== "application/pdf" || !scanned.size || scanned.size > MAX_SCAN_BYTES) { setError("Choose a readable PDF up to 25 MB."); return; }
       updateFile(scanned); setScanner(false); setReviewed(false); setError("");

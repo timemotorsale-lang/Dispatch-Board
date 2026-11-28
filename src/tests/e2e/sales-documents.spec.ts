@@ -1,7 +1,186 @@
 import { test, expect } from "@playwright/test";
 import { PDFDocument } from "pdf-lib";
+import { randomUUID } from "node:crypto";
+import { PrismaClient, type Prisma } from "@prisma/client";
 
-test("staff can save, review, finalize and retrieve checkout and return packets", async ({ page }) => {
+test("keeps lease funding separate from a no-charge warranty repair", async ({ page, playwright, baseURL }) => {
+  test.skip(process.env.PLAYWRIGHT_CAMERA_PREVIEW !== "isolated" || process.env.PLAYWRIGHT_BASE_URL !== "http://127.0.0.1:3212", "Requires the isolated local preview.");
+  test.setTimeout(60000);
+  expect((await page.request.post("/api/auth/login", { data: { email: "morgan.manager@local.test", password: "dispatch123!" } })).ok()).toBe(true);
+  await page.route("**/api/coo-workbook/rhythm*", route => route.fulfill({ status: 503, json: {} }));
+  const customerName = `Warranty paperwork preview ${randomUUID().slice(0, 8)}`;
+  async function packet(pathway: string) {
+    const response = await page.request.post("/api/sales-documents", { data: { pathway, customerName, vehicleReference: "Synthetic warranty vehicle" } });
+    expect(response.status(), await response.text()).toBe(201);
+    return response.json();
+  }
+  const lease = await packet("lease-to-own");
+  const leaseApi = `/api/sales-documents/${lease.id}`;
+  const leasePage = `/sales-documents?jacketId=${lease.id}`;
+  await page.goto(leasePage);
+  await page.getByText("Working on a warranty repair instead?", { exact: true }).click();
+  await expect(page.getByRole("link", { name: "Start linked warranty repair" })).toHaveAttribute("href", `/crm-next/deals/start?new=1&pathway=repairs&sourceJacketId=${lease.id}`);
+  await expect(page.getByText(/Use the payment receipt, verified transfer record/)).toBeVisible();
+  await page.getByRole("link", { name: "Start linked warranty repair" }).click();
+  await expect(page.getByText(`Related original deal · ${customerName}`, { exact: true })).toBeVisible();
+  expect((await page.request.patch(leaseApi, { data: { action: "CONFIRM_NO_CHARGE_REPAIR", revision: lease.revision, confirmed: true } })).status()).toBe(409);
+  const repair = await packet("repairs");
+  const repairApi = `/api/sales-documents/${repair.id}`, repairPage = `/sales-documents?jacketId=${repair.id}`;
+  const pdf = await PDFDocument.create();
+  pdf.addPage().drawText("Synthetic warranty repair — $0 due");
+  const buffer = Buffer.from(await pdf.save());
+  let current = repair;
+  for (const type of ["repair-authorization", "repair-invoice"]) {
+    const posted = await page.request.post(`${repairApi}/documents`, { multipart: { documentType: type, revision: String(current.revision), file: { name: `${type}.pdf`, mimeType: "application/pdf", buffer } } });
+    expect(posted.ok(), await posted.text()).toBe(true);
+    current = await posted.json();
+    const reviewed = await page.request.patch(repairApi, { data: { action: "REVIEW", documentId: current.documents.find((doc: { type: string }) => doc.type === type).id, revision: current.revision, signed: type === "repair-authorization" } });
+    expect(reviewed.ok(), await reviewed.text()).toBe(true);
+    current = await reviewed.json();
+  }
+  const invoiceId = current.documents.find((doc: { type: string }) => doc.type === "repair-invoice").id;
+  const action = { action: "CONFIRM_NO_CHARGE_REPAIR", revision: current.revision, documentId: invoiceId, confirmed: true };
+  const staff = await playwright.request.newContext({ baseURL });
+  try {
+    expect((await staff.post("/api/auth/login", { data: { email: "jordan.sales@local.test", password: "dispatch123!" } })).ok()).toBe(true);
+    expect((await staff.patch(repairApi, { data: action })).status()).toBe(403);
+  } finally { await staff.dispose(); }
+  await page.goto(repairPage);
+  await page.getByRole("button", { name: "Confirm no charge", exact: true }).click();
+  const confirm = page.getByRole("form", { name: "Confirm no-charge repair" });
+  await expect(confirm.getByRole("link", { name: "Open repair-invoice.pdf" })).toHaveAttribute("href", `${repairApi}/documents/${invoiceId}`);
+  await confirm.getByRole("checkbox").check();
+  await confirm.getByRole("button", { name: "Save no-charge confirmation" }).click();
+  const noCharge = page.getByRole("region", { name: "Required documents and proofs" }).getByText("No charge confirmed", { exact: true });
+  await expect(noCharge).toBeVisible();
+  await page.reload();
+  await expect(noCharge).toBeVisible();
+  await page.getByRole("button", { name: "Finalize packet", exact: true }).click();
+  await page.getByRole("button", { name: "Finalize packet", exact: true }).last().click();
+  await expect(page.getByRole("button", { name: "Final Packets (1)", exact: true })).toBeVisible();
+  const savedLease = await (await page.request.get(leaseApi)).json();
+  expect(savedLease.checklist.find((item: { id: string }) => item.id === "funding-proof")).toMatchObject({ ready: false });
+  console.log(`[warranty-paperwork-preview] ${leasePage} | ${repairPage}`);
+});
+
+test("a sold deal without a packet opens paperwork for that exact deal", async ({ page }) => {
+  test.skip(process.env.PLAYWRIGHT_CAMERA_PREVIEW !== "isolated" || process.env.PLAYWRIGHT_BASE_URL !== "http://127.0.0.1:3212", "Requires the isolated local preview.");
+  test.setTimeout(90000);
+  const endpoint = "/api/crm/v1/deal-drafts";
+  const connection = new URL(process.env.DATABASE_URL!);
+  if (connection.hostname !== "127.0.0.1" || connection.port !== "55435" || connection.pathname !== "/camera_preview") throw new Error("Isolated database required.");
+  expect((await page.request.post("/api/auth/login", { data: { email: "morgan.manager@local.test", password: "dispatch123!" } })).ok()).toBe(true);
+  const customerName = `Sold Paperwork Preview ${Date.now()}`;
+  async function soldDeal(vehicleReference: string) {
+    const id = randomUUID();
+    const db = new PrismaClient();
+    try {
+      await db.vehicle.create({ data: { organizationId: "org-time-motor-sales", vehicleNumber: vehicleReference, make: "Synthetic" } });
+    } finally { await db.$disconnect(); }
+    const created = await page.request.post(endpoint, { data: { id, revision: 0, pathway: "lease-to-own", customerName, vehicleReference, snapshot: { "desk:form": { vehicle: vehicleReference } } } });
+    expect(created.ok(), await created.text()).toBe(true);
+    const draft = await created.json();
+    const marked = await page.request.patch(endpoint, { data: { id, revision: draft.revision, action: "MARK_SOLD" } });
+    expect(marked.ok(), await marked.text()).toBe(true);
+    const sold = await marked.json();
+    expect(sold.jacketId).toBeNull();
+    return sold;
+  }
+  const firstVehicle = `Synthetic Blue Sedan ${randomUUID().slice(0, 6)}`;
+  const otherVehicle = `Synthetic White SUV ${randomUUID().slice(0, 6)}`;
+  const first = await soldDeal(firstVehicle);
+  const other = await soldDeal(otherVehicle);
+  const listing = `/crm-next/deals?area=all&search=${encodeURIComponent(customerName)}`;
+  await page.route("**/api/coo-workbook/rhythm*", route => route.fulfill({ status: 503, json: {} }));
+  await page.goto(listing);
+  const row = page.getByRole("row").filter({ hasText: firstVehicle });
+  await row.getByRole("link", { name: "Complete paperwork", exact: true }).click();
+  const target = `/sales-documents?draftId=${first.id}`;
+  await expect(page).toHaveURL(url => url.pathname + url.search === target);
+  await expect(page.getByRole("heading", { name: "Sold paperwork", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: customerName, exact: true })).toBeVisible();
+  await expect(page.getByText(firstVehicle, { exact: true })).toBeVisible();
+  await expect(page.getByText(otherVehicle, { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Save draft", exact: true })).toHaveCount(0);
+  const read = async (id: string) => (await page.request.get(`${endpoint}?view=operations&draftId=${id}`)).json();
+  expect(await read(first.id)).toMatchObject({ jacketId: null, draftRevision: first.revision });
+  await page.getByRole("button", { name: "Start paperwork checklist", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Required documents and proofs" })).toBeVisible();
+  await expect(page).toHaveURL(url => url.pathname + url.search === target);
+  await expect(page.getByRole("button", { name: "Camera / scan", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Go to DMV / title transfer paperwork" })).toBeVisible();
+  const prepared = await read(first.id);
+  expect(prepared.jacketId).toBeTruthy();
+  const packetUrl = `/api/sales-documents/${prepared.jacketId}`;
+  const packet = await (await page.request.get(packetUrl)).json();
+  expect(packet).toMatchObject({ customerName, vehicleReference: firstVehicle });
+  expect(await read(other.id)).toMatchObject({ jacketId: null, draftRevision: other.revision });
+  await page.reload();
+  await expect(page.getByRole("heading", { name: customerName, exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Start paperwork checklist", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Uploaded documents" })).toBeVisible();
+  expect((await read(first.id)).jacketId).toBe(prepared.jacketId);
+  const pdf = await PDFDocument.create();
+  pdf.addPage().drawText("Synthetic paperwork proof");
+  const buffer = Buffer.from(await pdf.save());
+  let current = packet;
+  for (const item of packet.requirements.filter((requirement: { required: boolean }) => requirement.required)) {
+    const file = `${item.id}.pdf`;
+    const uploaded = await page.request.post(`${packetUrl}/documents`, { multipart: { documentType: item.id, revision: String(current.revision), file: { name: file, mimeType: "application/pdf", buffer } } });
+    expect(uploaded.ok(), await uploaded.text()).toBe(true);
+    current = await uploaded.json();
+    if (item.id === "funding-proof") continue;
+    const reviewed = await page.request.patch(packetUrl, { data: { action: "REVIEW", revision: current.revision, documentId: current.documents.find((doc: { fileName: string }) => doc.fileName === file).id, signed: item.signed } });
+    expect(reviewed.ok(), await reviewed.text()).toBe(true);
+    current = await reviewed.json();
+  }
+  // Simulate an older deal whose packet exists under its canonical reference
+  // but whose saved draft link was never written.
+  const db = new PrismaClient();
+  try {
+    const saved = await db.dealDeskDraft.findUniqueOrThrow({ where: { id: first.id } });
+    const snapshot = Object.fromEntries(Object.entries(saved.snapshot as Prisma.JsonObject).filter(([key]) => !["jackets", "references"].includes(key))) as Prisma.InputJsonObject;
+    await db.dealDeskDraft.update({ where: { id: first.id }, data: { snapshot } });
+  } finally { await db.$disconnect(); }
+  expect((await read(first.id)).jacketId).toBeNull();
+  await page.reload();
+  const completion = page.getByRole("region", { name: "Complete sold deal" });
+  await expect(completion.getByRole("button", { name: "Complete sold deal", exact: true })).toHaveCount(0);
+  const blocked = await page.request.patch(endpoint, { data: { action: "FINISH", id: first.id, revision: prepared.draftRevision, jacketId: prepared.jacketId, jacketRevision: current.revision, disposition: "CLOSED" } });
+  expect(blocked.status(), await blocked.text()).toBe(409);
+  expect((await read(first.id)).draftRevision).toBe(prepared.draftRevision);
+  await completion.getByRole("link", { name: "Go to Payment / funding proof" }).click();
+  const fundingRow = page.locator("#paperwork-item-funding-proof");
+  await expect(fundingRow).toBeFocused();
+  await fundingRow.getByRole("button", { name: "Review & accept Payment / funding proof", exact: true }).click();
+  const accept = page.getByRole("form", { name: "Accept deal document" });
+  await accept.getByRole("checkbox", { name: /I checked/ }).check();
+  await accept.getByRole("button", { name: "Accept reviewed document" }).click();
+  const complete = completion.getByRole("button", { name: "Complete sold deal", exact: true });
+  await expect(complete).toBeEnabled();
+  const finish = page.waitForResponse(response => response.url().endsWith(endpoint) && response.request().method() === "PATCH");
+  await complete.click();
+  const finished = await finish;
+  expect(finished.ok(), await finished.text()).toBe(true);
+  await expect(page.getByText("Paperwork finalized for this sold deal.", { exact: true })).toBeVisible();
+  expect((await read(first.id)).jacketId).toBe(prepared.jacketId);
+  await page.getByRole("button", { name: "Open addendum", exact: true }).click();
+  await page.getByLabel("Addendum reason").fill("Synthetic correction");
+  await page.getByRole("button", { name: "Open addendum", exact: true }).last().click();
+  await complete.click();
+  await expect(page.getByRole("button", { name: "Final Packets (2)", exact: true })).toBeVisible();
+  await expect(page).toHaveURL(url => url.pathname + url.search === target);
+  await expect(page.getByRole("heading", { name: customerName, exact: true })).toBeVisible();
+  expect(await read(other.id)).toMatchObject({ jacketId: null, draftRevision: other.revision });
+  await page.goto(listing);
+  await expect(row.locator('[data-status="SOLD"][data-finalized="true"]')).toHaveText("Sold · finalized");
+  await expect(page.getByRole("row").filter({ hasText: otherVehicle }).locator('[data-status="SOLD"]')).toHaveAttribute("data-finalized", "false");
+  console.log(`[sold-paperwork-preview] ${listing} | ${target} | /sales-documents?draftId=${other.id}`);
+});
+
+test("staff can save, review, finalize and retrieve test-drive checkout and return packets", async ({ page }) => {
+  test.setTimeout(90000);
+  await page.route("**/api/coo-workbook/rhythm*", route => route.fulfill({ status: 503, json: {} }));
   await page.goto("/login");
   await page.getByLabel("Email").fill("morgan.manager@local.test");
   await page.getByLabel("Password", { exact: true }).fill("dispatch123!");
@@ -12,7 +191,7 @@ test("staff can save, review, finalize and retrieve checkout and return packets"
   await page.getByRole("button", { name: "New jacket" }).click();
   const dialog = page.getByRole("dialog", { name: "New deal jacket" });
   const customerName = `Sales Documents E2E ${Date.now()}`;
-  await dialog.getByLabel("Pathway").selectOption("daily-rental");
+  await dialog.getByLabel("Pathway").selectOption("test-drive");
   await dialog.getByLabel("Customer", { exact: true }).fill(customerName);
   await dialog.getByLabel("Vehicle", { exact: true }).fill("Verification vehicle");
   const created = page.waitForResponse((response) => response.url().endsWith("/api/sales-documents") && response.request().method() === "POST");
@@ -24,25 +203,33 @@ test("staff can save, review, finalize and retrieve checkout and return packets"
   const pdf = await PDFDocument.create();
   pdf.addPage().drawText("Sales Documents E2E evidence");
   const bytes = Buffer.from(await pdf.save());
-  await page.getByRole("region", { name: "Required documents and proofs" }).getByRole("button", { name: "Upload / scan", exact: true }).first().click();
+  await page.getByRole("region", { name: "Required documents and proofs" }).getByRole("button", { name: "Upload / scan Signed test-drive agreement", exact: true }).click();
   const uploadForm = page.getByRole("region", { name: "Upload deal proof" });
   await uploadForm.getByLabel("Proof file", { exact: true }).setInputFiles({ name: "signed-agreement.pdf", mimeType: "application/pdf", buffer: bytes });
   await uploadForm.getByLabel("Signed copy", { exact: false }).check();
   const uploaded = page.waitForResponse((result) => result.url().endsWith(`${url}/documents`));
   await uploadForm.getByRole("button", { name: "Upload proof", exact: true }).click();
   expect((await uploaded).status()).toBe(201);
-  await page.locator("summary").filter({ hasText: /^File actions$/ }).click();
-  await page.getByRole("button", { name: "Review & accept", exact: true }).first().click();
+  const files = page.getByRole("region", { name: "Uploaded documents" });
+  await expect(files.getByRole("link", { name: "signed-agreement.pdf", exact: true })).toBeVisible();
+  const agreementRow = page.getByRole("region", { name: "Required documents and proofs" }).getByRole("listitem").filter({ hasText: "Signed test-drive agreement" });
+  await expect(agreementRow.getByText("Needs attention", { exact: true })).toBeVisible();
+  await expect(agreementRow.getByRole("button", { name: "Upload / scan Signed test-drive agreement", exact: true })).toHaveCount(0);
+  await agreementRow.getByRole("combobox", { name: "Update status for Signed test-drive agreement", exact: true }).selectOption("DONE");
   await page.getByRole("checkbox", { name: /I checked the correct customer/ }).check();
   await page.getByLabel("Required signatures verified").check();
   const reviewed = page.waitForResponse((result) => result.url().endsWith(url) && result.request().method() === "PATCH");
   await page.getByRole("button", { name: "Accept reviewed document" }).click();
   jacket = await (await reviewed).json();
   const agreementId = jacket.documents[0].id;
+  await expect(agreementRow.getByText("Done", { exact: true })).toBeVisible();
+  await expect(agreementRow.getByRole("link", { name: "View proof for Signed test-drive agreement" })).toHaveAttribute("href", `${url}/documents/${agreementId}`);
+  await page.reload();
+  await expect(agreementRow.getByText("Done", { exact: true })).toBeVisible();
 
   async function update(data: Record<string, unknown>, status = 200) {
     const result = await page.request.patch(url, { data: { ...data, revision: jacket.revision } });
-    expect(result.status()).toBe(status);
+    expect(result.status(), await result.text()).toBe(status);
     if (status === 200) jacket = await result.json();
   }
   async function saveAndReview(type: string) {
@@ -71,6 +258,8 @@ test("staff can save, review, finalize and retrieve checkout and return packets"
   expect((await page.request.get(`${url}/export?version=2&format=zip`)).ok()).toBe(true);
   await page.reload();
   await expect(page.getByRole("heading", { name: customerName, exact: true })).toBeVisible();
+  await expect(files.getByRole("link", { name: "signed-agreement.pdf", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Camera / scan", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Final Packets (2)" }).click();
   await expect(page.getByText("Version 1 · checkout", { exact: true })).toBeVisible();
   await page.screenshot({ path: test.info().outputPath("sales-documents-desktop.png"), fullPage: true });
@@ -84,4 +273,195 @@ test("staff can save, review, finalize and retrieve checkout and return packets"
 
 test("anonymous requests cannot retrieve Sales Documents", async ({ request }) => {
   expect((await request.get("/api/sales-documents")).status()).toBe(401);
+});
+
+test("deal status opens the full paperwork page and attaches to the exact packet", async ({ page, playwright, baseURL }) => {
+  test.setTimeout(90000);
+  test.skip(process.env.PLAYWRIGHT_CAMERA_PREVIEW !== "isolated" || process.env.PLAYWRIGHT_BASE_URL !== "http://127.0.0.1:3212", "Requires the isolated local preview.");
+  const login = await page.request.post("/api/auth/login", { data: { email: "morgan.manager@local.test", password: "dispatch123!" } });
+  expect(login.ok()).toBe(true);
+  const customerName = `Paperwork Preview ${Date.now()}`;
+  const created = await page.request.post("/api/sales-documents", { data: { pathway: "lease-to-own", customerName, vehicleReference: "Synthetic Toyota RAV4" } });
+  expect(created.status()).toBe(201);
+  const jacket = await created.json();
+  const deals = `/crm-next/deals?area=all&search=${encodeURIComponent(customerName)}`;
+  await page.route("**/api/coo-workbook/rhythm*", route => route.fulfill({ status: 503, json: {} }));
+  await page.goto(deals);
+  await page.getByRole("link", { name: `Open deal paperwork for ${customerName}` }).click();
+  await expect(page).toHaveURL(new RegExp(`/sales-documents\\?jacketId=${jacket.id}$`));
+  await expect(page.getByRole("heading", { name: "Deal paperwork", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: customerName, exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Required documents and proofs" })).toContainText("Missing");
+  await page.getByRole("button", { name: "Camera / scan", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Scan a document" })).toBeVisible();
+  await page.getByRole("button", { name: "Close camera", exact: true }).click();
+  await page.getByRole("button", { name: "Close document scanner" }).click();
+  await expect(page.getByText("Continue scanning on a phone", { exact: true })).toBeVisible();
+  page.once("dialog", dialog => dialog.accept());
+  await page.getByRole("button", { name: "Close scanner", exact: true }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  const checklist = page.getByRole("region", { name: "Required documents and proofs" });
+  await checklist.getByRole("button", { name: "Upload / scan Signed lease agreement", exact: true }).click();
+  const upload = page.getByRole("region", { name: "Upload deal proof" });
+  await expect(upload.getByRole("combobox")).toHaveValue("lease-agreement");
+  const pdf = await PDFDocument.create();
+  pdf.addPage().drawText("Synthetic paperwork preview");
+  await upload.getByLabel("Proof file").setInputFiles({ name: "synthetic-lease.pdf", mimeType: "application/pdf", buffer: Buffer.from(await pdf.save()) });
+  await upload.getByRole("button", { name: "Upload proof", exact: true }).click();
+  const files = page.getByRole("region", { name: "Uploaded documents" });
+  await expect(files.getByRole("link", { name: "synthetic-lease.pdf", exact: true })).toHaveAttribute("href", new RegExp(`/api/sales-documents/${jacket.id}/documents/`));
+  await expect(files).toContainText("Needs staff review");
+  await page.reload();
+  await expect(files.getByRole("link", { name: "synthetic-lease.pdf", exact: true })).toBeVisible();
+  await expect(checklist).toContainText("Uploaded — review needed");
+  await checklist.getByRole("button", { name: "Upload signed copy for Signed lease agreement", exact: true }).click();
+  await expect(upload.getByRole("combobox")).toHaveValue("lease-agreement");
+  await upload.getByRole("button", { name: "Cancel upload", exact: true }).click();
+  const dealPacketApi = `/api/sales-documents/${jacket.id}`;
+  const getPacket = async () => (await page.request.get(dealPacketApi)).json();
+  const before = await getPacket();
+  const recordNotNeeded = { action: "MARK_NOT_NEEDED", requirementId: "trade-documents", revision: before.revision, note: "This sale does not include a trade." };
+  const staff = await playwright.request.newContext({ baseURL });
+  try {
+    expect((await staff.post("/api/auth/login", { data: { email: "jordan.sales@local.test", password: "dispatch123!" } })).ok()).toBe(true);
+    expect((await staff.patch(dealPacketApi, { data: recordNotNeeded })).status()).toBe(403);
+  } finally { await staff.dispose(); }
+  const requiredDenial = await page.request.patch(dealPacketApi, { data: { ...recordNotNeeded, requirementId: "lease-agreement" } });
+  expect(requiredDenial.status()).toBe(409);
+  expect((await getPacket()).revision).toBe(before.revision);
+  const tradeRow = checklist.getByRole("listitem").filter({ hasText: "Trade-in documents" });
+  const funding = checklist.getByRole("listitem").filter({ hasText: "Payment / funding proof" });
+  const fundingStatus = funding.getByRole("combobox", { name: "Update status for Payment / funding proof", exact: true });
+  await expect(fundingStatus.locator('option[value="DONE"]')).toBeDisabled();
+  await expect(fundingStatus.locator('option[value="NOT_NEEDED"]')).toHaveCount(0);
+  await fundingStatus.selectOption("WAITING");
+  const statusForm = page.getByRole("form", { name: "Record paperwork status" });
+  await statusForm.getByLabel("What’s needed next?").fill("Waiting for a copy of the payment receipt.");
+  await statusForm.getByRole("button", { name: "Save status", exact: true }).click();
+  await expect(funding.locator("[data-tone]")).toHaveText("Waiting on documents");
+  await page.reload();
+  await expect(funding.getByText("Waiting for a copy of the payment receipt.", { exact: true })).toBeVisible();
+  expect((await getPacket()).checklist.find((item: { id: string }) => item.id === "funding-proof")).toMatchObject({ ready: false, workStatus: { status: "WAITING" } });
+  await fundingStatus.selectOption("CORRECTION");
+  await statusForm.getByLabel("What’s needed next?").fill("Need a legible payment receipt.");
+  await statusForm.getByRole("button", { name: "Save status", exact: true }).click();
+  await expect(funding.locator("[data-tone]")).toHaveText("Needs correction");
+  await fundingStatus.selectOption("CLEAR");
+  await expect(funding.locator("[data-tone]")).toHaveText("Needs attention");
+  await expect(tradeRow.getByText("If applicable", { exact: true })).toBeVisible();
+  await tradeRow.getByRole("combobox", { name: "Update status for Trade-in documents", exact: true }).selectOption("NOT_NEEDED");
+  const optional = page.getByRole("form", { name: "Mark optional document not needed" });
+  await optional.getByLabel("Reason").fill(recordNotNeeded.note);
+  await optional.getByRole("button", { name: "Save as not needed" }).click();
+  await expect(tradeRow.getByText("Not needed", { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(tradeRow.getByText("Not needed", { exact: true })).toBeVisible();
+  expect((await getPacket()).requirements.find((item: { id: string }) => item.id === "trade-documents")).toMatchObject({ required: false, notNeeded: { reason: recordNotNeeded.note } });
+  await tradeRow.getByRole("combobox", { name: "Update status for Trade-in documents", exact: true }).selectOption("APPLICABLE");
+  await expect(tradeRow.getByText("Needs attention", { exact: true })).toBeVisible();
+  expect((await getPacket()).requirements.find((item: { id: string }) => item.id === "trade-documents")).toMatchObject({ required: true });
+  const photo = Buffer.from(await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 640; canvas.height = 480;
+    const context = canvas.getContext("2d")!;
+    context.fillStyle = "#fff"; context.fillRect(0, 0, 640, 480);
+    context.fillStyle = "#222"; context.fillText("Synthetic scan", 50, 50);
+    return canvas.toDataURL("image/png").split(",")[1];
+  }), "base64");
+  const packetApi = `/api/sales-documents/${jacket.id}`;
+  async function capture(name: string) {
+    await page.getByRole("button", { name: "Camera / scan", exact: true }).click();
+    await page.getByRole("button", { name: "Close camera", exact: true }).click();
+    const scanner = page.getByRole("dialog", { name: "Scan a document" });
+    await scanner.locator('input[type="file"]:not([capture])').setInputFiles({ name: "page.png", mimeType: "image/png", buffer: photo });
+    await scanner.getByRole("button", { name: "Full photo" }).click();
+    await scanner.getByRole("button", { name: "Keep page" }).click();
+    await scanner.getByRole("button", { name: /Create PDF/ }).click();
+    await page.getByLabel("Document name", { exact: true }).fill(name);
+    await page.getByRole("checkbox", { name: /I checked every page/ }).check();
+  }
+  await capture("synthetic-scan");
+  await page.getByRole("button", { name: "Final Packets (0)", exact: true }).click();
+  await page.getByRole("button", { name: "Working Documents", exact: true }).click();
+  await expect(page.getByLabel("Document name", { exact: true })).toHaveValue("synthetic-scan");
+  const saveScan = page.getByRole("button", { name: "Save scan to this deal", exact: true });
+  await page.route(`**${packetApi}/documents`, route => route.fulfill({ status: 409, json: { error: "Packet changed while scanning." } }), { times: 1 });
+  await saveScan.click();
+  await expect(page.getByRole("alert").filter({ hasText: "Packet changed while scanning." })).toContainText("Retry the same file");
+  await saveScan.click();
+  await expect(files.getByRole("link", { name: "synthetic-scan.pdf", exact: true })).toBeVisible();
+
+  await capture("unsaved-at-lock");
+  const current = await (await page.request.get(packetApi)).json();
+  await page.route(`**${packetApi}`, route => route.fulfill({ json: { ...current, state: "CLOSED" } }), { times: 1 });
+  await page.route(`**${packetApi}/documents`, route => route.fulfill({ status: 409, json: { error: "Packet finalized while scanning." } }), { times: 1 });
+  await saveScan.click();
+  await expect(page.getByRole("alert").filter({ hasText: "Packet finalized while scanning." })).toContainText("Download it before closing");
+  await expect(saveScan).toBeDisabled();
+  await expect(page.getByRole("link", { name: "Download unsaved scan", exact: true })).toHaveAttribute("download", "unsaved-at-lock.pdf");
+  const scanHref = await page.getByRole("link", { name: "Download unsaved scan", exact: true }).getAttribute("href");
+  expect(scanHref).toMatch(/^blob:/);
+  for (const name of ["Back to Deals", "All deal jackets"]) {
+    const prompt = page.waitForEvent("dialog");
+    const leaving = page.getByRole("link", { name, exact: true }).click();
+    await (await prompt).dismiss();
+    await leaving;
+    await expect(page.getByRole("link", { name: "Download unsaved scan", exact: true })).toHaveAttribute("href", scanHref!);
+  }
+  page.once("dialog", dialog => dialog.accept());
+  await page.getByRole("button", { name: "Close scanner", exact: true }).click();
+  await page.reload();
+  async function openReview(fileName: string) {
+    const row = files.getByRole("listitem").filter({ has: page.getByRole("link", { name: fileName, exact: true }) });
+    await row.locator("summary").filter({ hasText: /^File actions$/ }).click();
+    await row.getByRole("button", { name: "Review & accept", exact: true }).click();
+  }
+  await openReview("synthetic-lease.pdf");
+  const acceptForm = page.getByRole("form", { name: "Accept deal document" });
+  await acceptForm.getByRole("checkbox", { name: /I checked the correct customer/ }).check();
+  await acceptForm.getByRole("checkbox", { name: "Required signatures verified" }).check();
+  await acceptForm.getByLabel("Reviewed document type").selectOption("supplemental");
+  await expect(acceptForm.getByRole("checkbox", { name: /I checked the correct customer/ })).not.toBeChecked();
+  await expect(acceptForm.getByRole("checkbox", { name: "Required signatures verified" })).not.toBeChecked();
+  await acceptForm.getByRole("checkbox", { name: /I checked the correct customer/ }).check();
+  await acceptForm.getByRole("checkbox", { name: "Required signatures verified" }).check();
+  await openReview("synthetic-scan.pdf");
+  await expect(acceptForm.getByRole("checkbox", { name: /I checked the correct customer/ })).not.toBeChecked();
+  await expect(acceptForm.getByRole("checkbox", { name: "Required signatures verified" })).not.toBeChecked();
+
+  await page.goto("/sales-documents?jacketId=missing-paperwork-jacket&scan=1&requirementId=lease-agreement#deal-document-action");
+  await expect(page.getByRole("button", { name: "New jacket", exact: true })).toHaveCount(0);
+  await page.getByRole("link", { name: "All deal jackets", exact: true }).click();
+  await page.getByRole("button", { name: customerName, exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Scan a document" })).toHaveCount(0);
+  const leaseRow = checklist.getByRole("listitem").filter({ hasText: "Signed lease agreement" });
+  await leaseRow.getByRole("button", { name: "Review & accept Signed lease agreement", exact: true }).click();
+  await acceptForm.getByRole("checkbox", { name: /I checked the correct customer/ }).check();
+  await acceptForm.getByRole("checkbox", { name: "Required signatures verified" }).check();
+  await acceptForm.getByRole("button", { name: "Accept reviewed document" }).click();
+  await expect(leaseRow.getByText("Done", { exact: true })).toBeVisible();
+  const limitedPoa = checklist.getByRole("listitem").filter({ has: page.getByText("Limited motor vehicle power of attorney, if used", { exact: true }) });
+  await limitedPoa.getByRole("combobox", { name: /Update status for/ }).selectOption("NOT_NEEDED");
+  await optional.getByLabel("Reason").fill("No limited power of attorney was used.");
+  await optional.getByRole("button", { name: "Save as not needed" }).click();
+  await expect(limitedPoa.getByText("Not needed", { exact: true })).toBeVisible();
+  const optionalPacket = await getPacket();
+  const supporting = await page.request.post(`${packetApi}/documents`, { multipart: { documentType: "power-of-attorney", revision: String(optionalPacket.revision), file: { name: "optional-evidence.pdf", mimeType: "application/pdf", buffer: Buffer.from(await pdf.save()) } } });
+  expect(supporting.ok(), await supporting.text()).toBe(true);
+  const withProof = await supporting.json();
+  const proof = withProof.documents.find((doc: { fileName: string }) => doc.fileName === "optional-evidence.pdf");
+  expect(withProof.requirements.find((item: { id: string }) => item.id === proof.type).notNeeded).toBeUndefined();
+  expect((await page.request.patch(packetApi, { data: { action: "EXCLUDE_DOCUMENT", documentId: proof.id, revision: withProof.revision, note: "Synthetic replacement check" } })).ok()).toBe(true);
+  await page.reload();
+  await expect(limitedPoa.getByText("If applicable", { exact: true })).toBeVisible();
+  await limitedPoa.getByRole("combobox", { name: /Update status for/ }).selectOption("NOT_NEEDED");
+  await optional.getByLabel("Reason").fill("No limited power of attorney was used.");
+  await optional.getByRole("button", { name: "Save as not needed" }).click();
+  await expect(limitedPoa.getByText("Not needed", { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(leaseRow.getByText("Done", { exact: true })).toBeVisible();
+  await expect(limitedPoa.getByText("Not needed", { exact: true })).toBeVisible();
+  await expect(tradeRow.getByText("Needs attention", { exact: true })).toBeVisible();
+  console.log(`[paperwork-preview] ${deals} | /sales-documents?jacketId=${jacket.id}`);
 });

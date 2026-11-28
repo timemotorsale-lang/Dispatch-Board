@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import { reportingRange, summarizeDeals, type DashboardDeal } from "../../lib/deal-dashboard";
 
 for (const existingPacket of [true, false]) {
-test(`staff mark sold before paperwork, then finalize the same deal (existing packet: ${existingPacket})`, async ({ page }) => {
+test(`deal list offers the exact sold packet and retains manager actions (existing packet: ${existingPacket})`, async ({ page }) => {
   test.setTimeout(120000); page.setDefaultTimeout(15000);
   let state = "WORKING", status = "IN_PROGRESS", revision = 3, packetRevision = 5, ready = false;
   let jacketId: string | null = existingPacket ? "jacket-sample" : null;
@@ -40,27 +40,22 @@ test(`staff mark sold before paperwork, then finalize the same deal (existing pa
   const sold = page.getByRole("dialog", { name: "Mark deal sold", exact: true });
   await sold.getByRole("checkbox").check(); await sold.getByRole("button", { name: "Mark deal sold", exact: true }).click();
   const row = page.getByRole("row").filter({ hasText: "D-SAMPLE" });
-  await expect(row).toContainText("Sold · paperwork pending");
+  await expect(row).toContainText("Pending Deal");
   await expect(row.locator('[data-status="SOLD"]')).toHaveAttribute("data-finalized", "false");
   expect(actions).toEqual(["MARK_SOLD"]);
-  await row.getByRole("button", { name: "Complete paperwork", exact: true }).click();
-  const finish = page.getByRole("dialog", { name: "Finalize paperwork", exact: true });
-  if (!existingPacket) await finish.getByRole("button", { name: "Start paperwork checklist", exact: true }).click();
-  await expect(finish).toContainText("Upload and review the signed lease agreement.");
-  await expect(finish.getByRole("button", { name: "Finalize paperwork", exact: true })).toBeDisabled();
-  ready = true; await finish.getByRole("button", { name: "Refresh checklist", exact: true }).click();
-  await expect(finish).toContainText("Required packet checks are complete");
-  await finish.getByRole("checkbox").check(); await finish.getByRole("button", { name: "Finalize paperwork", exact: true }).click();
+  await expect(row.getByRole("link", { name: "Complete paperwork", exact: true })).toHaveAttribute("href", "/sales-documents?draftId=draft-sample");
+  // The isolated sales-documents browser test exercises completion against real storage.
+  state = "CLOSED"; ready = true; jacketId = "jacket-sample";
+  await page.reload();
   await expect(row).toContainText("Sold · finalized");
   await expect(row.locator('[data-status="SOLD"]')).toHaveAttribute("data-finalized", "true");
   await row.getByRole("button", { name: "Actions for Sample lease customer", exact: true }).click(); await page.getByRole("menuitem", { name: "Reopen for corrections", exact: true }).click();
   const reopen = page.getByRole("dialog", { name: "Reopen for corrections", exact: true });
   await reopen.getByLabel("Reason", { exact: true }).fill("Correct the customer mailing address.");
   await reopen.getByRole("button", { name: "Reopen for corrections", exact: true }).click();
-  await expect(row.getByRole("button", { name: "Complete paperwork", exact: true })).toBeVisible();
-  await row.getByRole("button", { name: "Complete paperwork", exact: true }).click();
-  await expect(finish.getByRole("checkbox")).toBeVisible(); await finish.getByRole("checkbox").check();
-  await finish.getByRole("button", { name: "Finalize paperwork", exact: true }).click();
+  await expect(row.getByRole("link", { name: "Complete paperwork", exact: true })).toBeVisible();
+  state = "CLOSED";
+  await page.reload();
   await expect(row).toContainText("Sold · finalized");
   await row.getByRole("button", { name: "Actions for Sample lease customer", exact: true }).click(); await page.getByRole("menuitem", { name: "Request unwind review", exact: true }).click();
   const unwind = page.getByRole("dialog", { name: "Request unwind review", exact: true });
@@ -68,6 +63,6 @@ test(`staff mark sold before paperwork, then finalize the same deal (existing pa
   await unwind.getByLabel("Reason", { exact: true }).fill("Customer requested cancellation; accounting review needed.");
   await unwind.getByRole("button", { name: "Request unwind review", exact: true }).click();
   await expect(row).toContainText("Unwind review pending");
-  expect(actions).toEqual(["MARK_SOLD", ...(!existingPacket ? ["PREPARE_PAPERWORK"] : []), "FINISH", "REOPEN", "FINISH", "REQUEST_UNWIND"]);
+  expect(actions).toEqual(["MARK_SOLD", "REOPEN", "REQUEST_UNWIND"]);
 });
 }

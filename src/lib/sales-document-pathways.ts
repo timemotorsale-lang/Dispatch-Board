@@ -20,6 +20,8 @@ export type PacketPhase = "CLOSING" | "CHECKOUT" | "RETURN";
 export const LIMITED_POA_ID = "power-of-attorney";
 export const SECURE_POA_ID = "minnesota-secure-power-of-attorney";
 export const SECURE_POA_GUIDANCE = "For a mileage-disclosure transaction with a lost or unavailable title, confirm eligibility with Minnesota DVS and obtain its authorized Secure Power of Attorney and Disclosure form. Upload a scan of the completed official form and retain the required original. A Limited POA cannot substitute for it.";
+export const PAPERWORK_WORK_STATUSES = { WAITING: "Waiting on documents", CORRECTION: "Needs correction" } as const;
+export type PaperworkWorkStatus = keyof typeof PAPERWORK_WORK_STATUSES;
 export type SalesDocumentRequirement = {
   id: string;
   label: string;
@@ -27,6 +29,9 @@ export type SalesDocumentRequirement = {
   required: boolean;
   signed: boolean;
   waiver?: { by: string; at: string; reason: string };
+  notNeeded?: { by: string; at: string; reason: string };
+  noChargeRepair?: { invoiceId: string; invoiceVersionId: string; by: string; at: string };
+  workStatus?: { status: PaperworkWorkStatus; by: string; at: string; note: string };
 };
 
 export function isSalesDocumentPathway(value: string): value is SalesDocumentPathway {

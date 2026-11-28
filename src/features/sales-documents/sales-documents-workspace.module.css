@@ -66,3 +66,11 @@
 .dialog { width: min(520px,100%); max-height: 90vh; overflow: auto; background: #fff; border-radius: 8px; padding: 20px; }
 @media(max-width: 900px) { .layout { grid-template-columns: 1fr; }.detail { border-left: 0; border-top: 1px solid #d8dddf; }.workspace { padding: 16px; } }
 @media(max-width: 480px) { .formGrid { grid-template-columns: 1fr; }.header { align-items: flex-start; flex-wrap: wrap; }.detail { padding: 14px 0; }.documents li { align-items: flex-start; flex-wrap: wrap; } }
+.saleCompletion { scroll-margin-top: 110px; margin: 14px 0; padding: 12px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; border: 1px solid #c6d5e5; border-radius: 8px; background: #f7faff; }
+.saleCompletion > :first-child { flex: 1 1 220px; }
+.saleCompletion p { font-size: 13px; }
+.saleCompletion > form, .saleCompletion > [role="alert"] { flex: 1 0 100%; }
+.saleCompletion button.completeSaleButton, .badge[data-sold-complete="true"] { background: #dcefe2; border-color: #328160; color: #195333; font-weight: 700; }
+.saleCompletion button.completeSaleButton:hover:not(:disabled) { background: #c5e7cf; }
+.saleCompletion a { color: #17459c; text-decoration: underline; }
+.workspace li[id^="paperwork-item-"] { scroll-margin-top: 110px; }

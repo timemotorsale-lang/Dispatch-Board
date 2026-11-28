@@ -53,12 +53,18 @@ describe("rental incident claim intake", () => {
     db.insuranceClaim.updateMany.mockResolvedValue({ count: 1 });
     await expect(connectRentalIncidentClaim(transaction, manager, input)).resolves.toBe("existing");
     expect(db.insuranceClaim.findFirst).toHaveBeenLastCalledWith(expect.objectContaining({ where: expect.objectContaining({
-      id: "existing", organizationId: incident.organizationId, OR: expect.arrayContaining([{ vehicleId: incident.vehicle.id }])
+      id: "existing", organizationId: incident.organizationId, status: "OPEN", OR: expect.arrayContaining([{ vehicleId: incident.vehicle.id }])
     }) }));
     expect(db.insuranceClaim.updateMany).toHaveBeenCalledWith({
-      where: { id: "existing", organizationId: incident.organizationId, version: 3 },
+      where: { id: "existing", organizationId: incident.organizationId, version: 3, status: "OPEN" },
       data: { lastActivityAt: expect.any(Date), version: { increment: 1 } }
     });
     expect(db.insuranceClaimActivity.create).toHaveBeenCalledWith({ data: expect.objectContaining({ claimId: "existing", action: "RENTAL_INCIDENT_LINKED", detail: expect.stringContaining(incident.incidentId) }) });
+  });
+  it("does not audit a link when the claim closed before the update", async () => {
+    db.insuranceClaim.findFirst.mockResolvedValue({ id: "existing", version: 3 });
+    db.insuranceClaim.updateMany.mockResolvedValue({ count: 0 });
+    await expect(connectRentalIncidentClaim(transaction, manager, { ...incident, claimId: "existing" })).rejects.toMatchObject({ status: 409 });
+    expect(db.insuranceClaimActivity.create).not.toHaveBeenCalled();
   });
 });
