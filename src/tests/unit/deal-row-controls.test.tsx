@@ -13,6 +13,7 @@ describe("compact deal row controls", () => {
     const html = renderToStaticMarkup(<DealRowStatus deal={deal} onDetails={noop} />);
     expect(html).not.toContain('aria-haspopup="dialog"'); expect(html).not.toContain("<select");
     expect(html).toContain('href="/sales-documents?draftId=draft-one"');
+    expect(html).toContain(">Pending Deal ");
     expect(html).toContain("requirementId=lease-agreement#deal-document-action");
     const markup = actions();
     expect(markup).toContain('data-completion="pending"'); expect(markup).toContain("Complete paperwork");
@@ -57,6 +58,7 @@ describe("compact deal row controls", () => {
 
   it("only offers manager correction and unwind actions to permitted viewers", () => {
     const finished = { ...deal, packetState: "CLOSED", stage: "Completed" };
+    expect(renderToStaticMarkup(<DealRowStatus deal={finished} onDetails={noop} />)).toContain(">Sold · finalized ");
     expect(actions(finished)).not.toContain("Reopen for corrections");
     const html = actions(finished, true);
     expect(html).toContain("Reopen for corrections"); expect(html).toContain("Request unwind review");

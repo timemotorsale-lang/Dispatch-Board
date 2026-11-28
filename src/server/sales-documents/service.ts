@@ -9,7 +9,7 @@ import type { AuthenticatedUser } from "@/server/auth/store";
 import { canOpenDocumentLibrary, resolveDocumentLibraryPermission } from "@/server/document-library/permission-policy";
 import { resolveDocumentStorageRuntimeFromEnv } from "@/server/document-library/storage-config";
 import { SALES_DOCUMENT_PATHWAYS, isSalesDocumentPathway, salesDocumentRequirements, normalizeSalesDocumentType, type PacketPhase, type SalesDocumentRequirement } from "@/lib/sales-document-pathways";
-import { LIMITED_POA_ID, SECURE_POA_ID, currentSalesDocumentRequirements } from "@/lib/sales-document-pathways";
+import { LIMITED_POA_ID, SECURE_POA_ID, PAPERWORK_WORK_STATUSES, currentSalesDocumentRequirements, type PaperworkWorkStatus } from "@/lib/sales-document-pathways";
 import type { UnifiedCrmContractPacketInput, UnifiedCrmContractPacketResult } from "@/server/unified-crm/contract-packet-contract";
 import { closingChecklist, SalesDocumentsError, type JacketDocument } from "./domain";
 import { closingReviewSummary, suggestedClosingPathway, type ClosingReview } from "@/lib/deal-closing";
@@ -61,6 +61,17 @@ function requirements(jacket: Jacket) {
   if (!isSalesDocumentPathway(jacket.pathway)) return saved;
   return [...saved, ...salesDocumentRequirements(jacket.pathway).filter(item =>
     [LIMITED_POA_ID, SECURE_POA_ID].includes(item.id) && !saved.some(existing => existing.id === item.id))];
+}
+
+async function clearPaperworkStatusForProof(db: Transaction, jacket: Jacket, actor: AuthenticatedUser, type: string, clearWork = true) {
+  const reqs = requirements(jacket);
+  const item = reqs.find(requirement => requirement.id === type);
+  if (!item || (!item.notNeeded && (!item.workStatus || !clearWork))) return;
+  const hadNotNeeded = Boolean(item.notNeeded);
+  delete item.notNeeded;
+  if (clearWork) delete item.workStatus;
+  await db.salesDocumentJacket.update({ where: { id: jacket.id }, data: { requirements: json(reqs) } });
+  await audit(db, jacket, actor, hadNotNeeded ? "NOT_NEEDED_CLEARED" : "PAPERWORK_WORK_STATUS_CLEARED", `${item.label}: proof updated. The previous status remains in history.`);
 }
 
 function documents(jacket: Jacket, excluded = false): JacketDocument[] {
@@ -203,6 +214,7 @@ export async function saveSalesDocument(actor: AuthenticatedUser | null, id: str
     await lock(db, current, input.expectedRevision ?? jacket.revision);
     const object = await adapter.writeObject({ bytes: input.bytes, fileName: input.fileName, contentType: input.contentType, documentId, organizationId: jacket.organizationId, owner: { type: "SALE", id: jacket.id, label: jacket.customerName }, version });
     await storedBytes(object.reference, object.checksumSha256);
+    await clearPaperworkStatusForProof(db, current, user, documentType);
     const file = { storageProvider: "INTERNAL" as const, storageReference: object.reference, checksumSha256: object.checksumSha256, sizeBytes: object.sizeBytes, contentType: object.contentType, fileName: input.fileName };
     const classificationSnapshot = json({ jacketId: id, signed: !input.generated && input.signed === true, ...(input.captureMethod ? { captureMethod: input.captureMethod } : {}), ...(input.generationFingerprint ? { generationFingerprint: input.generationFingerprint } : {}) });
     const versionRecord = { ...file, id: versionId, organizationId: jacket.organizationId, version, createdByUserId: user.id };
@@ -218,7 +230,7 @@ export async function saveSalesDocument(actor: AuthenticatedUser | null, id: str
 }
 
 export async function updateSalesDocumentJacket(actor: AuthenticatedUser | null, id: string, raw: Record<string, unknown>, transaction?: Transaction) {
-  const user = requireSalesDocumentsUser(actor, ["WAIVE", "CLOSING_REVIEW", "ADDENDUM", "REQUEST_UNWIND"].includes(String(raw.action)));
+  const user = requireSalesDocumentsUser(actor, ["WAIVE", "MARK_NOT_NEEDED", "CLOSING_REVIEW", "ADDENDUM", "REQUEST_UNWIND"].includes(String(raw.action)));
   const execute = async (db: Transaction) => {
     const jacket = await findJacket(id, db);
     await lock(db, jacket, raw.revision);
@@ -281,11 +293,13 @@ export async function updateSalesDocumentJacket(actor: AuthenticatedUser | null,
           throw new SalesDocumentsError("Confirm legal and receiving-agency acceptance of the signed Limited POA before marking it reviewed.");
         }
         await db.documentLibraryDocument.update({ where: { id: link.documentId }, data: { documentType: type, status: "ACCEPTED", updatedByUserId: user.id, classificationSnapshot: json({ ...metadata(link.document.classificationSnapshot), signed: raw.signed === true, reviewedBy: user.id, reviewedAt: new Date().toISOString() }) } });
+        const requirement = requirements(jacket).find(item => item.id === type);
+        await clearPaperworkStatusForProof(db, jacket, user, type, !requirement?.signed || raw.signed === true);
         await audit(db, jacket, user, "DOCUMENT_REVIEWED", `${link.document.fileName}: ${type}${raw.signed === true ? "; signatures verified" : ""}.`);
         if (raw.poaVerified === true && [SECURE_POA_ID, LIMITED_POA_ID].includes(type)) {
           await audit(db, jacket, user, "POA_VERIFIED", type === SECURE_POA_ID ? "Official form, identity, disclosures, signatures, dates and original verified." : "Legal and receiving-agency acceptance confirmed for this signed Limited POA.");
         }
-      } else if (raw.action === "WAIVE" || raw.action === "APPLICABILITY") {
+      } else if (raw.action === "WAIVE" || raw.action === "APPLICABILITY" || raw.action === "MARK_NOT_NEEDED" || raw.action === "SET_PAPERWORK_WORK_STATUS") {
         const reqs = requirements(jacket);
         const requirement = reqs.find((item) => item.id === raw.requirementId);
         if (!requirement) throw new SalesDocumentsError("Document requirement was not found.");
@@ -293,12 +307,37 @@ export async function updateSalesDocumentJacket(actor: AuthenticatedUser | null,
           if (requirement.id === SECURE_POA_ID) throw new SalesDocumentsError("An applicable official Secure POA must be attached and verified before completion.");
           if (!note) throw new SalesDocumentsError("Record the reason for the document exception.");
           requirement.waiver = { by: user.id, at: new Date().toISOString(), reason: note };
+          delete requirement.workStatus;
+        } else if (raw.action === "MARK_NOT_NEEDED") {
+          if (requirement.required || requirement.id === SECURE_POA_ID || requirement.waiver || documents(jacket).some(doc => doc.type === requirement.id)) {
+            throw new SalesDocumentsError("Only an optional item without attached proof or an approved exception can be marked not needed.", 409);
+          }
+          if (requirement.phase !== view(jacket).phase) throw new SalesDocumentsError("This item is not part of the current checklist.", 409);
+          if (requirement.notNeeded) throw new SalesDocumentsError("This optional item is already marked not needed.", 409);
+          if (!note) throw new SalesDocumentsError("Record why this optional item does not apply.");
+          requirement.notNeeded = { by: user.id, at: new Date().toISOString(), reason: note };
+          delete requirement.workStatus;
+        } else if (raw.action === "SET_PAPERWORK_WORK_STATUS") {
+          const row = view(jacket).checklist.find(item => item.id === requirement.id);
+          if (!row || row.ready || requirement.notNeeded) throw new SalesDocumentsError("Only open items in this checklist can have a staff status.", 409);
+          const status = text(raw.workStatus);
+          if (status === "CLEAR") {
+            if (!requirement.workStatus) throw new SalesDocumentsError("There is no staff status to clear.", 409);
+            delete requirement.workStatus;
+          } else {
+            if (!Object.hasOwn(PAPERWORK_WORK_STATUSES, status) || !note) throw new SalesDocumentsError("Choose a status and describe what is needed next.");
+            requirement.workStatus = { status: status as PaperworkWorkStatus, by: user.id, at: new Date().toISOString(), note };
+          }
         } else {
           if (raw.required !== true || requirement.required) throw new SalesDocumentsError("Required documents need an authorized exception to be waived.");
           requirement.required = true;
+          delete requirement.notNeeded;
         }
         await db.salesDocumentJacket.update({ where: { id }, data: { requirements: json(reqs) } });
-        await audit(db, jacket, user, raw.action, `${requirement.label}: ${note || "Marked applicable"}`);
+        const detail = raw.action === "SET_PAPERWORK_WORK_STATUS"
+          ? requirement.workStatus ? `${PAPERWORK_WORK_STATUSES[requirement.workStatus.status]} — ${note}` : "Staff status cleared"
+          : note || "Marked applicable";
+        await audit(db, jacket, user, raw.action, `${requirement.label}: ${detail}`);
       } else if (raw.action === "FINALIZE") {
         const current = view(jacket), phase = current.phase;
         if (isRentalPathway(jacket.pathway) && phase === "CHECKOUT") await lockRentalCheckoutDraft(db, jacket);

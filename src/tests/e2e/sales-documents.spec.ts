@@ -34,7 +34,7 @@ test("a sold deal without a packet opens paperwork for that exact deal", async (
   await page.route("**/api/coo-workbook/rhythm*", route => route.fulfill({ status: 503, json: {} }));
   await page.goto(listing);
   const row = page.getByRole("row").filter({ hasText: firstVehicle });
-  await row.getByRole("link", { name: `Open deal paperwork for ${customerName}`, exact: true }).click();
+  await row.getByRole("link", { name: `Pending Deal — Open deal paperwork for ${customerName}`, exact: true }).click();
   const target = `/sales-documents?draftId=${first.id}`;
   await expect(page).toHaveURL(url => url.pathname + url.search === target);
   await expect(page.getByRole("heading", { name: "Sold paperwork", exact: true })).toBeVisible();
@@ -136,14 +136,20 @@ test("staff can save, review, finalize and retrieve test-drive checkout and retu
   expect((await uploaded).status()).toBe(201);
   const files = page.getByRole("region", { name: "Uploaded documents" });
   await expect(files.getByRole("link", { name: "signed-agreement.pdf", exact: true })).toBeVisible();
-  await files.locator("summary").filter({ hasText: /^File actions$/ }).click();
-  await files.getByRole("button", { name: "Review & accept", exact: true }).click();
+  const agreementRow = page.getByRole("region", { name: "Required documents and proofs" }).getByRole("listitem").filter({ hasText: "Signed test-drive agreement" });
+  await expect(agreementRow.getByText("Needs attention", { exact: true })).toBeVisible();
+  await expect(agreementRow.getByRole("button", { name: "Upload / scan Signed test-drive agreement", exact: true })).toHaveCount(0);
+  await agreementRow.getByRole("combobox", { name: "Update status for Signed test-drive agreement", exact: true }).selectOption("DONE");
   await page.getByRole("checkbox", { name: /I checked the correct customer/ }).check();
   await page.getByLabel("Required signatures verified").check();
   const reviewed = page.waitForResponse((result) => result.url().endsWith(url) && result.request().method() === "PATCH");
   await page.getByRole("button", { name: "Accept reviewed document" }).click();
   jacket = await (await reviewed).json();
   const agreementId = jacket.documents[0].id;
+  await expect(agreementRow.getByText("Done", { exact: true })).toBeVisible();
+  await expect(agreementRow.getByRole("link", { name: "View proof for Signed test-drive agreement" })).toHaveAttribute("href", `${url}/documents/${agreementId}`);
+  await page.reload();
+  await expect(agreementRow.getByText("Done", { exact: true })).toBeVisible();
 
   async function update(data: Record<string, unknown>, status = 200) {
     const result = await page.request.patch(url, { data: { ...data, revision: jacket.revision } });
@@ -193,7 +199,7 @@ test("anonymous requests cannot retrieve Sales Documents", async ({ request }) =
   expect((await request.get("/api/sales-documents")).status()).toBe(401);
 });
 
-test("deal status opens the full paperwork page and attaches to the exact packet", async ({ page }) => {
+test("deal status opens the full paperwork page and attaches to the exact packet", async ({ page, playwright, baseURL }) => {
   test.setTimeout(90000);
   test.skip(process.env.PLAYWRIGHT_CAMERA_PREVIEW !== "isolated" || process.env.PLAYWRIGHT_BASE_URL !== "http://127.0.0.1:3212", "Requires the isolated local preview.");
   const login = await page.request.post("/api/auth/login", { data: { email: "morgan.manager@local.test", password: "dispatch123!" } });
@@ -205,7 +211,7 @@ test("deal status opens the full paperwork page and attaches to the exact packet
   const deals = `/crm-next/deals?area=all&search=${encodeURIComponent(customerName)}`;
   await page.route("**/api/coo-workbook/rhythm*", route => route.fulfill({ status: 503, json: {} }));
   await page.goto(deals);
-  await page.getByRole("link", { name: `Open deal paperwork for ${customerName}`, exact: true }).click();
+  await page.getByRole("link", { name: `Open deal paperwork for ${customerName}` }).click();
   await expect(page).toHaveURL(new RegExp(`/sales-documents\\?jacketId=${jacket.id}$`));
   await expect(page.getByRole("heading", { name: "Deal paperwork", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: customerName, exact: true })).toBeVisible();
@@ -233,6 +239,52 @@ test("deal status opens the full paperwork page and attaches to the exact packet
   await page.reload();
   await expect(files.getByRole("link", { name: "synthetic-lease.pdf", exact: true })).toBeVisible();
   await expect(checklist).toContainText("Uploaded — review needed");
+  await checklist.getByRole("button", { name: "Upload signed copy for Signed lease agreement", exact: true }).click();
+  await expect(upload.getByRole("combobox")).toHaveValue("lease-agreement");
+  await upload.getByRole("button", { name: "Cancel upload", exact: true }).click();
+  const dealPacketApi = `/api/sales-documents/${jacket.id}`;
+  const getPacket = async () => (await page.request.get(dealPacketApi)).json();
+  const before = await getPacket();
+  const recordNotNeeded = { action: "MARK_NOT_NEEDED", requirementId: "trade-documents", revision: before.revision, note: "This sale does not include a trade." };
+  const staff = await playwright.request.newContext({ baseURL });
+  try {
+    expect((await staff.post("/api/auth/login", { data: { email: "jordan.sales@local.test", password: "dispatch123!" } })).ok()).toBe(true);
+    expect((await staff.patch(dealPacketApi, { data: recordNotNeeded })).status()).toBe(403);
+  } finally { await staff.dispose(); }
+  const requiredDenial = await page.request.patch(dealPacketApi, { data: { ...recordNotNeeded, requirementId: "lease-agreement" } });
+  expect(requiredDenial.status()).toBe(409);
+  expect((await getPacket()).revision).toBe(before.revision);
+  const tradeRow = checklist.getByRole("listitem").filter({ hasText: "Trade-in documents" });
+  const funding = checklist.getByRole("listitem").filter({ hasText: "Payment / funding proof" });
+  const fundingStatus = funding.getByRole("combobox", { name: "Update status for Payment / funding proof", exact: true });
+  await expect(fundingStatus.locator('option[value="DONE"]')).toBeDisabled();
+  await expect(fundingStatus.locator('option[value="NOT_NEEDED"]')).toHaveCount(0);
+  await fundingStatus.selectOption("WAITING");
+  const statusForm = page.getByRole("form", { name: "Record paperwork status" });
+  await statusForm.getByLabel("What’s needed next?").fill("Waiting for a copy of the payment receipt.");
+  await statusForm.getByRole("button", { name: "Save status", exact: true }).click();
+  await expect(funding.locator("[data-tone]")).toHaveText("Waiting on documents");
+  await page.reload();
+  await expect(funding.getByText("Waiting for a copy of the payment receipt.", { exact: true })).toBeVisible();
+  expect((await getPacket()).checklist.find((item: { id: string }) => item.id === "funding-proof")).toMatchObject({ ready: false, workStatus: { status: "WAITING" } });
+  await fundingStatus.selectOption("CORRECTION");
+  await statusForm.getByLabel("What’s needed next?").fill("Need a legible payment receipt.");
+  await statusForm.getByRole("button", { name: "Save status", exact: true }).click();
+  await expect(funding.locator("[data-tone]")).toHaveText("Needs correction");
+  await fundingStatus.selectOption("CLEAR");
+  await expect(funding.locator("[data-tone]")).toHaveText("Needs attention");
+  await expect(tradeRow.getByText("If applicable", { exact: true })).toBeVisible();
+  await tradeRow.getByRole("combobox", { name: "Update status for Trade-in documents", exact: true }).selectOption("NOT_NEEDED");
+  const optional = page.getByRole("form", { name: "Mark optional document not needed" });
+  await optional.getByLabel("Reason").fill(recordNotNeeded.note);
+  await optional.getByRole("button", { name: "Save as not needed" }).click();
+  await expect(tradeRow.getByText("Not needed", { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(tradeRow.getByText("Not needed", { exact: true })).toBeVisible();
+  expect((await getPacket()).requirements.find((item: { id: string }) => item.id === "trade-documents")).toMatchObject({ required: false, notNeeded: { reason: recordNotNeeded.note } });
+  await tradeRow.getByRole("combobox", { name: "Update status for Trade-in documents", exact: true }).selectOption("APPLICABLE");
+  await expect(tradeRow.getByText("Needs attention", { exact: true })).toBeVisible();
+  expect((await getPacket()).requirements.find((item: { id: string }) => item.id === "trade-documents")).toMatchObject({ required: true });
   const photo = Buffer.from(await page.evaluate(() => {
     const canvas = document.createElement("canvas");
     canvas.width = 640; canvas.height = 480;
@@ -307,5 +359,33 @@ test("deal status opens the full paperwork page and attaches to the exact packet
   await page.getByRole("link", { name: "All deal jackets", exact: true }).click();
   await page.getByRole("button", { name: customerName, exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Scan a document" })).toHaveCount(0);
+  const leaseRow = checklist.getByRole("listitem").filter({ hasText: "Signed lease agreement" });
+  await leaseRow.getByRole("button", { name: "Review & accept Signed lease agreement", exact: true }).click();
+  await acceptForm.getByRole("checkbox", { name: /I checked the correct customer/ }).check();
+  await acceptForm.getByRole("checkbox", { name: "Required signatures verified" }).check();
+  await acceptForm.getByRole("button", { name: "Accept reviewed document" }).click();
+  await expect(leaseRow.getByText("Done", { exact: true })).toBeVisible();
+  const limitedPoa = checklist.getByRole("listitem").filter({ has: page.getByText("Limited motor vehicle power of attorney, if used", { exact: true }) });
+  await limitedPoa.getByRole("combobox", { name: /Update status for/ }).selectOption("NOT_NEEDED");
+  await optional.getByLabel("Reason").fill("No limited power of attorney was used.");
+  await optional.getByRole("button", { name: "Save as not needed" }).click();
+  await expect(limitedPoa.getByText("Not needed", { exact: true })).toBeVisible();
+  const optionalPacket = await getPacket();
+  const supporting = await page.request.post(`${packetApi}/documents`, { multipart: { documentType: "power-of-attorney", revision: String(optionalPacket.revision), file: { name: "optional-evidence.pdf", mimeType: "application/pdf", buffer: Buffer.from(await pdf.save()) } } });
+  expect(supporting.ok(), await supporting.text()).toBe(true);
+  const withProof = await supporting.json();
+  const proof = withProof.documents.find((doc: { fileName: string }) => doc.fileName === "optional-evidence.pdf");
+  expect(withProof.requirements.find((item: { id: string }) => item.id === proof.type).notNeeded).toBeUndefined();
+  expect((await page.request.patch(packetApi, { data: { action: "EXCLUDE_DOCUMENT", documentId: proof.id, revision: withProof.revision, note: "Synthetic replacement check" } })).ok()).toBe(true);
+  await page.reload();
+  await expect(limitedPoa.getByText("If applicable", { exact: true })).toBeVisible();
+  await limitedPoa.getByRole("combobox", { name: /Update status for/ }).selectOption("NOT_NEEDED");
+  await optional.getByLabel("Reason").fill("No limited power of attorney was used.");
+  await optional.getByRole("button", { name: "Save as not needed" }).click();
+  await expect(limitedPoa.getByText("Not needed", { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(leaseRow.getByText("Done", { exact: true })).toBeVisible();
+  await expect(limitedPoa.getByText("Not needed", { exact: true })).toBeVisible();
+  await expect(tradeRow.getByText("Needs attention", { exact: true })).toBeVisible();
   console.log(`[paperwork-preview] ${deals} | /sales-documents?jacketId=${jacket.id}`);
 });

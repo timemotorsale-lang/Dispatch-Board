@@ -37,7 +37,8 @@ test("deal drawer links documents, exact reminders, verified money, manager cont
   await page.locator("summary").filter({ hasText: "Save / manage views" }).click(); await page.getByLabel("View name", { exact: true }).fill("My daily follow-ups"); await page.getByRole("button", { name: "Save current view", exact: true }).click();
   await page.reload(); await page.locator("summary").filter({ hasText: "Filters, pathway and personal views" }).click(); await expect(page.getByLabel("Saved view", { exact: true }).getByRole("option", { name: "My daily follow-ups" })).toHaveCount(1);
   await page.getByLabel("Saved view", { exact: true }).selectOption({ label: "My daily follow-ups" }); await expect(page.getByLabel("Work view", { exact: true })).toHaveValue("overdue");
-  const statusTrigger = page.getByRole("link", { name: "Open deal paperwork for Sample Buyer", exact: true });
+  const statusTrigger = page.getByRole("link", { name: "Pending Deal — Open deal paperwork for Sample Buyer", exact: true });
+  await expect(statusTrigger).toHaveText("Pending Deal");
   const dealRow = page.getByRole("row").filter({ hasText: "D-SAMPLE" });
   await expect(dealRow.getByText("Sold 7 days ago · paperwork pending", { exact: true }).last()).toBeVisible();
   await expect(statusTrigger).toHaveAttribute("href", "/sales-documents?draftId=sample-deal");
