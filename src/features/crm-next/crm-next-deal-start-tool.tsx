@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, type SetStateAction, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, type SetStateAction, createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { dealCaptureHref } from "@/features/mobile-capture/capture-navigation";
 import { DealCustomerFiles } from "./deal-customer-files";
@@ -44,7 +44,7 @@ import { BHPH_FINANCING_VERSION, newBhphFinancingFacts, calculateBhphFinancing, 
 import { testDriveFacts, testDriveAgreementIssue, testDriveDeadline, testDriveDateTime } from "@/lib/test-drive-form-packet";
 import { BHPH_WARRANTY_FORM_ID, LEASE_WARRANTY_FORM_ID, dealerWarrantyPosture, dealerWarrantyDetails } from "@/lib/dealer-warranty-policy";
 import { COURTESY_LOANER_FORM_PACKET, DAILY_RENTAL_FORM_PACKET, requiredCourtesyLoanerFormIds, requiredDailyRentalFormIds } from "@/lib/daily-rental-form-packet";
-import { allLeaseToOwnFormIds, calculateLeaseToOwn, DEFAULT_LEASE_CALCULATOR_FIELDS, isLegacyLeasePoa, leaseCalculatorInputFromFields, leaseAgreementCalculationError, leaseTradeVinError, LEASE_TO_OWN_FORM_PACKET, type LeasePaymentFrequency, type LeaseToOwnCalculatorInput } from "@/lib/lease-to-own-form-packet";
+import { allLeaseToOwnFormIds, calculateLeaseToOwn, DEFAULT_LEASE_CALCULATOR_FIELDS, isLegacyLeasePoa, leaseCalculatorInputFromFields, leaseAgreementCalculationError, leaseSigningCashSplit, leaseTradeVinError, LEASE_TO_OWN_FORM_PACKET, type LeasePaymentFrequency, type LeaseToOwnCalculatorInput } from "@/lib/lease-to-own-form-packet";
 import { MN_SALE_FORM_PACKET } from "@/lib/mn-vehicle-sale-form-packet";
 import type { CrmNextCommandCenter } from "@/server/crm-next/read-model";
 
@@ -2231,6 +2231,8 @@ function LeaseToOwnExecutionDesk({
   });
   useCanonicalDealVehicle(setVehicleFacts);
   const [leaseInputs, setLeaseInputs] = useDealDraftState("leaseInputs", { ...DEFAULT_LEASE_CALCULATOR_FIELDS });
+  const [showSigningSplit, setShowSigningSplit] = useState(false);
+  const signingSplitId = useId();
   const [calculatorView, setCalculatorView] = useDealDraftState("calculatorView", "COMPACT");
   const [leaseFacts, setLeaseFacts] = useDealDraftState("leaseFacts", {
     deliveryAt: "",
@@ -2275,6 +2277,11 @@ function LeaseToOwnExecutionDesk({
 
   const calculatorInput = useMemo<LeaseToOwnCalculatorInput>(() => leaseCalculatorInputFromFields(leaseInputs), [leaseInputs]);
   const calculator = useMemo(() => calculateLeaseToOwn(calculatorInput), [calculatorInput]);
+  const signingSplit = leaseSigningCashSplit(leaseInputs, calculatorInput.downPaymentCents);
+  const splitPacketError = signingSplit.active
+    ? "error" in signingSplit ? signingSplit.error
+      : signingSplit.deferredCents > 0 ? "This is a draft payment plan. The signing packet does not yet include deferred terms. Clear the split to prepare a standard signing packet." : null
+    : null;
   const leaseDeliveryDate = new Date(leaseFacts.deliveryAt);
   const leaseDeliveryIso = Number.isFinite(leaseDeliveryDate.getTime()) ? leaseDeliveryDate.toISOString() : "";
   const leaseWarranty = dealerWarrantyOffered ? dealerWarrantyDetails({ deliveryAt: leaseDeliveryIso, deliveryMileage: vehicleFacts.mileage }) : null;
@@ -2295,7 +2302,8 @@ function LeaseToOwnExecutionDesk({
       ...current,
       ...(key === "calculationMode" && value === "TERM" && calculator.contractLength > 0
         ? { contractLength: String(calculator.contractLength) } : {}),
-      ...(key === "capitalizedCostReduction" ? { signingPaymentMode: "CAPITALIZED_REDUCTION" as const, downPayment: "" } : {}),
+      ...(key === "capitalizedCostReduction" ? { signingPaymentMode: "CAPITALIZED_REDUCTION" as const, downPayment: "", deferredDownPayment: "" } : {}),
+      ...(key === "deferredPaymentMode" ? { deferredPaymentCount: "", deferredPaymentAmount: "" } : {}),
       ...(key === "downPayment" ? { signingPaymentMode: value.trim() ? "DOWN_PAYMENT" as const : "CAPITALIZED_REDUCTION" as const } : {}),
       [key]: key === "paymentFrequency" ? value as LeasePaymentFrequency : value
     }));
@@ -2355,8 +2363,8 @@ function LeaseToOwnExecutionDesk({
   }
   async function createLeasePacket(preferredFormId?: string) {
     setSaveIssue(false);
-    if (calculationError || tradeVinError) {
-      setPacketStatus({ kind: "error", message: tradeVinError || calculationError || "" });
+    if (calculationError || tradeVinError || splitPacketError) {
+      setPacketStatus({ kind: "error", message: tradeVinError || calculationError || splitPacketError || "" });
       return;
     }
     setPacketStatus({ kind: "generating", message: "Generating and archiving lease-to-own packet..." });
@@ -2538,9 +2546,35 @@ function LeaseToOwnExecutionDesk({
         <fieldset>
           <legend>Cash and trade-in at signing</legend>
           <div className={styles.retailFieldGrid}>
-            <label><span>Cash due at signing target</span><input inputMode="decimal" placeholder="Calculate automatically" value={leaseInputs.signingPaymentMode === "DOWN_PAYMENT" ? leaseInputs.downPayment : ""} onChange={event => updateLeaseInput("downPayment", event.target.value)} /></label>
+            <div className={styles.leaseSigningTarget}>
+              <label htmlFor={`${signingSplitId}-target`}><span>Cash due at signing target</span></label>
+              <div className={styles.leaseSigningInput}>
+                <input id={`${signingSplitId}-target`} inputMode="decimal" placeholder={calculatorInput.downPaymentCents !== undefined && leaseInputs.signingPaymentMode !== "DOWN_PAYMENT" ? formatCurrency(calculatorInput.downPaymentCents) : "Calculate automatically"} value={leaseInputs.signingPaymentMode === "DOWN_PAYMENT" ? leaseInputs.downPayment : ""} onChange={event => updateLeaseInput("downPayment", event.target.value)} />
+                <button type="button" aria-label="Deferred down payment details" aria-expanded={showSigningSplit} aria-controls={signingSplitId} onClick={() => setShowSigningSplit(open => !open)}><span aria-hidden="true" /></button>
+              </div>
+            </div>
             <label><span>Trade-in allowance</span><input inputMode="decimal" placeholder="$0.00" value={leaseInputs.tradeAllowance ?? ""} onChange={event => updateLeaseInput("tradeAllowance", event.target.value)} /></label>
             <label><span>Trade-in loan payoff</span><input inputMode="decimal" placeholder="$0.00 if no loan" value={leaseInputs.tradePayoff ?? ""} onChange={event => updateLeaseInput("tradePayoff", event.target.value)} /></label>
+          </div>
+          <div id={signingSplitId} hidden={!showSigningSplit} className={styles.leaseSigningSplit}>
+            <div className={styles.retailFieldGrid}>
+              <label><span>Cash received at signing</span><input inputMode="decimal" value={leaseInputs.signingCashReceived ?? ""} onChange={event => updateLeaseInput("signingCashReceived", event.target.value)} /></label>
+              <label><span>Deferred down payment</span><input inputMode="decimal" placeholder={signingSplit.active && signingSplit.deferredCents !== null ? formatCurrency(signingSplit.deferredCents) : "$0.00"} value={leaseInputs.deferredDownPayment ?? ""} onChange={event => updateLeaseInput("deferredDownPayment", event.target.value)} /></label>
+              <div className={styles.leaseSigningTarget}>
+                <label><span>Split by</span><select aria-label="Split by" value={leaseInputs.deferredPaymentMode ?? "COUNT"} onChange={event => updateLeaseInput("deferredPaymentMode", event.target.value)}><option value="COUNT">Number of payments</option><option value="AMOUNT">Amount per payment</option></select></label>
+                {leaseInputs.deferredPaymentMode === "AMOUNT"
+                  ? <label><span>Amount per payment ($)</span><input inputMode="decimal" value={leaseInputs.deferredPaymentAmount ?? ""} onChange={event => updateLeaseInput("deferredPaymentAmount", event.target.value)} /></label>
+                  : <label><span>Deferred payment count</span><input type="number" inputMode="numeric" min="1" step="1" value={leaseInputs.deferredPaymentCount ?? ""} onChange={event => updateLeaseInput("deferredPaymentCount", event.target.value)} /></label>}
+              </div>
+              <label><span>Deferred payment frequency</span><select value={leaseInputs.deferredPaymentFrequency ?? ""} onChange={event => updateLeaseInput("deferredPaymentFrequency", event.target.value)}><option value="">Choose frequency</option><option value="Weekly">Weekly</option><option value="BiWeekly">Every two weeks</option><option value="Monthly">Monthly</option></select></label>
+            </div>
+            {signingSplit.active && ("error" in signingSplit
+              ? <p role="status">{signingSplit.error}</p>
+              : signingSplit.count > 0 && <p role="status">{signingSplit.count} {signingSplit.count === 1 ? "payment" : "payments"} {signingSplit.finalCents === signingSplit.regularCents
+                ? `of ${formatCurrency(signingSplit.regularCents)} ${signingSplit.frequency === "BiWeekly" ? "every two weeks" : signingSplit.frequency.toLowerCase()}.`
+                : `· ${signingSplit.count - 1} at ${formatCurrency(signingSplit.regularCents)} and a final ${formatCurrency(signingSplit.finalCents)}.`}</p>)}
+            {!signingSplit.active && <p>Enter cash received and the deferred amount to calculate the signing target, or enter the target above to calculate the difference.</p>}
+            {signingSplit.active && <button type="button" onClick={() => {setContractPacket(null);setLeaseInputs(current => ({ ...current, signingCashReceived: "", deferredDownPayment: "", deferredPaymentMode: "COUNT", deferredPaymentCount: "", deferredPaymentAmount: "", deferredPaymentFrequency: "" }));}}>Clear split</button>}
           </div>
           <p>Trade allowance minus payoff is the net equity. Positive equity reduces cash due; any payoff that exceeds the trade allowance is due upfront. Leave the cash target blank to calculate from the signing breakdown.</p>
           <fieldset><legend>Trade-in vehicle details</legend><p>Leave these blank if there is no trade-in. The details entered here fill the trade-in section of the W2 lease agreement.</p><div className={styles.retailFieldGrid}>
@@ -2591,9 +2625,9 @@ function LeaseToOwnExecutionDesk({
         </>}
         <fieldset>
           <legend>Signing breakdown</legend>
-          {leaseInputs.signingPaymentMode === "DOWN_PAYMENT" && <p>Capitalized cost reduction is calculated from the cash target and net trade equity. Editing it directly clears the cash target.</p>}
+          {calculatorInput.signingPaymentMode === "DOWN_PAYMENT" && <p>Capitalized cost reduction is calculated from the cash target and net trade equity. Editing it directly clears the cash target.</p>}
           <div className={styles.retailFieldGrid}>
-            <label><span>Capitalized cost reduction</span><input inputMode="decimal" value={leaseInputs.signingPaymentMode === "DOWN_PAYMENT" ? formatCurrency(calculator.capitalizedCostReductionCents) : leaseInputs.capitalizedCostReduction} onChange={event => updateLeaseInput("capitalizedCostReduction", event.target.value)} /></label>
+            <label><span>Capitalized cost reduction</span><input inputMode="decimal" value={calculatorInput.signingPaymentMode === "DOWN_PAYMENT" ? formatCurrency(calculator.capitalizedCostReductionCents) : leaseInputs.capitalizedCostReduction} onChange={event => updateLeaseInput("capitalizedCostReduction", event.target.value)} /></label>
             <label><span>Refundable security deposit</span><input inputMode="decimal" value={leaseInputs.securityDeposit ?? "$0.00"} onChange={event => updateLeaseInput("securityDeposit", event.target.value)} /></label>
             <label><span>Other upfront charges</span><input inputMode="decimal" value={leaseInputs.otherUpfrontCharges ?? "$0.00"} onChange={event => updateLeaseInput("otherUpfrontCharges", event.target.value)} /></label>
           </div>
@@ -2620,6 +2654,7 @@ function LeaseToOwnExecutionDesk({
           <button type="button" onClick={() => onAmountChange(formatCurrency(calculator.grossCapitalizedCostCents))}>Use calculated amount</button>
         </div>
         {calculationError ? <p role="alert" className={styles.retailPacketError}>{calculationError}</p> : null}
+        {splitPacketError && signingSplit.active && !("error" in signingSplit) ? <p>{splitPacketError}</p> : null}
       </section>
 
       <section className={styles.retailSection} id="lease-contracts">
