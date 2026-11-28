@@ -105,6 +105,12 @@ export async function readDealOperations(actor: AuthenticatedUser | null, input:
     return [text(metadata.incidentId), text(metadata.claimId)] as const;
   }));
   const incidentEvents = rentalEvents.filter(event => event.action === rentalIncidentAction);
+  const incidentBookingIds = [...new Set(incidentEvents.map(event => text(record(event.metadata).bookingId)).filter(Boolean))];
+  const incidentBookings = draft && incidentBookingIds.length ? await prisma.vehicleUseBooking.findMany({
+    where: { ...rentalBookingScope(draft.id), id: { in: incidentBookingIds } },
+    select: { id: true, vehicleId: true, agreementJacketId: true },
+  }) : [];
+  const incidentBookingsById = new Map(incidentBookings.map(booking => [booking.id, booking]));
   const incidentTaskIds = [...new Set(incidentEvents.map(event => text(record(event.metadata).taskId)).filter(Boolean))];
   const incidentTasks = incidentTaskIds.length ? await prisma.task.findMany({
     where: { id: { in: incidentTaskIds }, templateSnapshot: { path: ["dealDashboard", "draftId"], equals: subjectId } },
@@ -121,8 +127,10 @@ export async function readDealOperations(actor: AuthenticatedUser | null, input:
     incidents: incidentEvents.map(event => {
       const metadata = record(event.metadata), taskId = text(metadata.taskId), claimId = claimLinks.get(event.id);
       const task = incidentTasksById.get(taskId);
+      const booking = incidentBookingsById.get(text(metadata.bookingId));
       return { id: event.id, kind: metadata.kind === "THEFT" ? "THEFT" : "DAMAGE", text: event.note,
         author: actorNames.get(event.actorUserId) || text(metadata.actorName) || "Former staff member", at: event.occurredAt.toISOString(),
+        agreementJacketId: booking?.vehicleId === metadata.vehicleId ? booking?.agreementJacketId ?? null : null,
         followUp: task ? { href: taskIds.has(taskId) ? `/tasks/${encodeURIComponent(taskId)}` : null, owner: task.assignedUser.name,
           status: task.status, dueAt: task.dueAt.toISOString(), completedAt: task.completedAt?.toISOString() ?? null } : null,
         claimLinked: Boolean(claimId), claimId: canWorkRentalClaims ? claimId ?? null : null };

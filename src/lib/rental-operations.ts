@@ -37,6 +37,9 @@ const instant = (value: unknown) => {
   return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 };
 export const isRentalPathway = (pathway?: string) => pathway === "daily-rental" || pathway === "vehicle-loaner";
+export function rentalDamageHref(draftId: string) {
+  return `/crm-next/deals/rental-damage?${new URLSearchParams({ draftId })}`;
+}
 export function rentalActionHref(draftId: string, action: RentalAction) {
   return `/crm-next/deals/start?${new URLSearchParams({ draftId, rentalAction: action })}#rental-checkout`;
 }

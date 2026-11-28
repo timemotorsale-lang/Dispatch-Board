@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import type { AuthenticatedUser } from "@/server/auth/store";
 const mocks = vi.hoisted(() => {
-  const db = { dealDeskDraft: { findFirst: vi.fn(), updateMany: vi.fn(), update: vi.fn() }, customer: { findFirst: vi.fn() }, salesDocumentJacket: { findFirst: vi.fn(), updateMany: vi.fn() }, documentLibraryAuditEvent: { findFirst: vi.fn(), findUnique: vi.fn(), findMany: vi.fn(), create: vi.fn() }, vehicleUseBooking: { findFirst: vi.fn() }, task: { findUniqueOrThrow: vi.fn(), update: vi.fn(), findMany: vi.fn() }, user: { findFirst: vi.fn(), findMany: vi.fn() }, $transaction: vi.fn(), $queryRaw: vi.fn() };
+  const db = { dealDeskDraft: { findFirst: vi.fn(), updateMany: vi.fn(), update: vi.fn() }, customer: { findFirst: vi.fn() }, salesDocumentJacket: { findFirst: vi.fn(), updateMany: vi.fn() }, documentLibraryAuditEvent: { findFirst: vi.fn(), findUnique: vi.fn(), findMany: vi.fn(), create: vi.fn() }, vehicleUseBooking: { findFirst: vi.fn(), findMany: vi.fn() }, task: { findUniqueOrThrow: vi.fn(), update: vi.fn(), findMany: vi.fn() }, user: { findFirst: vi.fn(), findMany: vi.fn() }, $transaction: vi.fn(), $queryRaw: vi.fn() };
   return { db, createTask: vi.fn(), connectClaim: vi.fn() };
 });
 vi.mock("@/server/db/client", () => ({ prisma: mocks.db }));
@@ -27,7 +27,7 @@ describe("deal dashboard operations", () => {
     mocks.db.documentLibraryAuditEvent.findMany.mockResolvedValue([]); mocks.db.documentLibraryAuditEvent.findUnique.mockResolvedValue(null);
     mocks.db.documentLibraryAuditEvent.create.mockResolvedValue({ id: "audit" }); mocks.db.task.findMany.mockResolvedValue([]); mocks.db.user.findMany.mockResolvedValue([]);
     mocks.db.user.findFirst.mockResolvedValue({ ...staff, userRoles: [{ role: { name: "Salesperson", roleDuties: [] } }], userDuties: [] });
-    mocks.db.customer.findFirst.mockResolvedValue({ id: "customer" });
+    mocks.db.customer.findFirst.mockResolvedValue({ id: "customer" }); mocks.db.vehicleUseBooking.findMany.mockResolvedValue([]);
   });
   it("denies unauthenticated access and staff financial or ownership commands", async () => {
     await expect(manageDealOperations(null, operation())).rejects.toMatchObject({ status: 401 });
@@ -150,6 +150,21 @@ describe("deal dashboard operations", () => {
     const staffActivity = (await readDealOperations(staff, { draftId: rental.id })).rentalActivity;
     expect(staffActivity?.incidents[0]).toMatchObject({ claimLinked: true, claimId: null, followUp: { status: "COMPLETED", completedAt: at.toISOString(), owner: "New owner" } });
     expect((await readDealOperations(manager, { draftId: rental.id })).rentalActivity?.incidents[0]?.claimId).toBe("claim");
+  });
+  it("resolves each incident to its own checked-out booking packet", async () => {
+    mocks.db.dealDeskDraft.findFirst.mockResolvedValue(rental);
+    mocks.db.documentLibraryAuditEvent.findMany.mockResolvedValue([
+      audit("incident-a", "RENTAL_INCIDENT_RECORDED", "Dent", { kind: "DAMAGE", bookingId: "one", vehicleId: "a" }),
+      audit("incident-b", "RENTAL_INCIDENT_RECORDED", "Theft", { kind: "THEFT", bookingId: "two", vehicleId: "b" }),
+      audit("incident-c", "RENTAL_INCIDENT_RECORDED", "Unresolved", { kind: "DAMAGE", bookingId: "two", vehicleId: "unrelated" })
+    ]);
+    mocks.db.vehicleUseBooking.findMany.mockResolvedValue([{ id: "one", vehicleId: "a", agreementJacketId: "older-packet" }, { id: "two", vehicleId: "b", agreementJacketId: "current-packet" }]);
+    const activity = (await readDealOperations(staff, { draftId: rental.id })).rentalActivity;
+    expect(activity?.incidents).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "incident-a", agreementJacketId: "older-packet" }),
+      expect.objectContaining({ id: "incident-b", agreementJacketId: "current-packet" }),
+      expect.objectContaining({ id: "incident-c", agreementJacketId: null })
+    ]));
   });
 
   it("requires Claims Desk access and uses the vehicle from the persisted incident", async () => {

@@ -5,7 +5,7 @@ import { ArrowRight } from "lucide-react";
 import { dealGroup } from "@/lib/deal-dashboard";
 import { dealDocumentHref, soldDealPaperworkHref, type DealWorkIndicators } from "@/lib/deal-dashboard-enterprise";
 import { SAVED_DEAL_STATUSES, type SavedDealStatus } from "@/lib/saved-deal-status";
-import { rentalActionHref, rentalActionLabel, rentalTime, type RentalWork } from "@/lib/rental-operations";
+import { rentalActionHref, rentalActionLabel, rentalDamageHref, rentalTime, type RentalWork } from "@/lib/rental-operations";
 import { DealRowPopover } from "./deal-row-popover";
 import type { DealLifecycleAction } from "./deal-lifecycle-dialog";
 import styles from "./deal-draft-workspace.module.css";
@@ -58,8 +58,10 @@ export function DealRowActions({ deal, canManage, disabled, archiveBusy, onOpen,
     {rental ? <>{deal.draftId && !disabled && rental.actions.length ? rental.actions.map((action, index) => <Link key={action} className={index === 0 ? styles.rentalPrimaryAction : undefined} href={rentalActionHref(deal.draftId!, action)}>{rentalActionLabel(action, rental, deal.pathway)}</Link>) : <button type="button" onClick={() => onDetails("Rental")}>View {deal.pathway === "vehicle-loaner" ? "loaner" : "rental"}</button>}</> :
     primary === "paperwork" ? <button type="button" data-completion="pending" disabled={disabled} onClick={() => onLifecycle("FINISH")}>Complete paperwork</button> : primary === "continue" ? <button type="button" aria-label={`Open deal for ${deal.customerName}`} disabled={disabled} onClick={onOpen}>{repair ? "Continue repair" : "Continue"}</button> : primary === "packet" ? <Link aria-label={`Open packet for ${deal.customerName}`} href={dealDocumentHref(deal.jacketId!)}>Open packet</Link> : <button type="button" onClick={() => onDetails("Documents")}>View details</button>
     }
+    {rental?.stage === "RETURNED_REVIEW" && rental.checkedOutAt && deal.draftId && <Link href={rentalDamageHref(deal.draftId)}>Damage / theft claim</Link>}
     <DealRowPopover label={`Actions for ${deal.customerName}`} trigger="Actions" menu width={248} triggerClassName={styles.rowActionsTrigger}>
       <div role="group" aria-label="Open and follow up">
+        {rental && rental.stage !== "RETURNED_REVIEW" && rental.checkedOutAt && deal.draftId && <Link {...menuItem} href={rentalDamageHref(deal.draftId)}>Damage / theft claim</Link>}
         {primary !== "continue" && canContinue && <button {...menuItem} type="button" disabled={disabled} onClick={onOpen}>Continue deal</button>}
         {(primary !== "packet" || rental) && deal.jacketId && <Link {...menuItem} href={dealDocumentHref(deal.jacketId)}>Open packet</Link>}
         {!hasRentalHold && (!repair || !inactive) && Boolean(deal.draftId) && (deal.indicators?.canEdit !== false || canManage) && <button {...menuItem} type="button" disabled={disabled} onClick={() => onDetails("Pathway")}>Change revenue pathway</button>}
