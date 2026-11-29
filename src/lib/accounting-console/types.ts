@@ -1,11 +1,13 @@
+import type { FinancialInstitution } from "./bank-institutions";
 import type { VendorBalances } from "./vendor-balances";
 
 export const ACCOUNTING_IMPORT_KINDS = ["BANK", "WAVE", "PROCESSOR", "TEST_FEED"] as const;
 export type AccountingImportKind = typeof ACCOUNTING_IMPORT_KINDS[number];
 export type AccountingAccount = {
   id: string; name: string; kind: "BANK" | "CARD" | "CASH";
+  institution?: FinancialInstitution;
   testFeed: "READY" | "PAUSED" | "DISCONNECTED"; createdAt: string; openedOn?: string;
-  importProfiles?: Partial<Record<AccountingImportKind, { mapping: Record<string, string>; sourceAccount?: string }>>;
+  importProfiles?: Partial<Record<AccountingImportKind, { mapping: Record<string, string>; sourceAccount?: string; noHeader?: boolean }>>;
 };
 export type AccountingBatch = {
   id: string; accountId: string; kind: AccountingImportKind; label: string; from: string; to: string;

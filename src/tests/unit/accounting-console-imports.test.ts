@@ -1,9 +1,17 @@
 import { describe, expect, it } from "vitest";
-import {
-  dedupeOverlappingAccountingRows,
-  parseAccountingCsv,
-  type AccountingImportRow,
-} from "@/lib/accounting-console/imports";
+import { dedupeOverlappingAccountingRows, parseAccountingCsv, type AccountingImportRow } from "@/lib/accounting-console/imports";
+
+describe("bank activity without column names", () => {
+  const csv = '10/13/2026,-15.23,*,,"Parts, Inc."\n10/15/2026,125.00,*,,Deposit';
+  it("requires explicit positions and includes the first transaction", () => {
+    expect(parseAccountingCsv(csv, "BANK", {}, undefined, true).errors).toContain("Missing date column.");
+    const parsed = parseAccountingCsv(csv, "BANK", { date: "Column 1", amount: "Column 2", description: "Column 5" }, undefined, true);
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.rows.map(row => [row.date, row.cents, row.description])).toEqual([
+      ["2026-10-13", -1523, "Parts, Inc."], ["2026-10-15", 12500, "Deposit"]
+    ]);
+  });
+});
 
 describe("accounting CSV import preview", () => {
   it("reads BOM, quoted commas, CRLF, escaped quotes and multiline cells without deduping", () => {

@@ -1,0 +1,25 @@
+# Wells Fargo and Capital One accounting setup
+
+## First comparison
+
+Use October 2026 as the proposed comparison month until Time Motor Sales chooses a different completed month. Keep Wave as the official ledger. Compare each bank or card account independently, including accounts that had no activity. Use a masked internal account label and keep original statements in the existing protected document location. Do not paste passwords, tokens, or full account numbers into the console.
+
+1. In Accounting Console, open **Integrations** and add or select the working bank or card account. Save its financial institution as **Wells Fargo** or **Capital One**.
+2. Download account-level activity and obtain the matching original statement. If a card closes on another day, reconcile its actual statement cycle first. For a calendar month comparison, assemble or obtain verified coverage and balances at the calendar cutoffs. Do not reuse the issuer's different cutoff as if it were month-end.
+3. Preview the report with the opening and ending balances. For a CSV without column names, choose **First row is a transaction** and map the numbered columns. Confirm signed direction and coverage in the preview rather than relying on a presumed layout.
+   For zero activity, retain the original statement and import a header-only file containing `Date,Description,Amount` with header mode on and verified opening and ending balances that are equal.
+4. Import the Wave account detail for the same verified period. Resolve differences, classify items still awaiting review, and retain evidence of the tie-out for the shadow ledger comparison.
+
+- [Wells Fargo account activity downloads](https://www.wellsfargo.com/help/online-banking/activity-faqs/)
+- [Capital One Business activity download guidance](https://www.capitalone.com/learn-grow/business-resources/capital-one-business-and-quickbooks-integration/)
+
+## Live connection candidate
+
+Evaluate a read-only provider-hosted OAuth connection for each account in parallel with the statement workflow. Plaid is a candidate because its documentation covers an institution-hosted consent flow and both named institutions. Verify support for the exact Time Motor Sales accounts and permitted transaction history on the approved production provider before enabling a connection. A successful authorization is not proof that all transactions were imported.
+
+- Use a server-side provider configuration with environment-specific credentials, an approved callback, session replay prevention, and organization-scoped encrypted access tokens. Do not send the token to the browser.
+- Store each approved external account mapping separately. Preserve posted transaction IDs and sync cursor. Treat a missing feed, partial response, revoked consent, or unavailable range as incomplete.
+- Compare each connection to an original monthly statement before showing verified coverage. Keep the existing file fallback and retain previous trusted evidence if a connection pauses.
+- Do not request payments or payment initiation as part of the reconciliation connector. No provider credentials or production consent are configured in the present build.
+
+[Plaid institution-hosted OAuth setup](https://plaid.com/docs/link/oauth/). [Capital One's data-sharing announcement](https://www.capitalone.com/about/newsroom/data-sharing-agreement/).

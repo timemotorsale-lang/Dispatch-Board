@@ -24,6 +24,22 @@ function imports(state: AccountingState, bank: string, wave: string, endA: strin
   applyAccountingCommand(state, report(state, "WAVE", wave, endB), staff);
 }
 describe("Accounting Console pilot", () => {
+  it("lets a manager save the Wells Fargo or Capital One statement source without enabling live access", () => {
+    const state = start();
+    const accountId = state.accounts[0].id;
+    const action = { action: "SET_ACCOUNT_INSTITUTION", accountId, institution: "WELLS_FARGO" };
+    expect(() => applyAccountingCommand(state, action, staff)).toThrow("integration administrator");
+    applyAccountingCommand(state, action, manager);
+    expect(state.accounts[0]).toMatchObject({ institution: "WELLS_FARGO", testFeed: "DISCONNECTED" });
+    applyAccountingCommand(state, { ...action, institution: "CAPITAL_ONE" }, manager);
+    expect(state.accounts[0]).toMatchObject({ institution: "CAPITAL_ONE" });
+    applyAccountingCommand(state, { action: "SET_IMPORT_PROFILE", accountId, kind: "BANK", noHeader: true,
+      mapping: { date: "Column 1", amount: "Column 2", description: "Column 3" } }, manager);
+    const file = { action: "IMPORT", accountId, kind: "BANK", label: "Account activity", from: "2026-11-01", to: "2026-11-30", opening: "100",
+      ending: "90", csv: "11/08/2026,-10,Fuel" };
+    applyAccountingCommand(state, file, staff);
+    expect(state.rows).toMatchObject([{ cents: -1000 }]);
+  });
   it("only enables finance workspace for assigned duties or a general manager", () => {
     expect(accountingPermissions({ ...staff.user, duties: { all: [], direct: [], roleDefaults: [] } }).canWork).toBe(false);
     expect(accountingPermissions({ ...manager.user, isActive: false }).canWork).toBe(false);

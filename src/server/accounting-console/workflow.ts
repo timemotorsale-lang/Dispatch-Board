@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { parseAccountingCsv, type AccountingImportRow } from "@/lib/accounting-console/imports";
 import { closeForDate, reconciliation, sumCents, suggestedMatches } from "@/lib/accounting-console/reconcile";
 import { ACCOUNTING_IMPORT_KINDS, type AccountingAllocation, type AccountingImportKind, type AccountingRow, type AccountingState, type AllocationLine } from "@/lib/accounting-console/types";
+import { financialInstitutions, type FinancialInstitution } from "@/lib/accounting-console/bank-institutions";
 import { AccountingError } from "./error";
 import type { AccountingAccess } from "./policy";
 
@@ -62,7 +63,9 @@ export function accountingImport(state: AccountingState, input: AccountingComman
   if (typeof input.csv !== "string") return fail("Choose or paste a CSV file.");
   const sourceAccount = str(input.sourceAccount ?? account.importProfiles?.[kind]?.sourceAccount, "source account", 200, true) || undefined;
   const mapping = importMapping(input.mapping ?? account.importProfiles?.[kind]?.mapping);
-  const parsed = parseAccountingCsv(input.csv, kind, mapping, sourceAccount);
+  const noHeader = input.noHeader === undefined ? account.importProfiles?.[kind]?.noHeader : input.noHeader;
+  if (noHeader !== undefined && typeof noHeader !== "boolean") fail("Choose whether the export has column names.");
+  const parsed = parseAccountingCsv(input.csv, kind, mapping, sourceAccount, noHeader === true);
   const errors = [...parsed.errors];
   const providerAccounts = new Set(parsed.rows.map(row => row.sourceAccount).filter(Boolean));
   const previousSource = state.batches.find(batch => batch.accountId === account.id && batch.kind === kind && batch.sourceAccount)?.sourceAccount;
@@ -144,6 +147,14 @@ export function applyAccountingCommand(state: AccountingState, input: Accounting
     const openedOn = input.openedOn ? date(input.openedOn) : undefined;
     state.accounts.push({ id: randomUUID(), name, kind, testFeed: "DISCONNECTED", createdAt: at, openedOn });
     event("Created accounting account " + name + ".");
+  } else if (action === "SET_ACCOUNT_INSTITUTION") {
+    requireManage();
+    const target = account();
+    if (target.kind === "CASH") fail("A cash-on-hand account does not have a bank or card connection.");
+    const selected = input.institution === "" ? undefined : member(input.institution, Object.keys(financialInstitutions) as FinancialInstitution[], "financial institution");
+    if (target.institution === selected) return { unchanged: true };
+    target.institution = selected;
+    event(selected ? "Selected " + financialInstitutions[selected].name + " as the statement source for " + target.name + "." : "Cleared the institution for " + target.name + ".");
   } else if (action === "SET_ACCOUNT_OPEN_DATE") {
     requireManage();
     const target = account();
@@ -157,7 +168,8 @@ export function applyAccountingCommand(state: AccountingState, input: Accounting
     const target = account(), kind = member(input.kind, ACCOUNTING_IMPORT_KINDS, "import type");
     const mapping = importMapping(input.mapping) ?? {};
     const sourceAccount = str(input.sourceAccount, "source account", 200, true) || undefined;
-    target.importProfiles = { ...target.importProfiles, [kind]: { mapping, sourceAccount } };
+    if (input.noHeader !== undefined && typeof input.noHeader !== "boolean") fail("Choose whether the export has column names.");
+    target.importProfiles = { ...target.importProfiles, [kind]: { mapping, sourceAccount, noHeader: input.noHeader === true } };
     event("Saved reusable " + kind + " column mapping for " + target.name + ".");
   } else if (action === "SET_FEED") {
     requireManage();

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import type { FormEvent, ReactNode } from "react";
 import type { AccountingAccount, AccountingAllocation, AccountingBatch, AccountingRow, AccountingView } from "@/lib/accounting-console/types";
 import { allocationSuggestion, reconciliation, suggestedMatches } from "@/lib/accounting-console/reconcile";
+import { financialInstitutions, type FinancialInstitution } from "@/lib/accounting-console/bank-institutions";
 import { monthlyCloseQueue, signedMonthBalances } from "@/lib/accounting-console/month-close";
 import styles from "./accounting-console.module.css";
 import { ShadowLedger } from "./shadow-ledger";
@@ -289,6 +290,7 @@ function Integrations({ view, account, batches, canManage, disabled, run, monthT
   monthTarget: MonthItem | null; view: AccountingView; account?: AccountingAccount; batches: AccountingBatch[]; canManage: boolean; disabled: boolean; run: Run;
 }) {
   const [accountName, setAccountName] = useState("");
+  const [institution, setInstitution] = useState<FinancialInstitution | "">(account?.institution ?? "");
   const [accountKind, setAccountKind] = useState<AccountingAccount["kind"]>("BANK");
   const [feed, setFeed] = useState<AccountingAccount["testFeed"] | "">("");
   const [kind, setKind] = useState<AccountingBatch["kind"]>(monthTarget?.missingSource ?? "BANK");
@@ -304,6 +306,7 @@ function Integrations({ view, account, batches, canManage, disabled, run, monthT
   const [mapping, setMapping] = useState<Partial<Record<MappingKey, string>>>(account?.importProfiles?.[kind]?.mapping ?? {});
   const [preview, setPreview] = useState<{ value: Preview; key: string; revision: number } | null>(null);
   const [fileError, setFileError] = useState("");
+  const [noHeader, setNoHeader] = useState(account?.importProfiles?.[kind]?.noHeader ?? false);
   const fileVersion = useRef(0);
   const inputId = useId();
   const balancesRequired = kind === "BANK" || kind === "WAVE";
@@ -311,10 +314,11 @@ function Integrations({ view, account, batches, canManage, disabled, run, monthT
     accountId: account?.id, kind, label: label.trim(), from, to, opening: balancesRequired ? opening.trim() : "",
     ending: balancesRequired ? ending.trim() : "", csv,
     mapping: Object.fromEntries(Object.entries(mapping).filter(([, name]) => name.trim()).map(([field, name]) => [field, name.trim()])),
-    sourceAccount: sourceAccount.trim() || undefined,
+    sourceAccount: sourceAccount.trim() || undefined, noHeader,
   };
   const previewKey = JSON.stringify(body);
   const currentPreview = preview?.key === previewKey && preview.revision === view.revision ? preview.value : null;
+  const institutionDetails = account?.institution ? financialInstitutions[account.institution] : null;
   const feedValue = feed || account?.testFeed || "DISCONNECTED";
   const feedBlocked = kind === "TEST_FEED" && account?.testFeed !== "READY";
   const availableFields = mappingFields.filter(([field]) => {
@@ -349,7 +353,7 @@ function Integrations({ view, account, batches, canManage, disabled, run, monthT
     <Panel title="Financial accounts" kicker="01 · Setup" description="Use one working account per statement and Wave ledger. This pilot does not connect to a live bank or write to Wave.">
       {view.accounts.length > 0 && <div className={styles.accountList}>
         {view.accounts.map(item => <div key={item.id} className={styles.listRow}>
-          <strong>{item.name}</strong><span>{word(item.kind)}</span>{item.id === account?.id && <Badge>Working account</Badge>}
+          <strong>{item.name}</strong><span>{word(item.kind)}{item.institution ? " · " + financialInstitutions[item.institution].name : ""}</span>{item.id === account?.id && <Badge>Working account</Badge>}
         </div>)}
       </div>}
       {canManage ? <form onSubmit={addAccount} className={styles.inlineForm}>
@@ -366,6 +370,21 @@ function Integrations({ view, account, batches, canManage, disabled, run, monthT
         <label>{account.name} opening date (if known)<input type="date" value={openedOn} onChange={event => setOpenedOn(event.target.value)} /></label>
         <Button submit disabled={disabled || openedOn === (account.openedOn ?? "")}>Save opening date</Button>
       </form>}
+      {account && account.kind !== "CASH" && <div className={styles.inset}>
+        <div className={styles.rowHead}><div><h3>{institutionDetails?.name ?? "Bank or card statement source"}</h3>
+          <p>{institutionDetails?.fileHint ?? "Choose your statement institution to see its file import guidance."}</p></div><Badge>Live feed not connected</Badge></div>
+        {institutionDetails?.help && <a href={institutionDetails.help} target="_blank" rel="noreferrer">{institutionDetails.helpLabel}</a>}
+        {canManage && <form className={styles.inlineForm} onSubmit={event => {
+          event.preventDefault();
+          void run({ action: "SET_ACCOUNT_INSTITUTION", accountId: account.id, institution }, "Statement institution saved.");
+        }}>
+          <label>Financial institution<select aria-label="Financial institution" value={institution} onChange={event => setInstitution(event.target.value as FinancialInstitution | "")}>
+            <option value="">Not selected</option>
+            {Object.entries(financialInstitutions).map(([key, details]) => <option key={key} value={key}>{details.name}</option>)}
+          </select></label>
+          <Button submit disabled={disabled || institution === (account.institution ?? "")}>Save institution</Button>
+        </form>}
+      </div>}
       {account && <div className={styles.inset}>
         <div className={styles.rowHead}><div><h3>Test feed · {account.name}</h3><p>Sandbox setting only. No credentials, automatic sync, or live connection.</p></div><Badge tone={account.testFeed === "READY" ? "good" : "neutral"}>{word(account.testFeed)}</Badge></div>
         {canManage && <form className={styles.inlineForm} onSubmit={event => {
@@ -383,7 +402,7 @@ function Integrations({ view, account, batches, canManage, disabled, run, monthT
       {!account ? <Empty>{canManage ? "Add an account above to start an import." : "Ask a manager to add a financial account before importing."}</Empty> : <>
         <form className={styles.formStack} onSubmit={previewImport}>
           <div className={styles.formGrid}>
-            <label>Evidence type<select value={kind} onChange={event => { const next = event.target.value as AccountingBatch["kind"]; setKind(next); setMapping(account.importProfiles?.[next]?.mapping ?? {}); setSourceAccount(account.importProfiles?.[next]?.sourceAccount ?? ""); }}>
+            <label>Evidence type<select value={kind} onChange={event => { const next = event.target.value as AccountingBatch["kind"]; setKind(next); setMapping(account.importProfiles?.[next]?.mapping ?? {}); setNoHeader(account.importProfiles?.[next]?.noHeader ?? false); setSourceAccount(account.importProfiles?.[next]?.sourceAccount ?? ""); }}>
               {Object.entries(batchKinds).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
             </select></label>
             <label>Import label<input required value={label} onChange={event => setLabel(event.target.value)} placeholder="e.g. June operating statement" /></label>
@@ -427,8 +446,12 @@ function Integrations({ view, account, batches, canManage, disabled, run, monthT
               <label>Source account filter<input value={sourceAccount} onChange={event => setSourceAccount(event.target.value)} placeholder="Optional exact account name in file" /></label>
             </div>
           </details>
+          <label className={styles.check}><input type="checkbox" checked={noHeader} onChange={event => { setNoHeader(event.target.checked); setMapping({}); }} />
+            First row is a transaction, not column names
+          </label>
+          {noHeader && <p className={styles.hint}>Open the column mapping and enter positions such as Column 1, Column 2, and Column 5. Map every required field. The first row will be included.</p>}
           <div className={styles.actions}>
-            {canManage && <Button onClick={() => void run({ action: "SET_IMPORT_PROFILE", accountId: account.id, kind, mapping: body.mapping, sourceAccount: body.sourceAccount }, "Import mapping saved for this account and source.")} disabled={disabled}>Save mapping for next time</Button>}
+            {canManage && <Button onClick={() => void run({ action: "SET_IMPORT_PROFILE", accountId: account.id, kind, mapping: body.mapping, sourceAccount: body.sourceAccount, noHeader }, "Import mapping saved for this account and source.")} disabled={disabled}>Save mapping for next time</Button>}
             <Button submit primary={!currentPreview} disabled={disabled || feedBlocked || !csv.trim() || !label.trim()}>Preview import</Button>
             {preview && !currentPreview && <span className={styles.hint}>Inputs or records changed. Preview again before importing.</span>}
           </div>

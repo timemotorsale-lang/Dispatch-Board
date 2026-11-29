@@ -177,7 +177,7 @@ const mappingNames: Partial<Record<Field, string>> = {
  * source values. Preview strings are untrusted text, not spreadsheet-ready output.
  */
 export function parseAccountingCsv(
-  csv: string, kind: AccountingImportKind, mapping?: Record<string, string>, sourceAccount?: string,
+  csv: string, kind: AccountingImportKind, mapping?: Record<string, string>, sourceAccount?: string, noHeader = false,
 ): AccountingImportPreview {
   const failure = (error: string): AccountingImportPreview => ({ rows: [], errors: [error], ignored: 0 });
   if (csv.length > MAX_CSV_LENGTH) return failure("CSV exceeds the input size limit.");
@@ -189,11 +189,11 @@ export function parseAccountingCsv(
   const reader = readCsv(csv);
   let header = reader.next().value;
   while (header && isBlank(header)) header = reader.next().value;
-  if (!header) return failure("CSV has no header.");
+  if (!header) return failure(noHeader ? "CSV has no transaction rows." : "CSV has no header.");
   if (header.error) return failure(`Line ${header.line}: ${header.error}`);
   const columns = new Map<string, number>();
   for (const [index, label] of header.cells.entries()) {
-    const key = headerKey(label);
+    const key = noHeader ? "column" + (index + 1) : headerKey(label);
     if (!key) return failure("CSV contains an empty or unsupported header.");
     if (columns.has(key)) return failure("CSV contains duplicate or equivalent headers.");
     columns.set(key, index);
@@ -250,7 +250,12 @@ export function parseAccountingCsv(
 
   const preview: AccountingImportPreview = { rows: [], errors: [], ignored: 0 };
   let count = 0;
-  for (const record of reader) {
+  const first = header;
+  function* transactions() {
+    if (noHeader) yield first;
+    yield* reader;
+  }
+  for (const record of transactions()) {
     if (++count > MAX_ROWS) return failure("CSV exceeds the 10,000-record limit.");
     if (record.error) {
       preview.errors.push(`Line ${record.line}: ${record.error}`);
@@ -261,7 +266,7 @@ export function parseAccountingCsv(
       continue;
     }
     if (record.cells.length !== header.cells.length) {
-      preview.errors.push(`Line ${record.line}: Column count does not match the header.`);
+      preview.errors.push(`Line ${record.line}: Column count does not match ${noHeader ? "the first record" : "the header"}.`);
       continue;
     }
     const get = (field: Field) => record.cells[selected.get(field) ?? -1]?.trim() ?? "";
