@@ -70,6 +70,21 @@ test("staff prepares, another reviewer posts, and correction preserves both jour
     const posted = await view(date);
     expect(debit(posted, "5100") - debit(priorDate, "5100")).toBe(BigInt(5510));
     expect(credit(posted, "2000") - credit(priorDate, "2000")).toBe(BigInt(5510));
+    const periodTotal = (ledger: ShadowView) => BigInt(ledger.trial.find(item => item.code === "5100")?.periodDebits ?? "0");
+    expect(periodTotal(posted) - periodTotal(priorDate)).toBe(BigInt(5510));
+    await reviewPage.getByLabel("As-of date", { exact: true }).fill(date);
+    await reviewPage.getByRole("button", { name: "View balances", exact: true }).click();
+    const report = reviewPage.getByRole("region", { name: "Shadow financial report" });
+    await expect(report.getByText(/Shadow journals only, through 2026-08-17/)).toBeVisible();
+    const download = reviewPage.waitForEvent("download");
+    await report.getByRole("button", { name: "Download shadow trial balance" }).click();
+    const csv = await download;
+    expect(csv.suggestedFilename()).toBe("shadow-trial-balance-2026-08-17.csv");
+    const chunks: Buffer[] = [];
+    for await (const chunk of await csv.createReadStream()) chunks.push(Buffer.from(chunk));
+    const exported = Buffer.concat(chunks).toString("utf8");
+    expect(exported).toContain('"Captured at (UTC)","Ledger revision","Shadow lock ID"');
+    expect(exported).toContain('"Shadow unlocked at capture"');
     await expect(db.accountingShadowJournal.update({ where: { organizationId_id: { organizationId: org, id: entry.id } }, data: { description: "Should not change" } })).rejects.toThrow(/immutable/);
     await expect(db.$transaction(async tx => {
       const id = randomUUID();
@@ -87,7 +102,7 @@ test("staff prepares, another reviewer posts, and correction preserves both jour
     await row.getByLabel("Reversal date").fill(reversalDate);
     await row.getByLabel("Reason").fill("Synthetic correction of duplicate source");
     await row.getByRole("button", { name: "Post reversal", exact: true }).click();
-    await expect(row.getByText("Reversal recorded 2026-08-18", { exact: true })).toBeVisible();
+    await expect(row.getByText("Reversal recorded 2026-08-18 · after this cutoff", { exact: true })).toBeVisible();
     const corrected = await view(reversalDate);
     expect(debit(corrected, "5100") - debit(nextDate, "5100")).toBe(BigInt(5510));
     expect(credit(corrected, "5100") - credit(nextDate, "5100")).toBe(BigInt(5510));

@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/client";
-import { isShadowCode, reverseShadowLines, validShadowLines, type ShadowCode, type ShadowLine, type ShadowView } from "@/lib/accounting-console/shadow-journal";
+import { isShadowCode, reverseShadowLines, validShadowLines, type ShadowLine, type ShadowView } from "@/lib/accounting-console/shadow-journal";
 import { AccountingError, type AccountingAccess } from "./policy";
 import { centsFromDollars, type AccountingCommand } from "./workflow";
+import { readShadowTrial } from "./shadow-reports";
 import { readJournalVendorSources, readVendorPostingQueue, validateVendorJournal } from "./vendor-postings";
 import { assertShadowDateOpen, readShadowPeriods } from "./shadow-period";
 
@@ -55,6 +56,7 @@ export async function readShadowJournal(access: AccountingAccess, selected?: str
   const organizationId = access.organizationId;
   const asOf = dateText(effective);
   return prisma.$transaction(async tx => {
+    const capturedAt = new Date().toISOString();
     const draftWhere = { organizationId, status: "DRAFT" };
     const order = [{ postingDate: "desc" as const }, { createdAt: "desc" as const }, { id: "desc" as const }];
     const include = { ...linesInclude, reversedBy: { select: { id: true, postingDate: true } } };
@@ -65,20 +67,13 @@ export async function readShadowJournal(access: AccountingAccess, selected?: str
       orderBy: order, take: 101 - queued.length, include
     });
     const entries = [...queued, ...history];
-    const trial = await tx.$queryRaw<{ code: ShadowCode; debits: bigint; credits: bigint }[]>`
-      SELECT l."code", COALESCE(SUM(l."cents") FILTER (WHERE l."side"='DEBIT'),0) AS debits,
-        COALESCE(SUM(l."cents") FILTER (WHERE l."side"='CREDIT'),0) AS credits
-      FROM "AccountingShadowLine" l
-      JOIN "AccountingShadowJournal" j ON j."organizationId"=l."organizationId" AND j."id"=l."journalId"
-      WHERE j."organizationId"=${organizationId} AND j."status"='POSTED' AND j."postingDate"<=${asOf}::date
-      GROUP BY l."code" ORDER BY l."code"
-    `;
+    const trial = await readShadowTrial(tx, organizationId, asOf);
     const sources = new Map((await readJournalVendorSources(tx, organizationId, entries.slice(0, 100).map(entry => entry.id)))
       .map(row => [row.id, { vendorId: row.vendorId, documentId: row.vendorDocumentId }]));
     return {
       vendorQueue: await readVendorPostingQueue(tx, organizationId, currentDay),
       periods: await readShadowPeriods(tx, organizationId),
-      asOf, today: currentDay, drafts, hasMore: entries.length > 100,
+      asOf, today: currentDay, capturedAt, drafts, hasMore: entries.length > 100,
       entries: entries.slice(0, 100).map(entry => ({
         id: entry.id, postingDate: dateText(entry.postingDate), description: entry.description,
         reference: entry.reference, status: entry.status as ShadowView["entries"][number]["status"],
@@ -87,7 +82,7 @@ export async function readShadowJournal(access: AccountingAccess, selected?: str
         reversedOn: entry.reversedBy ? dateText(entry.reversedBy.postingDate) : null,
         reversalOfId: entry.reversalOfId, lines: storedLines(entry.lines), vendorSource: sources.get(entry.id)
       })),
-      trial: trial.map(row => ({ code: row.code, debits: String(row.debits), credits: String(row.credits) }))
+      trial
     };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
 }

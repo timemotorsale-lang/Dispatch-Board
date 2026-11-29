@@ -1,3 +1,4 @@
+import type { ShadowReportRow } from "./shadow-reports";
 import type { VendorPostingSource } from "./vendor-postings";
 import type { ShadowPeriods } from "./shadow-periods";
 
@@ -20,8 +21,8 @@ export type ShadowEntry = {
 export type ShadowView = {
   periods: ShadowPeriods;
   vendorQueue: { sources: VendorPostingSource[]; hasMore: boolean };
-  asOf: string; today: string; entries: ShadowEntry[]; hasMore: boolean; drafts: number;
-  trial: { code: ShadowCode; debits: string; credits: string }[];
+  asOf: string; today: string; capturedAt: string; entries: ShadowEntry[]; hasMore: boolean; drafts: number;
+  trial: ShadowReportRow[];
 };
 export function isShadowCode(value: unknown): value is ShadowCode {
   return typeof value === "string" && Object.hasOwn(shadowAccounts, value);

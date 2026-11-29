@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { shadowAccounts, type ShadowEntry, type ShadowView } from "@/lib/accounting-console/shadow-journal";
 import styles from "./accounting-console.module.css";
+import { ShadowFinancialReport } from "./shadow-financial-report";
 import { ShadowVendorDraft } from "./shadow-vendor-draft";
 import { ShadowPeriods } from "./shadow-periods";
 
@@ -151,6 +152,7 @@ export function ShadowLedger({ canReview, viewerId }: { canReview: boolean; view
           <b className={styles.amount}>{amount(net(row) < zero ? -net(row) : net(row))}</b>
         </li>)}</ul> : <p>No shadow journals have been posted through this date.</p>}
       </section>
+      <ShadowFinancialReport rows={view.trial} asOf={view.asOf} lockedThrough={view.periods.lockedThrough} currentLockId={view.periods.currentId} capturedAt={view.capturedAt} revision={view.periods.revision} />
       <section className={styles.panel} aria-label="Journal review">
         <h2>Journal review</h2>
         <p>{view.drafts} awaiting review. {view.hasMore ? "Showing the first 100, with drafts first. The trial balance includes the full posted ledger." : "Drafts appear first."}</p>
