@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { shadowAccounts, type ShadowEntry, type ShadowView } from "@/lib/accounting-console/shadow-journal";
 import styles from "./accounting-console.module.css";
+import { ShadowVendorDraft } from "./shadow-vendor-draft";
 import { ShadowPeriods } from "./shadow-periods";
 
 const endpoint = "/api/accounting-console";
@@ -62,7 +63,7 @@ export function ShadowLedger({ canReview, viewerId }: { canReview: boolean; view
     try {
       if (body) {
         let payload = body;
-        if (body.action === "SHADOW_DRAFT" || body.action === "SHADOW_REVERSE") {
+        if (body.action === "SHADOW_DRAFT" || body.action === "SHADOW_REVERSE" || body.action === "SHADOW_VENDOR_DRAFT") {
           const signature = new TextEncoder().encode(JSON.stringify([viewerId, body]));
           const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", signature)), byte => byte.toString(16).padStart(2, "0")).join("");
           if (request.current?.digest !== digest) {
@@ -75,7 +76,7 @@ export function ShadowLedger({ canReview, viewerId }: { canReview: boolean; view
         }
         await result(await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }));
         saved = true;
-        if (body.action === "SHADOW_DRAFT" || body.action === "SHADOW_REVERSE") {
+        if (body.action === "SHADOW_DRAFT" || body.action === "SHADOW_REVERSE" || body.action === "SHADOW_VENDOR_DRAFT") {
           request.current = null;
           try { sessionStorage.removeItem(pendingWriteKey); } catch { /* optional */ }
         }
@@ -136,6 +137,7 @@ export function ShadowLedger({ canReview, viewerId }: { canReview: boolean; view
       </form>}
     </section>
     {view && <>
+      <ShadowVendorDraft queue={view.vendorQueue} busy={busy} run={run} />
       <ShadowPeriods periods={view.periods} asOf={view.asOf} canReview={canReview} busy={busy} run={run} showTrial={day => run(undefined, "Month-end trial balance loaded. Review it before locking.", day)} />
       <section className={styles.panel} aria-label="Shadow trial balance">
         <h2>Shadow trial balance</h2>
@@ -156,6 +158,7 @@ export function ShadowLedger({ canReview, viewerId }: { canReview: boolean; view
         {view.entries.map(entry => <article key={entry.id} className={styles.record}>
           <div className={styles.rowHead}>
             <div><h3>{entry.description}</h3><p>{entry.postingDate} · {entry.reference}</p>
+              {entry.vendorSource && <a href={"/customers/vendors/" + encodeURIComponent(entry.vendorSource.vendorId)}>Open source vendor</a>}
               {entry.reversedOn && <p>Reversal recorded {entry.reversedOn}{entry.reversedOn > view.asOf ? " · after this cutoff" : ""}</p>}</div>
             <strong>{entry.status === "DRAFT" ? "Awaiting review" : entry.status === "POSTED" ? "Posted in shadow" : "Discarded"}</strong>
           </div>

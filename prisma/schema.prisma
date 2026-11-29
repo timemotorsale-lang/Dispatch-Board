@@ -11375,6 +11375,7 @@ model VendorBillingDocument {
   createdAt DateTime @default(now())
   vendor Vendor @relation(fields: [organizationId, vendorId], references: [organizationId, id], onDelete: Restrict)
   agreement VendorBillingAgreement? @relation(fields: [organizationId, vendorId, agreementId], references: [organizationId, vendorId, id], onDelete: Restrict)
+  shadowJournals AccountingShadowJournal[]
   lines VendorBillingLine[]
   dueItems VendorBillingDueItem[]
   allocations VendorBillingAllocation[]
@@ -12756,6 +12757,10 @@ model AccountingShadowJournal {
   resolvedBy     String?
   resolvedAt     DateTime?
   reversalOfId   String?
+  vendorId String?
+  vendorDocumentId String?
+  vendorDocumentVersion Int?
+  vendorDocument VendorBillingDocument? @relation(fields: [organizationId, vendorId, vendorDocumentId], references: [organizationId, vendorId, id], onDelete: Restrict, map: "AccountingShadowJournal_vendor_document_fkey")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   reversalOf     AccountingShadowJournal? @relation("AccountingShadowReversal", fields: [organizationId, reversalOfId], references: [organizationId, id], onDelete: Restrict, map: "AccountingShadowJournal_reversal_fkey")
   reversedBy     AccountingShadowJournal? @relation("AccountingShadowReversal")

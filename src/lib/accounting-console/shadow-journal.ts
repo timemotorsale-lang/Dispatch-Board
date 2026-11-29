@@ -1,3 +1,4 @@
+import type { VendorPostingSource } from "./vendor-postings";
 import type { ShadowPeriods } from "./shadow-periods";
 
 export const shadowAccounts = {
@@ -14,10 +15,11 @@ export type ShadowLine = { code: ShadowCode; side: "DEBIT" | "CREDIT"; cents: nu
 export type ShadowEntry = {
   id: string; postingDate: string; description: string; reference: string; status: "DRAFT" | "POSTED" | "DISCARDED";
   createdBy: string; resolvedBy: string | null; resolvedAt: string | null; reversalOfId: string | null; reversedById: string | null; reversedOn: string | null;
-  lines: ShadowLine[];
+  lines: ShadowLine[]; vendorSource?: { vendorId: string; documentId: string };
 };
 export type ShadowView = {
   periods: ShadowPeriods;
+  vendorQueue: { sources: VendorPostingSource[]; hasMore: boolean };
   asOf: string; today: string; entries: ShadowEntry[]; hasMore: boolean; drafts: number;
   trial: { code: ShadowCode; debits: string; credits: string }[];
 };
