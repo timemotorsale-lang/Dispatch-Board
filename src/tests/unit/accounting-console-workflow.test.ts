@@ -24,6 +24,14 @@ function imports(state: AccountingState, bank: string, wave: string, endA: strin
   applyAccountingCommand(state, report(state, "WAVE", wave, endB), staff);
 }
 describe("Accounting Console pilot", () => {
+  it("allows only a reviewer to record December opening evidence without posting a row", () => {
+    const state = start();
+    const change = { action: "SET_BACKFILL_OPENING", accountId: state.accounts[0].id, on: "2025-12-01", bank: "120.50", wave: "120.50", reference: "November closing evidence" };
+    expect(() => applyAccountingCommand(state, change, staff)).toThrow(/reviewer/);
+    applyAccountingCommand(state, change, reviewer);
+    expect(state.accounts[0].backfillOpening).toMatchObject({ bankCents: 12050, waveCents: 12050, actor: "reviewer" });
+    expect(state.rows).toHaveLength(0);
+  });
   it("lets a manager save the Wells Fargo or Capital One statement source without enabling live access", () => {
     const state = start();
     const accountId = state.accounts[0].id;

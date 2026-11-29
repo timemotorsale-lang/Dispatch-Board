@@ -2,11 +2,12 @@
 
 ## First comparison
 
-Use October 2026 as the proposed comparison month until Time Motor Sales chooses a different completed month. Keep Wave as the official ledger. Compare each bank or card account independently, including accounts that had no activity. Use a masked internal account label and keep original statements in the existing protected document location. Do not paste passwords, tokens, or full account numbers into the console.
+Start December 1, 2025. Compare December 2025 first, then work forward one month at a time. Verify the December opening balance for each applicable account using its actual prior statement or other approved opening-balance evidence. Keep Wave as the official ledger. Compare each bank or card account independently, including accounts that had no activity. Use a masked internal account label and keep original statements in the existing protected document location. Do not paste passwords, tokens, or full account numbers into the console.
 
-1. In Accounting Console, open **Integrations** and add or select the working bank or card account. Save its financial institution as **Wells Fargo** or **Capital One**.
+1. In Accounting Console, open **Integrations** and add or select the working bank or card account. Save its financial institution as **Wells Fargo**, **Capital One**, **U.S. Bank**, or **Chase**. Set up each account separately even when the institution is the same.
 2. Download account-level activity and obtain the matching original statement. If a card closes on another day, reconcile its actual statement cycle first. For a calendar month comparison, assemble or obtain verified coverage and balances at the calendar cutoffs. Do not reuse the issuer's different cutoff as if it were month-end.
 3. Preview the report with the opening and ending balances. For a CSV without column names, choose **First row is a transaction** and map the numbered columns. Confirm signed direction and coverage in the preview rather than relying on a presumed layout.
+   In **Integrations → December 2025 opening evidence**, a reviewer records the date, the separately verified statement and Wave balances, and the evidence reference when the November signed-off pair is not already available. The backfill checks these against December's opening, without creating a journal.
    For zero activity, retain the original statement and import a header-only file containing `Date,Description,Amount` with header mode on and verified opening and ending balances that are equal.
 4. Import the Wave account detail for the same verified period. Resolve differences, classify items still awaiting review, and retain evidence of the tie-out for the shadow ledger comparison.
 

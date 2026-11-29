@@ -6,6 +6,7 @@ export type AccountingImportKind = typeof ACCOUNTING_IMPORT_KINDS[number];
 export type AccountingAccount = {
   id: string; name: string; kind: "BANK" | "CARD" | "CASH";
   institution?: FinancialInstitution;
+  backfillOpening?: { on: string; bankCents: number; waveCents: number; reference: string; actor: string; at: string };
   testFeed: "READY" | "PAUSED" | "DISCONNECTED"; createdAt: string; openedOn?: string;
   importProfiles?: Partial<Record<AccountingImportKind, { mapping: Record<string, string>; sourceAccount?: string; noHeader?: boolean }>>;
 };

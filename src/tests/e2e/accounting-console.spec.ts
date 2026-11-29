@@ -174,6 +174,22 @@ test("Accounting Console imports, reconciles and signs off a Wave pilot without 
     await expect(page.getByText("They owe us", { exact: true })).toBeVisible();
     await expect(page.getByText("We owe them", { exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await command(page.request, "SET_ACCOUNT_OPEN_DATE", { openedOn: "" });
+    await page.reload();
+    await page.getByRole("button", { name: "Month-end", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Historical backfill" })).toBeVisible();
+    await page.getByRole("button", { name: "Open December 2025", exact: true }).click();
+    await expect(page.getByLabel("Month to close", { exact: true })).toHaveValue("2025-12");
+    await signed.getByRole("button", { name: "Open imports", exact: true }).click();
+    await expect(page.getByLabel("Period start")).toHaveValue("2025-12-01");
+    await expect(page.getByLabel("Period end")).toHaveValue("2025-12-31");
+    await page.getByText("December 2025 opening evidence", { exact: true }).click();
+    await page.getByLabel("Statement opening (USD)", { exact: true }).fill("70.50");
+    await page.getByLabel("Wave opening (USD)", { exact: true }).fill("70.50");
+    await page.getByLabel("Opening evidence reference", { exact: true }).fill("Synthetic November closing statement");
+    await page.getByRole("button", { name: "Save reviewed opening evidence", exact: true }).click();
+    await expect(page.getByText("December opening evidence saved.", { exact: true })).toBeVisible();
+    expect((await get()).accounts.find(item => item.id === account.id)?.backfillOpening).toMatchObject({ on: "2025-12-01", bankCents: 7050, waveCents: 7050 });
   } finally {
     await staffContext.close();
     await unknownContext.close();

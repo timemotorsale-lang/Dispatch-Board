@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { parseAccountingCsv, type AccountingImportRow } from "@/lib/accounting-console/imports";
 import { closeForDate, reconciliation, sumCents, suggestedMatches } from "@/lib/accounting-console/reconcile";
 import { ACCOUNTING_IMPORT_KINDS, type AccountingAllocation, type AccountingImportKind, type AccountingRow, type AccountingState, type AllocationLine } from "@/lib/accounting-console/types";
+import { historicalStart } from "@/lib/accounting-console/historical-close";
 import { financialInstitutions, type FinancialInstitution } from "@/lib/accounting-console/bank-institutions";
 import { AccountingError } from "./error";
 import type { AccountingAccess } from "./policy";
@@ -155,6 +156,19 @@ export function applyAccountingCommand(state: AccountingState, input: Accounting
     if (target.institution === selected) return { unchanged: true };
     target.institution = selected;
     event(selected ? "Selected " + financialInstitutions[selected].name + " as the statement source for " + target.name + "." : "Cleared the institution for " + target.name + ".");
+  } else if (action === "SET_BACKFILL_OPENING") {
+    requireReview();
+    const target = account();
+    const on = date(input.on);
+    if (on !== historicalStart + "-01" && (on.slice(0, 7) !== historicalStart || on !== target.openedOn)) fail("Use December 1 or this account’s documented opening date in December.");
+    const bankCents = centsFromDollars(input.bank);
+    const waveCents = centsFromDollars(input.wave);
+    if (target.openedOn && target.openedOn > historicalStart + "-31") fail("This account was not open in December 2025.");
+    if (target.openedOn && target.openedOn > on && (bankCents !== 0 || waveCents !== 0)) fail("An account not yet open on the evidence date must have zero opening balances.");
+    const reference = str(input.reference, "opening-balance evidence reference", 180);
+    if (reference.length < 8) fail("Identify the reviewed opening-balance evidence.");
+    target.backfillOpening = { on, bankCents, waveCents, reference, actor: user, at };
+    event("Reviewed opening evidence for " + target.name + " on " + on + " · Bank cents " + bankCents + " · Wave cents " + waveCents + " · " + reference);
   } else if (action === "SET_ACCOUNT_OPEN_DATE") {
     requireManage();
     const target = account();
