@@ -6,6 +6,7 @@ import type { AccountingAccount, AccountingAllocation, AccountingBatch, Accounti
 import { allocationSuggestion, reconciliation, suggestedMatches } from "@/lib/accounting-console/reconcile";
 import { monthlyCloseQueue, signedMonthBalances } from "@/lib/accounting-console/month-close";
 import styles from "./accounting-console.module.css";
+import { ShadowLedger } from "./shadow-ledger";
 
 const endpoint = "/api/accounting-console";
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
@@ -21,6 +22,7 @@ const tabs = [
   ["close", "Close"],
   ["month", "Month-end"],
   ["vendors", "Vendor balances"],
+  ["ledger", "Shadow ledger"],
   ["integrations", "Integrations"],
   ["status", "Status"],
 ] as const;
@@ -260,6 +262,7 @@ export function AccountingConsole({ canReview, canManage }: { canReview: boolean
         {current === "integrations" ? <Integrations key={`${account?.id}:${target?.from}:${target?.missingSource}`} monthTarget={target} view={view} account={account} batches={batches} canManage={canManage} disabled={disabled} run={run} /> :
           current === "status" ? <Status view={view} /> :
           current === "vendors" ? <VendorBalancesPanel view={view} /> :
+          current === "ledger" ? <ShadowLedger canReview={canReview} viewerId={view.viewerId ?? ""} /> :
           current === "month" ? <MonthEnd view={view} month={month} setMonth={setMonth} onOpen={item => {
             setGuided(true); setMonth(item.from.slice(0, 7));
             setAccountId(item.account.id); setBank(""); setWave("");

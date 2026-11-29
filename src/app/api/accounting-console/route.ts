@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/server/auth/current-user";
 import { AccountingError, requireAccountingAccess } from "@/server/accounting-console/policy";
 import { readAccountingConsole, runAccountingCommand } from "@/server/accounting-console/service";
+import { readShadowJournal, runShadowCommand } from "@/server/accounting-console/shadow-journal";
 import type { AccountingCommand } from "@/server/accounting-console/workflow";
 
 const headers = { "Cache-Control": "private, no-store" };
@@ -42,14 +43,19 @@ async function requestBody(request: Request): Promise<AccountingCommand> {
   return input as AccountingCommand;
 }
 
-export async function GET() {
-  try { return respond(await readAccountingConsole(await requireAccountingAccess(await getCurrentUser()))); }
+export async function GET(request: Request) {
+  try {
+    const access = await requireAccountingAccess(await getCurrentUser());
+    const query = new URL(request.url).searchParams;
+    return respond(query.get("section") === "ledger" ? await readShadowJournal(access, query.get("asOf") ?? undefined) : await readAccountingConsole(access));
+  }
   catch (error) { return failure(error); }
 }
 
 export async function POST(request: Request) {
   try {
     const access = await requireAccountingAccess(await getCurrentUser());
-    return respond(await runAccountingCommand(access, await requestBody(request)));
+    const input = await requestBody(request);
+    return respond(typeof input.action === "string" && input.action.startsWith("SHADOW_") ? await runShadowCommand(access, input) : await runAccountingCommand(access, input));
   } catch (error) { return failure(error); }
 }

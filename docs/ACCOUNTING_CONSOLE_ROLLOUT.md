@@ -46,7 +46,7 @@ Use a common connector setup flow with an owner, authorized account, read scope,
 
 ## Current build status
 
-The local preview covers evidence imports, reconciliation, reviewed allocations, sandbox connection setup, a per-account and cross-account close queue, and read-only vendor receivables and payables. Vendor balances are one subledger view, not the company's consolidated AR or AP. Next implementation is the normalized shadow ledger and source-linked posting proposals for the dealership's transaction pathways. Financial reports, production provider connections, tax packages, and cutover remain open. The synthetic sign-off tests verify exact periods and permissions, not continuity between real consecutive statements.
+The local preview covers evidence imports, reconciliation, reviewed allocations, sandbox connection setup, a per-account and cross-account close queue, and read-only vendor receivables and payables. Vendor balances are one subledger view, not the company's consolidated AR or AP. The Shadow ledger adds normalized USD journals, a separate reviewer, posted lines that cannot be edited, linked reversals, and an as-of trial balance. Its initial chart and manually entered source references are for parallel testing, not an approved recognition policy. The next slice will add period locking and source-linked posting proposals, starting with posted vendor documents. Complete financial statements, production provider connections, tax packages, and cutover remain open. The synthetic sign-off checks do not establish continuity between real consecutive statements.
 
 ## Decisions and access needed during rollout
 

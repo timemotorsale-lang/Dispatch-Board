@@ -2671,6 +2671,7 @@ model MoneyDailyClose {
 
 model Organization {
   accountingConsolePilot AccountingConsolePilot?
+  shadowJournals AccountingShadowJournal[]
   dealerCenterReportImports DealerCenterReportImport[]
   collectionAccounts CollectionAccount[]
   collectionsImportRuns CollectionsImportRun[]
@@ -12737,4 +12738,39 @@ model AccountingConsolePilot {
   state          Json
   updatedAt      DateTime     @updatedAt
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+}
+
+model AccountingShadowJournal {
+  organizationId String
+  id             String
+  requestKey     String
+  fingerprint    String
+  postingDate    DateTime @db.Date
+  description    String
+  reference      String
+  status         String   @default("DRAFT")
+  createdBy      String
+  createdAt      DateTime @default(now())
+  resolvedBy     String?
+  resolvedAt     DateTime?
+  reversalOfId   String?
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  reversalOf     AccountingShadowJournal? @relation("AccountingShadowReversal", fields: [organizationId, reversalOfId], references: [organizationId, id], onDelete: Restrict, map: "AccountingShadowJournal_reversal_fkey")
+  reversedBy     AccountingShadowJournal? @relation("AccountingShadowReversal")
+  lines          AccountingShadowLine[]
+  @@id([organizationId, id])
+  @@unique([organizationId, requestKey])
+  @@unique([organizationId, reversalOfId])
+  @@index([organizationId, status, postingDate])
+}
+
+model AccountingShadowLine {
+  organizationId String
+  journalId      String
+  position       Int
+  code           String
+  side           String
+  cents          Int
+  journal        AccountingShadowJournal @relation(fields: [organizationId, journalId], references: [organizationId, id], onDelete: Restrict, map: "AccountingShadowLine_journal_fkey")
+  @@id([organizationId, journalId, position])
 }
