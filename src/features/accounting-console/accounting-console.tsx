@@ -15,9 +15,10 @@ import { ShadowLedger } from "./shadow-ledger";
 import { Transactions } from "./transactions";
 import { shadowAccounts } from "@/lib/accounting-console/shadow-journal";
 import { BankAccountWorklist } from "./bank-account-worklist";
-import { closeAccountNext, guidedCloseStatus } from "@/lib/accounting-console/guided-close";
+import { closeAccountNext, closeReviewTasks, guidedCloseStatus } from "@/lib/accounting-console/guided-close";
 import { GuidedCloseChecklist } from "./guided-close-checklist";
 import { SalesAndPayments } from "./sales-and-payments";
+import { ReviewAssistant } from "./review-assistant";
 import { ReceiptInbox, SourceReceipts } from "./receipt-inbox";
 import { BillsWorkbench, InventoryPurchases, PurchaseCatalog, PurchaseVendors } from "./purchases";
 
@@ -841,6 +842,9 @@ function Reconcile({ view, account, rows, bank, wave, balance, pickers, disabled
           </div>) : <p className={styles.hint}>No unmatched posted Wave entries.</p>}</fieldset>
           <fieldset><legend>Processor <span>{processorRows.length}</span></legend>{processorRows.length ? processorRows.map(row => <RowChoice key={row.id} row={row} selected={selected.processorIds.includes(row.id)} onChange={() => toggle("processorIds", row.id)} disabled={disabled || closed} />) : <p className={styles.hint}>No processor evidence in this period.</p>}</fieldset>
         </div>
+        {bank && wave && selected.bankIds.length === 1 && !closed && samePeriod &&
+          <ReviewAssistant task="match" key={selected.bankIds[0]} rowId={selected.bankIds[0]} bankId={bank.id} waveId={wave.id}
+            revision={view.revision} disabled={disabled} onStage={candidate => { if (candidate.match) setSelection(candidate.match); }} />}
         <div className={styles.actionBar}>
           <div><strong>Selected totals</strong><p>Bank {money(bankTotal)} · Wave {money(bookTotal)}{selected.processorIds.length ? ` · Processor ${money(processorTotal)}` : ""}</p>{!samePeriod && <p>Choose files with identical period dates to save a match.</p>}{!payoutComplete && <p>Select every entry in the same processor payout.</p>}</div>
           <Button primary disabled={disabled || closed || !canMatch} onClick={() => void run({ action: "MATCH", accountId: account.id, ...selected }, "Match saved.").then(result => {
@@ -906,6 +910,8 @@ function AllocationEditor({ view, row, draft, disabled, run }: {
       <div><strong>{suggestion.account}{suggestion.pathway ? ` · ${suggestion.pathway}` : ""}</strong><p>{suggestion.reason}</p></div>
       <Button disabled={disabled || locked} onClick={() => update(lines[0].id, { account: suggestion.account, pathway: suggestion.pathway ?? "" })}>Use on first line</Button>
     </div>}
+    {!locked && <ReviewAssistant task="allocation" rowId={row.id} revision={view.revision} disabled={disabled}
+      onStage={candidate => { if (candidate.allocation) update(lines[0].id, { account: candidate.allocation.account, pathway: candidate.allocation.pathway ?? "" }); }} />}
     <fieldset disabled={disabled || locked} className={styles.editorFields}>
       <legend className={styles.srOnly}>Allocation split lines</legend>
       {lines.map((line, index) => <fieldset key={line.id} className={styles.splitLine}>
@@ -1173,6 +1179,26 @@ function MonthEnd({ view, month: selectedMonth, setMonth, onOpen, onOpening, onS
       <label className={styles.filter}>Month to close<input type="month" value={month} onChange={event => setMonth(event.target.value)} /></label>
       <strong>{displayMonth(month)}</strong>
     </div>
+    <details className={styles.assistantReview}>
+      <summary>Close Assistant · What needs attention?</summary>
+      <p>Next actions from the saved checklist and account records. Nothing is signed off here.</p>
+      {!checklist.valid ? <p>Choose a finished month from December 2025 onward.</p> : <>
+        {!queue.length && <Button onClick={() => onSetup(month)}>Set up an account</Button>}
+        {missingOpening && <p><Button onClick={() => onOpening(missingOpening.account.id, month)}>Open opening evidence · {missingOpening.account.name}</Button></p>}
+        {historyMonth && (historyMonth.priorMissing.length > 0 || historyMonth.continuity.length > 0) &&
+          <p>Review prior-month sign-off and opening balances in the close queue below.</p>}
+        <ol>
+          {queue.filter(item => item.stage !== "signed").map(item => <li key={item.account.id}>
+            <strong>{item.account.name}</strong>{item.issues.length ? " — " + item.issues[0] : " — Ready for account review."}{" "}
+            <Button onClick={() => onOpen(item)}>{closeAccountNext(item)}</Button>
+          </li>)}
+          {checklist.missingTasks.map(task => <li key={task}><a href={"#close-review-" + task}>{closeReviewTasks[task].label}</a> — Review or record supporting evidence.</li>)}
+        </ol>
+        {checklist.stale ? <p>Signed evidence changed. An authorized reviewer needs to review the existing sign-off.</p> :
+          checklist.active ? <p>This month is signed off.</p> :
+            checklist.ready ? <p>Evidence is ready for the authorized reviewer’s sign-off below.</p> : null}
+      </>}
+    </details>
     <GuidedCloseChecklist key={month} month={month} status={checklist} signedCount={signed} accountCount={queue.length}
       canReview={canReview} disabled={disabled} openBank={openBank} openReport={report => onReport(month, report)}
       openSales={() => onSales(month)} openPurchases={destination => onPurchases(month, destination)}

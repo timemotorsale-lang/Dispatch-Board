@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { businessDate } from "@/lib/money-resources";
+import { evidenceOverlap } from "@/lib/accounting-console/review-assistant";
 import { receiptBankCandidates } from "@/lib/accounting-console/sales-evidence";
 import { emptyAccountingState, type AccountingState } from "@/lib/accounting-console/types";
 import { readStructuredDocument } from "@/server/document-library/read-document";
@@ -15,7 +16,7 @@ export type ReceiptRow = {
   targetLabel: string | null; targetContext: string | null; targetAccount: string | null; targetDate: string | null;
 };
 export type ReceiptCandidate = {
-  id: string; kind: "bank" | "bill" | "payment"; date: string; label: string; context: string; accountId?: string;
+  id: string; kind: "bank" | "bill" | "payment"; date: string; label: string; context: string; accountId?: string; reason?: string;
 };
 const shift = (date: string, days: number) => new Date(Date.parse(date) + days * 86400000);
 function details(input: Record<string, unknown>) {
@@ -134,6 +135,12 @@ export async function updateReceipt(access: AccountingAccess, input: Record<stri
     SET "merchant" = ${merchant}, "receiptDate" = ${date}::date, "amountCents" = ${cents}
     WHERE "organizationId" = ${organizationId} AND "id" = ${id}::uuid AND "targetId" IS NULL`;
   if (!updated) throw new AccountingError("This receipt changed. Refresh the inbox.", 409);
-  candidates.sort((a, b) => Math.abs(Date.parse(a.date) - Date.parse(date)) - Math.abs(Date.parse(b.date) - Date.parse(date)) || a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id));
-  return { candidates: candidates.slice(0, 25), more: candidates.length > 25 };
+  const comparisons = candidates.map(candidate => {
+    const overlap = evidenceOverlap(merchant, candidate.label);
+    const days = Math.abs(Date.parse(candidate.date) - Date.parse(date)) / 86400000;
+    return { candidate, overlap, days };
+  }).sort((a, b) => b.overlap - a.overlap || a.days - b.days || a.candidate.kind.localeCompare(b.candidate.kind) || a.candidate.id.localeCompare(b.candidate.id));
+  return { candidates: comparisons.slice(0, 25).map(({ candidate, overlap, days }) => ({ ...candidate,
+    reason: ["Exact amount", days ? days + (days === 1 ? " day apart" : " days apart") : "Same date", ...(overlap ? ["Merchant wording overlaps"] : [])].join(" · "),
+  })), more: candidates.length > 25 };
 }

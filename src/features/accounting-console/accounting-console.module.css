@@ -406,3 +406,13 @@ html:has(.console) {
 .sourceReceipts { font-size: 0.875rem; margin-top: 0.3rem; }
 .sourceReceipts summary { cursor: pointer; }
 .sourceReceipts ul { margin-block: 0.35rem; }
+
+.assistantReview {
+  margin-block: 0.75rem;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid var(--accounting-border, #ccd9e8);
+  border-radius: 0.6rem;
+}
+.assistantReview summary { cursor: pointer; font-weight: 650; }
+.assistantReview ol { padding-inline-start: 1.5rem; }
+.assistantReview ol li { margin-block: 0.45rem; }

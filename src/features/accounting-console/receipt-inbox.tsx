@@ -117,7 +117,7 @@ export function ReceiptInbox({ openBank }: { openBank: (id: string, month: strin
         {matches.more && <p>Showing the first 25 candidates. Check the source records if the right one is not listed.</p>}
         {matches.candidates.map(item => <label key={item.kind + ":" + item.id}>
           <input type="radio" name="receipt-target" checked={choice?.kind === item.kind && choice.id === item.id} onChange={() => setChoice(item)} />
-          <span><strong>{item.label}</strong> · {targetLabels[item.kind]} · {item.date}<br /><small>{item.context}</small></span>
+          <span><strong>{item.label}</strong> · {targetLabels[item.kind]} · {item.date}<br /><small>{item.context}{item.reason ? " · " + item.reason : ""}</small></span>
         </label>)}
         <button className={styles.primary} type="button" disabled={!choice || busy} onClick={() => {
           if (!choice) return;

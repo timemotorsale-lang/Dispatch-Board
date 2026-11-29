@@ -40,7 +40,7 @@ export function GuidedCloseChecklist({ month, status, signedCount, accountCount,
       </article>
       {status.tasks.map(task => {
         const saved = status.record?.tasks[task];
-        return <article key={task} className={styles.record}>
+        return <article key={task} id={"close-review-" + task} tabIndex={-1} className={styles.record}>
           <div className={styles.rowHead}>
             <div><h3>{closeReviewTasks[task].label}</h3>
               <p>{saved ? saved.reference : "Compare the period’s supporting records with the books."}</p>
