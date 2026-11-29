@@ -11392,6 +11392,8 @@ model VendorBillingLine {
   description String
   amountCents Int
   workJobId String?
+  purchaseItem String?
+  purchaseAccount String?
   document VendorBillingDocument @relation(fields: [organizationId, vendorId, documentId], references: [organizationId, vendorId, id], onDelete: Restrict)
   @@index([organizationId, vendorId, workJobId])
 }

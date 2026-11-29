@@ -28,6 +28,14 @@ An accounting reviewer can sign off the checklist for a completed month only aft
 
 The checklist sign-off does not close Wave or freeze the preview ledger. Preview balance sheet, profit and loss, and trial balance links open as of the selected month-end. The existing preview period lock is separate. Use approved Wave reports for official books and tax handoff.
 
+## Purchases
+
+Use **Purchases → Inventory purchases** to check stock acquisitions and commitments that do not yet have a stock record. Missing VINs, source evidence, actual acquisition costs, receipts and title readiness are flagged. Open the exact stock record or acquisition case to resolve the gap. An item with operating evidence is not necessarily matched to cash or booked in Wave.
+
+**Purchases → Bills** lists vendor payables without mixing in loans, receivables, or voided drafts. It reuses Vendor Billing to receive a bill, approve work, record one repair batch payment or view the saved settlement. **Purchase items** suggest descriptions and categories on bill lines, and suggestions are editable in the existing draft workflow. They do not post journals or replace vehicle inventory.
+
+From the close checklist, **Bills we owe** opens documents dated through the cutoff and uses payment allocations effective through that date. Approval status is current, so the worklist is not a historical payables report. **Vehicles & financing** opens stock acquisitions through the cutoff, with current operational evidence and open acquisition follow-ups. Use official Wave records to verify the balances and ledger postings.
+
 ## Integration coverage
 
 | Source | Implemented behavior | Not part of this pilot |

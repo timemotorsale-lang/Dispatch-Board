@@ -53,6 +53,7 @@ async function matchWork(db: Tx, vendorId: string, document: Awaited<ReturnType<
 }
 async function createDocument(db: Tx, vendorId: string, actorId: string, raw: Record<string, unknown>, extra: { agreementId?: string; periodKey?: string; kind?: string; status?: string } = {}, existing?: Awaited<ReturnType<typeof invoice>>) {
   const direction = billingDirection(raw.direction), lines = normalizeBillingLines(raw.lines), taxCents = billingCents(raw.tax || "0",true);
+  if (direction !== "PAYABLE" && lines.some(line => line.purchaseItem || line.purchaseAccount)) throw new VendorBillingError("Purchase items apply to bills we owe only.");
   const amountCents = lines.reduce((sum,line) => sum + line.amountCents,0) + taxCents;
   if (amountCents > 1000000000) throw new VendorBillingError("The total including tax exceeds $10,000,000.");
   const number = billingText(raw.number,"Invoice number",100), issueDate = billingDate(raw.issueDate), dueDate = billingDate(raw.dueDate);

@@ -34,5 +34,9 @@ test("close checklist saves month-specific evidence and returns from exact month
   await page.getByRole("button", { name: "Back to close checklist", exact: true }).click();
   await expect(month).toHaveValue("2026-09");
   await expect(row.getByText(reference, { exact: true })).toBeVisible();
+  await row.getByRole("button", { name: "Review bills through cutoff" }).click();
+  await expect(page.getByRole("region", { name: "Purchase bills" })).toContainText("Close cutoff 2026-09-30");
+  await page.getByRole("button", { name: "Back to close checklist", exact: true }).click();
+  await expect(month).toHaveValue("2026-09");
   await expect(page.getByRole("button", { name: "Sign off checklist", exact: true })).toHaveCount(0);
 });

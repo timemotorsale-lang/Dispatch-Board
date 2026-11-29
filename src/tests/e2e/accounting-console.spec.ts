@@ -91,7 +91,7 @@ test("the accounting landing page has only its own responsive sidebar toggle", a
   await expect(page.getByRole("tooltip")).toHaveText("Banking");
   await banking.focus();
   await page.keyboard.press("Tab");
-  await expect(page.getByRole("tooltip")).toHaveText("Vendors");
+  await expect(page.getByRole("tooltip")).toHaveText("Purchases");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("tooltip")).toHaveCount(0);
   await banking.click();
@@ -142,14 +142,14 @@ test("the accounting landing page has only its own responsive sidebar toggle", a
     const mobileToggle = mobile.getByRole("button", { name: "Toggle accounting sidebar", exact: true });
     await expect(mobileToggle).toHaveAttribute("aria-expanded", "false");
     await expect(mobile.locator("[data-scrollbar-track]")).toBeVisible();
-    await rail.getByRole("button", { name: "Vendors", exact: true }).tap();
+    await rail.getByRole("button", { name: "Purchases", exact: true }).tap();
     await expect(mobileToggle).toHaveAttribute("aria-expanded", "true");
     await expect(mobile.locator("[data-scrollbar-track]")).toBeVisible();
     await rail.getByRole("button", { name: "Vendor balances", exact: true }).tap();
     await expect(mobile.getByRole("heading", { name: "Vendor balances", exact: true })).toBeVisible();
     await expect(mobileToggle).toBeFocused();
     await expect(mobileToggle).toHaveAttribute("aria-expanded", "false");
-    await expect(rail.getByRole("button", { name: "Vendors", exact: true })).toBeVisible();
+    await expect(rail.getByRole("button", { name: "Purchases", exact: true })).toBeVisible();
     expect(await mobile.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   } finally {
     await phone.close();

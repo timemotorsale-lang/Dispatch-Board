@@ -1,3 +1,4 @@
+import { purchaseCategories, purchaseItems } from "./accounting-console/purchases";
 export class VendorBillingError extends Error { constructor(message: string, public status = 400) { super(message); } }
 export const billingMoney = (cents: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(cents / 100);
 export function billingCents(value: unknown, allowZero = false): number {
@@ -75,7 +76,19 @@ export function billingPeriod(key: string, today = chicagoDate()): [string, stri
 }
 export function normalizeBillingLines(value: unknown) {
   if (!Array.isArray(value) || !value.length || value.length > 100) throw new VendorBillingError("Add between 1 and 100 invoice lines.");
-  const lines = value.map(raw => { if (!raw || typeof raw !== "object") throw new VendorBillingError("Check the invoice lines."); return { description: billingText(raw.description,"Line description",500), amountCents: billingCents(raw.amount), workJobId: billingText(raw.workJobId,"Work ticket",150,true) || null }; });
+  const lines = value.map(raw => {
+    if (!raw || typeof raw !== "object") throw new VendorBillingError("Check the invoice lines.");
+    const item = billingText(raw.purchaseItem, "Purchase item", 60, true);
+    const account = billingText(raw.purchaseAccount, "Purchase category", 12, true);
+    if (item && !purchaseItems.some(preset => preset.id === item)) throw new VendorBillingError("Choose a listed purchase item.");
+    if (account && !Object.hasOwn(purchaseCategories, account)) throw new VendorBillingError("Choose a listed purchase category.");
+    if (item && !account) throw new VendorBillingError("Choose a purchase category for the saved item.");
+    return {
+      description: billingText(raw.description, "Line description", 500), amountCents: billingCents(raw.amount),
+      workJobId: billingText(raw.workJobId, "Work ticket", 150, true) || null,
+      ...(item ? { purchaseItem: item } : {}), ...(account ? { purchaseAccount: account } : {}),
+    };
+  });
   const sum = lines.reduce((total,line) => total + line.amountCents,0);
   if (sum > 1000000000) throw new VendorBillingError("The invoice exceeds the supported amount.");
   return lines;
