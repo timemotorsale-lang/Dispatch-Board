@@ -11,7 +11,7 @@ const manager = "morgan.manager@local.test";
 const staff = "alex.advisor@local.test";
 const unrelated = "casey.mechanic@local.test";
 
-test("the accounting landing page has only its own responsive sidebar toggle", async ({ page }) => {
+test("the accounting landing page has only its own responsive sidebar toggle", async ({ page, browser }) => {
   test.skip(process.env.PLAYWRIGHT_ACCOUNTING_PREVIEW !== "isolated", "Run only in the isolated accounting preview.");
   assertIsolatedAccountingPreview();
   await page.route("**/api/coo-workbook/rhythm*", route => route.fulfill({ status: 503, json: {} }));
@@ -26,6 +26,7 @@ test("the accounting landing page has only its own responsive sidebar toggle", a
   await expect(home).toBeVisible();
   await expect(home).toHaveAttribute("href", "/command-center");
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(toggle.locator("svg.lucide-menu")).toBeVisible();
   const id = await sidebar.getAttribute("id");
   expect(id).toBeTruthy();
   await expect(toggle).toHaveAttribute("aria-controls", id!);
@@ -42,13 +43,51 @@ test("the accounting landing page has only its own responsive sidebar toggle", a
   await expect(page.getByRole("heading", { name: "Historical backfill", exact: true })).toBeVisible();
   await sidebar.getByRole("button", { name: "Close Center", exact: true }).click();
   await toggle.click();
-  await expect(sidebar).toBeHidden();
+  await expect(toggle.locator("svg.lucide-menu")).toBeVisible();
+  await expect(sidebar).toBeVisible();
+  const banking = sidebar.getByRole("button", { name: "Banking", exact: true });
+  await expect(banking).toBeVisible();
+  await expect(banking).toHaveAttribute("aria-expanded", "false");
+  await expect(sidebar.getByRole("button", { name: "Month-end", exact: true })).toBeHidden();
+  await banking.hover();
+  await expect(page.getByRole("tooltip")).toHaveText("Banking");
+  await banking.focus();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("tooltip")).toHaveText("Vendors");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await banking.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(sidebar.getByRole("button", { name: "Import statements", exact: true })).toBeVisible();
+  await sidebar.getByRole("button", { name: "Close Center", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Historical backfill", exact: true })).toBeVisible();
-  await toggle.click();
   await expect(sidebar.getByRole("button", { name: "Month-end", exact: true })).toHaveAttribute("aria-current", "page");
   await sidebar.getByRole("button", { name: "Month-end", exact: true }).press("Escape");
   await expect(toggle).toBeFocused();
-  await expect(sidebar).toBeHidden();
+  await expect(sidebar).toBeVisible();
+  await expect(sidebar.getByRole("button", { name: "Month-end", exact: true })).toBeHidden();
+
+  await page.setViewportSize({ width: 1000, height: 420 });
+  const scrollBar = page.getByRole("slider", { name: "Scroll Accounting sections" });
+  await expect(scrollBar).toBeVisible();
+  await scrollBar.scrollIntoViewIfNeeded();
+  const track = await scrollBar.boundingBox();
+  expect(track).not.toBeNull();
+  const { x, y, width, height } = track!;
+  const iconButton = await sidebar.getByRole("button", { name: "Overview", exact: true }).boundingBox();
+  expect(iconButton).not.toBeNull();
+  expect(x).toBeGreaterThanOrEqual(iconButton!.x + iconButton!.width);
+  await page.mouse.move(x + width / 2, y + 17);
+  await page.mouse.down();
+  await page.mouse.move(x + width / 2, y + height - 17, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(() => sidebar.evaluate(nav => nav.scrollTop)).toBeGreaterThan(0);
+  await scrollBar.focus();
+  await scrollBar.press("Home");
+  await expect.poll(() => sidebar.evaluate(nav => nav.scrollTop)).toBe(0);
+  await sidebar.evaluate(nav => { nav.scrollTop = nav.scrollHeight; });
+  await expect.poll(async () => Number(await scrollBar.inputValue())).toBeGreaterThan(0);
+  await page.setViewportSize({ width: 1280, height: 900 });
 
   await openAccountingSection(page, "Balance sheet preview");
   await expect(page.getByRole("heading", { name: "Balance sheet preview", exact: true })).toBeVisible();
@@ -56,13 +95,26 @@ test("the accounting landing page has only its own responsive sidebar toggle", a
   await openAccountingSection(page, "Profit & loss preview");
   await expect(page.getByRole("heading", { name: "Profit & loss preview", exact: true })).toBeVisible();
 
-  await page.setViewportSize({ width: 390, height: 900 });
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  await openAccountingSection(page, "Vendor balances");
-  await expect(page.getByRole("heading", { name: "Vendor balances", exact: true })).toBeVisible();
-  await expect(toggle).toBeFocused();
-  await expect(sidebar).toBeHidden();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const phone = await browser.newContext({ baseURL: process.env.PLAYWRIGHT_BASE_URL, viewport: { width: 390, height: 900 },
+    isMobile: true, hasTouch: true, storageState: await page.context().storageState() });
+  try {
+    const mobile = await phone.newPage();
+    await mobile.route("**/api/coo-workbook/rhythm*", route => route.fulfill({ status: 503, json: {} }));
+    await mobile.goto(consolePage);
+    const rail = mobile.getByRole("navigation", { name: "Accounting sections", exact: true });
+    const mobileToggle = mobile.getByRole("button", { name: "Toggle accounting sidebar", exact: true });
+    await expect(mobileToggle).toHaveAttribute("aria-expanded", "false");
+    await rail.getByRole("button", { name: "Vendors", exact: true }).tap();
+    await expect(mobileToggle).toHaveAttribute("aria-expanded", "true");
+    await rail.getByRole("button", { name: "Vendor balances", exact: true }).tap();
+    await expect(mobile.getByRole("heading", { name: "Vendor balances", exact: true })).toBeVisible();
+    await expect(mobileToggle).toBeFocused();
+    await expect(mobileToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(rail.getByRole("button", { name: "Vendors", exact: true })).toBeVisible();
+    expect(await mobile.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  } finally {
+    await phone.close();
+  }
 
   await page.goto("/legal-accounting");
   await expect(page.getByRole("button", { name: "Open navigation", exact: true })).toBeVisible();

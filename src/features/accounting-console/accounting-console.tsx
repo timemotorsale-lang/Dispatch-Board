@@ -151,7 +151,52 @@ export function AccountingConsole({ canReview, canManage }: { canReview: boolean
   const navigationOpen = compact ? navigationChoice.compact ?? false : navigationChoice.desktop ?? true;
   const navigationId = useId();
   const navigationButton = useRef<HTMLButtonElement>(null);
+  const scrollNav = useRef<HTMLElement>(null);
+  const scrollItems = useRef<HTMLDivElement>(null);
+  const [navScroll, setNavScroll] = useState({ top: 0, max: 0 });
+  function syncNavScroll(nav: HTMLElement) {
+    const max = Math.max(0, nav.scrollHeight - nav.clientHeight);
+    const top = Math.max(0, Math.min(max, Math.round(nav.scrollTop)));
+    setNavScroll(previous => previous.top === top && previous.max === max ? previous : { top, max });
+  }
+  const hasNavigation = view !== null;
+  useEffect(() => {
+    const nav = scrollNav.current, items = scrollItems.current;
+    if (!hasNavigation || !nav || !items) return;
+    const observer = new ResizeObserver(() => syncNavScroll(nav));
+    observer.observe(nav);
+    observer.observe(items);
+    return () => observer.disconnect();
+  }, [hasNavigation]);
+  const [railLabel, setRailLabel] = useState<{ text: string; y: number } | null>(null);
+  function showRailLabel(button: HTMLButtonElement, text: string) {
+    if (navigationOpen) return;
+    const frame = button.closest("[data-accounting-navigation]");
+    if (!frame) return;
+    const bounds = button.getBoundingClientRect();
+    setRailLabel({ text, y: bounds.top + bounds.height / 2 - frame.getBoundingClientRect().top });
+  }
+  function railLabelEvents(label: string) {
+    return {
+      onPointerEnter: (event: React.PointerEvent<HTMLButtonElement>) => {
+        if (event.pointerType !== "touch") showRailLabel(event.currentTarget, label);
+      },
+      onFocus: (event: React.FocusEvent<HTMLButtonElement>) => {
+        if (event.currentTarget.matches(":focus-visible")) showRailLabel(event.currentTarget, label);
+      },
+      onBlur: () => setRailLabel(null),
+    };
+  }
+  useEffect(() => {
+    if (!railLabel) return;
+    function dismissLabel(event: KeyboardEvent) {
+      if (event.key === "Escape") setRailLabel(null);
+    }
+    window.addEventListener("keydown", dismissLabel);
+    return () => window.removeEventListener("keydown", dismissLabel);
+  }, [railLabel]);
   function setNavigationOpen(open: boolean) {
+    setRailLabel(null);
     setNavigationChoice(previous => ({ ...previous, [compact ? "compact" : "desktop"]: open }));
   }
   const [tab, setTab] = useState<Tab | null>(() => {
@@ -275,6 +320,7 @@ export function AccountingConsole({ canReview, canManage }: { canReview: boolean
     if (opening) setShowOpening(true);
   }
   function chooseSidebarPage(destination: Tab) {
+    setRailLabel(null);
     navigate(destination);
     if (compact) {
       setNavigationOpen(false);
@@ -301,11 +347,6 @@ export function AccountingConsole({ canReview, canManage }: { canReview: boolean
   return <div className={styles.console}>
     <header className={styles.hero}>
       <div className={styles.heroStart}>
-        {view && <button type="button" className={styles.navigationToggle} ref={navigationButton}
-          aria-controls={navigationId} aria-expanded={navigationOpen} aria-label="Toggle accounting sidebar"
-          onClick={() => setNavigationOpen(!navigationOpen)}>
-          <Menu size={20} aria-hidden="true" />
-        </button>}
         <div>
           <div className={styles.heroKicker}>Time Motor Sales · Accounting preview</div>
           <h1>Accounting Console</h1>
@@ -321,31 +362,65 @@ export function AccountingConsole({ canReview, canManage }: { canReview: boolean
     {!view && !loading && <div><Button onClick={() => void refresh()} disabled={disabled}>Try again</Button></div>}
 
     {view && <div className={styles.consoleLayout} data-sidebar-open={navigationOpen}>
-      <nav id={navigationId} aria-label="Accounting sections" className={styles.sectionNav} hidden={!navigationOpen}
-        onKeyDown={event => {
-          if (event.key !== "Escape") return;
-          event.stopPropagation();
-          setNavigationOpen(false);
-          navigationButton.current?.focus();
-        }}>
-        <button type="button" className={styles.categoryButton} aria-current={current === "status" ? "page" : undefined}
-          onClick={() => chooseSidebarPage("status")}><LayoutDashboard size={19} aria-hidden="true" /> <span>Overview</span></button>
-        {categories.map(({ id, label, icon: Icon, items }) => {
-          const expanded = expandedCategory === id;
-          const submenuId = navigationId + "-" + id;
-          return <div key={id} className={styles.navigationGroup}>
-            <button type="button" className={styles.categoryButton} aria-expanded={expanded} aria-controls={submenuId}
-              data-current-category={currentCategory === id || undefined} onClick={() => setCategoryChoice(expanded ? null : id)}>
-              <Icon size={19} aria-hidden="true" /> <span>{label}</span><ChevronDown size={16} className={styles.chevron} aria-hidden="true" />
-            </button>
-            <ul className={styles.submenu} id={submenuId} hidden={!expanded}>
-              {items.map(item => <li key={item}>
-                <button type="button" aria-current={item === current ? "page" : undefined} onClick={() => chooseSidebarPage(item)}>{pageLabels[item]}</button>
-              </li>)}
-            </ul>
-          </div>;
-        })}
-      </nav>
+      <div className={styles.navigationFrame} data-accounting-navigation onPointerLeave={() => setRailLabel(null)}>
+        <button type="button" className={styles.navigationToggle} ref={navigationButton}
+          aria-controls={navigationId} aria-expanded={navigationOpen} aria-label="Toggle accounting sidebar"
+          onPointerEnter={() => setRailLabel(null)} onClick={() => setNavigationOpen(!navigationOpen)}>
+          <Menu size={20} aria-hidden="true" />
+          {navigationOpen && <span>Collapse sidebar</span>}
+        </button>
+        <div className={styles.navigationScroller} data-scrollbar={navScroll.max > 0 || undefined}>
+        <nav id={navigationId} ref={scrollNav} aria-label="Accounting sections" className={styles.sectionNav}
+          onScroll={event => {
+            setRailLabel(null);
+            syncNavScroll(event.currentTarget);
+          }}
+          onKeyDown={event => {
+            if (event.key !== "Escape" || !navigationOpen) return;
+            event.stopPropagation();
+            setNavigationOpen(false);
+            navigationButton.current?.focus({ preventScroll: true });
+          }}>
+          <div className={styles.navigationItems} ref={scrollItems}>
+          <button type="button" className={styles.categoryButton} aria-label="Overview" aria-current={current === "status" ? "page" : undefined}
+            {...railLabelEvents("Overview")} onClick={() => chooseSidebarPage("status")}>
+            <LayoutDashboard size={20} aria-hidden="true" /> <span className={styles.navigationLabel}>Overview</span>
+          </button>
+          {categories.map(({ id, label, icon: Icon, items }) => {
+            const expanded = navigationOpen && expandedCategory === id;
+            const submenuId = navigationId + "-" + id;
+            return <div key={id} className={styles.navigationGroup}>
+              <button type="button" className={styles.categoryButton} aria-label={label} aria-expanded={expanded} aria-controls={submenuId}
+                data-current-category={currentCategory === id || undefined} {...railLabelEvents(label)} onClick={() => {
+                  if (!navigationOpen) {
+                    setNavigationOpen(true);
+                    setCategoryChoice(id);
+                  } else setCategoryChoice(expanded ? null : id);
+                }}>
+                <Icon size={20} aria-hidden="true" /> <span className={styles.navigationLabel}>{label}</span>
+                <ChevronDown size={16} className={styles.chevron} aria-hidden="true" />
+              </button>
+              <ul className={styles.submenu} id={submenuId} hidden={!expanded}>
+                {items.map(item => <li key={item}>
+                  <button type="button" aria-current={item === current ? "page" : undefined} onClick={() => chooseSidebarPage(item)}>{pageLabels[item]}</button>
+                </li>)}
+              </ul>
+            </div>;
+          })}
+          </div>
+        </nav>
+        {navScroll.max > 0 && <input className={styles.navigationScrollbar} type="range" aria-label="Scroll Accounting sections"
+          aria-orientation="vertical" aria-controls={navigationId} min={0} max={navScroll.max} value={navScroll.top}
+          onChange={event => {
+            const nav = scrollNav.current;
+            if (nav) {
+              nav.scrollTop = Number(event.currentTarget.value);
+              syncNavScroll(nav);
+            }
+          }} />}
+        </div>
+        {!navigationOpen && railLabel && <span role="tooltip" className={styles.railTooltip} style={{ top: railLabel.y }}>{railLabel.text}</span>}
+      </div>
       <div className={styles.consoleMain}>
       {account && showWorkingAccount && <div className={styles.controls}>
         <strong>{pageLabels[current]}</strong>

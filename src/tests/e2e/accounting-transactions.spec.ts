@@ -20,6 +20,7 @@ test("Transactions saves one journal and a different reviewer posts it", async (
   await db.userDuty.upsert({ where, create: membership, update: {} });
   try {
     for (const [context, email] of [[page.context(), staff], [reviewer, "morgan.manager@local.test"]] as const) {
+      await context.route("**/api/coo-workbook/rhythm*", route => route.fulfill({ status: 503, json: {} }));
       const login = await context.request.post("/api/auth/login", { data: { email, password: SHARED_DEVELOPMENT_PASSWORD } });
       expect(login.ok()).toBe(true);
     }
