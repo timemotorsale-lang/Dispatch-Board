@@ -1,3 +1,11 @@
+/* Style the existing viewport scrollbar only while the Accounting Console is mounted. */
+html:has(.console) {
+  --ac-scroll-thumb: color-mix(in srgb, var(--brand-strong) 52%, var(--surface));
+  scrollbar-width: thin;
+  scrollbar-color: var(--ac-scroll-thumb) transparent;
+  scrollbar-gutter: stable;
+}
+
 .console {
   --ac-pad: clamp(12px, 1.6vw, 20px);
   --ac-radius: 12px;
@@ -77,29 +85,36 @@
 .navigationToggle:focus-visible { outline: 2px solid var(--brand-strong); outline-offset: 1px; }
 .sectionNav {
   min-width: 0; padding: 5px 6px 8px;
-  max-height: min(65dvh, calc(100dvh - 154px)); overflow-y: auto; overscroll-behavior-y: contain;
-  scrollbar-width: thin; scrollbar-gutter: stable; scrollbar-color: var(--ac-scroll-thumb) transparent;
-  --ac-scroll-thumb: color-mix(in srgb, var(--brand-strong) 48%, var(--surface));
+  max-height: max(140px, calc(100dvh - 154px));
+  overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: none;
 }
 .navigationItems { display: grid; gap: 5px; }
-.navigationScroller { position: relative; min-width: 0; }
-.navigationScroller[data-scrollbar] { padding-inline-end: 16px; }
-.navigationScroller[data-scrollbar] .sectionNav { scrollbar-width: none; }
+.navigationScroller { position: relative; min-width: 0; padding-inline-end: 16px; }
+.navigationTrack {
+  position: absolute; top: 5px; right: 6px; bottom: 8px; width: 6px; border-radius: 8px;
+  background: color-mix(in srgb, var(--ac-scroll-thumb) 35%, var(--surface));
+  pointer-events: none;
+}
+.navigationTrack[data-scrollable] { background: var(--line); }
 .navigationScrollbar {
   appearance: none; writing-mode: vertical-lr; direction: ltr;
   position: absolute; top: 5px; right: 1px;
   width: 16px; height: calc(100% - 13px); margin: 0; border: 0; padding: 0; cursor: ns-resize;
-  background: linear-gradient(var(--line), var(--line)) center / 4px 100% no-repeat;
+  background: transparent;
   touch-action: none;
 }
 .navigationScrollbar::-webkit-slider-thumb {
-  appearance: none; width: 7px; height: 34px; border: 0; border-radius: 8px; background: var(--brand-strong);
+  appearance: none; width: 8px; height: var(--ac-nav-thumb-size); border: 0; border-radius: 8px; background: var(--ac-scroll-thumb);
 }
 .navigationScrollbar::-moz-range-thumb {
-  width: 7px; height: 34px; border: 0; border-radius: 8px; background: var(--brand-strong);
+  width: 8px; height: var(--ac-nav-thumb-size); border: 0; border-radius: 8px; background: var(--ac-scroll-thumb);
 }
 .navigationScrollbar:focus-visible { outline: 2px solid var(--brand-strong); outline-offset: -2px; border-radius: 8px; }
 .consoleLayout[data-sidebar-open="false"] .sectionNav { padding-inline: 2px; }
+@media (forced-colors: active) {
+  .navigationScrollbar { appearance: auto; }
+  .navigationTrack { background: CanvasText; }
+}
 @media (min-width: 761px) {
   .consoleLayout[data-sidebar-open="true"] { grid-template-columns: 228px minmax(0, 1fr); }
 }

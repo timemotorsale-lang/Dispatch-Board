@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { FormEvent, ReactNode } from "react";
+import type { CSSProperties, FormEvent, ReactNode } from "react";
 import { BookOpen, Building2, CalendarCheck, ChartNoAxesColumn, ChevronDown, LayoutDashboard, Landmark, Menu } from "lucide-react";
 import type { AccountingAccount, AccountingAllocation, AccountingBatch, AccountingRow, AccountingView } from "@/lib/accounting-console/types";
 import { allocationSuggestion, reconciliation, suggestedMatches } from "@/lib/accounting-console/reconcile";
@@ -153,11 +153,14 @@ export function AccountingConsole({ canReview, canManage }: { canReview: boolean
   const navigationButton = useRef<HTMLButtonElement>(null);
   const scrollNav = useRef<HTMLElement>(null);
   const scrollItems = useRef<HTMLDivElement>(null);
-  const [navScroll, setNavScroll] = useState({ top: 0, max: 0 });
+  const [navScroll, setNavScroll] = useState({ top: 0, max: 0, thumb: 0 });
   function syncNavScroll(nav: HTMLElement) {
     const max = Math.max(0, nav.scrollHeight - nav.clientHeight);
     const top = Math.max(0, Math.min(max, Math.round(nav.scrollTop)));
-    setNavScroll(previous => previous.top === top && previous.max === max ? previous : { top, max });
+    const track = Math.max(0, nav.clientHeight - 13);
+    const proportionalThumb = Math.round(track * nav.clientHeight / Math.max(1, nav.scrollHeight));
+    const thumb = Math.min(68, Math.floor(track * 0.45), Math.max(34, proportionalThumb));
+    setNavScroll(previous => previous.top === top && previous.max === max && previous.thumb === thumb ? previous : { top, max, thumb });
   }
   const hasNavigation = view !== null;
   useEffect(() => {
@@ -369,7 +372,7 @@ export function AccountingConsole({ canReview, canManage }: { canReview: boolean
           <Menu size={20} aria-hidden="true" />
           {navigationOpen && <span>Collapse sidebar</span>}
         </button>
-        <div className={styles.navigationScroller} data-scrollbar={navScroll.max > 0 || undefined}>
+        <div className={styles.navigationScroller}>
         <nav id={navigationId} ref={scrollNav} aria-label="Accounting sections" className={styles.sectionNav}
           onScroll={event => {
             setRailLabel(null);
@@ -409,8 +412,10 @@ export function AccountingConsole({ canReview, canManage }: { canReview: boolean
           })}
           </div>
         </nav>
+        <span className={styles.navigationTrack} data-scrollbar-track data-scrollable={navScroll.max > 0 || undefined} aria-hidden="true" />
         {navScroll.max > 0 && <input className={styles.navigationScrollbar} type="range" aria-label="Scroll Accounting sections"
           aria-orientation="vertical" aria-controls={navigationId} min={0} max={navScroll.max} value={navScroll.top}
+          style={{ "--ac-nav-thumb-size": navScroll.thumb + "px" } as CSSProperties}
           onChange={event => {
             const nav = scrollNav.current;
             if (nav) {

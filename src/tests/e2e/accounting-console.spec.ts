@@ -25,6 +25,43 @@ test("the accounting landing page has only its own responsive sidebar toggle", a
   const home = page.getByRole("link", { name: "Command Center Home", exact: true });
   await expect(home).toBeVisible();
   await expect(home).toHaveAttribute("href", "/command-center");
+  const scrollBar = page.getByRole("slider", { name: "Scroll Accounting sections" });
+  const viewportScroll = () => page.evaluate(() => document.scrollingElement?.scrollTop ?? 0);
+  const sidebarScroll = () => sidebar.evaluate(nav => nav.scrollTop);
+  async function dragSidebar() {
+    await expect(scrollBar).toBeVisible();
+    await scrollBar.press("Home");
+    await expect.poll(sidebarScroll).toBe(0);
+    await scrollBar.scrollIntoViewIfNeeded();
+    const { x, y, width, height } = (await scrollBar.boundingBox())!;
+    const thumb = await scrollBar.evaluate(input => parseFloat(input.style.getPropertyValue("--ac-nav-thumb-size")));
+    expect(thumb).toBeGreaterThanOrEqual(34);
+    expect(thumb).toBeLessThanOrEqual(68);
+    expect(height - thumb).toBeGreaterThanOrEqual(65);
+    const overview = (await sidebar.getByRole("button", { name: "Overview", exact: true }).boundingBox())!;
+    expect(x).toBeGreaterThanOrEqual(overview.x + overview.width);
+    const initialPageScroll = await viewportScroll();
+    await page.mouse.move(x + width / 2, y + thumb / 2);
+    await page.mouse.down();
+    await page.mouse.move(x + width / 2, y + height - thumb / 2, { steps: 8 });
+    await page.mouse.up();
+    await expect.poll(sidebarScroll).toBeGreaterThan(0);
+    expect(await viewportScroll()).toBe(initialPageScroll);
+    return initialPageScroll;
+  }
+  async function expectCompleteSidebar() {
+    const categories = sidebar.locator("button[aria-label]");
+    await expect(categories).toHaveCount(6);
+    expect(await categories.evaluateAll(buttons => {
+      const viewport = buttons[0]?.closest("nav")?.getBoundingClientRect();
+      return Boolean(viewport && buttons.every(button => {
+        const bounds = button.getBoundingClientRect();
+        return bounds.height > 0 && bounds.top >= viewport.top && bounds.bottom <= viewport.bottom;
+      }));
+    })).toBe(true);
+    await expect(scrollBar).toHaveCount(0);
+  }
+  await expectCompleteSidebar();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
   await expect(toggle.locator("svg.lucide-menu")).toBeVisible();
   const id = await sidebar.getAttribute("id");
@@ -44,6 +81,7 @@ test("the accounting landing page has only its own responsive sidebar toggle", a
   await sidebar.getByRole("button", { name: "Close Center", exact: true }).click();
   await toggle.click();
   await expect(toggle.locator("svg.lucide-menu")).toBeVisible();
+  await expectCompleteSidebar();
   await expect(sidebar).toBeVisible();
   const banking = sidebar.getByRole("button", { name: "Banking", exact: true });
   await expect(banking).toBeVisible();
@@ -68,25 +106,24 @@ test("the accounting landing page has only its own responsive sidebar toggle", a
   await expect(sidebar.getByRole("button", { name: "Month-end", exact: true })).toBeHidden();
 
   await page.setViewportSize({ width: 1000, height: 420 });
-  const scrollBar = page.getByRole("slider", { name: "Scroll Accounting sections" });
-  await expect(scrollBar).toBeVisible();
-  await scrollBar.scrollIntoViewIfNeeded();
-  const track = await scrollBar.boundingBox();
-  expect(track).not.toBeNull();
-  const { x, y, width, height } = track!;
-  const iconButton = await sidebar.getByRole("button", { name: "Overview", exact: true }).boundingBox();
-  expect(iconButton).not.toBeNull();
-  expect(x).toBeGreaterThanOrEqual(iconButton!.x + iconButton!.width);
-  await page.mouse.move(x + width / 2, y + 17);
-  await page.mouse.down();
-  await page.mouse.move(x + width / 2, y + height - 17, { steps: 8 });
-  await page.mouse.up();
-  await expect.poll(() => sidebar.evaluate(nav => nav.scrollTop)).toBeGreaterThan(0);
+  await expect.poll(() => page.evaluate(() => {
+    const root = document.scrollingElement!;
+    const style = getComputedStyle(root);
+    return { width: style.scrollbarWidth, hasColor: style.scrollbarColor !== "auto", overflows: root.scrollHeight > root.clientHeight };
+  })).toEqual({ width: "thin", hasColor: true, overflows: true });
+  const initialPageScroll = await dragSidebar();
+  const sidebarPosition = await scrollBar.inputValue();
+  await page.evaluate(() => window.scrollBy(0, 120));
+  await expect.poll(viewportScroll).toBeGreaterThan(initialPageScroll);
+  await expect(scrollBar).toHaveValue(sidebarPosition);
   await scrollBar.focus();
   await scrollBar.press("Home");
   await expect.poll(() => sidebar.evaluate(nav => nav.scrollTop)).toBe(0);
   await sidebar.evaluate(nav => { nav.scrollTop = nav.scrollHeight; });
   await expect.poll(async () => Number(await scrollBar.inputValue())).toBeGreaterThan(0);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await dragSidebar();
   await page.setViewportSize({ width: 1280, height: 900 });
 
   await openAccountingSection(page, "Balance sheet preview");
@@ -104,8 +141,10 @@ test("the accounting landing page has only its own responsive sidebar toggle", a
     const rail = mobile.getByRole("navigation", { name: "Accounting sections", exact: true });
     const mobileToggle = mobile.getByRole("button", { name: "Toggle accounting sidebar", exact: true });
     await expect(mobileToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(mobile.locator("[data-scrollbar-track]")).toBeVisible();
     await rail.getByRole("button", { name: "Vendors", exact: true }).tap();
     await expect(mobileToggle).toHaveAttribute("aria-expanded", "true");
+    await expect(mobile.locator("[data-scrollbar-track]")).toBeVisible();
     await rail.getByRole("button", { name: "Vendor balances", exact: true }).tap();
     await expect(mobile.getByRole("heading", { name: "Vendor balances", exact: true })).toBeVisible();
     await expect(mobileToggle).toBeFocused();
@@ -119,6 +158,7 @@ test("the accounting landing page has only its own responsive sidebar toggle", a
   await page.goto("/legal-accounting");
   await expect(page.getByRole("button", { name: "Open navigation", exact: true })).toBeVisible();
   await expect(toggle).toHaveCount(0);
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).scrollbarWidth)).toBe("auto");
 });
 
 test("Banking distinguishes two accounts and opens the selected December task", async ({ page }) => {
