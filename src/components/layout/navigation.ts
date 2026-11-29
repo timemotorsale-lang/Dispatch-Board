@@ -41,6 +41,7 @@ import {
   resolveWorkspaceForPath,
   type WorkspaceKey
 } from "@/server/auth/navigation";
+import { canOpenAccountingConsole } from "@/lib/accounting-console/access";
 import { canManageSettings, isManager } from "@/server/policies/access";
 import { canOpenWebsiteConsole } from "@/features/website-console/policy";
 
@@ -515,6 +516,15 @@ export const navigationGroups: NavigationGroup[] = [
         icon: FileText
       },
       {
+        href: "/legal-accounting",
+        title: "Legal & Accounting",
+        description: "Accounting Console, financial review, and month-end work.",
+        icon: Landmark,
+        badge: "Pilot",
+        activePaths: ["/legal-accounting/accounting"],
+        isVisible: canOpenAccountingConsole
+      },
+      {
         href: "/reports",
         title: "Reports",
         description: "Daily, weekly, monthly reports, reviews, and saved reporting history.",
@@ -531,14 +541,6 @@ export const navigationGroups: NavigationGroup[] = [
         title: "People & HR",
         description: "Employee operations and controlled HR records.",
         icon: Users,
-        badge: "Planned",
-        disabled: true
-      },
-      {
-        href: "/legal-accounting",
-        title: "Legal & Accounting",
-        description: "Obligations, requests, documents, and follow-up.",
-        icon: Landmark,
         badge: "Planned",
         disabled: true
       },

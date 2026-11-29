@@ -1,0 +1,55 @@
+import { NextResponse } from "next/server";
+import { getCurrentUser } from "@/server/auth/current-user";
+import { AccountingError, requireAccountingAccess } from "@/server/accounting-console/policy";
+import { readAccountingConsole, runAccountingCommand } from "@/server/accounting-console/service";
+import type { AccountingCommand } from "@/server/accounting-console/workflow";
+
+const headers = { "Cache-Control": "private, no-store" };
+const maxBytes = 5_000_000;
+const respond = (data: unknown, status = 200) => NextResponse.json(data, { status, headers });
+const failure = (error: unknown) => error instanceof AccountingError ? respond({ error: error.message }, error.status)
+  : respond({ error: "Accounting Console could not finish this request. Refresh to see the latest saved state." }, 503);
+
+async function requestBody(request: Request): Promise<AccountingCommand> {
+  const origin = request.headers.get("origin"), host = request.headers.get("host") ?? new URL(request.url).host;
+  if (request.headers.get("sec-fetch-site") === "cross-site") throw new AccountingError("Open Accounting Console in this application before saving.", 403);
+  if (origin) {
+    let source: URL;
+    try { source = new URL(origin); }
+    catch { throw new AccountingError("Open Accounting Console in this application before saving.", 403); }
+    if (source.host !== host || source.origin !== origin || !["http:", "https:"].includes(source.protocol)) throw new AccountingError("Open Accounting Console in this application before saving.", 403);
+  }
+  if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) throw new AccountingError("Send accounting data as JSON.", 415);
+  if (Number(request.headers.get("content-length")) > maxBytes) throw new AccountingError("Import a smaller file.", 413);
+  const reader = request.body?.getReader();
+  if (!reader) throw new AccountingError("No accounting data was received.");
+  const decoder = new TextDecoder();
+  let value = "", bytes = 0;
+  try {
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      bytes += part.value.byteLength;
+      if (bytes > maxBytes) { await reader.cancel(); throw new AccountingError("Import a smaller file.", 413); }
+      value += decoder.decode(part.value, { stream: true });
+    }
+    value += decoder.decode();
+  } finally { reader.releaseLock(); }
+  let input: unknown;
+  try { input = JSON.parse(value); }
+  catch { throw new AccountingError("The request did not contain valid accounting data."); }
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new AccountingError("The request did not contain valid accounting data.");
+  return input as AccountingCommand;
+}
+
+export async function GET() {
+  try { return respond(await readAccountingConsole(await requireAccountingAccess(await getCurrentUser()))); }
+  catch (error) { return failure(error); }
+}
+
+export async function POST(request: Request) {
+  try {
+    const access = await requireAccountingAccess(await getCurrentUser());
+    return respond(await runAccountingCommand(access, await requestBody(request)));
+  } catch (error) { return failure(error); }
+}
