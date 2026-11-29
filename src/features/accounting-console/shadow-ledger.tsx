@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { shadowAccounts, type ShadowEntry, type ShadowView } from "@/lib/accounting-console/shadow-journal";
 import styles from "./accounting-console.module.css";
+import { ShadowPeriods } from "./shadow-periods";
 
 const endpoint = "/api/accounting-console";
 const pendingWriteKey = "accounting-shadow-pending-v1";
@@ -52,7 +53,7 @@ export function ShadowLedger({ canReview, viewerId }: { canReview: boolean; view
     });
     return () => controller.abort();
   }, [read]);
-  async function run(body?: Record<string, unknown>, success?: string) {
+  async function run(body?: Record<string, unknown>, success?: string, showDate?: string) {
     if (submitting.current) return false;
     submitting.current = true;
     setBusy(true);
@@ -79,7 +80,8 @@ export function ShadowLedger({ canReview, viewerId }: { canReview: boolean; view
           try { sessionStorage.removeItem(pendingWriteKey); } catch { /* optional */ }
         }
       }
-      setView(await read(asOf));
+      setView(await read(showDate ?? asOf));
+      if (showDate) setAsOf(showDate);
       if (success) setMessage({ error: false, text: success });
       return true;
     } catch (error) {
@@ -110,7 +112,7 @@ export function ShadowLedger({ canReview, viewerId }: { canReview: boolean; view
   return <>
     <section className={styles.panel} aria-labelledby="shadow-title">
       <h2 id="shadow-title">Shadow ledger</h2>
-      <p>Unlocked preview. Prepare and review double-entry journals here. Historical totals may change until period locking is available. Nothing posts to or replaces Wave.</p>
+      <p>Prepare and review double-entry journals here. Unlocked dates can still change. Nothing posts to or replaces Wave.</p>
       {message && <p role={message.error ? "alert" : "status"}>{message.text}</p>}
       {(!view || message?.error) && <button className={styles.button} type="button" disabled={busy} onClick={() => void run()}>Reload ledger</button>}
       {view && <form className={styles.records} onSubmit={save} aria-label="Prepare shadow journal">
@@ -134,6 +136,7 @@ export function ShadowLedger({ canReview, viewerId }: { canReview: boolean; view
       </form>}
     </section>
     {view && <>
+      <ShadowPeriods periods={view.periods} asOf={view.asOf} canReview={canReview} busy={busy} run={run} showTrial={day => run(undefined, "Month-end trial balance loaded. Review it before locking.", day)} />
       <section className={styles.panel} aria-label="Shadow trial balance">
         <h2>Shadow trial balance</h2>
         <form className={styles.inlineForm} onSubmit={event => { event.preventDefault(); void run(); }}>

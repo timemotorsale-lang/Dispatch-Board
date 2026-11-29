@@ -3,6 +3,7 @@ import { getCurrentUser } from "@/server/auth/current-user";
 import { AccountingError, requireAccountingAccess } from "@/server/accounting-console/policy";
 import { readAccountingConsole, runAccountingCommand } from "@/server/accounting-console/service";
 import { readShadowJournal, runShadowCommand } from "@/server/accounting-console/shadow-journal";
+import { runShadowPeriodCommand } from "@/server/accounting-console/shadow-period";
 import type { AccountingCommand } from "@/server/accounting-console/workflow";
 
 const headers = { "Cache-Control": "private, no-store" };
@@ -56,6 +57,7 @@ export async function POST(request: Request) {
   try {
     const access = await requireAccountingAccess(await getCurrentUser());
     const input = await requestBody(request);
+    if (input.action === "SHADOW_LOCK" || input.action === "SHADOW_REOPEN") return respond(await runShadowPeriodCommand(access, input));
     return respond(typeof input.action === "string" && input.action.startsWith("SHADOW_") ? await runShadowCommand(access, input) : await runAccountingCommand(access, input));
   } catch (error) { return failure(error); }
 }

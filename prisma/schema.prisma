@@ -2672,6 +2672,8 @@ model MoneyDailyClose {
 model Organization {
   accountingConsolePilot AccountingConsolePilot?
   shadowJournals AccountingShadowJournal[]
+  shadowCloses AccountingShadowClose[]
+  shadowLedgerVersion AccountingShadowLedgerVersion?
   dealerCenterReportImports DealerCenterReportImport[]
   collectionAccounts CollectionAccount[]
   collectionsImportRuns CollectionsImportRun[]
@@ -12762,6 +12764,28 @@ model AccountingShadowJournal {
   @@unique([organizationId, requestKey])
   @@unique([organizationId, reversalOfId])
   @@index([organizationId, status, postingDate])
+}
+
+model AccountingShadowLedgerVersion {
+  organizationId String @id
+  revision BigInt @default(0)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+}
+
+model AccountingShadowClose {
+  organizationId  String
+  id              String
+  through         DateTime @db.Date
+  closedBy        String
+  closedAt        DateTime @default(now())
+  reviewReference String
+  reviewedRevision BigInt?
+  reopenedBy      String?
+  reopenedAt      DateTime?
+  reopenReason    String?
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  @@id([organizationId, id])
+  @@index([organizationId, through])
 }
 
 model AccountingShadowLine {

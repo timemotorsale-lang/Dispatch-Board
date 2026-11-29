@@ -4,6 +4,7 @@ import { prisma } from "@/server/db/client";
 import { isShadowCode, reverseShadowLines, validShadowLines, type ShadowCode, type ShadowLine, type ShadowView } from "@/lib/accounting-console/shadow-journal";
 import { AccountingError, type AccountingAccess } from "./policy";
 import { centsFromDollars, type AccountingCommand } from "./workflow";
+import { assertShadowDateOpen, readShadowPeriods } from "./shadow-period";
 
 const dateText = (date: Date) => date.toISOString().slice(0, 10);
 const today = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Chicago" }).format(new Date());
@@ -72,6 +73,7 @@ export async function readShadowJournal(access: AccountingAccess, selected?: str
       GROUP BY l."code" ORDER BY l."code"
     `;
     return {
+      periods: await readShadowPeriods(tx, organizationId),
       asOf, today: currentDay, drafts, hasMore: entries.length > 100,
       entries: entries.slice(0, 100).map(entry => ({
         id: entry.id, postingDate: dateText(entry.postingDate), description: entry.description,
@@ -102,6 +104,7 @@ export async function runShadowCommand(access: AccountingAccess, input: Accounti
       const id = await prisma.$transaction(async tx => {
         const previous = await tx.accountingShadowJournal.findUnique({ where: requestOf(organizationId, requestKey) });
         if (previous) return sameRequest(previous, fingerprint);
+        await assertShadowDateOpen(tx, organizationId, postingDate);
         let postingLines = lines;
         if (reversalOfId) {
           const original = await tx.accountingShadowJournal.findUnique({ where: keyOf(organizationId, reversalOfId), include: { ...linesInclude, reversedBy: true } });
@@ -138,6 +141,7 @@ export async function runShadowCommand(access: AccountingAccess, input: Accounti
     if (action === "SHADOW_DISCARD" && !access.canReview && entry.createdBy !== actor) return fail("Only the preparer or a reviewer can discard this draft.", 403);
     if (entry.status === nextStatus && entry.resolvedBy === actor) return { id };
     if (entry.status !== "DRAFT") return fail("The journal is no longer a draft. Refresh the ledger.", 409);
+    await assertShadowDateOpen(tx, organizationId, entry.postingDate);
     if (action === "SHADOW_POST" && !validShadowLines(storedLines(entry.lines))) return fail("The journal does not balance.", 409);
     const result = await tx.accountingShadowJournal.updateMany({
       where: { organizationId, id, status: "DRAFT" }, data: { status: nextStatus, resolvedBy: actor, resolvedAt: new Date() }

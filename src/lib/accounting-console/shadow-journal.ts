@@ -1,3 +1,5 @@
+import type { ShadowPeriods } from "./shadow-periods";
+
 export const shadowAccounts = {
   "1000": "Cash and bank", "1100": "Accounts receivable", "1150": "Loans receivable",
   "1200": "Vehicle inventory", "1300": "Fleet and equipment", "2000": "Accounts payable",
@@ -15,6 +17,7 @@ export type ShadowEntry = {
   lines: ShadowLine[];
 };
 export type ShadowView = {
+  periods: ShadowPeriods;
   asOf: string; today: string; entries: ShadowEntry[]; hasMore: boolean; drafts: number;
   trial: { code: ShadowCode; debits: string; credits: string }[];
 };
