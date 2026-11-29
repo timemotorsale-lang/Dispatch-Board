@@ -12737,6 +12737,32 @@ model DealerCenterReportedSale {
   @@unique([organizationId, dealNumber])
   @@index([organizationId, locationId, soldDate])
 }
+model AccountingReceiptEvidence {
+  id             String   @id @db.Uuid
+  organizationId String
+  digest         String
+  fileName       String
+  contentType    String
+  original       Bytes
+  createdBy      String
+  createdAt      DateTime @default(now())
+  merchant       String?
+  receiptDate    DateTime? @db.Date
+  amountCents    Int?
+  targetKind     String?
+  targetId       String?
+  targetLabel    String?
+  targetContext  String?
+  targetAccount  String?
+  targetDate     DateTime? @db.Date
+  attachedBy     String?
+  attachedAt     DateTime?
+
+  @@unique([organizationId, digest], map: "AccountingReceiptEvidence_org_digest_key")
+  @@index([organizationId, createdAt], map: "AccountingReceiptEvidence_org_created_idx")
+  @@index([organizationId, targetKind, targetId], map: "AccountingReceiptEvidence_org_target_idx")
+}
+
 model AccountingConsolePilot {
   organizationId String       @id
   revision       Int          @default(0)

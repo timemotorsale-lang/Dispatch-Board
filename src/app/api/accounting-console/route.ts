@@ -4,6 +4,7 @@ import { AccountingError, requireAccountingAccess } from "@/server/accounting-co
 import { readAccountingConsole, runAccountingCommand } from "@/server/accounting-console/service";
 import { readShadowJournal, runShadowCommand } from "@/server/accounting-console/shadow-journal";
 import { findPurchaseVendors, readInventoryPurchases, readPurchaseBills } from "@/server/accounting-console/purchases";
+import { readSales } from "@/server/accounting-console/sales";
 import { prepareVendorJournal } from "@/server/accounting-console/vendor-postings";
 import { runShadowPeriodCommand } from "@/server/accounting-console/shadow-period";
 import type { AccountingCommand } from "@/server/accounting-console/workflow";
@@ -51,6 +52,7 @@ export async function GET(request: Request) {
     const access = await requireAccountingAccess(await getCurrentUser());
     const query = new URL(request.url).searchParams;
     const section = query.get("section");
+    if (section === "sales") return respond(await readSales(access, query));
     if (section === "bills") return respond(await readPurchaseBills(access, query));
     if (section === "purchase-vendors") return respond(await findPurchaseVendors(access, query));
     if (section === "inventory-purchases") return respond(await readInventoryPurchases(access, query));

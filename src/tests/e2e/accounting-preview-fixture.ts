@@ -3,6 +3,7 @@ import { expect, type Page } from "@playwright/test";
 const sections = {
   "Overview": null, "Bank & card accounts": "Banking", "Import statements": "Banking", "Reconcile accounts": "Banking", "Transfers": "Banking", "Allocations": "Banking",
   "Transactions": "Accounting", "Chart of accounts": "Accounting", "Journal entries": "Accounting", "Vendor balances": "Purchases", "Vendor invoice journals": "Purchases", "Inventory purchases": "Purchases", "Bills": "Purchases", "Purchase items": "Purchases",
+  "Receipt inbox": "Accounting", "Invoices & balances": "Sales & Payments", "Payments & refunds": "Sales & Payments", "Funding & payouts": "Sales & Payments",
   "Account sign-off": "Close Center", "Month-end": "Close Center", "Period locks": "Close Center",
   "Trial balance": "Reports", "Balance sheet preview": "Reports", "Profit & loss preview": "Reports",
 } as const;

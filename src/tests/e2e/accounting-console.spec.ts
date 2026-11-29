@@ -51,7 +51,7 @@ test("the accounting landing page has only its own responsive sidebar toggle", a
   }
   async function expectCompleteSidebar() {
     const categories = sidebar.locator("button[aria-label]");
-    await expect(categories).toHaveCount(6);
+    await expect(categories).toHaveCount(7);
     expect(await categories.evaluateAll(buttons => {
       const viewport = buttons[0]?.closest("nav")?.getBoundingClientRect();
       return Boolean(viewport && buttons.every(button => {

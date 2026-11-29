@@ -10,8 +10,9 @@ const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "U
 const money = (value?: number | null) => value === undefined || value === null ? "Not available" : dollars.format(value / 100);
 const when = (value: string) => new Date(value).toLocaleString("en-US", { timeZone: "America/Chicago" });
 
-export function GuidedCloseChecklist({ month, status, signedCount, accountCount, disabled, canReview, save, openBank, openReport, openPurchases }: {
+export function GuidedCloseChecklist({ month, status, signedCount, accountCount, disabled, canReview, save, openBank, openReport, openPurchases, openSales }: {
   month: string; status: Status; signedCount: number; accountCount: number; disabled: boolean; canReview: boolean; save: Save;
+  openSales: () => void;
   openPurchases: (destination: "bills" | "inventory-purchases") => void;
   openBank: () => void; openReport: (report: "trial" | "position" | "profit" | "locks") => void;
 }) {
@@ -48,6 +49,7 @@ export function GuidedCloseChecklist({ month, status, signedCount, accountCount,
             {status.valid && !status.active && editing !== task && <button className={styles.button} type="button" disabled={disabled}
               onClick={() => editingField(task, saved?.reference)}>{saved ? "Update evidence" : "Record evidence"}</button>}
           </div>
+          {task === "receivables" && status.valid && <button className={styles.button} type="button" onClick={openSales}>Review sales balances through cutoff</button>}
           {task === "payables" && status.valid && <button className={styles.button} type="button" onClick={() => openPurchases("bills")}>Review bills through cutoff</button>}
           {task === "vehicles" && status.valid && <button className={styles.button} type="button" onClick={() => openPurchases("inventory-purchases")}>Review inventory purchases</button>}
           {editing === task && !status.active && <form className={styles.inlineForm} aria-label={closeReviewTasks[task].label + " evidence"} onSubmit={event => {

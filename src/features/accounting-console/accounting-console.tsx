@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, FormEvent, ReactNode } from "react";
-import { BookOpen, CalendarCheck, ChartNoAxesColumn, ChevronDown, LayoutDashboard, Landmark, Menu, ShoppingCart } from "lucide-react";
+import { BookOpen, CalendarCheck, ChartNoAxesColumn, ChevronDown, LayoutDashboard, Landmark, Menu, ShoppingCart, CreditCard } from "lucide-react";
 import type { AccountingAccount, AccountingAllocation, AccountingBatch, AccountingRow, AccountingView } from "@/lib/accounting-console/types";
 import { allocationSuggestion, reconciliation, suggestedMatches } from "@/lib/accounting-console/reconcile";
 import { financialInstitutions, type FinancialInstitution } from "@/lib/accounting-console/bank-institutions";
@@ -17,6 +17,8 @@ import { shadowAccounts } from "@/lib/accounting-console/shadow-journal";
 import { BankAccountWorklist } from "./bank-account-worklist";
 import { closeAccountNext, guidedCloseStatus } from "@/lib/accounting-console/guided-close";
 import { GuidedCloseChecklist } from "./guided-close-checklist";
+import { SalesAndPayments } from "./sales-and-payments";
+import { ReceiptInbox, SourceReceipts } from "./receipt-inbox";
 import { BillsWorkbench, InventoryPurchases, PurchaseCatalog, PurchaseVendors } from "./purchases";
 
 const endpoint = "/api/accounting-console";
@@ -38,15 +40,17 @@ const batchKinds = { BANK: "Bank statement", WAVE: "Wave ledger", PROCESSOR: "Pr
 const pageLabels = {
   status: "Overview", transactions: "Transactions", chart: "Chart of accounts", accounts: "Bank & card accounts", reconcile: "Reconcile accounts", allocations: "Allocations", transfers: "Transfers",
   close: "Account sign-off", month: "Month-end", vendors: "Vendor balances", ledger: "Journal entries",
+  "sales-balances": "Invoices & balances", "sales-payments": "Payments & refunds", "sales-funding": "Funding & payouts", receipts: "Receipt inbox",
   bills: "Bills", "purchase-vendors": "Vendors", "purchase-items": "Purchase items", "inventory-purchases": "Inventory purchases",
   integrations: "Import statements", "vendor-journals": "Vendor invoice journals", locks: "Period locks",
   trial: "Trial balance", position: "Balance sheet preview", profit: "Profit & loss preview",
 } as const;
 type Tab = keyof typeof pageLabels;
 const categories = [
-  { id: "journals", label: "Accounting", icon: BookOpen, items: ["transactions", "ledger", "chart"] },
+  { id: "journals", label: "Accounting", icon: BookOpen, items: ["transactions", "receipts", "ledger", "chart"] },
   { id: "banking", label: "Banking", icon: Landmark, items: ["accounts", "integrations", "reconcile", "transfers", "allocations"] },
   { id: "vendors", label: "Purchases", icon: ShoppingCart, items: ["inventory-purchases", "bills", "purchase-vendors", "purchase-items", "vendors", "vendor-journals"] },
+  { id: "sales", label: "Sales & Payments", icon: CreditCard, items: ["sales-balances", "sales-payments", "sales-funding"] },
   { id: "closing", label: "Close Center", icon: CalendarCheck, items: ["month", "close", "locks"] },
   { id: "reports", label: "Reports", icon: ChartNoAxesColumn, items: ["trial", "position", "profit"] },
 ] as const satisfies readonly { id: string; label: string; icon: typeof Landmark; items: readonly Tab[] }[];
@@ -467,6 +471,10 @@ export function AccountingConsole({ canReview, canManage }: { canReview: boolean
           current === "chart" ? <Panel title="Chart of accounts" description="Accounts used by the Accounting Console preview. This list is read-only.">
             <ul className={styles.lineList}>{Object.entries(shadowAccounts).map(([code, name]) => <li key={code}><strong>{code}</strong><span>{name}</span></li>)}</ul>
           </Panel> :
+          current === "sales-balances" || current === "sales-payments" || current === "sales-funding" ?
+            <SalesAndPayments key={current + closeReturn} mode={current} closeMonth={closeReturn || undefined} view={view}
+              openBank={(id, period) => openAccountPeriod(id, period, "reconcile")} openImport={() => navigate("integrations")} /> :
+          current === "receipts" ? <ReceiptInbox openBank={(id, period) => openAccountPeriod(id, period, "reconcile")} /> :
           current === "bills" ? <BillsWorkbench key={closeReturn} closeMonth={closeReturn || undefined} canManage={canManage} /> :
           current === "purchase-vendors" ? <PurchaseVendors /> :
           current === "purchase-items" ? <PurchaseCatalog /> :
@@ -482,6 +490,7 @@ export function AccountingConsole({ canReview, canManage }: { canReview: boolean
             }}
             onSetup={period => { setCloseReturn(period); setGuided(false); navigate("integrations"); }}
             onReport={(period, report) => { setCloseReturn(period); navigate(report); }}
+            onSales={period => { setCloseReturn(period); navigate("sales-balances"); }}
             onPurchases={(period, destination) => { setCloseReturn(period); navigate(destination); }} /> :
           !account ? <Panel title="Choose a working account"><Empty action={openImport}>Set up a financial account in Integrations to start the pilot.</Empty></Panel> :
           current === "reconcile" ? <Reconcile key={`${account.id}:${bank?.id}:${wave?.id}`} view={view} account={account} rows={rows} bank={bank} wave={wave} balance={balance} pickers={pickers} disabled={disabled} run={run} openImport={openImport} /> :
@@ -824,7 +833,7 @@ function Reconcile({ view, account, rows, bank, wave, balance, pickers, disabled
       </Panel>}
       <Panel title="Match entries" kicker="02 · Reconcile" description="Select matching posted amounts from the bank and Wave. If you include a processor payout, select every entry in that payout. Its net must match the bank and Wave totals.">
         <div className={styles.lanes}>
-          <fieldset><legend>Bank <span>{bankRows.length}</span></legend>{bankRows.length ? bankRows.map(row => <RowChoice key={row.id} row={row} selected={selected.bankIds.includes(row.id)} onChange={() => toggle("bankIds", row.id)} disabled={disabled || closed} />) : <p className={styles.hint}>No unmatched posted bank entries.</p>}</fieldset>
+          <fieldset><legend>Bank <span>{bankRows.length}</span></legend>{bankRows.length ? bankRows.map(row => <div key={row.id} className={styles.laneItem}><RowChoice row={row} selected={selected.bankIds.includes(row.id)} onChange={() => toggle("bankIds", row.id)} disabled={disabled || closed} /><SourceReceipts kind="bank" id={row.id} /></div>) : <p className={styles.hint}>No unmatched posted bank entries.</p>}</fieldset>
           <fieldset><legend>Wave <span>{bookRows.length}</span></legend>{bookRows.length ? bookRows.map(row => <div key={row.id} className={styles.laneItem}>
             <RowChoice row={row} selected={selected.bookIds.includes(row.id)} onChange={() => toggle("bookIds", row.id)} disabled={disabled || closed || !!row.timing} />
             {row.timing && <p className={styles.hint}>Timing · {row.timing.reason}</p>}
@@ -845,6 +854,7 @@ function Reconcile({ view, account, rows, bank, wave, balance, pickers, disabled
         <div><h3>{match.bankIds.length} bank · {match.bookIds.length} Wave{match.processorIds.length ? ` · ${match.processorIds.length} processor` : ""}</h3>
           <p>{[...match.bankIds, ...match.bookIds, ...match.processorIds].map(id => rows.find(row => row.id === id)?.description || id).join(" · ")}</p>
           <p>{timestamp(match.at)} · {match.actor}</p>
+          {match.bankIds.map(id => <SourceReceipts key={id} kind="bank" id={id} label={rows.find(row => row.id === id)?.description} />)}
         </div>
         <Button disabled={disabled || closed || rows.some(row => [...match.bankIds, ...match.bookIds, ...match.processorIds].includes(row.id) && view.closes.some(close => close.accountId === account.id && close.status === "CLOSED" && row.date >= close.from && row.date <= close.to))} onClick={() => void run({ action: "UNMATCH", matchId: match.id }, "Match removed. Entries are available for reconciliation again.")}>Remove match</Button>
       </article>)}</div> : <Empty>No saved matches for this account and selection.</Empty>}
@@ -1129,11 +1139,12 @@ function VendorBalancesPanel({ view }: { view: AccountingView }) {
   </Panel>;
 }
 
-function MonthEnd({ view, month: selectedMonth, setMonth, onOpen, onOpening, onSetup, onReport, onPurchases, canReview, disabled, run }: {
+function MonthEnd({ view, month: selectedMonth, setMonth, onOpen, onOpening, onSetup, onReport, onPurchases, onSales, canReview, disabled, run }: {
   view: AccountingView; month: string; setMonth: (value: string) => void;
   onOpen: (item: MonthItem, destination?: "close" | "reconcile" | "allocations" | "integrations") => void;
   onOpening: (accountId: string, period: string) => void; onSetup: (period: string) => void;
   onReport: (period: string, report: "trial" | "position" | "profit" | "locks") => void;
+  onSales: (period: string) => void;
   onPurchases: (period: string, destination: "bills" | "inventory-purchases") => void;
   canReview: boolean; disabled: boolean; run: Run;
 }) {
@@ -1164,7 +1175,7 @@ function MonthEnd({ view, month: selectedMonth, setMonth, onOpen, onOpening, onS
     </div>
     <GuidedCloseChecklist key={month} month={month} status={checklist} signedCount={signed} accountCount={queue.length}
       canReview={canReview} disabled={disabled} openBank={openBank} openReport={report => onReport(month, report)}
-      openPurchases={destination => onPurchases(month, destination)}
+      openSales={() => onSales(month)} openPurchases={destination => onPurchases(month, destination)}
       save={async (fields, success) => Boolean(await run(fields, success))} />
   </Panel>
   <Panel title="Month-end close queue" kicker="Across all accounts" description="See what still needs attention for one calendar month. Pilot sign-off is separate from locking the books in Wave.">

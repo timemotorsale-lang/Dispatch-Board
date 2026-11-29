@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { billFilters, purchaseBillAction, purchaseCategories, purchaseItems, vendorPurchaseHref, type BillFilter } from "@/lib/accounting-console/purchases";
 import type { findPurchaseVendors, readInventoryPurchases, readPurchaseBills } from "@/server/accounting-console/purchases";
+import { SourceReceipts } from "./receipt-inbox";
 import styles from "./accounting-console.module.css";
 
 const endpoint = "/api/accounting-console";
@@ -123,7 +124,7 @@ export function BillsWorkbench({ closeMonth, canManage }: { closeMonth?: string;
                 <td><strong>{bill.vendor}</strong><br />{bill.number} · {bill.title}</td><td>{bill.issue}</td><td>{bill.due}</td>
                 <td>{stage}{bill.uncategorized && <><br /><small>Category missing</small></>}{bill.missingWork && <><br /><small>Work ticket not linked</small></>}</td>
                 <td>{bill.balance === null ? "Not posted" : money(bill.balance)}<br /><small>Original {money(bill.cents)}</small></td>
-                <td>{bill.vendorArchived ? "Archived vendor · ask a manager" : <Link href={vendorPurchaseHref(bill.vendorId, action.action, bill.id)}>{action.label}</Link>}</td>
+                <td>{bill.vendorArchived ? "Archived vendor · ask a manager" : <Link href={vendorPurchaseHref(bill.vendorId, action.action, bill.id)}>{action.label}</Link>}{bill.balance !== null && <SourceReceipts kind="bill" id={bill.id} />}</td>
               </tr>;
             })}</tbody>
           </table>
