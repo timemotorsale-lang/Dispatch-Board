@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { expect, test } from "@playwright/test";
-import { assertIsolatedAccountingPreview } from "./accounting-preview-fixture";
+import { assertIsolatedAccountingPreview, openAccountingSection } from "./accounting-preview-fixture";
 import { SHARED_DEVELOPMENT_PASSWORD } from "@/server/auth/dev-seed-data";
 import type { ShadowView } from "@/lib/accounting-console/shadow-journal";
 
@@ -37,7 +37,7 @@ test("staff prepares, another reviewer posts, and correction preserves both jour
     }
     const priorDate = await view(date), nextDate = await view(reversalDate);
     await page.goto("/legal-accounting/accounting");
-    await page.getByRole("button", { name: "Shadow ledger", exact: true }).click();
+    await openAccountingSection(page, "Journal entries");
     await page.getByLabel("Journal date").fill(date);
     await page.getByLabel("Description", { exact: true }).fill(description);
     await page.getByLabel("Supporting reference").fill("Synthetic receipt " + description);
@@ -63,7 +63,7 @@ test("staff prepares, another reviewer posts, and correction preserves both jour
     const reviewPage = await reviewer.newPage();
     reviewPage.setDefaultTimeout(12_000);
     await reviewPage.goto("/legal-accounting/accounting");
-    await reviewPage.getByRole("button", { name: "Shadow ledger", exact: true }).click();
+    await openAccountingSection(reviewPage, "Journal entries");
     const row = reviewPage.locator("article").filter({ has: reviewPage.getByRole("heading", { name: description, exact: true }) });
     await row.getByRole("button", { name: "Post journal", exact: true }).click();
     await expect(row.getByText("Posted in shadow", { exact: true })).toBeVisible();
@@ -72,6 +72,7 @@ test("staff prepares, another reviewer posts, and correction preserves both jour
     expect(credit(posted, "2000") - credit(priorDate, "2000")).toBe(BigInt(5510));
     const periodTotal = (ledger: ShadowView) => BigInt(ledger.trial.find(item => item.code === "5100")?.periodDebits ?? "0");
     expect(periodTotal(posted) - periodTotal(priorDate)).toBe(BigInt(5510));
+    await openAccountingSection(reviewPage, "Trial balance");
     await reviewPage.getByLabel("As-of date", { exact: true }).fill(date);
     await reviewPage.getByRole("button", { name: "View balances", exact: true }).click();
     const report = reviewPage.getByRole("region", { name: "Shadow financial report" });
@@ -98,11 +99,12 @@ test("staff prepares, another reviewer posts, and correction preserves both jour
       await tx.accountingShadowJournal.create({ data: { organizationId: org, id, requestKey: id, fingerprint: id, postingDate: new Date(date), description: "Invalid code fixture", reference: "Isolated fixture", createdBy: manager } });
       await tx.accountingShadowLine.create({ data: { organizationId: org, journalId: id, position: 1, code: "unknown", side: "DEBIT", cents: 1 } });
     })).rejects.toThrow(/AccountingShadowLine_code_check/);
+    await openAccountingSection(reviewPage, "Journal entries");
     await row.getByRole("button", { name: "Reverse journal", exact: true }).click();
     await row.getByLabel("Reversal date").fill(reversalDate);
     await row.getByLabel("Reason").fill("Synthetic correction of duplicate source");
     await row.getByRole("button", { name: "Post reversal", exact: true }).click();
-    await expect(row.getByText("Reversal recorded 2026-08-18 · after this cutoff", { exact: true })).toBeVisible();
+    await expect(row.getByText("Reversal recorded 2026-08-18", { exact: true })).toBeVisible();
     const corrected = await view(reversalDate);
     expect(debit(corrected, "5100") - debit(nextDate, "5100")).toBe(BigInt(5510));
     expect(credit(corrected, "5100") - credit(nextDate, "5100")).toBe(BigInt(5510));

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Prisma, PrismaClient } from "@prisma/client";
 import { expect, test } from "@playwright/test";
-import { assertIsolatedAccountingPreview } from "./accounting-preview-fixture";
+import { assertIsolatedAccountingPreview, openAccountingSection } from "./accounting-preview-fixture";
 import { SHARED_DEVELOPMENT_PASSWORD } from "@/server/auth/dev-seed-data";
 import type { ShadowView } from "@/lib/accounting-console/shadow-journal";
 
@@ -40,7 +40,7 @@ test("reviewer locks through a completed month and reopens with durable evidence
     expect((await page.request.post(endpoint, { data: { action: "SHADOW_POST", id: draftId } })).ok()).toBe(true);
     expect((await page.request.post(endpoint, { data: lock })).status()).toBe(409);
     await page.goto("/legal-accounting/accounting");
-    await page.getByRole("button", { name: "Shadow ledger", exact: true }).click();
+    await openAccountingSection(page, "Period locks");
     await page.getByLabel("Lock through month").fill(month);
     await page.getByRole("button", { name: "Open month-end trial balance" }).click();
     await page.getByLabel("Review reference").fill(reference);

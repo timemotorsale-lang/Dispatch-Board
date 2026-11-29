@@ -149,6 +149,19 @@ export function applyAccountingCommand(state: AccountingState, input: Accounting
     const openedOn = input.openedOn ? date(input.openedOn) : undefined;
     state.accounts.push({ id: randomUUID(), name, kind, testFeed: "DISCONNECTED", createdAt: at, openedOn });
     event("Created accounting account " + name + ".");
+  } else if (action === "SET_ACCOUNT_LABEL") {
+    requireManage();
+    const target = account();
+    const name = str(input.name, "account nickname");
+    const last4 = str(input.last4, "last four digits", 4, true);
+    if (last4 && (!/^\d{4}$/.test(last4) || target.kind === "CASH")) fail("Use only the last four digits of a bank or card account.");
+    if (state.accounts.some(item => item.id !== target.id && item.name.toLowerCase() === name.toLowerCase())) {
+      fail("An account with that nickname already exists.", 409);
+    }
+    if (target.name === name && (target.last4 ?? "") === last4) return { unchanged: true };
+    target.name = name;
+    target.last4 = last4 || undefined;
+    event("Updated the account nickname or masked identifier.");
   } else if (action === "SET_ACCOUNT_INSTITUTION") {
     requireManage();
     const target = account();

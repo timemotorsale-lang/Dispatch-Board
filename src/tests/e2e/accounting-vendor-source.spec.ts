@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { expect, test } from "@playwright/test";
-import { assertIsolatedAccountingPreview } from "./accounting-preview-fixture";
+import { assertIsolatedAccountingPreview, openAccountingSection } from "./accounting-preview-fixture";
 import type { ShadowView } from "@/lib/accounting-console/shadow-journal";
 import { SHARED_DEVELOPMENT_PASSWORD } from "@/server/auth/dev-seed-data";
 
@@ -40,7 +40,7 @@ test("vendor bill produces one source-linked draft and review catches a changed 
     expect((await command({ ...vendorDraft, documentId: taxed })).status()).toBe(409);
     expect((await command({ ...vendorDraft, noPriorManualJournal: false })).status()).toBe(400);
     await page.goto("/legal-accounting/accounting");
-    await page.getByRole("button", { name: "Shadow ledger", exact: true }).click();
+    await openAccountingSection(page, "Vendor invoice journals");
     await page.getByRole("combobox", { name: "Eligible vendor invoice", exact: true }).selectOption(id);
     await page.getByRole("combobox", { name: "Vendor offset account", exact: true }).selectOption("5100");
     await page.getByLabel("No manual shadow journal already covers this invoice").check();

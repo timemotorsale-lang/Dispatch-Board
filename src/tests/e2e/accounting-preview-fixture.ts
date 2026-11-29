@@ -1,3 +1,25 @@
+import { expect, type Page } from "@playwright/test";
+
+const sections = {
+  "Overview": null, "Bank & card accounts": "Banking", "Import statements": "Banking", "Reconcile accounts": "Banking", "Transfers": "Banking", "Allocations": "Banking",
+  "Journal entries": "Journals", "Vendor balances": "Vendors", "Vendor invoice journals": "Vendors",
+  "Account sign-off": "Close Center", "Month-end": "Close Center", "Period locks": "Close Center",
+  "Trial balance": "Reports", "Balance sheet preview": "Reports", "Profit & loss preview": "Reports",
+} as const;
+
+export async function openAccountingSection(page: Page, name: keyof typeof sections) {
+  const toggle = page.getByRole("button", { name: "Toggle accounting sidebar", exact: true });
+  await expect(toggle).toBeVisible();
+  if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
+  const sidebar = page.getByRole("navigation", { name: "Accounting sections", exact: true });
+  const category = sections[name];
+  if (category) {
+    const group = sidebar.getByRole("button", { name: category, exact: true });
+    if (await group.getAttribute("aria-expanded") === "false") await group.click();
+  }
+  await sidebar.getByRole("button", { name, exact: true }).click();
+}
+
 export function assertIsolatedAccountingPreview() {
   const database = new URL(process.env.DATABASE_URL ?? "");
   const base = new URL(process.env.PLAYWRIGHT_BASE_URL ?? "");

@@ -9,8 +9,8 @@ function display(cents: bigint) {
   return (cents < zero ? "−$" : "$") + (magnitude / hundred).toLocaleString("en-US") + "." + String(magnitude % hundred).padStart(2, "0");
 }
 
-export function ShadowFinancialReport({ rows, asOf, lockedThrough, currentLockId, capturedAt, revision }: {
-  rows: ShadowReportRow[]; asOf: string; lockedThrough: string | null; currentLockId: string | null; capturedAt: string; revision: string;
+export function ShadowFinancialReport({ mode, rows, asOf, lockedThrough, currentLockId, capturedAt, revision }: {
+  mode: "trial" | "position" | "profit"; rows: ShadowReportRow[]; asOf: string; lockedThrough: string | null; currentLockId: string | null; capturedAt: string; revision: string;
 }) {
   const lockId = lockedThrough && asOf <= lockedThrough ? currentLockId : null;
   const position = rows.length ? shadowPosition(rows) : null;
@@ -27,19 +27,24 @@ export function ShadowFinancialReport({ rows, asOf, lockedThrough, currentLockId
   }
   return <section className={styles.panel} aria-label="Shadow financial report">
     <div className={styles.rowHead}>
-      <div><h2>Financial position</h2><p>Shadow journals only, through {asOf}. {lockId ? "Locked in shadow at capture." : "Unlocked at capture."} Not a company-wide or Wave financial statement.</p></div>
+      <div><h2>{mode === "position" ? "Balance sheet preview" : mode === "profit" ? "Profit & loss preview" : "Trial balance export"}</h2><p>Shadow journals only, through {asOf}. {lockId ? "Locked in shadow at capture." : "Unlocked at capture."} Not a company-wide or Wave financial statement.</p></div>
       <button type="button" className={styles.button} onClick={download} disabled={!position}>Download shadow trial balance</button>
     </div>
     <p>Snapshot {revision} · Captured {new Date(capturedAt).toLocaleString()}. View balances again to refresh.</p>
-    {!position ? <p>No posted shadow activity for this date.</p> : <>
+    {!position ? <p>No posted shadow activity for this date.</p> : mode === "position" ? <>
       <dl className={styles.metrics}>
         <div><dt>Assets</dt><dd>{display(position.assets)}</dd></div>
         <div><dt>Liabilities</dt><dd>{display(position.liabilities)}</dd></div>
         <div><dt>Equity, including earnings</dt><dd>{display(position.equity)}</dd></div>
-        <div><dt>Month-to-date operating result</dt><dd>{display(position.netOperating)}</dd></div>
       </dl>
-      <p>Revenue {display(position.revenue)} · Expenses {display(position.expense)} from {asOf.slice(0, 7)}-01 to {asOf}.</p>
       {position.check !== BigInt(0) && <p role="alert">The shadow balance sheet does not tie. Review account and journal coverage.</p>}
-    </>}
+    </> : mode === "profit" ? <>
+      <p>Month-to-date results from {asOf.slice(0, 7)}-01 through {asOf}.</p>
+      <dl className={styles.metrics}>
+        <div><dt>Revenue</dt><dd>{display(position.revenue)}</dd></div>
+        <div><dt>Expenses</dt><dd>{display(position.expense)}</dd></div>
+        <div><dt>Operating result</dt><dd>{display(position.netOperating)}</dd></div>
+      </dl>
+    </> : null}
   </section>;
 }

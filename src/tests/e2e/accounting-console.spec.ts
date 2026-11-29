@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { expect, test } from "@playwright/test";
-import { assertIsolatedAccountingPreview } from "./accounting-preview-fixture";
+import { assertIsolatedAccountingPreview, openAccountingSection } from "./accounting-preview-fixture";
 import { SHARED_DEVELOPMENT_PASSWORD } from "@/server/auth/dev-seed-data";
 import type { AccountingView } from "@/lib/accounting-console/types";
 
@@ -10,6 +10,128 @@ const consolePage = "/legal-accounting/accounting";
 const manager = "morgan.manager@local.test";
 const staff = "alex.advisor@local.test";
 const unrelated = "casey.mechanic@local.test";
+
+test("the accounting landing page has only its own responsive sidebar toggle", async ({ page }) => {
+  test.skip(process.env.PLAYWRIGHT_ACCOUNTING_PREVIEW !== "isolated", "Run only in the isolated accounting preview.");
+  assertIsolatedAccountingPreview();
+  await page.route("**/api/coo-workbook/rhythm*", route => route.fulfill({ status: 503, json: {} }));
+  const signIn = await page.request.post("/api/auth/login", { data: { email: manager, password: SHARED_DEVELOPMENT_PASSWORD } });
+  expect(signIn.ok()).toBe(true);
+  await page.goto(consolePage);
+
+  const toggle = page.getByRole("button", { name: "Toggle accounting sidebar", exact: true });
+  const sidebar = page.getByRole("navigation", { name: "Accounting sections", exact: true });
+  await expect(page.getByRole("button", { name: "Open navigation", exact: true })).toHaveCount(0);
+  const home = page.getByRole("link", { name: "Command Center Home", exact: true });
+  await expect(home).toBeVisible();
+  await expect(home).toHaveAttribute("href", "/command-center");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  const id = await sidebar.getAttribute("id");
+  expect(id).toBeTruthy();
+  await expect(toggle).toHaveAttribute("aria-controls", id!);
+  await expect(page.getByRole("heading", { name: "Get to work", exact: true })).toBeVisible();
+  await openAccountingSection(page, "Month-end");
+  await sidebar.getByRole("button", { name: "Banking", exact: true }).click();
+  await expect(sidebar.getByRole("button", { name: "Close Center", exact: true })).toHaveAttribute("aria-expanded", "false");
+  await expect(sidebar.getByRole("button", { name: "Import statements", exact: true })).toBeVisible();
+  await expect(sidebar.getByRole("button", { name: "Month-end", exact: true })).toBeHidden();
+  await expect(sidebar.getByRole("button", { name: "Quarterly", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Historical backfill", exact: true })).toBeVisible();
+  await page.reload();
+  await expect(sidebar.getByRole("button", { name: "Banking", exact: true })).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByRole("heading", { name: "Historical backfill", exact: true })).toBeVisible();
+  await sidebar.getByRole("button", { name: "Close Center", exact: true }).click();
+  await toggle.click();
+  await expect(sidebar).toBeHidden();
+  await expect(page.getByRole("heading", { name: "Historical backfill", exact: true })).toBeVisible();
+  await toggle.click();
+  await expect(sidebar.getByRole("button", { name: "Month-end", exact: true })).toHaveAttribute("aria-current", "page");
+  await sidebar.getByRole("button", { name: "Month-end", exact: true }).press("Escape");
+  await expect(toggle).toBeFocused();
+  await expect(sidebar).toBeHidden();
+
+  await openAccountingSection(page, "Balance sheet preview");
+  await expect(page.getByRole("heading", { name: "Balance sheet preview", exact: true })).toBeVisible();
+  await expect(page.getByLabel("Journal date")).toHaveCount(0);
+  await openAccountingSection(page, "Profit & loss preview");
+  await expect(page.getByRole("heading", { name: "Profit & loss preview", exact: true })).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 900 });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await openAccountingSection(page, "Vendor balances");
+  await expect(page.getByRole("heading", { name: "Vendor balances", exact: true })).toBeVisible();
+  await expect(toggle).toBeFocused();
+  await expect(sidebar).toBeHidden();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+  await page.goto("/legal-accounting");
+  await expect(page.getByRole("button", { name: "Open navigation", exact: true })).toBeVisible();
+  await expect(toggle).toHaveCount(0);
+});
+
+test("Banking distinguishes two accounts and opens the selected December task", async ({ page }) => {
+  test.skip(process.env.PLAYWRIGHT_ACCOUNTING_PREVIEW !== "isolated", "Run only in the isolated accounting preview.");
+  assertIsolatedAccountingPreview();
+  await page.route("**/api/coo-workbook/rhythm*", route => route.fulfill({ status: 503, json: {} }));
+  const signIn = await page.request.post("/api/auth/login", { data: { email: manager, password: SHARED_DEVELOPMENT_PASSWORD } });
+  expect(signIn.ok()).toBe(true);
+  const suffix = randomUUID().slice(0, 8);
+  const operating = "Synthetic Wells Fargo operating " + suffix;
+  const reserve = "Synthetic Wells Fargo reserve " + suffix;
+  const read = async () => await (await page.request.get(base)).json() as AccountingView;
+  const command = async (fields: object) => {
+    const response = await page.request.post(base, { data: { ...fields, revision: (await read()).revision } });
+    expect(response.ok(), await response.text()).toBe(true);
+  };
+  for (const name of [operating, reserve]) {
+    await command({ action: "ADD_ACCOUNT", name, kind: "BANK" });
+    const id = (await read()).accounts.find(account => account.name === name)!.id;
+    await command({ action: "SET_ACCOUNT_INSTITUTION", accountId: id, institution: "WELLS_FARGO" });
+  }
+  const operatingId = (await read()).accounts.find(account => account.name === operating)!.id;
+  for (const kind of ["BANK", "WAVE"]) await command({
+    action: "IMPORT", accountId: operatingId, kind, label: kind + " December " + suffix,
+    from: "2025-12-01", to: "2025-12-31", opening: "0", ending: "5", csv: "Date,Description,Amount\n2025-12-12,Test item,5"
+  });
+
+  await page.goto(consolePage);
+  await openAccountingSection(page, "Bank & card accounts");
+  const worklist = page.getByRole("region", { name: "Bank & card accounts" });
+  await expect(worklist.getByLabel("Statement month")).toHaveValue("2025-12");
+  const operatingRow = worklist.getByRole("article", { name: operating });
+  const reserveRow = worklist.getByRole("article", { name: reserve });
+  await operatingRow.getByRole("button", { name: "Edit account label" }).click();
+  await operatingRow.getByLabel("Last four digits (optional)").fill("0244");
+  await operatingRow.getByRole("button", { name: "Save account label" }).click();
+  await expect(operatingRow.getByText("Bank · Wells Fargo · •••• 0244", { exact: true })).toBeVisible();
+  expect((await read()).accounts.find(account => account.id === operatingId)?.last4).toBe("0244");
+  await expect(reserveRow.getByText("Statement missing", { exact: true })).toBeVisible();
+  await reserveRow.getByRole("button", { name: "Import statement", exact: true }).click();
+  await expect(page.getByRole("combobox", { name: "Working account" }).locator("option:checked")).toHaveText(reserve);
+  await expect(page.getByLabel("Period start")).toHaveValue("2025-12-01");
+  await expect(page.getByLabel("Period end")).toHaveValue("2025-12-31");
+  await openAccountingSection(page, "Bank & card accounts");
+  await operatingRow.getByRole("button", { name: "Continue reconciliation", exact: true }).click();
+  await expect(page.getByRole("combobox", { name: "Working account" })).toHaveValue(operatingId);
+  await expect(page.getByRole("combobox", { name: "Bank statement", exact: true }).locator("option:checked")).toHaveText(/BANK December.*2025-12-01/);
+
+  const decemberRows = (await read()).rows.filter(row => row.accountId === operatingId && row.date === "2025-12-12");
+  const decemberBank = decemberRows.find(row => row.kind === "BANK")!;
+  const decemberWave = decemberRows.find(row => row.kind === "WAVE")!;
+  await command({ action: "SAVE_ALLOCATION", rowId: decemberBank.id, lines: [{ account: "Test category", amount: "5" }] });
+  await command({ action: "MATCH", accountId: operatingId, bankIds: [decemberBank.id], bookIds: [decemberWave.id] });
+  await command({
+    action: "IMPORT", accountId: operatingId, kind: "BANK", label: "January synthetic " + suffix,
+    from: "2026-01-01", to: "2026-01-31", opening: "5", ending: "12", csv: "Date,Description,Amount\n2026-01-12,January allocation control,7"
+  });
+  const january = (await read()).rows.find(row => row.accountId === operatingId && row.description === "January allocation control")!;
+  await command({ action: "SAVE_ALLOCATION", rowId: january.id, lines: [{ account: "Test category", amount: "7" }] });
+  await page.reload();
+  await openAccountingSection(page, "Bank & card accounts");
+  await operatingRow.getByRole("button", { name: "Review allocations", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Test item", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "January allocation control", exact: true })).toHaveCount(0);
+});
 
 test("Accounting Console imports, reconciles and signs off a Wave pilot without posting", async ({ page, browser }) => {
   test.skip(process.env.PLAYWRIGHT_ACCOUNTING_PREVIEW !== "isolated", "Run only in the isolated accounting preview.");
@@ -40,7 +162,7 @@ test("Accounting Console imports, reconciles and signs off a Wave pilot without 
     await page.getByRole("link", { name: "Open Accounting Console" }).click();
     await expect(page).toHaveURL(new RegExp(consolePage + "$"));
     await expect(page.getByRole("heading", { name: "Accounting Console", exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Integrations", exact: true }).click();
+    await openAccountingSection(page, "Import statements");
     await page.getByLabel("Account name", { exact: true }).fill(label);
     await page.getByRole("button", { name: "Add account", exact: true }).click();
     const get = async () => {
@@ -58,7 +180,7 @@ test("Accounting Console imports, reconciles and signs off a Wave pilot without 
     const from = "2026-11-01", to = "2026-11-30";
     const bankCsv = "Date,Description,Amount\n2026-11-05,Net merchant payout,97\n2026-11-07,Transfer out,-20\n2026-11-10,Supplies,-10";
     const waveCsv = "Date,Description,Amount\n2026-11-05,Sale gross,100\n2026-11-05,Processor fee,-3\n2026-11-07,Transfer out,-20";
-    await page.getByRole("button", { name: "Integrations", exact: true }).click();
+    await openAccountingSection(page, "Import statements");
     const selectedAccount = page.getByRole("combobox", { name: "Working account" });
     await selectedAccount.selectOption(account.id);
     await page.getByLabel("Import label").fill("Bank November");
@@ -90,7 +212,7 @@ test("Accounting Console imports, reconciles and signs off a Wave pilot without 
     expect(blocked.error).toContain("Match all posted statement rows");
     await page.reload();
     await selectedAccount.selectOption(account.id);
-    await page.getByRole("button", { name: "Reconcile", exact: true }).click();
+    await openAccountingSection(page, "Reconcile accounts");
     for (const name of ["Net merchant payout", "Sale gross", "Processor fee", "Merchant capture"]) {
       await page.getByRole("checkbox", { name: new RegExp(name) }).check();
     }
@@ -108,7 +230,7 @@ test("Accounting Console imports, reconciles and signs off a Wave pilot without 
       opening: "0", ending: "20", csv: "Date,Description,Amount\n2026-11-08," + receipt + ",20" });
     const receivingRow = (await get()).rows.find(row => row.accountId === destination.id && row.description === receipt)!;
     await page.reload();
-    await page.getByRole("button", { name: "Transfers", exact: true }).click();
+    await openAccountingSection(page, "Transfers");
     await page.getByRole("combobox", { name: "Money out", exact: true }).selectOption(transfer.find(row => row.kind === "BANK")!.id);
     await page.getByRole("combobox", { name: "Money in", exact: true }).selectOption(receivingRow.id);
     await page.getByLabel("Transfer evidence reference").fill("Synthetic paired statements");
@@ -135,13 +257,13 @@ test("Accounting Console imports, reconciles and signs off a Wave pilot without 
     expect((await get()).events[0].detail).toContain("Wave was not locked or changed");
     await page.setViewportSize({ width: 390, height: 900 });
     await page.reload();
+    await openAccountingSection(page, "Account sign-off");
     await selectedAccount.selectOption(account.id);
-    await page.getByRole("navigation", { name: "Accounting sections", exact: true }).getByRole("button", { name: "Close", exact: true }).click();
     const wavePicker = page.getByRole("combobox", { name: "Wave ledger", exact: true });
     await wavePicker.selectOption(waveBatchId);
     await expect(page.getByRole("heading", { name: "Close history", exact: true })).toBeVisible();
     await expect(page.getByText("This period is closed.", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Month-end", exact: true }).click();
+    await openAccountingSection(page, "Month-end");
     await page.getByLabel("Month to close", { exact: true }).fill("2026-11");
     const signed = page.locator("article").filter({ has: page.getByRole("heading", { name: label, exact: true }) });
     await expect(signed.getByText("Signed off", { exact: true })).toBeVisible();
@@ -149,7 +271,7 @@ test("Accounting Console imports, reconciles and signs off a Wave pilot without 
     await expect(page.getByText("This period is closed.", { exact: true })).toBeVisible();
     await command(page.request, "SET_ACCOUNT_OPEN_DATE", { openedOn: "2026-10-15" });
     await page.reload();
-    await page.getByRole("button", { name: "Month-end", exact: true }).click();
+    await openAccountingSection(page, "Month-end");
     await page.getByLabel("Month to close", { exact: true }).fill("2026-10");
     await signed.getByRole("button", { name: "Open imports" }).click();
     await expect(selectedAccount).toHaveValue(account.id);
@@ -157,7 +279,7 @@ test("Accounting Console imports, reconciles and signs off a Wave pilot without 
     await expect(page.getByLabel("Period end")).toHaveValue("2026-10-31");
     await page.reload();
     await expect(page.getByLabel("Period start")).toHaveValue("2026-10-15");
-    await page.getByRole("button", { name: "Month-end", exact: true }).click();
+    await openAccountingSection(page, "Month-end");
     await expect(page.getByLabel("Month to close", { exact: true })).toHaveValue("2026-10");
     const firstPeriod = { label: "Opening month evidence", from: "2026-10-15", to: "2026-10-31", opening: "0", ending: "10", csv: "Date,Description,Amount\n2026-10-20,Opening cash,10" };
     await command(page.request, "IMPORT", { ...firstPeriod, kind: "BANK" });
@@ -185,15 +307,15 @@ test("Accounting Console imports, reconciles and signs off a Wave pilot without 
     await wavePicker.selectOption(firstWave);
     await page.getByRole("button", { name: "Close period", exact: true }).click();
     await expect(page.getByText("This period is closed.", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Month-end", exact: true }).click();
+    await openAccountingSection(page, "Month-end");
     await expect(signed.getByText("Signed off", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Vendor balances", exact: true }).click();
+    await openAccountingSection(page, "Vendor balances");
     await expect(page.getByText("They owe us", { exact: true })).toBeVisible();
     await expect(page.getByText("We owe them", { exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await command(page.request, "SET_ACCOUNT_OPEN_DATE", { openedOn: "" });
     await page.reload();
-    await page.getByRole("button", { name: "Month-end", exact: true }).click();
+    await openAccountingSection(page, "Month-end");
     await expect(page.getByRole("heading", { name: "Historical backfill" })).toBeVisible();
     await page.getByRole("button", { name: "Open December 2025", exact: true }).click();
     await expect(page.getByLabel("Month to close", { exact: true })).toHaveValue("2025-12");
@@ -266,8 +388,7 @@ test("integration setup remembers a mapping and can pause or disconnect a sandbo
   expect(login.ok(), await login.text()).toBe(true);
   await page.route("**/api/coo-workbook/rhythm*", route => route.fulfill({ status: 503, json: {} }));
   await page.goto(consolePage);
-  const tabs = page.getByRole("navigation", { name: "Accounting sections" });
-  await tabs.getByRole("button", { name: "Integrations", exact: true }).click();
+  await openAccountingSection(page, "Import statements");
   const account = "Sandbox reconciliation " + randomUUID().slice(0, 8);
   await page.getByLabel("Account name", { exact: true }).fill(account);
   await page.getByRole("button", { name: "Add account", exact: true }).click();
@@ -284,7 +405,7 @@ test("integration setup remembers a mapping and can pause or disconnect a sandbo
   await expect(page.getByText("Import mapping saved for this account and source.", { exact: true })).toBeVisible();
   await page.reload();
   await active.selectOption(accountId);
-  await tabs.getByRole("button", { name: "Integrations", exact: true }).click();
+  await openAccountingSection(page, "Import statements");
   await page.getByRole("combobox", { name: "Evidence type" }).selectOption("TEST_FEED");
   await page.getByText("Column mapping and source account", { exact: true }).click();
   await expect(page.getByLabel("Date column", { exact: true })).toHaveValue("Effective");

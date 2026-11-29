@@ -28,7 +28,8 @@ function LedgerRows({ entry }: { entry: ShadowEntry }) {
   </ul>;
 }
 
-export function ShadowLedger({ canReview, viewerId }: { canReview: boolean; viewerId: string }) {
+type LedgerMode = "journal" | "vendor" | "locks" | "trial" | "position" | "profit";
+export function ShadowLedger({ canReview, viewerId, mode }: { canReview: boolean; viewerId: string; mode: LedgerMode }) {
   const [view, setView] = useState<ShadowView | null>(null);
   const [asOf, setAsOf] = useState("");
   const [date, setDate] = useState("");
@@ -111,12 +112,19 @@ export function ShadowLedger({ canReview, viewerId }: { canReview: boolean; view
     setLines(prior => prior.map((line, i) => i === index ? { ...line, ...change } : line));
   const net = (row: ShadowView["trial"][number]) => BigInt(row.debits) - BigInt(row.credits);
 
+  const showTrial = mode === "trial" || mode === "locks";
+  const showReport = showTrial || mode === "position" || mode === "profit";
+  const entries = view?.entries.filter(entry => mode !== "vendor" || entry.vendorSource) ?? [];
+  const feedback = <>
+    {message && <p role={message.error ? "alert" : "status"}>{message.text}</p>}
+    {(!view || message?.error) && <button className={styles.button} type="button" disabled={busy} onClick={() => void run()}>Reload ledger</button>}
+  </>;
+
   return <>
-    <section className={styles.panel} aria-labelledby="shadow-title">
+    {mode === "journal" ? <section className={styles.panel} aria-labelledby="shadow-title">
       <h2 id="shadow-title">Shadow ledger</h2>
       <p>Prepare and review double-entry journals here. Unlocked dates can still change. Nothing posts to or replaces Wave.</p>
-      {message && <p role={message.error ? "alert" : "status"}>{message.text}</p>}
-      {(!view || message?.error) && <button className={styles.button} type="button" disabled={busy} onClick={() => void run()}>Reload ledger</button>}
+      {feedback}
       {view && <form className={styles.records} onSubmit={save} aria-label="Prepare shadow journal">
         <div className={styles.formGrid}>
           <label>Journal date<input type="date" required value={date || view.today} onChange={event => setDate(event.target.value)} /></label>
@@ -136,28 +144,29 @@ export function ShadowLedger({ canReview, viewerId }: { canReview: boolean; view
           <button className={styles.primary} type="submit" disabled={busy}>Save journal draft</button>
         </div>
       </form>}
-    </section>
+    </section> : (!view || message) && <div className={styles.notice}>{feedback}</div>}
     {view && <>
-      <ShadowVendorDraft queue={view.vendorQueue} busy={busy} run={run} />
-      <ShadowPeriods periods={view.periods} asOf={view.asOf} canReview={canReview} busy={busy} run={run} showTrial={day => run(undefined, "Month-end trial balance loaded. Review it before locking.", day)} />
-      <section className={styles.panel} aria-label="Shadow trial balance">
-        <h2>Shadow trial balance</h2>
+      {mode === "vendor" && <ShadowVendorDraft queue={view.vendorQueue} busy={busy} run={run} />}
+      {mode === "locks" && <ShadowPeriods periods={view.periods} asOf={view.asOf} canReview={canReview} busy={busy} run={run} showTrial={day => run(undefined, "Month-end trial balance loaded. Review it before locking.", day)} />}
+      {showReport && <section className={styles.panel} aria-label={showTrial ? "Shadow trial balance" : "Report date"}>
+        <h2>{showTrial ? "Shadow trial balance" : "Report date"}</h2>
         <form className={styles.inlineForm} onSubmit={event => { event.preventDefault(); void run(); }}>
           <label>As-of date<input type="date" required value={asOf || view.asOf} onChange={event => setAsOf(event.target.value)} /></label>
           <button className={styles.button} type="submit" disabled={busy}>View balances</button>
         </form>
-        <p>Through {view.asOf}. Posted journals only. Drafts and discarded entries are excluded.</p>
+        {showTrial && <><p>Through {view.asOf}. Posted journals only. Drafts and discarded entries are excluded.</p>
         {view.trial.length ? <ul className={styles.lineList}>{view.trial.map(row => <li key={row.code}>
           <strong>{row.code} · {shadowAccounts[row.code]}</strong><span>{net(row) < zero ? "Credit balance" : net(row) > zero ? "Debit balance" : "Balanced"}</span>
           <b className={styles.amount}>{amount(net(row) < zero ? -net(row) : net(row))}</b>
-        </li>)}</ul> : <p>No shadow journals have been posted through this date.</p>}
-      </section>
-      <ShadowFinancialReport rows={view.trial} asOf={view.asOf} lockedThrough={view.periods.lockedThrough} currentLockId={view.periods.currentId} capturedAt={view.capturedAt} revision={view.periods.revision} />
-      <section className={styles.panel} aria-label="Journal review">
+        </li>)}</ul> : <p>No shadow journals have been posted through this date.</p>}</>}
+      </section>}
+      {(mode === "trial" || mode === "position" || mode === "profit") &&
+        <ShadowFinancialReport mode={mode} rows={view.trial} asOf={view.asOf} lockedThrough={view.periods.lockedThrough} currentLockId={view.periods.currentId} capturedAt={view.capturedAt} revision={view.periods.revision} />}
+      {(mode === "journal" || mode === "vendor") && <section className={styles.panel} aria-label="Journal review">
         <h2>Journal review</h2>
-        <p>{view.drafts} awaiting review. {view.hasMore ? "Showing the first 100, with drafts first. The trial balance includes the full posted ledger." : "Drafts appear first."}</p>
-        {!view.entries.length && <p>No saved journals yet.</p>}
-        {view.entries.map(entry => <article key={entry.id} className={styles.record}>
+        {mode === "journal" ? <p>{view.drafts} awaiting review. {view.hasMore ? "Showing the first 100, with drafts first. The trial balance includes the full posted ledger." : "Drafts appear first."}</p> : <p>{view.hasMore ? "Showing vendor invoices among the first 100 saved journals." : "Only journals linked to a vendor invoice are shown here."}</p>}
+        {!entries.length && <p>No saved journals for this view yet.</p>}
+        {entries.map(entry => <article key={entry.id} className={styles.record}>
           <div className={styles.rowHead}>
             <div><h3>{entry.description}</h3><p>{entry.postingDate} · {entry.reference}</p>
               {entry.vendorSource && <a href={"/customers/vendors/" + encodeURIComponent(entry.vendorSource.vendorId)}>Open source vendor</a>}
@@ -179,7 +188,7 @@ export function ShadowLedger({ canReview, viewerId }: { canReview: boolean; view
             </form> :
             <button className={styles.button} type="button" disabled={busy} onClick={() => { setActiveReversal(entry.id); setReason(""); setReversalDate(""); }}>Reverse journal</button>)}
         </article>)}
-      </section>
+      </section>}
     </>}
   </>;
 }

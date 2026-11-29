@@ -24,6 +24,16 @@ function imports(state: AccountingState, bank: string, wave: string, endA: strin
   applyAccountingCommand(state, report(state, "WAVE", wave, endB), staff);
 }
 describe("Accounting Console pilot", () => {
+  it("lets only a manager update an account nickname and four-digit mask without changing its ID", () => {
+    const state = start();
+    const accountId = state.accounts[0].id;
+    const action = { action: "SET_ACCOUNT_LABEL", accountId, name: "Main checking", last4: "0244" };
+    expect(() => applyAccountingCommand(state, action, staff)).toThrow(/administrator/);
+    expect(() => applyAccountingCommand(state, { ...action, last4: "01234567" }, manager)).toThrow(/last four/);
+    applyAccountingCommand(state, action, manager);
+    expect(state.accounts[0]).toMatchObject({ id: accountId, name: "Main checking", last4: "0244" });
+    expect(state.events[0].detail).not.toContain("0244");
+  });
   it("routes delayed or plausible payout links to a reviewer and requires documented approval", () => {
     const state = start();
     const from = state.accounts[0].id;

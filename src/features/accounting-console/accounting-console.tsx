@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent, ReactNode } from "react";
+import { BookOpen, Building2, CalendarCheck, ChartNoAxesColumn, ChevronDown, LayoutDashboard, Landmark, Menu } from "lucide-react";
 import type { AccountingAccount, AccountingAllocation, AccountingBatch, AccountingRow, AccountingView } from "@/lib/accounting-console/types";
 import { allocationSuggestion, reconciliation, suggestedMatches } from "@/lib/accounting-console/reconcile";
 import { financialInstitutions, type FinancialInstitution } from "@/lib/accounting-console/bank-institutions";
@@ -11,8 +12,17 @@ import { historicalReview, historicalStart } from "@/lib/accounting-console/hist
 import { monthlyCloseQueue, signedMonthBalances } from "@/lib/accounting-console/month-close";
 import styles from "./accounting-console.module.css";
 import { ShadowLedger } from "./shadow-ledger";
+import { BankAccountWorklist } from "./bank-account-worklist";
 
 const endpoint = "/api/accounting-console";
+const compactNavigation = "(max-width: 760px)";
+const readCompactNavigation = () => window.matchMedia(compactNavigation).matches;
+function subscribeCompactNavigation(listener: () => void) {
+  const query = window.matchMedia(compactNavigation);
+  query.addEventListener("change", listener);
+  return () => query.removeEventListener("change", listener);
+}
+const serverCompactNavigation = () => false;
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const money = (cents: number) => usd.format(cents / 100);
 const dollars = (cents: number) => (cents / 100).toFixed(2);
@@ -20,21 +30,29 @@ const word = (value: string) => value.toLowerCase().replaceAll("_", " ");
 const timestamp = (value: string) => new Date(value).toLocaleString();
 const range = (batch: Pick<AccountingBatch, "from" | "to">) => `${batch.from} – ${batch.to}`;
 const batchKinds = { BANK: "Bank statement", WAVE: "Wave ledger", PROCESSOR: "Processor activity", TEST_FEED: "Test feed file" };
-const tabs = [
-  ["reconcile", "Reconcile"],
-  ["allocations", "Allocations"],
-  ["transfers", "Transfers"],
-  ["close", "Close"],
-  ["month", "Month-end"],
-  ["vendors", "Vendor balances"],
-  ["ledger", "Shadow ledger"],
-  ["integrations", "Integrations"],
-  ["status", "Status"],
-] as const;
-type Tab = typeof tabs[number][0];
+const pageLabels = {
+  status: "Overview", accounts: "Bank & card accounts", reconcile: "Reconcile accounts", allocations: "Allocations", transfers: "Transfers",
+  close: "Account sign-off", month: "Month-end", vendors: "Vendor balances", ledger: "Journal entries",
+  integrations: "Import statements", "vendor-journals": "Vendor invoice journals", locks: "Period locks",
+  trial: "Trial balance", position: "Balance sheet preview", profit: "Profit & loss preview",
+} as const;
+type Tab = keyof typeof pageLabels;
+const categories = [
+  { id: "banking", label: "Banking", icon: Landmark, items: ["accounts", "integrations", "reconcile", "transfers", "allocations"] },
+  { id: "journals", label: "Journals", icon: BookOpen, items: ["ledger"] },
+  { id: "vendors", label: "Vendors", icon: Building2, items: ["vendors", "vendor-journals"] },
+  { id: "closing", label: "Close Center", icon: CalendarCheck, items: ["month", "close", "locks"] },
+  { id: "reports", label: "Reports", icon: ChartNoAxesColumn, items: ["trial", "position", "profit"] },
+] as const satisfies readonly { id: string; label: string; icon: typeof Landmark; items: readonly Tab[] }[];
+type Category = typeof categories[number]["id"];
+const categoryFor = (tab: Tab) => categories.find(category => category.items.some(item => item === tab))?.id ?? null;
+const shadowModes = { ledger: "journal", "vendor-journals": "vendor", locks: "locks", trial: "trial", position: "position", profit: "profit" } as const;
+function shadowMode(tab: Tab) {
+  return Object.hasOwn(shadowModes, tab) ? shadowModes[tab as keyof typeof shadowModes] : null;
+}
 type MonthItem = ReturnType<typeof monthlyCloseQueue>[number];
 const preferenceKey = "accounting-console-month-view";
-type Preference = { month?: string; account?: string; tab?: Tab; guided?: boolean; bankId?: string; waveId?: string };
+type Preference = { category?: Category | null; month?: string; account?: string; tab?: Tab; guided?: boolean; bankId?: string; waveId?: string };
 function readPreference(): Preference {
   try { return JSON.parse(sessionStorage.getItem(preferenceKey) ?? "{}") ?? {}; } catch { return {}; }
 }
@@ -126,18 +144,31 @@ function BatchPicker({ batches, bank, wave, setBank, setWave }: {
 
 export function AccountingConsole({ canReview, canManage }: { canReview: boolean; canManage: boolean }) {
   const [view, setView] = useState<AccountingView | null>(null);
+  const compact = useSyncExternalStore(subscribeCompactNavigation, readCompactNavigation, serverCompactNavigation);
+  const [navigationChoice, setNavigationChoice] = useState<{ desktop?: boolean; compact?: boolean }>({});
+  const navigationOpen = compact ? navigationChoice.compact ?? false : navigationChoice.desktop ?? true;
+  const navigationId = useId();
+  const navigationButton = useRef<HTMLButtonElement>(null);
+  function setNavigationOpen(open: boolean) {
+    setNavigationChoice(previous => ({ ...previous, [compact ? "compact" : "desktop"]: open }));
+  }
   const [tab, setTab] = useState<Tab | null>(() => {
     const saved = readPreference().tab;
-    return tabs.some(([key]) => key === saved) ? saved! : null;
+    return saved && Object.hasOwn(pageLabels, saved) ? saved : null;
+  });
+  const [categoryChoice, setCategoryChoice] = useState<Category | null | undefined>(() => {
+    const saved = readPreference().category;
+    return saved === null || categories.some(group => group.id === saved) ? saved : undefined;
   });
   const [accountId, setAccountId] = useState(() => readPreference().account ?? "");
   const [month, setMonth] = useState(() => readPreference().month ?? "");
   const [guided, setGuided] = useState(() => readPreference().guided === true);
+  const [showOpening, setShowOpening] = useState(false);
   const [bankId, setBank] = useState(() => readPreference().bankId ?? "");
   const [waveId, setWave] = useState(() => readPreference().waveId ?? "");
   useEffect(() => {
-    try { sessionStorage.setItem(preferenceKey, JSON.stringify({ month, account: accountId, tab, guided, bankId, waveId })); } catch { /* session storage is optional */ }
-  }, [month, accountId, tab, guided, bankId, waveId]);
+    try { sessionStorage.setItem(preferenceKey, JSON.stringify({ category: categoryChoice, month, account: accountId, tab, guided, bankId, waveId })); } catch { /* session storage is optional */ }
+  }, [categoryChoice, month, accountId, tab, guided, bankId, waveId]);
   const [pending, setPending] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<{ error: boolean; text: string } | null>(null);
@@ -219,7 +250,33 @@ export function AccountingConsole({ canReview, canManage }: { canReview: boolean
   };
 
   const account = view?.accounts.find(item => item.id === accountId) ?? view?.accounts[0];
-  const current = tab ?? (account ? "reconcile" : "integrations");
+  const current = tab ?? "status";
+  const currentCategory = categoryFor(current);
+  const showWorkingAccount = current === "integrations" || current === "reconcile" || current === "allocations" || current === "close";
+  const expandedCategory = categoryChoice === undefined ? currentCategory : categoryChoice;
+  const mode = shadowMode(current);
+  function navigate(destination: Tab) {
+    setTab(destination);
+    setCategoryChoice(categoryFor(destination));
+    setShowOpening(false);
+    setNotice(null);
+  }
+  function openAccountPeriod(id: string, period: string, destination: Tab, opening = false) {
+    setAccountId(id);
+    setMonth(period);
+    setGuided(true);
+    setBank("");
+    setWave("");
+    navigate(destination);
+    if (opening) setShowOpening(true);
+  }
+  function chooseSidebarPage(destination: Tab) {
+    navigate(destination);
+    if (compact) {
+      setNavigationOpen(false);
+      navigationButton.current?.focus();
+    }
+  }
   const resumedTarget = useMemo(() => view && guided && month ? monthlyCloseQueue(view, month).find(item => item.account.id === accountId) : undefined, [view, guided, month, accountId]);
   const target = resumedTarget ?? null;
   const batches = (view?.batches ?? []).filter(batch => batch.accountId === account?.id).slice().sort((a, b) => b.to.localeCompare(a.to) || b.at.localeCompare(a.at));
@@ -235,14 +292,21 @@ export function AccountingConsole({ canReview, canManage }: { canReview: boolean
   const balance = view && bank && wave ? reconciliation(view, bank.id, wave.id) : null;
   const disabled = pending !== null;
   const pickers = <BatchPicker batches={pickerBatches} bank={bank} wave={wave} setBank={value => { setBank(value); setWave(""); }} setWave={value => { setBank(bank?.id ?? ""); setWave(value); }} />;
-  const openImport = <Button onClick={() => setTab("integrations")}>Go to imports</Button>;
+  const openImport = <Button onClick={() => navigate("integrations")}>Go to imports</Button>;
 
   return <div className={styles.console}>
     <header className={styles.hero}>
-      <div>
-        <div className={styles.heroKicker}><span aria-hidden="true" /> Finance operations <span className={styles.heroDivider} /> Pilot workspace</div>
-        <h1>Accounting Console</h1>
-        <p>Bring in statements, reconcile against Wave, and close a verified period.</p>
+      <div className={styles.heroStart}>
+        {view && <button type="button" className={styles.navigationToggle} ref={navigationButton}
+          aria-controls={navigationId} aria-expanded={navigationOpen} aria-label="Toggle accounting sidebar"
+          onClick={() => setNavigationOpen(!navigationOpen)}>
+          <Menu size={20} aria-hidden="true" />
+        </button>}
+        <div>
+          <div className={styles.heroKicker}>Time Motor Sales · Accounting preview</div>
+          <h1>Accounting Console</h1>
+          <p>Bring in statements, reconcile against Wave, and close a verified period.</p>
+        </div>
       </div>
       {view && <Button onClick={() => void refresh()} disabled={disabled}>Refresh data</Button>}
     </header>
@@ -252,36 +316,67 @@ export function AccountingConsole({ canReview, canManage }: { canReview: boolean
     {pending && <span className={styles.srOnly} role="status">{pending === "REFRESH" ? "Refreshing records…" : "Working on your request…"}</span>}
     {!view && !loading && <div><Button onClick={() => void refresh()} disabled={disabled}>Try again</Button></div>}
 
-    {view && <>
-      <div className={styles.controls}>
-        <nav aria-label="Accounting sections" className={styles.tabs}>
-          {tabs.map(([key, label]) => <button type="button" key={key} aria-current={key === current ? "page" : undefined} onClick={() => { setTab(key); setNotice(null); }}>{label}</button>)}
-        </nav>
-        {account && <label className={styles.accountPicker}>Working account
-          <select value={account.id} onChange={event => { setAccountId(event.target.value); setGuided(false); setBank(""); setWave(""); setNotice(null); }}>
+    {view && <div className={styles.consoleLayout} data-sidebar-open={navigationOpen}>
+      <nav id={navigationId} aria-label="Accounting sections" className={styles.sectionNav} hidden={!navigationOpen}
+        onKeyDown={event => {
+          if (event.key !== "Escape") return;
+          event.stopPropagation();
+          setNavigationOpen(false);
+          navigationButton.current?.focus();
+        }}>
+        <button type="button" className={styles.categoryButton} aria-current={current === "status" ? "page" : undefined}
+          onClick={() => chooseSidebarPage("status")}><LayoutDashboard size={19} aria-hidden="true" /> <span>Overview</span></button>
+        {categories.map(({ id, label, icon: Icon, items }) => {
+          const expanded = expandedCategory === id;
+          const submenuId = navigationId + "-" + id;
+          return <div key={id} className={styles.navigationGroup}>
+            <button type="button" className={styles.categoryButton} aria-expanded={expanded} aria-controls={submenuId}
+              data-current-category={currentCategory === id || undefined} onClick={() => setCategoryChoice(expanded ? null : id)}>
+              <Icon size={19} aria-hidden="true" /> <span>{label}</span><ChevronDown size={16} className={styles.chevron} aria-hidden="true" />
+            </button>
+            <ul className={styles.submenu} id={submenuId} hidden={!expanded}>
+              {items.map(item => <li key={item}>
+                <button type="button" aria-current={item === current ? "page" : undefined} onClick={() => chooseSidebarPage(item)}>{pageLabels[item]}</button>
+              </li>)}
+            </ul>
+          </div>;
+        })}
+      </nav>
+      <div className={styles.consoleMain}>
+      {account && showWorkingAccount && <div className={styles.controls}>
+        <strong>{pageLabels[current]}</strong>
+        <label className={styles.accountPicker}>Working account
+          <select value={account.id} onChange={event => { setAccountId(event.target.value); setGuided(false); setShowOpening(false); setBank(""); setWave(""); setNotice(null); }}>
             {view.accounts.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
-        </label>}
-      </div>
+        </label>
+      </div>}
       <div className={styles.workspace} data-section={current} aria-busy={disabled}>
-        {current === "integrations" ? <Integrations key={`${account?.id}:${target?.from}:${target?.missingSource}`} monthTarget={target} view={view} account={account} batches={batches} canManage={canManage} canReview={canReview} disabled={disabled} run={run} /> :
-          current === "status" ? <Status view={view} /> :
+        {current === "accounts" ? <BankAccountWorklist view={view} selectedMonth={month} setMonth={setMonth} canManage={canManage} disabled={disabled}
+          setup={() => { setGuided(false); setBank(""); setWave(""); navigate("integrations"); }}
+          openRow={(row, period) => {
+            if (row.destination === "accounts") {
+              if (row.account.openedOn) setMonth(row.account.openedOn.slice(0, 7));
+              return;
+            }
+            openAccountPeriod(row.account.id, period, row.destination === "opening" ? "integrations" : row.destination, row.destination === "opening");
+          }}
+          saveLabel={async (id, name, last4) => Boolean(await run({ action: "SET_ACCOUNT_LABEL", accountId: id, name, last4 }, "Account label saved."))}
+        /> :
+          current === "integrations" ? <Integrations key={`${account?.id}:${target?.from}:${target?.missingSource}`} monthTarget={target} showOpening={showOpening} view={view} account={account} batches={batches} canManage={canManage} canReview={canReview} disabled={disabled} run={run} /> :
+          current === "status" ? <Status view={view} navigate={navigate} /> :
           current === "transfers" ? <TransferWorkbench view={view} canReview={canReview} disabled={disabled} mutate={async (action, fields, success) => Boolean(await run({ action, ...fields }, success))} /> :
           current === "vendors" ? <VendorBalancesPanel view={view} /> :
-          current === "ledger" ? <ShadowLedger canReview={canReview} viewerId={view.viewerId ?? ""} /> :
-          current === "month" ? <MonthEnd view={view} month={month} setMonth={setMonth} onOpening={accountId => {
-            setAccountId(accountId); setMonth(historicalStart); setGuided(true); setBank(""); setWave(""); setNotice(null); setTab("integrations");
-          }} onOpen={item => {
-            setGuided(true); setMonth(item.from.slice(0, 7));
-            setAccountId(item.account.id); setBank(""); setWave("");
-            setNotice(null); setTab(item.next);
-          }} /> :
+          mode ? <ShadowLedger key={mode} mode={mode} canReview={canReview} viewerId={view.viewerId ?? ""} /> :
+          current === "month" ? <MonthEnd view={view} month={month} setMonth={setMonth} onOpening={accountId => openAccountPeriod(accountId, historicalStart, "integrations", true)}
+          onOpen={item => openAccountPeriod(item.account.id, item.from.slice(0, 7), item.next)} /> :
           !account ? <Panel title="Choose a working account"><Empty action={openImport}>Set up a financial account in Integrations to start the pilot.</Empty></Panel> :
           current === "reconcile" ? <Reconcile key={`${account.id}:${bank?.id}:${wave?.id}`} view={view} account={account} rows={rows} bank={bank} wave={wave} balance={balance} pickers={pickers} disabled={disabled} run={run} openImport={openImport} /> :
-          current === "allocations" ? <Allocations key={account.id} view={view} rows={rows} canReview={canReview} disabled={disabled} run={run} openImport={openImport} /> :
-          <Close key={`${account.id}:${bank?.id}:${wave?.id}:${target?.overlapId}`} focusCloseId={target?.overlapId} view={view} account={account} bank={bank} wave={wave} balance={balance} pickers={pickers} canReview={canReview} disabled={disabled} run={run} openImport={openImport} openReconcile={<Button onClick={() => setTab("reconcile")}>Review reconciliation</Button>} openAllocations={<Button onClick={() => setTab("allocations")}>Review allocations</Button>} />}
+          current === "allocations" ? <Allocations key={`${account.id}:${target?.from}:${target?.to}`} period={target} view={view} rows={rows} canReview={canReview} disabled={disabled} run={run} openImport={openImport} /> :
+          <Close key={`${account.id}:${bank?.id}:${wave?.id}:${target?.overlapId}`} focusCloseId={target?.overlapId} view={view} account={account} bank={bank} wave={wave} balance={balance} pickers={pickers} canReview={canReview} disabled={disabled} run={run} openImport={openImport} openReconcile={<Button onClick={() => navigate("reconcile")}>Review reconciliation</Button>} openAllocations={<Button onClick={() => navigate("allocations")}>Review allocations</Button>} />}
       </div>
-    </>}
+      </div>
+    </div>}
   </div>;
 }
 
@@ -293,8 +388,8 @@ const mappingFields: [MappingKey, string][] = [
   ["debit", "Debit"], ["credit", "Credit"], ["status", "Event status"], ["replacesKey", "Replaced transaction ID"],
 ];
 
-function Integrations({ view, account, batches, canManage, canReview, disabled, run, monthTarget }: {
-  monthTarget: MonthItem | null; view: AccountingView; account?: AccountingAccount; batches: AccountingBatch[]; canManage: boolean; canReview: boolean; disabled: boolean; run: Run;
+function Integrations({ view, account, batches, canManage, canReview, disabled, run, monthTarget, showOpening }: {
+  monthTarget: MonthItem | null; showOpening: boolean; view: AccountingView; account?: AccountingAccount; batches: AccountingBatch[]; canManage: boolean; canReview: boolean; disabled: boolean; run: Run;
 }) {
   const [accountName, setAccountName] = useState("");
   const [institution, setInstitution] = useState<FinancialInstitution | "">(account?.institution ?? "");
@@ -382,7 +477,7 @@ function Integrations({ view, account, batches, canManage, canReview, disabled, 
         <label>{account.name} opening date (if known)<input type="date" value={openedOn} onChange={event => setOpenedOn(event.target.value)} /></label>
         <Button submit disabled={disabled || openedOn === (account.openedOn ?? "")}>Save opening date</Button>
       </form>}
-      {account && (!account.openedOn || account.openedOn <= historicalStart + "-31") && <details className={styles.inset}>
+      {account && (!account.openedOn || account.openedOn <= historicalStart + "-31") && <details className={styles.inset} open={showOpening || undefined}>
         <summary>December 2025 opening evidence</summary>
         <p>Review the prior statement and Wave closing report, or equivalent opening evidence if no November sign-off is in the app. This does not post an opening journal.</p>
         {starting && <p>Reviewed {starting.on} · Statement {money(starting.bankCents)} · Wave {money(starting.waveCents)} · {starting.reference}</p>}
@@ -753,19 +848,21 @@ function DismissAllocation({ id, disabled, run }: { id: string; disabled: boolea
   </details>;
 }
 
-function Allocations({ view, rows, canReview, disabled, run, openImport }: {
+function Allocations({ view, rows, canReview, disabled, run, openImport, period }: {
   view: AccountingView; rows: AccountingRow[]; canReview: boolean; disabled: boolean; run: Run; openImport: ReactNode;
+  period?: Pick<AccountingBatch, "from" | "to"> | null;
 }) {
   const [source, setSource] = useState("");
   const sourceId = useId();
   const [exportIds, setExportIds] = useState<string[]>([]);
   const [rule, setRule] = useState({ contains: "", account: "", pathway: "" });
   const byRow = new Map(view.allocations.map(allocation => [allocation.rowId, allocation]));
-  const byId = new Map(rows.map(row => [row.id, row]));
+  const periodRows = period ? rows.filter(row => row.date >= period.from && row.date <= period.to) : rows;
+  const byId = new Map(periodRows.map(row => [row.id, row]));
   const matched = new Set(view.matches.flatMap(match => match.bankIds));
   const isLocked = (row: AccountingRow) => view.closes.some(close => close.accountId === row.accountId && close.status === "CLOSED" && row.date >= close.from && row.date <= close.to);
   const transfers = linkedTransferRows(view);
-  const sources = rows.filter(row => row.kind === "BANK" && row.status === "POSTED" && row.cents !== 0 && !transfers.has(row.id) && !matched.has(row.id) && !isLocked(row) && (!byRow.has(row.id) || byRow.get(row.id)?.status === "DRAFT"));
+  const sources = periodRows.filter(row => row.kind === "BANK" && row.status === "POSTED" && row.cents !== 0 && !transfers.has(row.id) && !matched.has(row.id) && !isLocked(row) && (!byRow.has(row.id) || byRow.get(row.id)?.status === "DRAFT"));
   const selectedSource = sources.find(row => row.id === source);
   const draft = selectedSource ? byRow.get(selectedSource.id) : undefined;
   const queue = view.allocations.filter(allocation => byId.has(allocation.rowId));
@@ -789,7 +886,7 @@ function Allocations({ view, rows, canReview, disabled, run, openImport }: {
         {selectedSource && <AllocationEditor key={`${selectedSource.id}:${draft?.at ?? ""}`} view={view} row={selectedSource} draft={draft} disabled={disabled} run={run} />}
       </> : <Empty>No posted bank entries are available for a new or editable allocation.</Empty>}
     </Panel>
-    <Panel title="Review and export" kicker="02 · Hand off" description="A reviewer approves drafts and downloads an adjustment worksheet. Post manually in Wave, then import the ledger to verify posting.">
+    <Panel title="Review and export" kicker="02 · Hand off" description={period ? `Allocations dated ${range(period)}. Review the issue before exporting a worksheet for Wave.` : "A reviewer approves drafts and downloads an adjustment worksheet. Post manually in Wave, then import the ledger to verify posting."}>
       {queue.length ? <div className={styles.records}>{queue.map(allocation => {
         const row = byId.get(allocation.rowId)!;
         const self = allocation.createdBy === view.viewerId;
@@ -983,13 +1080,21 @@ function MonthEnd({ view, month: selectedMonth, setMonth, onOpen, onOpening }: {
   </>;
 }
 
-function Status({ view }: { view: AccountingView }) {
+function Status({ view, navigate }: { view: AccountingView; navigate: (tab: Tab) => void }) {
   const [evidenceKind, setEvidenceKind] = useState("");
   const evidence = view.external.filter(item => !evidenceKind || item.kind === evidenceKind);
   const events = view.events.slice().sort((a, b) => b.at.localeCompare(a.at));
   const testRows = view.rows.filter(row => row.kind === "TEST_FEED").slice().sort((a, b) => b.date.localeCompare(a.date));
 
   return <>
+    <Panel title="Get to work" description="Open a common task. Nothing in this preview posts to Wave.">
+      <div className={styles.quickActions}>
+        <Button primary onClick={() => navigate("integrations")}>Import statement</Button>
+        <Button onClick={() => navigate("accounts")}>View bank accounts</Button>
+        <Button onClick={() => navigate("ledger")}>New journal</Button>
+        <Button onClick={() => navigate("month")}>Continue close</Button>
+      </div>
+    </Panel>
     <Panel title="Pilot status" kicker="01 · Monitor" description="This workspace records imported evidence and decisions. Wave remains the accounting system of record.">
       <dl className={styles.metrics}>
         <div><dt>Accounts</dt><dd>{view.accounts.length}</dd><small>Configured sources</small></div>
