@@ -207,9 +207,13 @@ export function DealDraftWorkspace({ initialCustomerId, initialVehicleFacts, ini
   }, [save]);
   const openLifecycle = useCallback(async (action: DealLifecycleAction) => {
     if (!await save()) return;
+    if (action === "FINISH") {
+      router.push(`/sales-documents?${new URLSearchParams({ draftId: id.current })}`);
+      return;
+    }
     const pathway = String(snapshot.current["desk:workflowId"] || "retail-sale");
     setLifecycle({ action, deal: { draftId: id.current, pathway, customerName: String(customers.find(customer => customer.id === (snapshot.current["desk:form"] as Record<string, string> | undefined)?.customerId)?.name || snapshot.current["desk:manualCustomerName"] || "Selected customer"), jacketId: (snapshot.current.jackets as Record<string, string> | undefined)?.[pathway] } });
-  }, [save, customers]);
+  }, [save, customers, router]);
   const store = useMemo<Store>(() => ({
     read: (key) => snapshot.current[key], write, save, saveError: () => lastSaveError.current, draftId: () => id.current, dealNumber: () => assignedDealNumber.current,
     saleStatus: currentStatus, paperworkComplete,
@@ -289,7 +293,7 @@ export function DealDraftWorkspace({ initialCustomerId, initialVehicleFacts, ini
     const timer = setTimeout(() => {
       setPaperworkComplete(false);
       if (currentStatus !== "SOLD" || !packetId) return;
-      void fetch(`/api/sales-documents/${encodeURIComponent(packetId)}`, { signal: controller.signal }).then(async response => { if (!response.ok) return; const body = await response.json(); if (!controller.signal.aborted) setPaperworkComplete(body.state === "CLOSED" && body.checklist.every((item: { blocker: string | null }) => !item.blocker)); }).catch(() => {});
+      void fetch(`/api/sales-documents/${encodeURIComponent(packetId)}`, { signal: controller.signal }).then(async response => { if (!response.ok) return; const body = await response.json(); if (!controller.signal.aborted) setPaperworkComplete(body.state === "CLOSED"); }).catch(() => {});
     }, 0);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [currentStatus, currentPathway, epoch, packetRefresh]);

@@ -20,6 +20,7 @@ export function SalesDocumentsWorkspace({ initialJackets, initialSelected, initi
   const [error, setError] = useState(initialError), [message, setMessage] = useState(""), [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false), [tab, setTab] = useState<"working" | "final">("working");
   const [pendingScan, setPendingScan] = useState(false);
+  const [openChecklist, setOpenChecklist] = useState(false);
   const newJacketReference = useRef("");
   const preparing = useRef(false);
   const [dealRevision, setDealRevision] = useState(soldDeal?.revision);
@@ -62,32 +63,39 @@ export function SalesDocumentsWorkspace({ initialJackets, initialSelected, initi
         if (result.id !== soldDeal.id || !result.jacketId) throw new Error("The paperwork result did not match this deal. Refresh this page and try again.");
         setDealRevision(result.revision);
         accept(await request<SalesDocumentJacketView>(`/api/sales-documents/${encodeURIComponent(result.jacketId)}`));
-        setMessage("Checklist ready. Add and review the required documents below.");
+        setOpenChecklist(true);
+        setMessage("Optional checklist ready. You can complete the sale without uploading documents.");
+      });
+    } finally { preparing.current = false; }
+  }
+  async function completeSoldDeal() {
+    if (!soldDeal || busy || pendingScan || preparing.current) return;
+    preparing.current = true;
+    try {
+      await run(async () => {
+        const result = await request<{ id: string; revision: number; jacketId: string; state: string }>("/api/crm/v1/deal-drafts", {
+          method: "PATCH", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "FINISH", id: soldDeal.id, revision: dealRevision, jacketId: selected?.id, jacketRevision: selected?.revision }),
+        });
+        if (result.id !== soldDeal.id || !result.jacketId || result.state !== "CLOSED") throw new Error("The sale could not be confirmed. Reload this deal before retrying.");
+        setDealRevision(result.revision);
+        accept(await request<SalesDocumentJacketView>(`/api/sales-documents/${encodeURIComponent(result.jacketId)}`));
+        setMessage("Sold deal completed. Funding, delivery and title checks are tracked separately.");
       });
     } finally { preparing.current = false; }
   }
   async function update(body: Record<string, unknown>) {
     if (!selected) return;
     await run(async () => {
-      const finishSold = soldDeal && body.action === "FINALIZE";
-      if (finishSold) {
-        const result = await request<{ revision: number }>("/api/crm/v1/deal-drafts", {
-          method: "PATCH", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "FINISH", id: soldDeal.id, revision: dealRevision, jacketId: selected.id, jacketRevision: selected.revision, note: body.note, disposition: body.disposition }),
-        });
-        setDealRevision(result.revision);
-      }
       const packetUrl = `/api/sales-documents/${encodeURIComponent(selected.id)}`;
-      const updated = finishSold
-        ? await request<SalesDocumentJacketView>(packetUrl)
-        : await request<SalesDocumentJacketView>(packetUrl, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, revision: selected.revision }) });
+      const updated = await request<SalesDocumentJacketView>(packetUrl, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, revision: selected.revision }) });
       accept(updated);
       if (body.action === "FINALIZE" && selected.phase === "CHECKOUT" && updated.state === "CHECKED_OUT" && typeof BroadcastChannel !== "undefined") {
         const channel = new BroadcastChannel(SALES_DOCUMENT_CHECKOUT_FINALIZED);
         channel.postMessage(updated.id);
         channel.close();
       }
-      setWaiving(null); setFinalizing(false); setAdding(false); setMessage(finishSold ? updated.state === "DELIVERED_FUNDING_PENDING" ? "Paperwork saved. Funding is still pending." : "Paperwork finalized for this sold deal." : "Saved.");
+      setWaiving(null); setFinalizing(false); setAdding(false); setMessage("Saved.");
     });
   }
   async function create(form: FormData) {
@@ -98,7 +106,6 @@ export function SalesDocumentsWorkspace({ initialJackets, initialSelected, initi
   }
   const locked = selected && ["CLOSED", "DELIVERED_FUNDING_PENDING", "UNWIND_PENDING"].includes(selected.state);
   const blockers = selected?.checklist.filter((item) => item.blocker) ?? [];
-  const fundingOnly = canWaive && selected && ["outside-finance-one-pay", "finance"].includes(selected.pathway) && blockers.length === 1 && blockers[0].id === "funding-proof";
   const missingPacket = requestedJacket && !selected;
   const warrantyRepairHref = selected && ["SALES", "LEASING"].includes(dealGroup(selected.pathway))
     ? `/crm-next/deals/start?${new URLSearchParams({ new: "1", pathway: "repairs", ...(soldDeal ? { sourceDraftId: soldDeal.id } : { sourceJacketId: selected.id }) })}` : null;
@@ -121,8 +128,8 @@ export function SalesDocumentsWorkspace({ initialJackets, initialSelected, initi
     <p aria-live="polite" className={styles.status}>{busy ? "Saving / loading..." : message}</p>
     {soldDeal && !selected && <section className={styles.detail} aria-label="Selected sold deal">
       <header className={styles.detailHeader}><div><h2>{soldDeal.customerName}</h2><p>Deal #{soldDeal.dealNumber} · {SALES_DOCUMENT_PATHWAYS[soldDeal.pathway as SalesDocumentPathway] ?? soldDeal.pathway}</p><small>{soldDeal.vehicleReference}</small></div><span className={styles.badge}>Sold · paperwork pending</span></header>
-      <p>Start the checklist to upload or scan signed documents and other required proof for this sale.</p>
-      <div className={styles.actions}><button type="button" disabled={busy} onClick={() => void prepareSoldPacket()}>Start paperwork checklist</button>{error && <button type="button" disabled={busy} onClick={() => window.location.reload()}>Refresh this deal</button>}</div>
+      <p>Complete this recorded sale in one click. Documents are optional for this step. Funding, delivery and title are tracked separately.</p>
+      <div className={styles.actions}><button className={styles.completeSaleButton} type="button" disabled={busy} onClick={() => void completeSoldDeal()}>Complete sold deal</button><button type="button" disabled={busy} onClick={() => void prepareSoldPacket()}>Open optional checklist</button>{error && <button type="button" disabled={busy} onClick={() => window.location.reload()}>Refresh this deal</button>}</div>
     </section>}
     {!missingPacket && <div className={`${styles.layout} ${selected ? styles.focused : ""}`}>
       {!selected ? <section className={styles.list} aria-label="Deal jackets">
@@ -136,18 +143,12 @@ export function SalesDocumentsWorkspace({ initialJackets, initialSelected, initi
           <header className={styles.detailHeader}><div><h2>{soldDeal?.customerName ?? selected.customerName}</h2><p>{soldDeal ? "Deal #" + soldDeal.dealNumber : selected.dealNumber} · {selected.pathwayLabel}</p><small>{soldDeal?.vehicleReference ?? selected.vehicleReference}{selected.vin ? ` · ${selected.vin}` : ""}</small></div><span className={styles.badge} data-sold-complete={Boolean(soldDeal && selected.state === "CLOSED")}>{soldDeal && selected.state === "CLOSED" ? "Sold" : stateLabel(selected.state)}</span></header>
           {soldDeal && <section id="finish-sale" className={styles.saleCompletion} aria-label="Complete sold deal">
             <div>
-              <h3>{selected.state === "CLOSED" ? "Sold · finalized" : selected.state === "DELIVERED_FUNDING_PENDING" ? "Funding still pending" : selected.state === "UNWIND_PENDING" ? "Unwind review pending" : "Finish sale paperwork"}</h3>
-              {selected.state === "CLOSED" ? <p>The sale is complete. The original sold date is unchanged.</p>
-                : selected.state === "DELIVERED_FUNDING_PENDING" ? <p>{canWaive ? "When funding proof is available, open an addendum below, upload and accept the proof, then complete the sold deal." : "Ask a manager to reopen the packet when funding proof is available."}</p>
+              <h3>{selected.state === "CLOSED" ? "Sold · finalized" : selected.state === "UNWIND_PENDING" ? "Unwind review pending" : "Finish this sale"}</h3>
+              {selected.state === "CLOSED" ? <p>The original sold date is unchanged. Funding, delivery and title are tracked separately.</p>
                 : selected.state === "UNWIND_PENDING" ? <p>A manager is reviewing the unwind. This deal cannot be finalized during that review.</p>
-                : <p aria-live="polite">{blockers.length ? `${blockers.length} required ${blockers.length === 1 ? "item remains" : "items remain"}. Uploaded files count once accepted.` : "All required paperwork is accepted. Complete this deal to turn its status green."}</p>}
+                : <p>No uploads are required to complete this sale. This does not verify funding, delivery or title.</p>}
             </div>
-            {!locked && <div className={styles.actions}>
-              {blockers.length ? <a href={`#paperwork-item-${encodeURIComponent(blockers[0].id)}`} onClick={() => { setTab("working"); const id = `paperwork-item-${blockers[0].id}`; requestAnimationFrame(() => document.getElementById(id)?.focus()); }}>Go to {blockers[0].label}</a>
-                : <button className={styles.completeSaleButton} type="button" disabled={busy || pendingScan} onClick={() => void update({ action: "FINALIZE", disposition: "CLOSED" })}>{busy ? "Saving…" : "Complete sold deal"}</button>}
-              {fundingOnly && <button type="button" disabled={busy || pendingScan} onClick={() => setFinalizing(true)}>Record delivery with funding pending</button>}
-            </div>}
-            {finalizing && fundingOnly && !locked ? <form className={styles.form} action={(form) => update({ action: "FINALIZE", disposition: "DELIVERED_FUNDING_PENDING", note: form.get("note") })}><h3>Record delivery with funding pending</h3><p>The deal will not be marked finalized until funding proof is accepted.</p><label>Why was delivery permitted?<textarea name="note" required maxLength={1000} /></label><div className={styles.actions}><button disabled={busy || pendingScan}>Save as funding pending</button><button type="button" disabled={busy} onClick={() => setFinalizing(false)}>Cancel</button></div></form> : null}
+            {selected.state !== "CLOSED" && selected.state !== "UNWIND_PENDING" && <button className={styles.completeSaleButton} type="button" disabled={busy || pendingScan} onClick={() => void completeSoldDeal()}>{busy ? "Saving…" : "Complete sold deal"}</button>}
             {!locked && pendingScan && <p>Save or discard the current scan before completing this deal.</p>}
             {error && <div className={styles.error} role="alert">{error} <button type="button" disabled={busy} onClick={() => window.location.reload()}>Reload this deal</button></div>}
           </section>}
@@ -158,12 +159,12 @@ export function SalesDocumentsWorkspace({ initialJackets, initialSelected, initi
             {!selected.versions.length ? <p>No finalized packet yet.</p> : selected.versions.map((version) => <article key={version.id}><div><strong>Version {version.version} · {version.phase.toLowerCase()}</strong><p>{stateLabel(version.disposition)} · {new Date(version.finalizedAt).toLocaleString()}</p><small>Finalized by {version.finalizedBy}</small></div><div className={styles.actions}><a title="Download combined PDF" href={`/api/sales-documents/${selected.id}/export?version=${version.version}&format=pdf`}><FileText size={16} /> PDF</a><a title="Download original documents" href={`/api/sales-documents/${selected.id}/export?version=${version.version}&format=zip`}><Download size={16} /> Originals</a></div></article>)}
           </section> : null}
           <div hidden={tab !== "working"}>
-            <DealDocumentWorkspace key={`${selected.id}:${initialRequirementId}:${initialScan}`} jacket={selected} canManage={canWaive} disabled={busy} fullPage initialRequirementId={initialRequirementId} initialScan={initialScan} phoneOrigin={phoneOrigin} onSaved={accept} onBusyChange={setBusy} onPendingScanChange={setPendingScan} />
-            <details className={styles.checklistDetails}><summary>Checklist settings and exceptions</summary>
+            <DealDocumentWorkspace key={`${selected.id}:${initialRequirementId}:${initialScan}`} jacket={selected} canManage={canWaive} disabled={busy} fullPage optionalChecklist={Boolean(soldDeal)} openChecklist={openChecklist} initialRequirementId={initialRequirementId} initialScan={initialScan} phoneOrigin={phoneOrigin} onSaved={accept} onBusyChange={setBusy} onPendingScanChange={setPendingScan} />
+            {!soldDeal && <details className={styles.checklistDetails}><summary>Checklist settings and exceptions</summary>
             <ul className={styles.checklist}>{selected.checklist.map((item) => <li key={item.id}><span className={item.ready ? styles.good : styles.pending}>{item.ready ? <Check size={16} /> : <FileText size={16} />}</span><div><strong>{item.label}</strong><small>{item.waiver ? `Exception: ${item.waiver.reason}` : item.noChargeInvoiceId ? "No charge confirmed" : item.ready ? "Reviewed" : item.required ? item.blocker : item.notNeeded && !selected.documents.some(doc => doc.type === item.id) ? `Not needed: ${item.notNeeded.reason}` : "If applicable"}</small></div>{!locked && !item.required ? <button disabled={busy} onClick={() => void update({ action: "APPLICABILITY", requirementId: item.id, required: true })}>Applicable</button> : null}{!locked && !item.ready && item.required && canWaive && item.id !== SECURE_POA_ID ? <button disabled={busy} onClick={() => setWaiving(item.id)}>Exception</button> : null}</li>)}</ul>
-            {waiving ? <form className={styles.form} action={(form) => update({ action: "WAIVE", requirementId: waiving, note: form.get("note") })}><h3>Document exception</h3><label>Reason<textarea name="note" required maxLength={1000} /></label><div className={styles.actions}><button disabled={busy}>Approve exception</button><button disabled={busy} onClick={() => setWaiving(null)} type="button">Cancel</button></div></form> : null}</details>
+            {waiving ? <form className={styles.form} action={(form) => update({ action: "WAIVE", requirementId: waiving, note: form.get("note") })}><h3>Document exception</h3><label>Reason<textarea name="note" required maxLength={1000} /></label><div className={styles.actions}><button disabled={busy}>Approve exception</button><button disabled={busy} onClick={() => setWaiving(null)} type="button">Cancel</button></div></form> : null}</details>}
             <ClosingReviewPanel key={`${selected.id}-${selected.revision}`} jacket={selected} canReview={canWaive} busy={busy} onSave={update} />
-            <div className={styles.finalize}>{locked ? canWaive && selected.state !== "UNWIND_PENDING" ? <button disabled={busy} onClick={() => setAdding(true)}>Open addendum</button> : <span>{selected.state === "UNWIND_PENDING" ? "Unwind review pending. No refund or funds reversal has been confirmed." : "A manager can reopen this packet for corrections."}</span> : soldDeal ? <a href="#finish-sale">{blockers.length ? "Review remaining paperwork" : "Go to Complete sold deal"}</a> : <button disabled={busy} onClick={() => setFinalizing(true)}><Check size={16} />{selected.phase === "RETURN" ? "Finalize return packet" : selected.phase === "CHECKOUT" ? "Finalize checkout packet" : "Finalize packet"}</button>}<span>{locked ? `Final packet version ${selected.versions[0]?.version ?? ""}` : soldDeal ? null : blockers.length ? <a href="#paperwork-checklist">Review {blockers.length} open checklist {blockers.length === 1 ? "item" : "items"}</a> : "Checklist ready to finalize"}</span></div>
+            <div className={styles.finalize}>{locked ? canWaive && selected.state !== "UNWIND_PENDING" ? <button disabled={busy} onClick={() => setAdding(true)}>Open addendum</button> : <span>{selected.state === "UNWIND_PENDING" ? "Unwind review pending. No refund or funds reversal has been confirmed." : "A manager can reopen this packet for corrections."}</span> : soldDeal ? <a href="#finish-sale">Go to Complete sold deal</a> : <button disabled={busy} onClick={() => setFinalizing(true)}><Check size={16} />{selected.phase === "RETURN" ? "Finalize return packet" : selected.phase === "CHECKOUT" ? "Finalize checkout packet" : "Finalize packet"}</button>}<span>{locked ? `Final packet version ${selected.versions[0]?.version ?? ""}` : soldDeal ? null : blockers.length ? <a href="#paperwork-checklist">Review {blockers.length} open checklist {blockers.length === 1 ? "item" : "items"}</a> : "Checklist ready to finalize"}</span></div>
             {adding ? <form className={styles.form} action={(form) => update({ action: "ADDENDUM", note: form.get("note") })}><label>Addendum reason<textarea required name="note" maxLength={1000} /></label><div className={styles.actions}><button disabled={busy}>Open addendum</button><button onClick={() => setAdding(false)} type="button">Cancel</button></div></form> : null}
             {finalizing && !soldDeal ? <form className={styles.form} action={(form) => update({ action: "FINALIZE", disposition: form.get("disposition"), note: form.get("note") })}><h3>Finalize {selected.phase.toLowerCase()} packet</h3>{["outside-finance-one-pay", "finance"].includes(selected.pathway) ? <label>Disposition<select name="disposition"><option value="CLOSED">Closed - funding complete</option>{canWaive ? <option value="DELIVERED_FUNDING_PENDING">Delivered - funding pending</option> : null}</select></label> : null}<label>Closing note<textarea name="note" maxLength={1000} /></label><div className={styles.actions}><button disabled={busy}>Finalize packet</button><button onClick={() => setFinalizing(false)} type="button">Cancel</button></div></form> : null}
           </div>

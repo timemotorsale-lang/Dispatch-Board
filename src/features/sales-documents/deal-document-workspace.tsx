@@ -17,9 +17,9 @@ const proofHelp: Record<string, string> = {
   "power-of-attorney": "Use the signed Limited POA only if one was used. If this was marked required by mistake, ask a manager to review the checklist.",
   "minnesota-secure-power-of-attorney": "If applicable, attach the completed official Secure POA. A Limited POA is not a substitute. If the designation looks wrong, ask a manager to verify it before proceeding.",
 };
-export function DealDocumentWorkspace({ jacket, canManage, disabled = false, onSaved, onBusyChange, onPendingScanChange, initialRequirementId = "", initialScan = false, phoneOrigin = "", fullPage = false }: {
+export function DealDocumentWorkspace({ jacket, canManage, disabled = false, onSaved, onBusyChange, onPendingScanChange, initialRequirementId = "", initialScan = false, phoneOrigin = "", fullPage = false, optionalChecklist = false, openChecklist = false }: {
   jacket: SalesDocumentJacketView; canManage: boolean; disabled?: boolean; onSaved: (jacket: SalesDocumentJacketView) => void;
-  onBusyChange: (busy: boolean) => void; onPendingScanChange?: (pending: boolean) => void; initialRequirementId?: string; initialScan?: boolean; phoneOrigin?: string; fullPage?: boolean;
+  onBusyChange: (busy: boolean) => void; onPendingScanChange?: (pending: boolean) => void; initialRequirementId?: string; initialScan?: boolean; phoneOrigin?: string; fullPage?: boolean; optionalChecklist?: boolean; openChecklist?: boolean;
 }) {
   const [target, setTarget] = useState(() => jacket.requirements.some(item => item.id === initialRequirementId) ? initialRequirementId : initialRequirementId || initialScan ? "supplemental" : "");
   const [scanning, setScanning] = useState(initialScan && !["CLOSED", "DELIVERED_FUNDING_PENDING", "UNWIND_PENDING"].includes(jacket.state));
@@ -77,7 +77,8 @@ export function DealDocumentWorkspace({ jacket, canManage, disabled = false, onS
       setAuditFile(new File([await response.blob()], doc.fileName, { type: doc.contentType })); setAuditDocument(doc); setAuditResult(null); if (auditSection.current) auditSection.current.open = true;
     });
   }
-  const counted = jacket.checklist.filter(item => item.required);
+  const counted = optionalChecklist ? jacket.checklist : jacket.checklist.filter(item => item.required);
+  const Checklist = optionalChecklist ? "details" : "section";
   const repairInvoiceRow = jacket.pathway === "repairs" ? jacket.checklist.find(item => item.id === "repair-invoice") : null;
   const acceptedRepairInvoice = repairInvoiceRow?.documentId ? jacket.documents.find(doc => doc.id === repairInvoiceRow.documentId && doc.source !== "GENERATED") : null;
   const accepted = counted.filter(item => item.ready).length;
@@ -89,8 +90,8 @@ export function DealDocumentWorkspace({ jacket, canManage, disabled = false, onS
   const rows = jacket.checklist.map(item => {
     const proof = jacket.documents.find(doc => doc.type === item.id && doc.source !== "GENERATED") ?? jacket.documents.find(doc => doc.type === item.id);
     const notNeeded = Boolean(!item.required && !proof && item.notNeeded);
-    const tone = item.waiver || notNeeded ? "info" : item.ready ? "done" : item.required || proof || item.workStatus ? "attention" : "optional";
-    const priority = item.blocker ? 0 : tone === "attention" ? 1 : tone === "optional" ? 2 : tone === "done" ? 3 : 4;
+    const tone = item.waiver || notNeeded ? "info" : item.ready ? "done" : (!optionalChecklist && item.required) || proof || item.workStatus ? "attention" : "optional";
+    const priority = !optionalChecklist && item.blocker ? 0 : tone === "attention" ? 1 : tone === "optional" ? 2 : tone === "done" ? 3 : 4;
     return { item, proof, notNeeded, tone, priority };
   }).sort((a, b) => a.priority - b.priority);
   const fileActions = (doc: Document) => <details><summary>File actions</summary><div className={styles.actions}>{!locked && <><button type="button" disabled={attachmentBlocked} onClick={() => startReview(doc)}>Review &amp; accept</button><button type="button" disabled={attachmentBlocked} onClick={() => setCorrecting({ document: doc, replace: true })}>Replace</button><button type="button" disabled={attachmentBlocked} onClick={() => setCorrecting({ document: doc, replace: false })}>Uploaded by mistake</button></>}<button type="button" disabled={attachmentBlocked} onClick={() => void openAudit(doc)}>Perform document review</button></div></details>;
@@ -119,8 +120,10 @@ export function DealDocumentWorkspace({ jacket, canManage, disabled = false, onS
       {uploadEditor}
       {message && <p role="status">{message}</p>}{error && <p role="alert">{error}</p>}
     </>}
-    <section id={fullPage ? "paperwork-checklist" : undefined} aria-label="Required documents and proofs"><header><h3>{fullPage && jacket.phase !== "CLOSING" ? (jacket.phase === "RETURN" ? "Return checklist" : "Checkout checklist") : "Required documents & proofs"}</h3><span className={styles.count}>{accepted} of {counted.length} required items resolved</span></header>
-      <p>Work the open items first. Uploaded proof counts only after staff review.</p>
+    <Checklist id={fullPage ? "paperwork-checklist" : undefined} aria-label={optionalChecklist ? "Optional document checklist" : "Required documents and proofs"} {...(optionalChecklist ? { open: openChecklist || Boolean(initialRequirementId) || undefined } : {})}>
+      {optionalChecklist ? <summary>Optional document checklist · {accepted} of {counted.length} resolved</summary>
+        : <header><h3>{fullPage && jacket.phase !== "CLOSING" ? (jacket.phase === "RETURN" ? "Return checklist" : "Checkout checklist") : "Required documents &amp; proofs"}</h3><span className={styles.count}>{accepted} of {counted.length} required items resolved</span></header>}
+      <p>{optionalChecklist ? "Use this for staff follow-up. None of these items block sale completion." : "Work the open items first. Uploaded proof counts only after staff review."}</p>
       {locked && <p role="status">Finalized packet preserved. {canManage && jacket.state !== "UNWIND_PENDING" ? "Open a correction addendum to replace or exclude an attachment." : "A manager must open corrections before changing attachments."}</p>}
       {locked && canManage && jacket.state !== "UNWIND_PENDING" && <form onSubmit={event => { event.preventDefault(); const form = new FormData(event.currentTarget); void run(async () => { await update({ action: "ADDENDUM", note: form.get("note") }); setMessage("Correction addendum opened. Earlier final versions remain preserved."); }); }}><label>Correction reason<input name="note" required maxLength={1000} /></label><button disabled={blocked}>Open correction addendum</button></form>}
       <div className={styles.checklistHeading} aria-hidden="true"><span>Document</span><span>Status &amp; next action</span></div>
@@ -128,14 +131,14 @@ export function DealDocumentWorkspace({ jacket, canManage, disabled = false, onS
         const status = item.waiver ? "Approved exception" : item.noChargeInvoiceId ? "No charge confirmed" : notNeeded ? "Not needed" : tone === "done" ? "Done" : item.workStatus ? PAPERWORK_WORK_STATUSES[item.workStatus.status] : tone === "attention" ? "Needs attention" : "If applicable";
         const Icon = tone === "done" ? Check : tone === "attention" ? CircleAlert : tone === "info" ? Info : Minus;
         const canReview = proof && !(proof.source === "GENERATED" && item.signed);
-        const detail = item.waiver?.reason || (item.noChargeInvoiceId ? "Reviewed $0 repair document. No payment was recorded." : notNeeded ? item.notNeeded?.reason : item.ready ? "Proof accepted" : !proof ? item.required ? "Missing" : "Only needed if it applies to this deal" : !canReview ? "Signed copy missing" : proof.reviewed ? "Signature verification needed" : "Uploaded — review needed");
+        const detail = item.waiver?.reason || (item.noChargeInvoiceId ? "Reviewed $0 repair document. No payment was recorded." : notNeeded ? item.notNeeded?.reason : item.ready ? "Proof accepted" : !proof ? optionalChecklist ? "No document attached" : item.required ? "Missing" : "Only needed if it applies to this deal" : !canReview ? "Signed copy missing" : proof.reviewed ? "Signature verification needed" : "Uploaded — review needed");
         const repairPayment = jacket.pathway === "repairs" && item.id === "payment-proof";
         return <li key={item.id} id={fullPage ? `paperwork-item-${item.id}` : undefined} tabIndex={fullPage ? -1 : undefined} className={styles.checklistRow}>
           <div className={styles.checklistDocument}>
             <strong>{item.label}</strong>
             {proof && <small>{proof.fileName}</small>}
             <small>{detail}</small>
-            {!item.ready && item.required && proofHelp[item.id] && <small>{proofHelp[item.id]}</small>}
+            {!item.ready && (item.required || optionalChecklist) && proofHelp[item.id] && <small>{optionalChecklist && item.id === "funding-proof" ? "For funding follow-up, use a receipt, a verified transfer record, or lender funding confirmation." : proofHelp[item.id]}</small>}
             {!locked && !item.ready && repairPayment && !proof && <small>{acceptedRepairInvoice ? canManage ? "If the work was free, confirm no charge below." : "Ask a manager to confirm the reviewed $0 document." : "For no-charge work, accept the final repair document before confirming no charge."}</small>}
             {!item.ready && !notNeeded && item.workStatus && <small className={styles.workNote}>{item.workStatus.note}</small>}
           </div>
@@ -169,13 +172,13 @@ export function DealDocumentWorkspace({ jacket, canManage, disabled = false, onS
             }}>
               <option value="">Update status…</option>
               {!notNeeded && <>
-                <option value="DONE" disabled={!canReview}>{canReview ? "Done — review proof" : "Done — upload proof first"}</option>
+                {(!optionalChecklist || canReview) && <option value="DONE" disabled={!canReview}>{canReview ? "Done — review proof" : "Done — upload proof first"}</option>}
                 <option value="WAITING">Waiting on documents</option>
                 <option value="CORRECTION">Needs correction</option>
                 {item.workStatus && <option value="CLEAR">Clear staff status</option>}
                 {!item.required && !proof && canManage && item.id !== SECURE_POA_ID && <option value="NOT_NEEDED">Not needed</option>}
               </>}
-              {!item.required && <option value="APPLICABLE">Mark applicable</option>}
+              {!optionalChecklist && !item.required && <option value="APPLICABLE">Mark applicable</option>}
             </select>}
           </div>
         </li>;
@@ -203,7 +206,7 @@ export function DealDocumentWorkspace({ jacket, canManage, disabled = false, onS
       {reviewing && <form key={`${reviewing.id}:${reviewing.versionId}`} ref={reviewForm} tabIndex={-1} className={styles.editor} aria-label="Accept deal document" onSubmit={event => { event.preventDefault(); const form = new FormData(event.currentTarget); void run(async () => { await update({ action: "REVIEW", documentId: reviewing.id, documentType: reviewType, signed: form.get("signed") === "on", poaVerified: form.get("poaVerified") === "on" }); setReviewing(null); setMessage("Document accepted after staff review."); }); }}><h4>Review {reviewing.fileName}</h4><label>Reviewed document type<select value={reviewType} onChange={event => setReviewType(event.target.value)}>{jacket.requirements.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}<option value="supplemental">Supporting proof</option></select></label><a href={href(reviewing)} target="_blank" rel="noreferrer">Open original before accepting</a><label><input key={reviewType} type="checkbox" required /> I checked the correct customer/vehicle, document type, every page and readability.</label><label><input key={reviewType} name="signed" type="checkbox" required={jacket.requirements.some(item => item.id === reviewType && item.signed)} defaultChecked={reviewing.type === reviewType && reviewing.reviewed && reviewing.signed} disabled={reviewing.source === "GENERATED"} /> Required signatures verified</label>{[LIMITED_POA_ID, SECURE_POA_ID].includes(reviewType) && <label><input key={reviewType} name="poaVerified" type="checkbox" required /> I verified the applicable authorized form, customer/VIN, signatures, disclosures, dates, original requirements and receiving-agency acceptance.</label>}<div className={styles.actions}><button disabled={blocked}>Accept reviewed document</button><button type="button" disabled={blocked} onClick={() => setReviewing(null)}>Cancel review</button></div></form>}
       {Boolean(jacket.excludedDocumentCount) && <p>{jacket.excludedDocumentCount} mistaken attachment(s) excluded. Correction reasons remain in deal history. Their original content is restricted to managers.</p>}
       {!fullPage && <details><summary>All current files ({jacket.documents.length})</summary><ul>{jacket.documents.map(doc => <li key={doc.id}><a href={href(doc)} target="_blank" rel="noreferrer">{doc.fileName}</a> · {doc.reviewed ? "Reviewed" : "Review needed"}{fileActions(doc)}</li>)}</ul></details>}
-    </section>
+    </Checklist>
     {fullPage && <section id="uploaded-deal-documents" className={styles.uploaded} aria-label="Uploaded documents"><h3>Uploaded documents <span>({uploaded.length})</span></h3>
       {uploaded.length === 0 ? <p>No documents uploaded to this packet yet.</p> : [...uploadedGroups].sort(([a], [b]) => typeLabel(a).localeCompare(typeLabel(b))).map(([type, files]) => <div key={type}><h4>{typeLabel(type)}</h4><ul className={styles.requirements}>{files.map(doc => <li key={doc.id}><div><a href={href(doc)} target="_blank" rel="noreferrer">{doc.fileName}</a><small>{doc.reviewed ? "Reviewed" : "Needs staff review"}{doc.signed ? " · Signed copy" : ""}</small></div><div className={styles.actions}><a href={`${href(doc)}?download=1`} download={doc.fileName}>Download</a>{fileActions(doc)}</div></li>)}</ul></div>)}
     </section>}
