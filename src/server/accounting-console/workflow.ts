@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { parseAccountingCsv, type AccountingImportRow } from "@/lib/accounting-console/imports";
 import { closeForDate, reconciliation, sumCents, suggestedMatches } from "@/lib/accounting-console/reconcile";
 import { ACCOUNTING_IMPORT_KINDS, type AccountingAllocation, type AccountingImportKind, type AccountingRow, type AccountingState, type AllocationLine } from "@/lib/accounting-console/types";
+import { linkedTransferRows, normalTransferDays, possiblePayoutRows, processorPayoutRows, transferDelay, transferPair } from "@/lib/accounting-console/internal-transfers";
 import { historicalStart } from "@/lib/accounting-console/historical-close";
 import { financialInstitutions, type FinancialInstitution } from "@/lib/accounting-console/bank-institutions";
 import { AccountingError } from "./error";
@@ -245,6 +246,8 @@ export function applyAccountingCommand(state: AccountingState, input: Accounting
       if (!statementPeriods.some(statement => ledgerPeriods.some(ledger => statement.from === ledger.from && statement.to === ledger.to))) fail("Choose matching bank and Wave reports with the same account and dates.");
       if (sumCents(bank) !== sumCents(book) || (processor.length && sumCents(processor) !== sumCents(bank))) fail("These selections do not balance. Check signs, fees, and missing entries.");
       if (processor.length) {
+        const transferRows = linkedTransferRows(state);
+        if (bank.some(row => transferRows.has(row.id))) fail("A linked internal transfer cannot also be matched to a processor payout.", 409);
         const group = processor[0].group;
         const all = state.rows.filter(item => item.accountId === target.id && item.kind === "PROCESSOR" && item.group === group && item.status === "POSTED");
         if (!group || all.length !== processor.length || processor.some(item => item.group !== group)) fail("Select every entry in the same processor payout.");
@@ -268,9 +271,48 @@ export function applyAccountingCommand(state: AccountingState, input: Accounting
     if (!reason) delete row.timing;
     else row.timing = { reason, actor: user, at };
     event("Updated timing evidence for " + row.id + ".");
+  } else if (action === "LINK_TRANSFER") {
+    const out = sourceRow(input.outId), incoming = sourceRow(input.inId);
+    const reference = str(input.reference, "statement transfer reference or explanation", 180);
+    if (reference.length < 8) fail("Record how you verified both sides of this transfer.");
+    if (!transferPair(out, incoming)) fail("Choose equal and opposite statement rows in different accounts.");
+    const existing = (state.transfers ?? []).find(item => !item.reopenedAt && item.outId === out.id && item.inId === incoming.id);
+    if (existing) {
+      if (existing.reviewedException) requireReview();
+      if (existing.reference !== reference || existing.actor !== user) fail("This pair is already linked. Review the saved transfer evidence.", 409);
+      return { unchanged: true };
+    }
+    openRow(out);
+    openRow(incoming);
+    const linked = linkedTransferRows(state);
+    const payouts = processorPayoutRows(state);
+    if (payouts.has(out.id) || payouts.has(incoming.id)) fail("A statement row already tied to a processor payout cannot be linked as an internal transfer.", 409);
+    const possiblePayout = possiblePayoutRows(state);
+    const exception = transferDelay(out, incoming) > normalTransferDays || possiblePayout.has(out.id) || possiblePayout.has(incoming.id);
+    if (exception) {
+      requireReview();
+      if (input.reviewException !== true || reference.length < 20) fail("Confirm the exception and document why both entries are the same transfer and not a processor payout.");
+    }
+    if (linked.has(out.id) || linked.has(incoming.id)) fail("One side is already linked to a different transfer.", 409);
+    if (state.allocations.some(item => item.rowId === out.id || item.rowId === incoming.id)) fail("Resolve the existing allocation before linking this transfer.", 409);
+    (state.transfers ??= []).push({ id: randomUUID(), outId: out.id, inId: incoming.id, reference, actor: user, at, reviewedException: exception || undefined });
+    event("Linked equal and opposite statement rows as an internal transfer. Wave unchanged.");
+  } else if (action === "REOPEN_TRANSFER") {
+    requireReview();
+    const transfer = state.transfers?.find(item => item.id === input.transferId) ?? fail("Transfer link was not found.", 404);
+    if (transfer.reopenedAt) return { unchanged: true };
+    const reason = str(input.reason, "reason for reopening", 180);
+    if (reason.length < 8) fail("Explain why the transfer needs to be reopened.");
+    openRow(sourceRow(transfer.outId));
+    openRow(sourceRow(transfer.inId));
+    transfer.reopenedAt = at;
+    transfer.reopenedBy = user;
+    transfer.reopenReason = reason;
+    event("Reopened an internal transfer link for review.");
   } else if (action === "SAVE_ALLOCATION") {
     const row = sourceRow(input.rowId);
     openRow(row);
+    if (linkedTransferRows(state).has(row.id)) fail("This entry is linked as an internal transfer, not income or expense.", 409);
     if (row.kind !== "BANK" || row.status !== "POSTED" || state.matches.some(match => match.bankIds.includes(row.id))) fail("Only unmatched, posted statement activity can generate an allocation proposal.");
     const prior = state.allocations.find(item => item.rowId === row.id);
     if (prior && prior.status !== "DRAFT") fail("This allocation was already approved. Do not reclassify it without a separate adjustment.", 409);

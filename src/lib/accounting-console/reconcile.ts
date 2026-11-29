@@ -1,3 +1,4 @@
+import { linkedTransferRows } from "./internal-transfers";
 import type { AccountingMatch, AccountingRow, AccountingState } from "./types";
 
 export const sumCents = (rows: Pick<AccountingRow, "cents">[]) => rows.reduce((total, row) => total + row.cents, 0);
@@ -38,6 +39,7 @@ export function reconciliation(state: AccountingState, bankBatchId: string, wave
 export type MatchSuggestion = Pick<AccountingMatch, "bankIds" | "bookIds" | "processorIds"> & { reason: string };
 
 export function suggestedMatches(state: AccountingState, accountId: string): MatchSuggestion[] {
+  const transfers = linkedTransferRows(state);
   const used = new Set(state.matches.flatMap(match => [...match.bankIds, ...match.bookIds, ...match.processorIds]));
   const recent = state.rows.filter(row => row.accountId === accountId && row.status === "POSTED" && !used.has(row.id) && !closeForDate(state, accountId, row.date));
   const banks = recent.filter(row => row.kind === "BANK");
@@ -82,7 +84,7 @@ export function suggestedMatches(state: AccountingState, accountId: string): Mat
   const result: MatchSuggestion[] = [];
   for (const bank of banks.slice(-1000)) {
     const day = dateNumber(bank.date);
-    const groups = payoutIndex.get(indexKey(bank.cents, day)) ?? [];
+    const groups = transfers.has(bank.id) ? [] : payoutIndex.get(indexKey(bank.cents, day)) ?? [];
     let group: AccountingRow[] = [];
     if (groups.length === 1) {
       const firstDay = dateNumber(groups[0][0].date);

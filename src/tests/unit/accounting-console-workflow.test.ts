@@ -24,6 +24,46 @@ function imports(state: AccountingState, bank: string, wave: string, endA: strin
   applyAccountingCommand(state, report(state, "WAVE", wave, endB), staff);
 }
 describe("Accounting Console pilot", () => {
+  it("routes delayed or plausible payout links to a reviewer and requires documented approval", () => {
+    const state = start();
+    const from = state.accounts[0].id;
+    applyAccountingCommand(state, { action: "ADD_ACCOUNT", name: "Business card", kind: "CARD" }, manager);
+    const to = state.accounts[1].id;
+    applyAccountingCommand(state, report(state, "BANK", "2026-11-08,Payment,-20", "80"), staff);
+    applyAccountingCommand(state, { ...report(state, "BANK", "2026-11-10,Payment,20", "120"), accountId: to }, staff);
+    const [out, incoming] = state.rows;
+    applyAccountingCommand(state, { action: "IMPORT", accountId: to, kind: "PROCESSOR", label: "Synthetic payout", from: "2026-11-01", to: "2026-11-30", csv: "Date,Description,Amount,Payout ID\n2026-11-10,Payout,20,S1" }, staff);
+    const link = { action: "LINK_TRANSFER", outId: out.id, inId: incoming.id, reference: "Verified both statements and excluded the other payout" };
+    expect(() => applyAccountingCommand(state, link, staff)).toThrow(/reviewer/);
+    expect(() => applyAccountingCommand(state, link, reviewer)).toThrow(/Confirm the exception/);
+    applyAccountingCommand(state, { ...link, reviewException: true }, reviewer);
+    expect(state.transfers?.[0].reviewedException).toBe(true);
+    const delayed = { ...incoming, id: "later-receipt", date: "2026-12-05" };
+    const other = { ...out, id: "other-payment" };
+    state.rows.push(delayed, other);
+    expect(() => applyAccountingCommand(state, { ...link, outId: other.id, inId: delayed.id }, staff)).toThrow(/reviewer/);
+  });
+  it("records both transfer sides once, blocks an expense allocation, and only lets a reviewer reopen", () => {
+    const state = start();
+    const from = state.accounts[0].id;
+    applyAccountingCommand(state, { action: "ADD_ACCOUNT", name: "Business card", kind: "CARD" }, manager);
+    const to = state.accounts[1].id;
+    applyAccountingCommand(state, report(state, "BANK", "2026-11-08,Card payment,-20", "80"), staff);
+    applyAccountingCommand(state, { ...report(state, "BANK", "2026-11-11,Payment,20", "120"), accountId: to }, staff);
+    const [out, incoming] = state.rows;
+    const link = { action: "LINK_TRANSFER", outId: out.id, inId: incoming.id, reference: "Same card payment on both statements" };
+    applyAccountingCommand(state, link, staff);
+    expect(applyAccountingCommand(state, link, staff).unchanged).toBe(true);
+    expect(state.transfers).toHaveLength(1);
+    const allocation = { action: "SAVE_ALLOCATION", rowId: out.id, lines: [{ account: "Expense", amount: "-20" }] };
+    expect(() => applyAccountingCommand(state, allocation, staff)).toThrow(/internal transfer/);
+    const reopen = { action: "REOPEN_TRANSFER", transferId: state.transfers![0].id, reason: "Correct mistaken transfer evidence" };
+    expect(() => applyAccountingCommand(state, reopen, staff)).toThrow(/reviewer/);
+    applyAccountingCommand(state, reopen, reviewer);
+    expect(state.transfers?.[0]).toMatchObject({ reopenedBy: "reviewer", reopenReason: reopen.reason });
+    applyAccountingCommand(state, allocation, staff);
+    expect(state.allocations).toHaveLength(1);
+  });
   it("allows only a reviewer to record December opening evidence without posting a row", () => {
     const state = start();
     const change = { action: "SET_BACKFILL_OPENING", accountId: state.accounts[0].id, on: "2025-12-01", bank: "120.50", wave: "120.50", reference: "November closing evidence" };

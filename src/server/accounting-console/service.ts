@@ -33,7 +33,7 @@ export async function runAccountingCommand(access: AccountingAccess, input: Acco
   if (input.action === "PREVIEW_IMPORT") return { preview: accountingImport(state, input).preview, revision };
   if (!Number.isInteger(input.revision) || input.revision !== revision) {
     // Retrying a completed import/export after a network failure is safe and still checks access.
-    if (input.action !== "IMPORT" && input.action !== "EXPORT") throw new AccountingError("Another update changed these records.", 409);
+    if (input.action !== "IMPORT" && input.action !== "EXPORT" && input.action !== "LINK_TRANSFER") throw new AccountingError("Another update changed these records.", 409);
     const prior = applyAccountingCommand(structuredClone(state), input, access);
     if (!prior.unchanged) throw new AccountingError("Another update changed these records.", 409);
     const current = await view(access, state, revision);

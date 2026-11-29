@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { expect, test } from "@playwright/test";
+import { assertIsolatedAccountingPreview } from "./accounting-preview-fixture";
 import type { ShadowView } from "@/lib/accounting-console/shadow-journal";
 import { SHARED_DEVELOPMENT_PASSWORD } from "@/server/auth/dev-seed-data";
 
 test("vendor bill produces one source-linked draft and review catches a changed source", async ({ page, browser }) => {
   test.skip(process.env.PLAYWRIGHT_ACCOUNTING_PREVIEW !== "isolated", "Run only in the isolated accounting preview.");
-  const url = new URL(process.env.DATABASE_URL ?? "");
-  if (url.hostname !== "127.0.0.1" || url.port !== "55439" || url.pathname !== "/accounting_preview") throw new Error("Isolated accounting database required.");
+  assertIsolatedAccountingPreview();
   page.setDefaultTimeout(12_000);
   const db = new PrismaClient();
   const manager = "morgan.manager@local.test", staff = "alex.advisor@local.test";

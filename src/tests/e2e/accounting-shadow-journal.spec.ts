@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { expect, test } from "@playwright/test";
+import { assertIsolatedAccountingPreview } from "./accounting-preview-fixture";
 import { SHARED_DEVELOPMENT_PASSWORD } from "@/server/auth/dev-seed-data";
 import type { ShadowView } from "@/lib/accounting-console/shadow-journal";
 
@@ -8,8 +9,7 @@ test("staff prepares, another reviewer posts, and correction preserves both jour
   test.skip(process.env.PLAYWRIGHT_ACCOUNTING_PREVIEW !== "isolated", "Run only in the isolated accounting preview.");
   test.setTimeout(90000);
   page.setDefaultTimeout(12_000);
-  const url = new URL(process.env.DATABASE_URL ?? "");
-  if (url.hostname !== "127.0.0.1" || url.port !== "55439" || url.pathname !== "/accounting_preview") throw new Error("Isolated accounting database required.");
+  assertIsolatedAccountingPreview();
   const db = new PrismaClient();
   const manager = "morgan.manager@local.test", staff = "alex.advisor@local.test";
   const staffUser = await db.user.findUniqueOrThrow({ where: { email: staff }, select: { id: true } });

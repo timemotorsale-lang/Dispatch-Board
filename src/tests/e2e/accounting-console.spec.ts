@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { expect, test } from "@playwright/test";
+import { assertIsolatedAccountingPreview } from "./accounting-preview-fixture";
 import { SHARED_DEVELOPMENT_PASSWORD } from "@/server/auth/dev-seed-data";
 import type { AccountingView } from "@/lib/accounting-console/types";
 
@@ -14,8 +15,7 @@ test("Accounting Console imports, reconciles and signs off a Wave pilot without 
   test.skip(process.env.PLAYWRIGHT_ACCOUNTING_PREVIEW !== "isolated", "Run only in the isolated accounting preview.");
   test.setTimeout(120_000);
   page.setDefaultTimeout(12_000);
-  const databaseUrl = new URL(process.env.DATABASE_URL ?? "");
-  if (databaseUrl.hostname !== "127.0.0.1" || databaseUrl.port !== "55439" || databaseUrl.pathname !== "/accounting_preview") throw new Error("Isolated accounting database required.");
+  assertIsolatedAccountingPreview();
   const db = new PrismaClient();
   const bookkeeping = await db.duty.findUniqueOrThrow({ where: { name: "Accounting bookkeeping" }, select: { id: true } });
   const staffRecord = await db.user.findUniqueOrThrow({ where: { email: staff }, select: { id: true } });
@@ -98,6 +98,23 @@ test("Accounting Console imports, reconciles and signs off a Wave pilot without 
     await expect.poll(async () => (await get()).matches.filter(match => match.accountId === account.id).length).toBe(1);
     const transfer = snapshot.rows.filter(row => row.accountId === account.id && row.description === "Transfer out");
     await command(staffContext.request, "MATCH", { bankIds: transfer.filter(row => row.kind === "BANK").map(row => row.id), bookIds: transfer.filter(row => row.kind === "WAVE").map(row => row.id) });
+    const destinationName = "Synthetic transfer destination";
+    if (!(await get()).accounts.some(item => item.name === destinationName)) {
+      await command(page.request, "ADD_ACCOUNT", { name: destinationName, kind: "CARD" });
+    }
+    const destination = (await get()).accounts.find(item => item.name === destinationName)!;
+    const receipt = "Card payment " + label;
+    await command(page.request, "IMPORT", { accountId: destination.id, kind: "BANK", label: receipt, from, to,
+      opening: "0", ending: "20", csv: "Date,Description,Amount\n2026-11-08," + receipt + ",20" });
+    const receivingRow = (await get()).rows.find(row => row.accountId === destination.id && row.description === receipt)!;
+    await page.reload();
+    await page.getByRole("button", { name: "Transfers", exact: true }).click();
+    await page.getByRole("combobox", { name: "Money out", exact: true }).selectOption(transfer.find(row => row.kind === "BANK")!.id);
+    await page.getByRole("combobox", { name: "Money in", exact: true }).selectOption(receivingRow.id);
+    await page.getByLabel("Transfer evidence reference").fill("Synthetic paired statements");
+    await page.getByRole("button", { name: "Link both sides", exact: true }).click();
+    await expect(page.getByText("Both sides linked. Wave was not changed.", { exact: true })).toBeVisible();
+    expect((await get()).transfers?.some(link => link.inId === receivingRow.id && !link.reopenedAt)).toBe(true);
     const spend = snapshot.rows.find(row => row.accountId === account.id && row.description === "Supplies")!;
     await command(staffContext.request, "SAVE_ALLOCATION", { rowId: spend.id, lines: [{ account: "Supplies", amount: "-10" }] });
     await command(staffContext.request, "SAVE_ALLOCATION", { rowId: spend.id, lines: [{ account: "Shop supplies", amount: "-7" }, { account: "Office supplies", amount: "-3" }] });
@@ -200,8 +217,7 @@ test("Accounting Console imports, reconciles and signs off a Wave pilot without 
 
 test("vendor balances find an unpaid bill after more than a thousand paid bills", async ({ page }) => {
   test.skip(process.env.PLAYWRIGHT_ACCOUNTING_PREVIEW !== "isolated", "Run only in the isolated accounting preview.");
-  const url = new URL(process.env.DATABASE_URL ?? "");
-  if (url.hostname !== "127.0.0.1" || url.port !== "55439" || url.pathname !== "/accounting_preview") throw new Error("Isolated accounting database required.");
+  assertIsolatedAccountingPreview();
   const db = new PrismaClient();
   const organizationId = "org-time-motor-sales", vendorId = "synthetic-" + randomUUID();
   const paidDate = new Date("2026-01-01"), openDate = new Date("2026-02-01");
@@ -245,8 +261,7 @@ test("vendor balances find an unpaid bill after more than a thousand paid bills"
 test("integration setup remembers a mapping and can pause or disconnect a sandbox feed", async ({ page }) => {
   test.skip(process.env.PLAYWRIGHT_ACCOUNTING_PREVIEW !== "isolated", "Run only in the isolated accounting preview.");
   test.setTimeout(60_000);
-  const databaseUrl = new URL(process.env.DATABASE_URL ?? "");
-  if (databaseUrl.hostname !== "127.0.0.1" || databaseUrl.port !== "55439" || databaseUrl.pathname !== "/accounting_preview") throw new Error("Isolated accounting database required.");
+  assertIsolatedAccountingPreview();
   const login = await page.request.post("/api/auth/login", { data: { email: manager, password: SHARED_DEVELOPMENT_PASSWORD } });
   expect(login.ok(), await login.text()).toBe(true);
   await page.route("**/api/coo-workbook/rhythm*", route => route.fulfill({ status: 503, json: {} }));

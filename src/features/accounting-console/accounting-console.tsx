@@ -5,6 +5,8 @@ import type { FormEvent, ReactNode } from "react";
 import type { AccountingAccount, AccountingAllocation, AccountingBatch, AccountingRow, AccountingView } from "@/lib/accounting-console/types";
 import { allocationSuggestion, reconciliation, suggestedMatches } from "@/lib/accounting-console/reconcile";
 import { financialInstitutions, type FinancialInstitution } from "@/lib/accounting-console/bank-institutions";
+import { linkedTransferRows } from "@/lib/accounting-console/internal-transfers";
+import { TransferWorkbench } from "./transfer-workbench";
 import { historicalReview, historicalStart } from "@/lib/accounting-console/historical-close";
 import { monthlyCloseQueue, signedMonthBalances } from "@/lib/accounting-console/month-close";
 import styles from "./accounting-console.module.css";
@@ -21,6 +23,7 @@ const batchKinds = { BANK: "Bank statement", WAVE: "Wave ledger", PROCESSOR: "Pr
 const tabs = [
   ["reconcile", "Reconcile"],
   ["allocations", "Allocations"],
+  ["transfers", "Transfers"],
   ["close", "Close"],
   ["month", "Month-end"],
   ["vendors", "Vendor balances"],
@@ -263,6 +266,7 @@ export function AccountingConsole({ canReview, canManage }: { canReview: boolean
       <div className={styles.workspace} data-section={current} aria-busy={disabled}>
         {current === "integrations" ? <Integrations key={`${account?.id}:${target?.from}:${target?.missingSource}`} monthTarget={target} view={view} account={account} batches={batches} canManage={canManage} canReview={canReview} disabled={disabled} run={run} /> :
           current === "status" ? <Status view={view} /> :
+          current === "transfers" ? <TransferWorkbench view={view} canReview={canReview} disabled={disabled} mutate={async (action, fields, success) => Boolean(await run({ action, ...fields }, success))} /> :
           current === "vendors" ? <VendorBalancesPanel view={view} /> :
           current === "ledger" ? <ShadowLedger canReview={canReview} viewerId={view.viewerId ?? ""} /> :
           current === "month" ? <MonthEnd view={view} month={month} setMonth={setMonth} onOpening={accountId => {
@@ -760,7 +764,8 @@ function Allocations({ view, rows, canReview, disabled, run, openImport }: {
   const byId = new Map(rows.map(row => [row.id, row]));
   const matched = new Set(view.matches.flatMap(match => match.bankIds));
   const isLocked = (row: AccountingRow) => view.closes.some(close => close.accountId === row.accountId && close.status === "CLOSED" && row.date >= close.from && row.date <= close.to);
-  const sources = rows.filter(row => row.kind === "BANK" && row.status === "POSTED" && row.cents !== 0 && !matched.has(row.id) && !isLocked(row) && (!byRow.has(row.id) || byRow.get(row.id)?.status === "DRAFT"));
+  const transfers = linkedTransferRows(view);
+  const sources = rows.filter(row => row.kind === "BANK" && row.status === "POSTED" && row.cents !== 0 && !transfers.has(row.id) && !matched.has(row.id) && !isLocked(row) && (!byRow.has(row.id) || byRow.get(row.id)?.status === "DRAFT"));
   const selectedSource = sources.find(row => row.id === source);
   const draft = selectedSource ? byRow.get(selectedSource.id) : undefined;
   const queue = view.allocations.filter(allocation => byId.has(allocation.rowId));

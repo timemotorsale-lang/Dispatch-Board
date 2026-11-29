@@ -46,7 +46,7 @@ Use a common connector setup flow with an owner, authorized account, read scope,
 
 ## Historical backfill starting December 1, 2025
 
-Use **Month-end → Historical backfill** to find the earliest incomplete month. A single-month sign-off and continuous historical coverage are separate. December requires a matching November signed-off ending or a reviewer-approved starting balance with a source reference. Each following applicable month compares both opening balances with their prior signed-off endings. An unreviewed or reopened period interrupts coverage. U.S. Bank and Chase now appear alongside Wells Fargo and Capital One. Each business account remains a separate record even if it shares an institution.
+Use **Month-end → Historical backfill** to find the earliest incomplete month. A single-month sign-off and continuous historical coverage are separate. December requires a matching November signed-off ending or a reviewer-approved starting balance with a source reference. Each following applicable month compares both opening balances with their prior signed-off endings. An unreviewed or reopened period interrupts coverage. U.S. Bank and Chase now appear alongside Wells Fargo and Capital One. Each business account remains a separate record even if it shares an institution. Transfers between tracked accounts can be linked as evidence without classifying either side as new revenue or expense. A link does not alter bank evidence, post a journal, or change Wave. A reviewer must reopen a mistaken link, and closed periods protect it.
 
 ## Current build status
 

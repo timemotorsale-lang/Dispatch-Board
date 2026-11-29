@@ -34,7 +34,9 @@ export type AccountingClose = {
   id: string; accountId: string; from: string; to: string; bankBatchId: string; waveBatchId: string;
   status: "CLOSED" | "REOPENED"; at: string; actor: string; note?: string;
 };
+export type InternalTransfer = { id: string; outId: string; inId: string; reference: string; actor: string; at: string; reviewedException?: boolean; reopenedAt?: string; reopenedBy?: string; reopenReason?: string };
 export type AccountingState = {
+  transfers?: InternalTransfer[];
   accounts: AccountingAccount[]; batches: AccountingBatch[]; rows: AccountingRow[];
   matches: AccountingMatch[]; allocations: AccountingAllocation[]; rules: AccountingRule[];
   closes: AccountingClose[]; events: { id: string; action: string; actor: string; at: string; detail: string }[];
