@@ -38,12 +38,13 @@ export async function manageDealLifecycle(actor: AuthenticatedUser | null, raw: 
     if (action === "PREPARE_PAPERWORK" && jacket && jacketIds[draft.pathway] === jacket.id) return { id: draft.id, jacketId: jacket.id, revision: draft.revision, status: draft.status, state: jacket.state };
     if ((action === "FINISH" && jacket?.state === "CLOSED" && jacketIds[draft.pathway] === jacket.id) || (action === "REQUEST_UNWIND" && jacket?.state === "UNWIND_PENDING")) return { id: draft.id, jacketId: jacket.id, revision: draft.revision, status: draft.status, state: jacket.state };
     if (draft.revision !== raw.revision) throw new SalesDocumentsError("This deal changed in another window. Refresh this panel before continuing.", 409);
-    if (["MARK_SOLD", "PREPARE_PAPERWORK"].includes(action)) {
+    const createOnFinish = action === "FINISH" && !jacket && raw.jacketId == null && raw.disposition !== "DELIVERED_FUNDING_PENDING";
+    if (["MARK_SOLD", "PREPARE_PAPERWORK"].includes(action) || createOnFinish) {
       if (object(snapshot["desk:identity"]).vehicleId && !draft.customerId) throw new SalesDocumentsError("Link a shared CRM customer to this draft before marking it sold or preparing paperwork.");
       if (!draft.customerName?.trim() || /^(Customer not selected|Customer not captured)$/i.test(draft.customerName.trim()) || !draft.vehicleReference?.trim() || draft.vehicleReference === "Vehicle not assigned") throw new SalesDocumentsError("Select the customer and vehicle on this existing deal first. Signed paperwork can be added after it is sold.");
       if (action === "PREPARE_PAPERWORK" && draft.status !== "SOLD") throw new SalesDocumentsError("Mark this deal sold first, then complete its paperwork.", 409);
       const history = Array.isArray(draft.statusHistory) ? draft.statusHistory : [], at = new Date().toISOString();
-      const changed = await database.dealDeskDraft.updateMany({ where: { id: draft.id, organizationId, ownerUserId: draft.ownerUserId, revision: Number(raw.revision) }, data: { ...(action === "MARK_SOLD" ? { status: "SOLD" } : {}), revision: { increment: 1 }, statusHistory: [...history, { from: draft.status, to: action === "MARK_SOLD" ? "SOLD" : draft.status, action, actorId: user.id, actorName: user.name, at, effectiveAt: action === "MARK_SOLD" ? jacket?.versions.find(version => version.disposition === "CLOSED")?.finalizedAt.toISOString() || at : at, reason: note || (action === "MARK_SOLD" ? "Deal marked sold. Paperwork remains a separate follow-up; no funding or document completion is implied." : "Prepared paperwork checklist on the existing sold deal.") }] as Prisma.InputJsonValue } });
+      const changed = await database.dealDeskDraft.updateMany({ where: { id: draft.id, organizationId, ownerUserId: draft.ownerUserId, revision: Number(raw.revision) }, data: { ...(action === "MARK_SOLD" ? { status: "SOLD" } : {}), revision: { increment: 1 }, statusHistory: [...history, { from: draft.status, to: action === "MARK_SOLD" ? "SOLD" : draft.status, action, actorId: user.id, actorName: user.name, at, effectiveAt: action === "MARK_SOLD" ? jacket?.versions.find(version => version.disposition === "CLOSED")?.finalizedAt.toISOString() || at : at, reason: note || (action === "MARK_SOLD" ? "Deal marked sold. Paperwork remains a separate follow-up; no funding or document completion is implied." : createOnFinish ? "Completed the recorded sale. Funding, delivery and title verification remain separate." : "Prepared paperwork checklist on the existing sold deal.") }] as Prisma.InputJsonValue } });
       if (changed.count !== 1) throw new SalesDocumentsError("This deal changed in another window. Refresh this panel before continuing.", 409);
       if (action === "MARK_SOLD") return { id: draft.id, jacketId: jacket?.id ?? null, revision: draft.revision + 1, status: "SOLD", state: jacket?.state ?? null };
       const form = object(snapshot["desk:form"]), facts = object(snapshot[`${draft.pathway}:vehicleFacts`]);
@@ -51,6 +52,10 @@ export async function manageDealLifecycle(actor: AuthenticatedUser | null, raw: 
       const reference = jacket?.dealReference || draft.id;
       const packet = jacket || await createSalesDocumentJacket(user, { pathway: draft.pathway, dealReference: reference, dealNumber: String(draft.dealNumber), customerId: draft.customerId, customerName: draft.customerName, vehicleReference: draft.vehicleReference, vin: facts.vin, stockNumber: facts.stockNumber }, database);
       await database.dealDeskDraft.update({ where: { id: draft.id }, data: { snapshot: { ...snapshot, jackets: { ...jacketIds, [draft.pathway]: packet.id }, references: { ...object(snapshot.references), [key]: reference } } as Prisma.InputJsonValue } });
+      if (createOnFinish) {
+        const completed = await updateSalesDocumentJacket(user, packet.id, { action: "FINALIZE", revision: packet.revision }, database, "recorded-sale");
+        return { id: draft.id, jacketId: packet.id, revision: draft.revision + 1, status: draft.status, state: completed.state };
+      }
       return { id: draft.id, jacketId: packet.id, revision: draft.revision + 1, status: draft.status, state: packet.state };
     }
     if (!jacket || typeof raw.jacketId !== "string" || !Number.isInteger(raw.jacketRevision)) throw new SalesDocumentsError("Open this deal's paperwork checklist before finalizing documents.", 409);
@@ -64,11 +69,11 @@ export async function manageDealLifecycle(actor: AuthenticatedUser | null, raw: 
     const recoveredLink = action === "FINISH" && jacketIds[draft.pathway] !== jacket.id
       ? { snapshot: { ...snapshot, jackets: { ...jacketIds, [draft.pathway]: jacket.id } } as Prisma.InputJsonValue }
       : {};
-    const changed = await database.dealDeskDraft.updateMany({ where: { id: draft.id, organizationId, ownerUserId: draft.ownerUserId, revision: Number(raw.revision) }, data: { ...recoveredLink, status, revision: { increment: 1 }, statusHistory: [...history, { from: draft.status, to: status, action, actorId: user.id, actorName: user.name, at, effectiveAt: action === "FINISH" ? firstClosed || at : at, reason: note || "Paperwork finalized on this existing sold deal. Original sold date and revenue pathway preserved." }] as Prisma.InputJsonValue } });
+    const changed = await database.dealDeskDraft.updateMany({ where: { id: draft.id, organizationId, ownerUserId: draft.ownerUserId, revision: Number(raw.revision) }, data: { ...recoveredLink, status, revision: { increment: 1 }, statusHistory: [...history, { from: draft.status, to: status, action, actorId: user.id, actorName: user.name, at, effectiveAt: action === "FINISH" ? firstClosed || at : at, reason: note || (raw.disposition === "DELIVERED_FUNDING_PENDING" ? "Recorded delivery with funding pending." : "Completed the recorded sale. Funding, delivery and title verification remain separate.") }] as Prisma.InputJsonValue } });
     if (changed.count !== 1) throw new SalesDocumentsError("This deal changed in another window. Refresh this panel before continuing.", 409);
     let state = jacket.state;
     if (action !== "FINISH" || jacket.state !== "CLOSED") {
-      const result = await updateSalesDocumentJacket(user, jacket.id, { action: action === "FINISH" ? "FINALIZE" : action === "REOPEN" ? "ADDENDUM" : "REQUEST_UNWIND", revision: raw.jacketRevision, note, ...(action === "FINISH" ? { disposition: raw.disposition } : {}) }, database);
+      const result = await updateSalesDocumentJacket(user, jacket.id, { action: action === "FINISH" ? "FINALIZE" : action === "REOPEN" ? "ADDENDUM" : "REQUEST_UNWIND", revision: raw.jacketRevision, note, ...(action === "FINISH" ? { disposition: raw.disposition } : {}) }, database, action === "FINISH" ? "recorded-sale" : undefined);
       state = result.state;
     }
     return { id: draft.id, jacketId: jacket.id, revision: draft.revision + 1, status, state };

@@ -70,7 +70,7 @@
 .saleCompletion > :first-child { flex: 1 1 220px; }
 .saleCompletion p { font-size: 13px; }
 .saleCompletion > form, .saleCompletion > [role="alert"] { flex: 1 0 100%; }
-.saleCompletion button.completeSaleButton, .badge[data-sold-complete="true"] { background: #dcefe2; border-color: #328160; color: #195333; font-weight: 700; }
-.saleCompletion button.completeSaleButton:hover:not(:disabled) { background: #c5e7cf; }
+.workspace button.completeSaleButton, .badge[data-sold-complete="true"] { background: #dcefe2; border-color: #328160; color: #195333; font-weight: 700; }
+.workspace button.completeSaleButton:hover:not(:disabled) { background: #c5e7cf; }
 .saleCompletion a { color: #17459c; text-decoration: underline; }
 .workspace li[id^="paperwork-item-"] { scroll-margin-top: 110px; }

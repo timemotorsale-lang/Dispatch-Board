@@ -3,6 +3,7 @@ import type { AuthenticatedUser } from "@/server/auth/store";
 const mocks = vi.hoisted(() => ({ transaction: vi.fn(), draft: vi.fn(), jacket: vi.fn(), jacketMatches: vi.fn(), draftUpdate: vi.fn(), draftSnapshot: vi.fn(), jacketLock: vi.fn(), jacketUpdate: vi.fn(), jacketExisting: vi.fn(), jacketCreate: vi.fn(), packetCreate: vi.fn(), version: vi.fn(), audit: vi.fn() }));
 vi.mock("@/server/db/client", () => ({ prisma: { $transaction: mocks.transaction } }));
 vi.mock("@/server/document-library/storage-config", () => ({ resolveDocumentStorageRuntimeFromEnv: () => ({ organizationId: "test-org" }) }));
+import { updateSalesDocumentJacket } from "@/server/sales-documents/service";
 import { manageDealLifecycle } from "@/server/sales-documents/deal-lifecycle";
 const actor = (roles = ["Manager"]): AuthenticatedUser => ({ id: "staff-1", name: "Staff", email: "staff@test.local", isActive: true, roles, duties: { direct: [], roleDefaults: [], all: [] } });
 const request = (action = "FINISH") => ({ action, id: "draft-1", jacketId: "jacket-1", revision: 3, jacketRevision: 5, note: "Reviewed with the customer." });
@@ -41,10 +42,38 @@ describe("existing-deal lifecycle transaction", () => {
     expect(mocks.version).toHaveBeenCalledTimes(1);
     expect(mocks.draft.mock.calls[0][0].where).toMatchObject({ ownerUserId: "staff-1", organizationId: "test-org" });
   });
-  it("keeps a deal sold when required packet review blocks paperwork finalization", async () => {
-    jacket.requirements = [{ id: "lease", label: "Signed lease", phase: "CLOSING", required: true, signed: true }];
-    await expect(manageDealLifecycle(actor(), request())).rejects.toThrow("Signed lease");
-    expect(draft.status).toBe("SOLD"); expect(draft.revision).toBe(3); expect(jacket.state).toBe("WORKING"); expect(jacket.versions).toHaveLength(0);
+  it("completes recorded sales with missing proofs without treating them as verified", async () => {
+    jacket.requirements = [
+      { id: "lease-agreement", label: "Signed lease", phase: "CLOSING", required: true, signed: true },
+      { id: "funding-proof", label: "Funding proof", phase: "CLOSING", required: true, signed: false },
+    ];
+    await expect(updateSalesDocumentJacket(actor(), jacket.id, { action: "FINALIZE", revision: 5, completionMode: "recorded-sale" })).rejects.toThrow("Signed lease");
+    expect(jacket.state).toBe("WORKING");
+    await expect(manageDealLifecycle(actor(["Sales"]), request())).resolves.toMatchObject({ state: "CLOSED", status: "SOLD" });
+    expect(mocks.version.mock.calls[0][0].data.snapshot).toMatchObject({
+      completionMode: "recorded-sale", unreviewedChecklistItems: ["lease-agreement", "funding-proof"], documents: [],
+      checklist: expect.arrayContaining([expect.objectContaining({ id: "lease-agreement", ready: false }), expect.objectContaining({ id: "funding-proof", ready: false })])
+    });
+    expect(mocks.audit.mock.calls.some(([arg]) => arg.data.action === "DEAL_MILESTONE_RECORDED")).toBe(false);
+  });
+  it("completes an existing funding-pending sale without verifying funds or replacing the original version", async () => {
+    draft.pathway = jacket.pathway = "finance";
+    draft.snapshot = { jackets: { finance: jacket.id } };
+    jacket.state = "DELIVERED_FUNDING_PENDING";
+    jacket.requirements = [{ id: "funding-proof", label: "Funding proof", phase: "CLOSING", required: true, signed: false }];
+    jacket.versions = [{ version: 1, disposition: "DELIVERED_FUNDING_PENDING", phase: "CLOSING", finalizedAt: new Date() }];
+    await expect(manageDealLifecycle(actor(["Sales"]), request())).resolves.toMatchObject({ state: "CLOSED", status: "SOLD" });
+    expect(jacket.versions.map(version => version.disposition)).toEqual(["CLOSED", "DELIVERED_FUNDING_PENDING"]);
+  });
+  it("creates and closes one jacket in the same action when the recorded sale has none", async () => {
+    draft.snapshot = {};
+    const action = { action: "FINISH", id: draft.id, revision: 3 };
+    const completed = await manageDealLifecycle(actor(["Sales"]), action);
+    expect(completed).toMatchObject({ state: "CLOSED", status: "SOLD" });
+    expect(draft.snapshot).toMatchObject({ jackets: { "lease-to-own": completed.jacketId } });
+    await expect(manageDealLifecycle(actor(["Sales"]), action)).resolves.toEqual(completed);
+    expect(mocks.jacketCreate).toHaveBeenCalledTimes(1);
+    expect(mocks.version).toHaveBeenCalledTimes(1);
   });
   it("keeps the finance funding-pending exception restricted to managers with a reason", async () => {
     draft.pathway = jacket.pathway = "finance";

@@ -17,6 +17,7 @@ import { prepareClosingReview } from "./closing-review";
 import { MAX_SALES_SCAN_PAGES } from "@/features/mobile-capture/document-pdf";
 import { assessSalesDocument, isExcludedSalesDocument } from "@/lib/sales-document-audit";
 import { dealOrganization } from "@/server/deal-continuity/identities";
+import { dealGroup } from "@/lib/deal-dashboard";
 import { isRentalPathway } from "@/lib/rental-operations";
 
 const include = {
@@ -237,10 +238,11 @@ export async function saveSalesDocument(actor: AuthenticatedUser | null, id: str
   return getSalesDocumentJacket(user, id);
 }
 
-export async function updateSalesDocumentJacket(actor: AuthenticatedUser | null, id: string, raw: Record<string, unknown>, transaction?: Transaction) {
+export async function updateSalesDocumentJacket(actor: AuthenticatedUser | null, id: string, raw: Record<string, unknown>, transaction?: Transaction, completionMode?: "recorded-sale") {
   const user = requireSalesDocumentsUser(actor, ["WAIVE", "MARK_NOT_NEEDED", "CONFIRM_NO_CHARGE_REPAIR", "CLOSING_REVIEW", "ADDENDUM", "REQUEST_UNWIND"].includes(String(raw.action)));
   const execute = async (db: Transaction) => {
     const jacket = await findJacket(id, db);
+    const completingSale = completionMode === "recorded-sale" && raw.action === "FINALIZE" && raw.disposition !== "DELIVERED_FUNDING_PENDING" && ["SALES", "LEASING"].includes(dealGroup(jacket.pathway));
     await lock(db, jacket, raw.revision);
     const note = text(raw.note, 1000);
     if (raw.action === "DOCUMENT_AUDIT") {
@@ -271,7 +273,7 @@ export async function updateSalesDocumentJacket(actor: AuthenticatedUser | null,
       await db.salesDocumentJacket.update({ where: { id }, data: { state: "UNWIND_PENDING" } });
       await audit(db, jacket, user, "UNWIND_REQUESTED", `${note} Review pending. Original final packets preserved. Customer refunds, lender funding, title, vehicle return and tax corrections must be reconciled separately. No funds were reversed.`);
     } else {
-      if (["CLOSED", "DELIVERED_FUNDING_PENDING", "UNWIND_PENDING"].includes(jacket.state)) throw new SalesDocumentsError("Finalized documents are preserved. A manager must open an addendum before corrections. Unwind requests require financial review.", 409);
+      if (["CLOSED", "UNWIND_PENDING"].includes(jacket.state) || (jacket.state === "DELIVERED_FUNDING_PENDING" && !completingSale)) throw new SalesDocumentsError("Finalized documents are preserved. A manager must open an addendum before corrections. Unwind requests require financial review.", 409);
       if (raw.action === "EXCLUDE_DOCUMENT") {
         const document = jacket.packet.documents.find(item => item.documentId === raw.documentId)?.document;
         if (!document) throw new SalesDocumentsError("Document is not part of this jacket.", 404);
@@ -368,7 +370,7 @@ export async function updateSalesDocumentJacket(actor: AuthenticatedUser | null,
         const pending = current.checklist.filter((item) => item.blocker);
         const fundingPending = raw.disposition === "DELIVERED_FUNDING_PENDING" && ["outside-finance-one-pay", "finance"].includes(jacket.pathway);
         const blockers = pending.filter((item) => !(fundingPending && item.id === "funding-proof"));
-        if (blockers.length) throw new SalesDocumentsError(`Complete staff review: ${blockers.map((item) => item.label).join(", ")}.`, 409);
+        if (!completingSale && blockers.length) throw new SalesDocumentsError(`Complete staff review: ${blockers.map((item) => item.label).join(", ")}.`, 409);
         if (fundingPending && !note) throw new SalesDocumentsError("Record why delivery is permitted before funding.");
         if (fundingPending) requireSalesDocumentsUser(user, true);
         const included = documents(jacket).filter((doc) => doc.reviewed);
@@ -377,9 +379,9 @@ export async function updateSalesDocumentJacket(actor: AuthenticatedUser | null,
           await storedBytes(source.storageReference, doc.checksum);
         }
         const version = (jacket.versions[0]?.version ?? 0) + 1;
-        await db.salesDocumentPacketVersion.create({ data: { jacketId: id, version, phase, disposition: fundingPending ? "DELIVERED_FUNDING_PENDING" : phase === "CHECKOUT" ? "CHECKED_OUT" : "CLOSED", finalizedByUserId: user.id, snapshot: json({ customerName: jacket.customerName, customerId: jacket.customerId, pathway: jacket.pathway, dealNumber: jacket.dealNumber, vehicleReference: jacket.vehicleReference, vin: jacket.vin, stockNumber: jacket.stockNumber, checklist: current.checklist, documents: included, note, templateVersion: 1, finalizedByName: user.name }) } });
+        await db.salesDocumentPacketVersion.create({ data: { jacketId: id, version, phase, disposition: fundingPending ? "DELIVERED_FUNDING_PENDING" : phase === "CHECKOUT" ? "CHECKED_OUT" : "CLOSED", finalizedByUserId: user.id, snapshot: json({ customerName: jacket.customerName, customerId: jacket.customerId, pathway: jacket.pathway, dealNumber: jacket.dealNumber, vehicleReference: jacket.vehicleReference, vin: jacket.vin, stockNumber: jacket.stockNumber, checklist: current.checklist, documents: included, note, ...(completingSale ? { completionMode, unreviewedChecklistItems: pending.map(item => item.id) } : {}), templateVersion: 1, finalizedByName: user.name }) } });
         await db.salesDocumentJacket.update({ where: { id }, data: { state: fundingPending ? "DELIVERED_FUNDING_PENDING" : phase === "CHECKOUT" ? "CHECKED_OUT" : "CLOSED" } });
-        await audit(db, jacket, user, "PACKET_FINALIZED", `Version ${version} - ${phase}. ${note}`);
+        await audit(db, jacket, user, "PACKET_FINALIZED", completingSale ? `Version ${version} - Sale completed. Payment, funding, delivery and title were not verified by this action. ${note}` : `Version ${version} - ${phase}. ${note}`);
       } else throw new SalesDocumentsError("Choose a supported document action.");
     }
     return view(await findJacket(id, db));

@@ -22,7 +22,7 @@ export function DealRowStatus({ deal, onDetails }: { deal: DealLibraryRow; onDet
   const nextDocument = deal.documentChecklist?.find(item => item.label === deal.nextAction);
   const status = dealRowStatus(deal);
   const pendingPaperwork = deal.status === "SOLD" && status === "Sold · paperwork pending";
-  const nextHref = deal.rental ? null : deal.taskHref || (soldDraft && (nextDocument || !deal.jacketId) ? soldDealPaperworkHref(soldDraft, nextDocument?.id) : deal.jacketId && nextDocument ? dealDocumentHref(deal.jacketId, nextDocument.id) : null);
+  const nextHref = deal.rental ? null : deal.taskHref || (soldDraft && (nextDocument || !deal.jacketId || deal.nextAction === "Complete sold deal") ? soldDealPaperworkHref(soldDraft, nextDocument?.id) : deal.jacketId && nextDocument ? dealDocumentHref(deal.jacketId, nextDocument.id) : null);
   const alerts = deal.indicators?.alerts || [];
   const milestone = (value: DealWorkIndicators["funding"]) => value?.state === "VERIFIED" ? "Verified" : value?.state === "NOT_REQUIRED" ? "Not required · reason recorded" : "Pending / not verified";
   return <div className={styles.rowStatus}>
@@ -56,7 +56,7 @@ export function DealRowActions({ deal, canManage, disabled, archiveBusy, onOpen,
   const rental = deal.rental;
   return <div className={styles.rowActionBar}>
     {rental ? <>{deal.draftId && !disabled && rental.actions.length ? rental.actions.map((action, index) => <Link key={action} className={index === 0 ? styles.rentalPrimaryAction : undefined} href={rentalActionHref(deal.draftId!, action)}>{rentalActionLabel(action, rental, deal.pathway)}</Link>) : <button type="button" onClick={() => onDetails("Rental")}>View {deal.pathway === "vehicle-loaner" ? "loaner" : "rental"}</button>}</> :
-    primary === "paperwork" ? disabled ? <button type="button" data-completion="pending" disabled>Complete paperwork</button> : <Link data-completion="pending" href={soldDealPaperworkHref(deal.draftId!)}>Complete paperwork</Link> : primary === "continue" ? <button type="button" aria-label={`Open deal for ${deal.customerName}`} disabled={disabled} onClick={onOpen}>{repair ? "Continue repair" : "Continue"}</button> : primary === "packet" ? <Link aria-label={`Open packet for ${deal.customerName}`} href={dealDocumentHref(deal.jacketId!)}>Open packet</Link> : <button type="button" onClick={() => onDetails("Documents")}>View details</button>
+    primary === "paperwork" ? disabled ? <button type="button" data-completion="pending" disabled>Complete paperwork</button> : <Link data-completion="pending" href={soldDealPaperworkHref(deal.draftId!)}>Complete paperwork</Link> : primary === "continue" ? <button type="button" aria-label={`Open deal for ${deal.customerName}`} disabled={disabled} onClick={onOpen}>{repair ? "Continue repair" : "Continue"}</button> : primary === "packet" ? <Link aria-label={`Open packet for ${deal.customerName}`} href={deal.status === "SOLD" && canClose && deal.draftId ? soldDealPaperworkHref(deal.draftId) : dealDocumentHref(deal.jacketId!)}>Open packet</Link> : <button type="button" onClick={() => onDetails("Documents")}>View details</button>
     }
     {rental?.stage === "RETURNED_REVIEW" && rental.checkedOutAt && deal.draftId && <Link href={rentalDamageHref(deal.draftId)}>Damage / theft claim</Link>}
     <DealRowPopover label={`Actions for ${deal.customerName}`} trigger="Actions" menu width={248} triggerClassName={styles.rowActionsTrigger}>

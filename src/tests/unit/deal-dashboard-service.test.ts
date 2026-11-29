@@ -140,7 +140,7 @@ describe("scoped deal dashboard", () => {
   it("counts the sale immediately but keeps paperwork pending until its packet is finalized", async () => {
     mocks.query.mockResolvedValue([{ ...row("sold-pending", "SOLD"), statusHistory: [{ to: "SOLD", at: "2026-10-31T18:00:00Z" }] }]);
     const pending = await buildDealDashboard(actor, Prisma.sql`SELECT 1`, new URLSearchParams("date=2026-10-31&period=day&bucket=paperwork"));
-    expect(pending.items[0]).toMatchObject({ stage: "Sold · paperwork pending", needsAttention: true, nextAction: "Start paperwork checklist" });
+    expect(pending.items[0]).toMatchObject({ stage: "Sold · paperwork pending", needsAttention: true, nextAction: "Complete sold deal" });
     expect(pending.dashboard.summary).toMatchObject({ sold: 1, completed: 0, paperwork: 1 });
     mocks.query.mockResolvedValue([{ ...row("sold-pending", "SOLD"), packetState: "CLOSED", statusHistory: [{ to: "SOLD", at: "2026-10-31T18:00:00Z" }] }]);
     const complete = await buildDealDashboard(actor, Prisma.sql`SELECT 1`, new URLSearchParams("date=2026-10-31&period=day"));
