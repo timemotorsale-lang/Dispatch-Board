@@ -18,6 +18,16 @@ Open **Legal & Accounting → Accounting Console**. This workspace captures reco
 5. Prepare and independently approve any allocation for a missing book entry. Export the worksheet once for controlled manual entry in Wave. Record the exact export reference in the Wave entry memo. Import a later report and choose the distinct matching Wave row as evidence. The console validates account, amount, reference and import timing, not the final category treatment in Wave. The reviewer must verify the split accounts on the official entry.
 6. Resolve every unexplained difference and outstanding allocation. Sign off the pilot period. Review and reopen with a reason if later information changes the result.
 
+## Guided month-end checklist
+
+Open **Close Center → Month-end** and choose the month. Start with Bank & cards to open the next account task with its matching date range. Use **Back to close checklist** to return to that month. Signed account rows also open their reconciliation evidence.
+
+Record a supporting report or worksheet reference for receivables, payables, vehicles and financing, and cutoff and adjustments. Calendar quarter-end adds a deeper review. December also adds the fiscal year-end handoff. These are staff-reviewed references to official evidence, not automatic subledger reconciliations or copies of the reports.
+
+An accounting reviewer can sign off the checklist for a completed month only after applicable account sign-offs, opening-balance continuity, and the required evidence are in place. The checklist retains the report-set reference, preparer and reviewer identities, account balances, and statement and Wave import references used at sign-off. If a bank sign-off changes, the checklist flags it. Reopening the checklist requires a reason and preserves the previous sign-off while requesting new review evidence.
+
+The checklist sign-off does not close Wave or freeze the preview ledger. Preview balance sheet, profit and loss, and trial balance links open as of the selected month-end. The existing preview period lock is separate. Use approved Wave reports for official books and tax handoff.
+
 ## Integration coverage
 
 | Source | Implemented behavior | Not part of this pilot |

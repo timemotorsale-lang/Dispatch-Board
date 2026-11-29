@@ -9,12 +9,14 @@ import { financialInstitutions, type FinancialInstitution } from "@/lib/accounti
 import { linkedTransferRows } from "@/lib/accounting-console/internal-transfers";
 import { TransferWorkbench } from "./transfer-workbench";
 import { historicalReview, historicalStart } from "@/lib/accounting-console/historical-close";
-import { monthlyCloseQueue, signedMonthBalances } from "@/lib/accounting-console/month-close";
+import { closeMonthRange, monthlyCloseQueue, signedMonthBalances } from "@/lib/accounting-console/month-close";
 import styles from "./accounting-console.module.css";
 import { ShadowLedger } from "./shadow-ledger";
 import { Transactions } from "./transactions";
 import { shadowAccounts } from "@/lib/accounting-console/shadow-journal";
 import { BankAccountWorklist } from "./bank-account-worklist";
+import { closeAccountNext, guidedCloseStatus } from "@/lib/accounting-console/guided-close";
+import { GuidedCloseChecklist } from "./guided-close-checklist";
 
 const endpoint = "/api/accounting-console";
 const compactNavigation = "(max-width: 760px)";
@@ -54,7 +56,7 @@ function shadowMode(tab: Tab) {
 }
 type MonthItem = ReturnType<typeof monthlyCloseQueue>[number];
 const preferenceKey = "accounting-console-month-view";
-type Preference = { category?: Category | null; month?: string; account?: string; tab?: Tab; guided?: boolean; bankId?: string; waveId?: string };
+type Preference = { category?: Category | null; month?: string; account?: string; tab?: Tab; guided?: boolean; bankId?: string; waveId?: string; closeReturn?: string };
 function readPreference(): Preference {
   try { return JSON.parse(sessionStorage.getItem(preferenceKey) ?? "{}") ?? {}; } catch { return {}; }
 }
@@ -212,13 +214,14 @@ export function AccountingConsole({ canReview, canManage }: { canReview: boolean
   });
   const [accountId, setAccountId] = useState(() => readPreference().account ?? "");
   const [month, setMonth] = useState(() => readPreference().month ?? "");
+  const [closeReturn, setCloseReturn] = useState(() => readPreference().closeReturn ?? "");
   const [guided, setGuided] = useState(() => readPreference().guided === true);
   const [showOpening, setShowOpening] = useState(false);
   const [bankId, setBank] = useState(() => readPreference().bankId ?? "");
   const [waveId, setWave] = useState(() => readPreference().waveId ?? "");
   useEffect(() => {
-    try { sessionStorage.setItem(preferenceKey, JSON.stringify({ category: categoryChoice, month, account: accountId, tab, guided, bankId, waveId })); } catch { /* session storage is optional */ }
-  }, [categoryChoice, month, accountId, tab, guided, bankId, waveId]);
+    try { sessionStorage.setItem(preferenceKey, JSON.stringify({ category: categoryChoice, month, account: accountId, tab, guided, bankId, waveId, closeReturn })); } catch { /* session storage is optional */ }
+  }, [categoryChoice, month, accountId, tab, guided, bankId, waveId, closeReturn]);
   const [pending, setPending] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<{ error: boolean; text: string } | null>(null);
@@ -323,6 +326,7 @@ export function AccountingConsole({ canReview, canManage }: { canReview: boolean
     if (opening) setShowOpening(true);
   }
   function chooseSidebarPage(destination: Tab) {
+    setCloseReturn("");
     setRailLabel(null);
     navigate(destination);
     if (compact) {
@@ -345,6 +349,7 @@ export function AccountingConsole({ canReview, canManage }: { canReview: boolean
   const balance = view && bank && wave ? reconciliation(view, bank.id, wave.id) : null;
   const disabled = pending !== null;
   const pickers = <BatchPicker batches={pickerBatches} bank={bank} wave={wave} setBank={value => { setBank(value); setWave(""); }} setWave={value => { setBank(bank?.id ?? ""); setWave(value); }} />;
+  const closeAsOf = closeReturn ? closeMonthRange(closeReturn)?.to : undefined;
   const openImport = <Button onClick={() => navigate("integrations")}>Go to imports</Button>;
 
   return <div className={styles.console}>
@@ -427,6 +432,10 @@ export function AccountingConsole({ canReview, canManage }: { canReview: boolean
         {!navigationOpen && railLabel && <span role="tooltip" className={styles.railTooltip} style={{ top: railLabel.y }}>{railLabel.text}</span>}
       </div>
       <div className={styles.consoleMain}>
+      {closeReturn && current !== "month" && <div className={styles.controls}>
+        <Button onClick={() => { setMonth(closeReturn); setCloseReturn(""); navigate("month"); }}>Back to close checklist</Button>
+        <small>Working on {closeReturn}</small>
+      </div>}
       {account && showWorkingAccount && <div className={styles.controls}>
         <strong>{pageLabels[current]}</strong>
         <label className={styles.accountPicker}>Working account
@@ -457,9 +466,16 @@ export function AccountingConsole({ canReview, canManage }: { canReview: boolean
             <ul className={styles.lineList}>{Object.entries(shadowAccounts).map(([code, name]) => <li key={code}><strong>{code}</strong><span>{name}</span></li>)}</ul>
           </Panel> :
           current === "vendors" ? <VendorBalancesPanel view={view} /> :
-          mode ? <ShadowLedger key={mode + (journalId ?? "")} mode={mode} canReview={canReview} viewerId={view.viewerId ?? ""} journalId={journalId} showAll={() => setJournalId(undefined)} /> :
-          current === "month" ? <MonthEnd view={view} month={month} setMonth={setMonth} onOpening={accountId => openAccountPeriod(accountId, historicalStart, "integrations", true)}
-          onOpen={item => openAccountPeriod(item.account.id, item.from.slice(0, 7), item.next)} /> :
+          mode ? <ShadowLedger key={mode + (journalId ?? "") + (closeAsOf ?? "")} mode={mode} canReview={canReview} viewerId={view.viewerId ?? ""} journalId={journalId} initialAsOf={closeAsOf} showAll={() => setJournalId(undefined)} /> :
+          current === "month" ? <MonthEnd view={view} month={month} setMonth={setMonth} canReview={canReview} disabled={disabled} run={run}
+            onOpening={(accountId, period) => { setCloseReturn(period); openAccountPeriod(accountId, historicalStart, "integrations", true); }}
+            onOpen={(item, destination = item.next) => {
+              const period = item.to.slice(0, 7);
+              setCloseReturn(period);
+              openAccountPeriod(item.account.id, period, destination);
+            }}
+            onSetup={period => { setCloseReturn(period); setGuided(false); navigate("integrations"); }}
+            onReport={(period, report) => { setCloseReturn(period); navigate(report); }} /> :
           !account ? <Panel title="Choose a working account"><Empty action={openImport}>Set up a financial account in Integrations to start the pilot.</Empty></Panel> :
           current === "reconcile" ? <Reconcile key={`${account.id}:${bank?.id}:${wave?.id}`} view={view} account={account} rows={rows} bank={bank} wave={wave} balance={balance} pickers={pickers} disabled={disabled} run={run} openImport={openImport} /> :
           current === "allocations" ? <Allocations key={`${account.id}:${target?.from}:${target?.to}`} period={target} view={view} rows={rows} canReview={canReview} disabled={disabled} run={run} openImport={openImport} /> :
@@ -1106,13 +1122,17 @@ function VendorBalancesPanel({ view }: { view: AccountingView }) {
   </Panel>;
 }
 
-function MonthEnd({ view, month: selectedMonth, setMonth, onOpen, onOpening }: {
-  view: AccountingView; month: string; setMonth: (value: string) => void; onOpen: (item: MonthItem) => void; onOpening: (accountId: string) => void;
+function MonthEnd({ view, month: selectedMonth, setMonth, onOpen, onOpening, onSetup, onReport, canReview, disabled, run }: {
+  view: AccountingView; month: string; setMonth: (value: string) => void;
+  onOpen: (item: MonthItem, destination?: "close" | "reconcile" | "allocations" | "integrations") => void;
+  onOpening: (accountId: string, period: string) => void; onSetup: (period: string) => void;
+  onReport: (period: string, report: "trial" | "position" | "profit" | "locks") => void;
+  canReview: boolean; disabled: boolean; run: Run;
 }) {
   const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Chicago", year: "numeric", month: "2-digit" }).format(new Date());
   const history = useMemo(() => historicalReview(view, historicalStart, today), [view, today]);
   const next = history.find(item => item.applicable > 0 && !item.complete);
-  const month = selectedMonth || next?.month || (view.accounts.length ? history.at(-1)?.month : undefined) || historicalStart;
+  const month = (closeMonthRange(selectedMonth) ? selectedMonth : "") || next?.month || (view.accounts.length ? history.at(-1)?.month : undefined) || historicalStart;
   const historyMonth = history.find(item => item.month === month);
   const through = history.filter(item => (!next || item.month < next.month) && item.complete).at(-1)?.month;
   const displayMonth = (value: string) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", year: "numeric", month: "long" })
@@ -1120,8 +1140,53 @@ function MonthEnd({ view, month: selectedMonth, setMonth, onOpen, onOpening }: {
   const queue = monthlyCloseQueue(view, month);
   const signed = queue.filter(item => item.stage === "signed").length;
   const balances = signedMonthBalances(queue);
-  const actions = { integrations: "Open imports", reconcile: "Reconcile account", allocations: "Review allocations", close: "Open close review" };
+  const checklist = guidedCloseStatus(view, month, today, queue);
+  const primaryBank = queue.find(item => item.stage !== "signed") ?? queue[0];
+  const missingOpening = queue.find(item => historyMonth?.baselineMissing.includes(item.account.name));
+  function openBank() {
+    if (missingOpening && queue.every(item => item.stage === "signed")) onOpening(missingOpening.account.id, month);
+    else if (primaryBank) onOpen(primaryBank);
+    else onSetup(month);
+  }
   return <>
+  <Panel title="Close checklist" description="Review one month at a time. Evidence stays with the month, and a reviewer signs off when it is complete. This does not close Wave.">
+    <div className={styles.rowHead}>
+      <label className={styles.filter}>Month to close<input type="month" value={month} onChange={event => setMonth(event.target.value)} /></label>
+      <strong>{displayMonth(month)}</strong>
+    </div>
+    <GuidedCloseChecklist key={month} month={month} status={checklist} signedCount={signed} accountCount={queue.length}
+      canReview={canReview} disabled={disabled} openBank={openBank} openReport={report => onReport(month, report)}
+      save={async (fields, success) => Boolean(await run(fields, success))} />
+  </Panel>
+  <Panel title="Month-end close queue" kicker="Across all accounts" description="See what still needs attention for one calendar month. Pilot sign-off is separate from locking the books in Wave.">
+    {!!historyMonth?.baselineMissing.length && <p role="status" className={styles.notice}>An accounting reviewer needs to save December opening evidence in Integrations for {historyMonth.baselineMissing.join(", ")}.</p>}
+    {!!historyMonth?.priorMissing.length && <p role="status" className={styles.notice}>Review the prior month’s sign-off before confirming carryover for {historyMonth.priorMissing.join(", ")}.</p>}
+    {!!historyMonth?.continuity.length && <p role="status" className={styles.notice}>Opening balances don’t match the prior close or reviewed opening evidence for {historyMonth.continuity.map(item => item.name).join(", ")}. Review the prior ending balances and this month’s opening balances before treating this month as verified.</p>}
+    <div className={styles.rowHead}>
+      <p role="status">{signed} of {queue.length} applicable accounts signed off</p>
+    </div>
+    <dl className={styles.metrics}>
+      <div><dt>Signed-off bank and cash statement balances</dt><dd>{balances.cashCents === null ? "Not available" : money(balances.cashCents)}</dd><small>Month-end balances, not current available cash</small></div>
+      <div><dt>Signed-off card statement balances</dt><dd>{balances.cardCents === null ? "Not available" : money(balances.cardCents)}</dd><small>Cards shown separately, not netted with cash</small></div>
+    </dl>
+    {queue.length ? <div className={styles.records}>
+      {queue.map(item => <article key={item.account.id} className={styles.record}>
+        <div className={styles.rowHead}>
+          <div><h3>{item.account.name}</h3>
+            <p>{item.difference === null ? `${range(item)} · Balance difference not yet available` : "Unexplained balance difference: " + money(item.difference)}</p>
+            {!!(item.unmatchedBank || item.unmatchedBook) && <p>{item.unmatchedBank} unmatched statement · {item.unmatchedBook} unmatched Wave</p>}
+          </div>
+          <Badge tone={item.stage === "signed" ? "good" : item.stage === "blocked" ? "warn" : "neutral"}>
+            {item.stage === "signed" ? "Signed off" : item.stage === "blocked" ? "Needs attention" : "Ready for review"}
+          </Badge>
+        </div>
+        {!!item.issues.length && <ul className={styles.issueList}>{item.issues.map((issue, index) => <li key={index}>{issue}</li>)}</ul>}
+        {historyMonth?.baselineMissing.includes(item.account.name) && <Button onClick={() => onOpening(item.account.id, month)}>Open opening evidence</Button>}
+        <Button onClick={() => onOpen(item)}>{closeAccountNext(item)}</Button>
+        {item.stage === "signed" && <Button onClick={() => onOpen(item, "reconcile")}>View reconciliation evidence</Button>}
+      </article>)}
+    </div> : <Empty>No applicable accounts for this month. Choose another month or add an account in Integrations.</Empty>}
+  </Panel>
   <Panel title="Historical backfill" kicker="December 1, 2025 start" description="Work forward from the earliest incomplete month. Import evidence to compare with Wave, without posting the same transactions again.">
     <div className={styles.actionBar}>
       <div><strong>{through ? "Continuous sign-off through " + displayMonth(through) : "No continuous historical coverage verified yet"}</strong>
@@ -1138,34 +1203,6 @@ function MonthEnd({ view, month: selectedMonth, setMonth, onOpen, onOpening }: {
         <Button onClick={() => setMonth(item.month)}>Open {displayMonth(item.month)}</Button>
       </li>)}</ul>
     </details>
-  </Panel>
-  <Panel title="Month-end close queue" kicker="Across all accounts" description="See what still needs attention for one calendar month. Pilot sign-off is separate from locking the books in Wave.">
-    {!!historyMonth?.baselineMissing.length && <p role="status" className={styles.notice}>An accounting reviewer needs to save December opening evidence in Integrations for {historyMonth.baselineMissing.join(", ")}.</p>}
-    {!!historyMonth?.priorMissing.length && <p role="status" className={styles.notice}>Review the prior month’s sign-off before confirming carryover for {historyMonth.priorMissing.join(", ")}.</p>}
-    {!!historyMonth?.continuity.length && <p role="status" className={styles.notice}>Opening balances don’t match the prior close or reviewed opening evidence for {historyMonth.continuity.map(item => item.name).join(", ")}. Review the prior ending balances and this month’s opening balances before treating this month as verified.</p>}
-    <div className={styles.rowHead}>
-      <label className={styles.filter}>Month to close<input type="month" value={month} onChange={event => setMonth(event.target.value)} /></label>
-      <p role="status">{signed} of {queue.length} applicable accounts signed off</p>
-    </div>
-    <dl className={styles.metrics}>
-      <div><dt>Signed-off bank and cash statement balances</dt><dd>{balances.cashCents === null ? "Not available" : money(balances.cashCents)}</dd><small>Month-end balances, not current available cash</small></div>
-      <div><dt>Signed-off card statement balances</dt><dd>{balances.cardCents === null ? "Not available" : money(balances.cardCents)}</dd><small>Cards shown separately, not netted with cash</small></div>
-    </dl>
-    {queue.length ? <div className={styles.records}>
-      {queue.map(item => <article key={item.account.id} className={styles.record}>
-        <div className={styles.rowHead}>
-          <div><h3>{item.account.name}</h3>
-            <p>{item.difference === null ? `${range(item)} · Balance difference not yet available` : "Unexplained balance difference: " + money(item.difference)}</p>
-          </div>
-          <Badge tone={item.stage === "signed" ? "good" : item.stage === "blocked" ? "warn" : "neutral"}>
-            {item.stage === "signed" ? "Signed off" : item.stage === "blocked" ? "Needs attention" : "Ready for review"}
-          </Badge>
-        </div>
-        {!!item.issues.length && <ul className={styles.issueList}>{item.issues.map((issue, index) => <li key={index}>{issue}</li>)}</ul>}
-        {historyMonth?.baselineMissing.includes(item.account.name) && <Button onClick={() => onOpening(item.account.id)}>Open opening evidence</Button>}
-        <Button onClick={() => onOpen(item)}>{item.stage === "signed" ? "View sign-off" : item.overlapId ? "Review overlapping sign-off" : actions[item.next]}</Button>
-      </article>)}
-    </div> : <Empty>No applicable accounts for this month. Choose another month or add an account in Integrations.</Empty>}
   </Panel>
   </>;
 }

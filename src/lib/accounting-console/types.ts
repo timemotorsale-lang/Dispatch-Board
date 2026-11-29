@@ -1,4 +1,5 @@
 import type { FinancialInstitution } from "./bank-institutions";
+import type { GuidedClose } from "./guided-close";
 import type { VendorBalances } from "./vendor-balances";
 
 export const ACCOUNTING_IMPORT_KINDS = ["BANK", "WAVE", "PROCESSOR", "TEST_FEED"] as const;
@@ -38,6 +39,7 @@ export type AccountingClose = {
 export type InternalTransfer = { id: string; outId: string; inId: string; reference: string; actor: string; at: string; reviewedException?: boolean; reopenedAt?: string; reopenedBy?: string; reopenReason?: string };
 export type AccountingState = {
   transfers?: InternalTransfer[];
+  guidedCloses?: Record<string, GuidedClose>;
   accounts: AccountingAccount[]; batches: AccountingBatch[]; rows: AccountingRow[];
   matches: AccountingMatch[]; allocations: AccountingAllocation[]; rules: AccountingRule[];
   closes: AccountingClose[]; events: { id: string; action: string; actor: string; at: string; detail: string }[];

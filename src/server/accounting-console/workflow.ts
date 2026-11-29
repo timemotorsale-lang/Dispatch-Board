@@ -1,3 +1,4 @@
+import { closeReviewTasks, guidedCloseStatus, type CloseTask } from "@/lib/accounting-console/guided-close";
 import { createHash, randomUUID } from "node:crypto";
 import { parseAccountingCsv, type AccountingImportRow } from "@/lib/accounting-console/imports";
 import { closeForDate, reconciliation, sumCents, suggestedMatches } from "@/lib/accounting-console/reconcile";
@@ -140,7 +141,39 @@ export function applyAccountingCommand(state: AccountingState, input: Accounting
   const account = () => state.accounts.find(item => item.id === input.accountId) ?? fail("Select an accounting account.");
   const sourceRow = (id: unknown) => state.rows.find(item => item.id === id) ?? fail("That source row is unavailable.", 404);
   const allocation = (id: unknown) => state.allocations.find(item => item.id === id) ?? fail("That allocation is unavailable.", 404);
-  if (action === "ADD_ACCOUNT") {
+  if (action === "CLOSE_REVIEW_EVIDENCE" || action === "CLOSE_REVIEW_SIGN" || action === "CLOSE_REVIEW_REOPEN") {
+    if (action !== "CLOSE_REVIEW_EVIDENCE") requireReview();
+    const month = str(input.month, "close month", 7);
+    const currentMonth = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Chicago" }).format(now).slice(0, 7);
+    const status = guidedCloseStatus(state, month, currentMonth);
+    if (!status.valid) return fail("Choose a finished month from December 2025 or later.");
+    const record = status.record ?? { tasks: {}, signoffs: [] };
+    if (action === "CLOSE_REVIEW_REOPEN") {
+      if (!status.active) return fail("This checklist has no active sign-off to reopen.", 409);
+      const reason = str(input.reason, "reopen reason", 250);
+      if (reason.length < 12) return fail("Explain why the checklist needs to be reopened.");
+      status.active.reopened = { reason, actor: user, at };
+      record.tasks = {};
+      event("Reopened close checklist for " + month + ". " + reason);
+      return {};
+    }
+    if (status.active) return fail("This checklist is signed off. A reviewer must reopen it before changing the evidence.", 409);
+    const reference = str(input.reference, "supporting evidence reference", 250);
+    if (reference.length < 4) return fail("Enter a supporting report or worksheet reference.");
+    if (action === "CLOSE_REVIEW_EVIDENCE") {
+      const task = input.task as CloseTask;
+      if (!status.tasks.includes(task)) return fail("Choose a checklist item for this month.");
+      if (record.tasks[task]?.reference === reference) return { unchanged: true };
+      record.tasks[task] = { reference, actor: user, at };
+      event("Recorded " + closeReviewTasks[task].label + " evidence for " + month + ". " + reference);
+    } else {
+      if (!status.banksReady) return fail("Finish bank and card sign-offs and resolve any opening balance or carryover gaps first.", 409);
+      if (status.missingTasks.length) return fail("Record evidence for every checklist item before signing off.", 409);
+      record.signoffs.unshift({ reference, actor: user, at, tasks: { ...record.tasks }, accounts: status.accounts });
+      event("Signed off the close checklist for " + month + ". Financial reports: " + reference);
+    }
+    (state.guidedCloses ??= {})[month] = record;
+  } else if (action === "ADD_ACCOUNT") {
     requireManage();
     const name = str(input.name, "account name");
     const kind = member(input.kind, ["BANK", "CARD", "CASH"] as const, "account type");

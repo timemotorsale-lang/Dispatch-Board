@@ -29,9 +29,9 @@ function LedgerRows({ entry }: { entry: ShadowEntry }) {
 }
 
 type LedgerMode = "journal" | "vendor" | "locks" | "trial" | "position" | "profit";
-export function ShadowLedger({ canReview, viewerId, mode, journalId, showAll }: { canReview: boolean; viewerId: string; mode: LedgerMode; journalId?: string; showAll: () => void }) {
+export function ShadowLedger({ canReview, viewerId, mode, journalId, initialAsOf, showAll }: { canReview: boolean; viewerId: string; mode: LedgerMode; journalId?: string; initialAsOf?: string; showAll: () => void }) {
   const [view, setView] = useState<ShadowView | null>(null);
-  const [asOf, setAsOf] = useState("");
+  const [asOf, setAsOf] = useState(initialAsOf ?? "");
   const [date, setDate] = useState("");
   const [description, setDescription] = useState("");
   const [reference, setReference] = useState("");
@@ -49,13 +49,13 @@ export function ShadowLedger({ canReview, viewerId, mode, journalId, showAll }: 
   }, [journalId]);
   useEffect(() => {
     const controller = new AbortController();
-    void read("", controller.signal).then(value => {
+    void read(initialAsOf ?? "", controller.signal).then(value => {
       if (!controller.signal.aborted) setView(value);
     }).catch((error: unknown) => {
       if (!controller.signal.aborted) setMessage({ error: true, text: error instanceof Error ? error.message : "Ledger unavailable." });
     });
     return () => controller.abort();
-  }, [read]);
+  }, [read, initialAsOf]);
   async function run(body?: Record<string, unknown>, success?: string, showDate?: string) {
     if (submitting.current) return false;
     submitting.current = true;
@@ -148,7 +148,7 @@ export function ShadowLedger({ canReview, viewerId, mode, journalId, showAll }: 
     </section> : (!view || message) && <div className={styles.notice}>{feedback}</div>}
     {view && <>
       {mode === "vendor" && <ShadowVendorDraft queue={view.vendorQueue} busy={busy} run={run} />}
-      {mode === "locks" && <ShadowPeriods periods={view.periods} asOf={view.asOf} canReview={canReview} busy={busy} run={run} showTrial={day => run(undefined, "Month-end trial balance loaded. Review it before locking.", day)} />}
+      {mode === "locks" && <ShadowPeriods initialMonth={initialAsOf?.slice(0, 7)} periods={view.periods} asOf={view.asOf} canReview={canReview} busy={busy} run={run} showTrial={day => run(undefined, "Month-end trial balance loaded. Review it before locking.", day)} />}
       {showReport && <section className={styles.panel} aria-label={showTrial ? "Shadow trial balance" : "Report date"}>
         <h2>{showTrial ? "Shadow trial balance" : "Report date"}</h2>
         <form className={styles.inlineForm} onSubmit={event => { event.preventDefault(); void run(); }}>

@@ -44,6 +44,7 @@ export function monthlyCloseQueue(state: AccountingState, month: string) {
       ];
       return {
         account, ...range, missingSource: !bank ? "BANK" as const : !wave ? "WAVE" as const : undefined, overlapId: overlapping?.id, bankId: bank?.id, waveId: wave?.id, difference: balance?.difference ?? null, statementEnding: bank?.endingCents ?? null, issues,
+        unmatchedBank: balance?.unmatchedBank.length ?? 0, unmatchedBook: balance?.unmatchedBook.filter(row => !row.timing).length ?? 0,
         next: overlapping ? "close" as const : !bank || !wave ? "integrations" as const : balance?.issues.length ? "reconcile" as const : allocationCount ? "allocations" as const : "close" as const,
         stage: signed && !issues.length ? "signed" as const : issues.length ? "blocked" as const : "ready" as const
       };

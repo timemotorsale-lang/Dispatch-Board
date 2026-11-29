@@ -5,12 +5,12 @@ import { closeMonthRange } from "@/lib/accounting-console/month-close";
 import type { ShadowPeriods as Periods } from "@/lib/accounting-console/shadow-periods";
 import styles from "./accounting-console.module.css";
 
-export function ShadowPeriods({ periods, asOf, canReview, busy, run, showTrial }: {
-  periods: Periods; asOf: string; canReview: boolean; busy: boolean;
+export function ShadowPeriods({ periods, asOf, canReview, busy, run, showTrial, initialMonth }: {
+  initialMonth?: string; periods: Periods; asOf: string; canReview: boolean; busy: boolean;
   showTrial: (date: string) => Promise<boolean>;
   run: (body: Record<string, unknown>, success: string) => Promise<boolean>;
 }) {
-  const [month, setMonth] = useState("");
+  const [month, setMonth] = useState(initialMonth ?? "");
   const [reference, setReference] = useState("");
   const [checkedRevision, setCheckedRevision] = useState("");
   const [reopen, setReopen] = useState<{ id: string; through: string } | null>(null);
