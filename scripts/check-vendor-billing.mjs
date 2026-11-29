@@ -17,11 +17,12 @@ try{
  await admin.$executeRawUnsafe(`CREATE SCHEMA "${schema}"`);created=true;
  // Build the pre-feature schema, then apply the actual additive release migration.
  let source=readFileSync("prisma/schema.prisma","utf8").replace(/model VendorBilling\w+ \{[\s\S]*?\n\}/g,"");
+ source=source.replace(/^  vendorDocument VendorBillingDocument\?.*\r?\n/m,"");
  source=source.replace(/model Vendor \{[\s\S]*?\n\}/,block=>block.replace(/^.*VendorBilling.*\r?\n/gm,"").replace(/^\s*@@unique\(\[organizationId, id\]\)\r?\n/m,""));
  mkdirSync("work",{recursive:true});writeFileSync(baseline,source);
  const setup=spawnSync(process.execPath,["node_modules/prisma/build/index.js","db","push","--skip-generate","--schema",baseline],{env,encoding:"utf8"});
  if(setup.status!==0)throw new Error(`Isolated baseline setup failed: ${setup.stderr}`);
- const migration=["20261102050000_vendor_billing","20261107170000_vendor_invoice_vehicle_review"].map(name=>readFileSync(`prisma/migrations/${name}/migration.sql`,"utf8")).join("\n");
+ const migration=["20261102050000_vendor_billing","20261107170000_vendor_invoice_vehicle_review","20261129124500_vendor_bill_purchase_items"].map(name=>readFileSync(`prisma/migrations/${name}/migration.sql`,"utf8")).join("\n");
  await isolated.$transaction(async db=>{
   await db.$executeRawUnsafe(`SET LOCAL search_path TO "${schema}"`);
   for(const statement of migration.split(";").map(s=>s.trim()).filter(Boolean))await db.$executeRawUnsafe(statement);

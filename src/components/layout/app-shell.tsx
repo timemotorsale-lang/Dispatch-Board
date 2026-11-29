@@ -60,6 +60,7 @@ function AppShellContent({ children, collectionsNavigation = false, preferredWor
     || (/^\/vehicles\/shop-recon\/[^/]+$/.test(pathname) && searchParams.get("view") === "lifecycle")
     || (/^\/vehicles\/[^/]+\/inventory-planning$/.test(pathname) && searchParams.get("view") === "lifecycle");
   const salesConsole = isSalesConsolePath(pathname);
+  const accountingConsole = pathname === "/legal-accounting/accounting";
   const operationsCoordinatorConsole = isOperationsCoordinatorConsolePath(pathname);
   const dispatchConsole = isDispatchConsolePath(pathname) && !isInventoryConsolePath(pathname) && !isAppointmentConsolePath(pathname) && !isSalesConsolePath(pathname);
   const operationsCoordinatorBoard = pathname === "/board" && resolveWorkspaceForPath(user, pathname, preferredWorkspace) === "OPERATIONS_COORDINATOR";
@@ -74,11 +75,11 @@ function AppShellContent({ children, collectionsNavigation = false, preferredWor
     : null;
   const fullSchedule = pathname === "/appointments" && canUseStaffCalendar(user) && searchParams.get("view") !== "calendar"
     && (searchParams.get("view") === "board" || searchParams.get("workspace") === "board");
-  const routeConsole = salesConsole || tasksConsoleHome ? null : getConsoleNavigation(pathname, user, preferredWorkspace, containedConsoleWorkspace);
+  const routeConsole = salesConsole || tasksConsoleHome || accountingConsole ? null : getConsoleNavigation(pathname, user, preferredWorkspace, containedConsoleWorkspace);
   const consoleNavigation = diagnosticVehicleWorkspace || openRepairOrder || fullSchedule ? null : routeConsole;
   const hasSidebar = commandCenterHome || managerWorkspaceHome || tasksConsoleHome || Boolean(consoleNavigation);
   const tasksWorkspace = pathname.startsWith("/tasks");
-  const focusedNavigation = !hasSidebar && !salesConsole;
+  const focusedNavigation = !hasSidebar && !salesConsole && !accountingConsole;
   const navigation = useWorkspaceNavigation({ routeKey: location, alwaysDrawer: focusedNavigation });
   const drawerOpen = (hasSidebar || focusedNavigation) && navigation.drawerOpen;
   const sidebarControls = { id: navigation.id, desktopToggle: <WorkspaceNavigationToggle id={navigation.id}

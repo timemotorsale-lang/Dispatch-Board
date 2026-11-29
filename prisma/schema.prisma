@@ -2670,6 +2670,10 @@ model MoneyDailyClose {
 }
 
 model Organization {
+  accountingConsolePilot AccountingConsolePilot?
+  shadowJournals AccountingShadowJournal[]
+  shadowCloses AccountingShadowClose[]
+  shadowLedgerVersion AccountingShadowLedgerVersion?
   dealerCenterReportImports DealerCenterReportImport[]
   collectionAccounts CollectionAccount[]
   collectionsImportRuns CollectionsImportRun[]
@@ -11371,6 +11375,7 @@ model VendorBillingDocument {
   createdAt DateTime @default(now())
   vendor Vendor @relation(fields: [organizationId, vendorId], references: [organizationId, id], onDelete: Restrict)
   agreement VendorBillingAgreement? @relation(fields: [organizationId, vendorId, agreementId], references: [organizationId, vendorId, id], onDelete: Restrict)
+  shadowJournals AccountingShadowJournal[]
   lines VendorBillingLine[]
   dueItems VendorBillingDueItem[]
   allocations VendorBillingAllocation[]
@@ -11387,6 +11392,8 @@ model VendorBillingLine {
   description String
   amountCents Int
   workJobId String?
+  purchaseItem String?
+  purchaseAccount String?
   document VendorBillingDocument @relation(fields: [organizationId, vendorId, documentId], references: [organizationId, vendorId, id], onDelete: Restrict)
   @@index([organizationId, vendorId, workJobId])
 }
@@ -12729,4 +12736,98 @@ model DealerCenterReportedSale {
 
   @@unique([organizationId, dealNumber])
   @@index([organizationId, locationId, soldDate])
+}
+model AccountingReceiptEvidence {
+  id             String   @id @db.Uuid
+  organizationId String
+  digest         String
+  fileName       String
+  contentType    String
+  original       Bytes
+  createdBy      String
+  createdAt      DateTime @default(now())
+  merchant       String?
+  receiptDate    DateTime? @db.Date
+  amountCents    Int?
+  targetKind     String?
+  targetId       String?
+  targetLabel    String?
+  targetContext  String?
+  targetAccount  String?
+  targetDate     DateTime? @db.Date
+  attachedBy     String?
+  attachedAt     DateTime?
+
+  @@unique([organizationId, digest], map: "AccountingReceiptEvidence_org_digest_key")
+  @@index([organizationId, createdAt], map: "AccountingReceiptEvidence_org_created_idx")
+  @@index([organizationId, targetKind, targetId], map: "AccountingReceiptEvidence_org_target_idx")
+}
+
+model AccountingConsolePilot {
+  organizationId String       @id
+  revision       Int          @default(0)
+  state          Json
+  updatedAt      DateTime     @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+}
+
+model AccountingShadowJournal {
+  organizationId String
+  id             String
+  requestKey     String
+  fingerprint    String
+  postingDate    DateTime @db.Date
+  description    String
+  reference      String
+  status         String   @default("DRAFT")
+  createdBy      String
+  createdAt      DateTime @default(now())
+  resolvedBy     String?
+  resolvedAt     DateTime?
+  reversalOfId   String?
+  vendorId String?
+  vendorDocumentId String?
+  vendorDocumentVersion Int?
+  vendorDocument VendorBillingDocument? @relation(fields: [organizationId, vendorId, vendorDocumentId], references: [organizationId, vendorId, id], onDelete: Restrict, map: "AccountingShadowJournal_vendor_document_fkey")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  reversalOf     AccountingShadowJournal? @relation("AccountingShadowReversal", fields: [organizationId, reversalOfId], references: [organizationId, id], onDelete: Restrict, map: "AccountingShadowJournal_reversal_fkey")
+  reversedBy     AccountingShadowJournal? @relation("AccountingShadowReversal")
+  lines          AccountingShadowLine[]
+  @@id([organizationId, id])
+  @@unique([organizationId, requestKey])
+  @@unique([organizationId, reversalOfId])
+  @@index([organizationId, status, postingDate])
+}
+
+model AccountingShadowLedgerVersion {
+  organizationId String @id
+  revision BigInt @default(0)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+}
+
+model AccountingShadowClose {
+  organizationId  String
+  id              String
+  through         DateTime @db.Date
+  closedBy        String
+  closedAt        DateTime @default(now())
+  reviewReference String
+  reviewedRevision BigInt?
+  reopenedBy      String?
+  reopenedAt      DateTime?
+  reopenReason    String?
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  @@id([organizationId, id])
+  @@index([organizationId, through])
+}
+
+model AccountingShadowLine {
+  organizationId String
+  journalId      String
+  position       Int
+  code           String
+  side           String
+  cents          Int
+  journal        AccountingShadowJournal @relation(fields: [organizationId, journalId], references: [organizationId, id], onDelete: Restrict, map: "AccountingShadowLine_journal_fkey")
+  @@id([organizationId, journalId, position])
 }

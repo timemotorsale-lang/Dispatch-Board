@@ -4,6 +4,7 @@ import { Activity, ArrowLeft, ClipboardCheck, Download, ExternalLink, Eye, FileT
 import Link from "next/link";
 import { type FormEvent, useRef, useState } from "react";
 
+import type { VendorPurchaseIntent } from "@/lib/accounting-console/purchases";
 import { VendorBilling, type VendorBillingHandle } from "./vendor-billing";
 import { VendorInvoiceIntake, type VendorInvoiceIntakeHandle } from "./vendor-invoice-intake";
 import { VendorBatchInvoices } from "./vendor-batch-invoices";
@@ -113,7 +114,7 @@ function editFormFromJob(job: VendorProfile["workJobs"][number]): VendorJobEditF
   };
 }
 
-export function VendorProfilePage({ initialReadModel }: { initialReadModel: VendorProfileReadModel }) {
+export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initialReadModel: VendorProfileReadModel; purchaseIntent?: VendorPurchaseIntent }) {
   const [vendor, setVendor] = useState(initialReadModel.vendor);
   const invoiceIntake = useRef<VendorInvoiceIntakeHandle>(null);
   const billing=useRef<VendorBillingHandle>(null);
@@ -483,7 +484,7 @@ export function VendorProfilePage({ initialReadModel }: { initialReadModel: Vend
 
       <div className="vendor-live-notice" aria-live="polite">{notice}</div>
 
-          <VendorBilling ref={billing} key={invoiceIntakeRefresh} initialPeriod={invoiceIntakeRefresh ? "ALL" : "THIS_MONTH"} vendorId={vendor.id} documents={vendor.documents} refreshKey={`${JSON.stringify(vendor.workJobs)}:${invoiceRefresh}`} onChanged={()=>{setInvoiceRefresh(current=>current+1);setNotice("Invoice changes saved. Batch invoice totals are refreshing; manually edited closing amounts are retained.");}} />
+          <VendorBilling purchaseIntent={purchaseIntent} ref={billing} key={invoiceIntakeRefresh} initialPeriod={invoiceIntakeRefresh ? "ALL" : "THIS_MONTH"} vendorId={vendor.id} documents={vendor.documents} refreshKey={`${JSON.stringify(vendor.workJobs)}:${invoiceRefresh}`} onChanged={()=>{setInvoiceRefresh(current=>current+1);setNotice("Invoice changes saved. Batch invoice totals are refreshing; manually edited closing amounts are retained.");}} />
       <div className="vendor-profile-layout">
         <main className="vendor-profile-main">
           <form className="vendor-profile-editor" onSubmit={saveVendor}>

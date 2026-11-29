@@ -41,11 +41,18 @@ describe("enterprise shell navigation", () => {
 
     expect(planned.map((item) => item.title)).toEqual([
       "People & HR",
-      "Legal & Accounting",
       "Library & Training",
       "Insights"
     ]);
     expect(planned.every((item) => item.badge === "Planned")).toBe(true);
+  });
+
+  it("opens the accounting pilot only for individually authorized roles", () => {
+    expect(linksFor(user()).some(item => item.href === "/legal-accounting")).toBe(false);
+    const manager = user({ roles: ["General Manager"] });
+    expect(linksFor(manager).find(item => item.href === "/legal-accounting")).toMatchObject({ title: "Legal & Accounting", badge: "Pilot" });
+    const bookkeeper = user({ duties: { direct: ["Accounting bookkeeping"], roleDefaults: [], all: ["Accounting bookkeeping"] } });
+    expect(linksFor(bookkeeper).some(item => item.href === "/legal-accounting")).toBe(true);
   });
 
   it("opens compliance review for managers while hiding the tax tool from staff navigation", () => {
