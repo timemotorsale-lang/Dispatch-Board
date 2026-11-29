@@ -49,7 +49,12 @@ export async function GET(request: Request) {
   try {
     const access = await requireAccountingAccess(await getCurrentUser());
     const query = new URL(request.url).searchParams;
-    return respond(query.get("section") === "ledger" ? await readShadowJournal(access, query.get("asOf") ?? undefined) : await readAccountingConsole(access));
+    const section = query.get("section");
+    const journalId = query.get("journalId") ?? undefined;
+    if (section === "ledger" && journalId !== undefined && !/^[0-9a-f-]{36}$/.test(journalId)) throw new AccountingError("Choose a valid journal.");
+    return respond(section === "ledger" || section === "transactions"
+      ? await readShadowJournal(access, query.get("asOf") ?? undefined, section === "transactions" ? section : undefined, journalId)
+      : await readAccountingConsole(access));
   }
   catch (error) { return failure(error); }
 }

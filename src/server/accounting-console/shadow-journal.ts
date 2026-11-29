@@ -1,3 +1,4 @@
+import { routineRequestPrefix, routineTransactionLines } from "@/lib/accounting-console/routine-transactions";
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/client";
@@ -50,28 +51,29 @@ function sameRequest(previous: { id: string; fingerprint: string }, fingerprint:
   return previous.id;
 }
 
-export async function readShadowJournal(access: AccountingAccess, selected?: string): Promise<ShadowView> {
+export async function readShadowJournal(access: AccountingAccess, selected?: string, scope?: "transactions", journalId?: string): Promise<ShadowView> {
   const currentDay = today();
   const effective = day(selected ?? currentDay, currentDay);
   const organizationId = access.organizationId;
   const asOf = dateText(effective);
   return prisma.$transaction(async tx => {
     const capturedAt = new Date().toISOString();
-    const draftWhere = { organizationId, status: "DRAFT" };
+    const filter = scope === "transactions" ? { requestKey: { startsWith: routineRequestPrefix } } : journalId ? { id: journalId } : {};
+    const draftWhere = { organizationId, ...filter, status: "DRAFT" };
     const order = [{ postingDate: "desc" as const }, { createdAt: "desc" as const }, { id: "desc" as const }];
     const include = { ...linesInclude, reversedBy: { select: { id: true, postingDate: true } } };
     const drafts = await tx.accountingShadowJournal.count({ where: draftWhere });
     const queued = await tx.accountingShadowJournal.findMany({ where: draftWhere, orderBy: order, take: 101, include });
     const history = queued.length > 100 ? [] : await tx.accountingShadowJournal.findMany({
-      where: { organizationId, status: { not: "DRAFT" }, postingDate: { lte: effective } },
+      where: { organizationId, ...filter, status: { not: "DRAFT" }, postingDate: { lte: effective } },
       orderBy: order, take: 101 - queued.length, include
     });
     const entries = [...queued, ...history];
-    const trial = await readShadowTrial(tx, organizationId, asOf);
+    const trial = scope || journalId ? [] : await readShadowTrial(tx, organizationId, asOf);
     const sources = new Map((await readJournalVendorSources(tx, organizationId, entries.slice(0, 100).map(entry => entry.id)))
       .map(row => [row.id, { vendorId: row.vendorId, documentId: row.vendorDocumentId }]));
     return {
-      vendorQueue: await readVendorPostingQueue(tx, organizationId, currentDay),
+      vendorQueue: scope || journalId ? { sources: [], hasMore: false } : await readVendorPostingQueue(tx, organizationId, currentDay),
       periods: await readShadowPeriods(tx, organizationId),
       asOf, today: currentDay, capturedAt, drafts, hasMore: entries.length > 100,
       entries: entries.slice(0, 100).map(entry => ({
@@ -80,7 +82,7 @@ export async function readShadowJournal(access: AccountingAccess, selected?: str
         createdBy: entry.createdBy, resolvedBy: entry.resolvedBy, resolvedAt: entry.resolvedAt?.toISOString() ?? null,
         reversedById: entry.reversedBy?.id ?? null,
         reversedOn: entry.reversedBy ? dateText(entry.reversedBy.postingDate) : null,
-        reversalOfId: entry.reversalOfId, lines: storedLines(entry.lines), vendorSource: sources.get(entry.id)
+        reversalOfId: entry.reversalOfId, routine: entry.requestKey.startsWith(routineRequestPrefix), lines: storedLines(entry.lines), vendorSource: sources.get(entry.id)
       })),
       trial
     };
@@ -90,19 +92,30 @@ export async function readShadowJournal(access: AccountingAccess, selected?: str
 export async function runShadowCommand(access: AccountingAccess, input: AccountingCommand) {
   const organizationId = access.organizationId, actor = access.user.id;
   const action = input.action;
-  if (action === "SHADOW_DRAFT" || action === "SHADOW_REVERSE") {
+  if (action === "SHADOW_DRAFT" || action === "SHADOW_REVERSE" || action === "SHADOW_TRANSACTION") {
+    const routine = action === "SHADOW_TRANSACTION";
     if (action === "SHADOW_REVERSE" && !access.canReview) fail("An accounting reviewer must reverse a posted journal.", 403);
-    const requestKey = field(input.requestKey, "save reference", 92, 12);
     const postingDate = day(input.postingDate);
     const reversalOfId = action === "SHADOW_REVERSE" ? field(input.id, "journal", 92) : null;
-    const description = action === "SHADOW_DRAFT" ? field(input.description, "description", 250) : "Reversal — " + field(input.reason, "reversal reason", 200, 12);
-    const reference = action === "SHADOW_DRAFT" ? field(input.reference, "supporting document reference", 180) : "Reversal of " + reversalOfId;
-    const lines = action === "SHADOW_DRAFT" ? readLines(input.lines) : null;
-    const fingerprint = digest([actor, action, dateText(postingDate), description, reference, lines]);
+    const description = action !== "SHADOW_REVERSE" ? field(input.description, "description", 250) : "Reversal — " + field(input.reason, "reversal reason", 200, 12);
+    const reference = action !== "SHADOW_REVERSE" ? field(input.reference, "supporting document reference", 180) : "Reversal of " + reversalOfId;
+    const requestKey = routine ? routineRequestPrefix + digest([reference.toLowerCase().replace(/\s+/g, " ")])
+      : field(input.requestKey, "save reference", 92, 12);
+    if (!routine && requestKey.startsWith(routineRequestPrefix)) return fail("Enter a valid save reference.");
+    const lines = routine ? routineTransactionLines(input.kind, input.category, centsFromDollars(input.amount))
+      : action === "SHADOW_DRAFT" ? readLines(input.lines) : null;
+    if (routine && !lines) return fail("Choose a valid transaction category and enter an amount greater than zero.");
+    const fingerprint = digest([routine ? null : actor, action, dateText(postingDate), description, routine ? requestKey : reference, lines]);
+    const replay = (previous: { id: string; fingerprint: string; status: string }) => {
+      if (routine && (previous.fingerprint !== fingerprint || previous.status === "DISCARDED")) {
+        return fail("This receipt reference is already on file. Review the existing transaction before recording a correction.", 409);
+      }
+      return sameRequest(previous, fingerprint);
+    };
     try {
       const id = await prisma.$transaction(async tx => {
         const previous = await tx.accountingShadowJournal.findUnique({ where: requestOf(organizationId, requestKey) });
-        if (previous) return sameRequest(previous, fingerprint);
+        if (previous) return replay(previous);
         await assertShadowDateOpen(tx, organizationId, postingDate);
         let postingLines = lines;
         if (reversalOfId) {
@@ -125,8 +138,8 @@ export async function runShadowCommand(access: AccountingAccess, input: Accounti
     } catch (error) {
       if (!statusIs(error, "P2002")) throw error;
       const previous = await prisma.accountingShadowJournal.findUnique({ where: requestOf(organizationId, requestKey) });
-      if (previous) return { id: sameRequest(previous, fingerprint) };
-      return fail("Another reviewer already reversed this journal. Refresh the ledger.", 409);
+      if (previous) return { id: replay(previous) };
+      return fail(routine ? "The transaction could not be saved. Refresh and check whether it already exists." : "Another reviewer already reversed this journal. Refresh the ledger.", 409);
     }
   }
   if (action !== "SHADOW_POST" && action !== "SHADOW_DISCARD") return fail("Choose a journal action.");

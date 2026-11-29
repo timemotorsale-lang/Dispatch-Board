@@ -16,7 +16,7 @@ export type ShadowLine = { code: ShadowCode; side: "DEBIT" | "CREDIT"; cents: nu
 export type ShadowEntry = {
   id: string; postingDate: string; description: string; reference: string; status: "DRAFT" | "POSTED" | "DISCARDED";
   createdBy: string; resolvedBy: string | null; resolvedAt: string | null; reversalOfId: string | null; reversedById: string | null; reversedOn: string | null;
-  lines: ShadowLine[]; vendorSource?: { vendorId: string; documentId: string };
+  lines: ShadowLine[]; routine?: boolean; vendorSource?: { vendorId: string; documentId: string };
 };
 export type ShadowView = {
   periods: ShadowPeriods;

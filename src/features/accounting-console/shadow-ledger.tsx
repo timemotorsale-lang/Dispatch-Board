@@ -29,7 +29,7 @@ function LedgerRows({ entry }: { entry: ShadowEntry }) {
 }
 
 type LedgerMode = "journal" | "vendor" | "locks" | "trial" | "position" | "profit";
-export function ShadowLedger({ canReview, viewerId, mode }: { canReview: boolean; viewerId: string; mode: LedgerMode }) {
+export function ShadowLedger({ canReview, viewerId, mode, journalId, showAll }: { canReview: boolean; viewerId: string; mode: LedgerMode; journalId?: string; showAll: () => void }) {
   const [view, setView] = useState<ShadowView | null>(null);
   const [asOf, setAsOf] = useState("");
   const [date, setDate] = useState("");
@@ -44,9 +44,9 @@ export function ShadowLedger({ canReview, viewerId, mode }: { canReview: boolean
   const request = useRef<{ digest: string; key: string } | null>(null);
   const submitting = useRef(false);
   const read = useCallback(async (asOf: string, signal?: AbortSignal) => {
-    const url = endpoint + "?section=ledger" + (asOf ? "&asOf=" + encodeURIComponent(asOf) : "");
+    const url = endpoint + "?section=ledger" + (asOf ? "&asOf=" + encodeURIComponent(asOf) : "") + (journalId ? "&journalId=" + encodeURIComponent(journalId) : "");
     return await result(await fetch(url, { cache: "no-store", signal })) as ShadowView;
-  }, []);
+  }, [journalId]);
   useEffect(() => {
     const controller = new AbortController();
     void read("", controller.signal).then(value => {
@@ -125,7 +125,8 @@ export function ShadowLedger({ canReview, viewerId, mode }: { canReview: boolean
       <h2 id="shadow-title">Shadow ledger</h2>
       <p>Prepare and review double-entry journals here. Unlocked dates can still change. Nothing posts to or replaces Wave.</p>
       {feedback}
-      {view && <form className={styles.records} onSubmit={save} aria-label="Prepare shadow journal">
+      {journalId && <button className={styles.button} type="button" onClick={showAll}>View all journal entries</button>}
+      {view && !journalId && <form className={styles.records} onSubmit={save} aria-label="Prepare shadow journal">
         <div className={styles.formGrid}>
           <label>Journal date<input type="date" required value={date || view.today} onChange={event => setDate(event.target.value)} /></label>
           <label>Description<input required value={description} maxLength={250} onChange={event => setDescription(event.target.value)} /></label>
@@ -164,7 +165,7 @@ export function ShadowLedger({ canReview, viewerId, mode }: { canReview: boolean
         <ShadowFinancialReport mode={mode} rows={view.trial} asOf={view.asOf} lockedThrough={view.periods.lockedThrough} currentLockId={view.periods.currentId} capturedAt={view.capturedAt} revision={view.periods.revision} />}
       {(mode === "journal" || mode === "vendor") && <section className={styles.panel} aria-label="Journal review">
         <h2>Journal review</h2>
-        {mode === "journal" ? <p>{view.drafts} awaiting review. {view.hasMore ? "Showing the first 100, with drafts first. The trial balance includes the full posted ledger." : "Drafts appear first."}</p> : <p>{view.hasMore ? "Showing vendor invoices among the first 100 saved journals." : "Only journals linked to a vendor invoice are shown here."}</p>}
+        {mode === "journal" && !journalId ? <p>{view.drafts} awaiting review. {view.hasMore ? "Showing the first 100, with drafts first. The trial balance includes the full posted ledger." : "Drafts appear first."}</p> : mode === "vendor" ? <p>{view.hasMore ? "Showing vendor invoices among the first 100 saved journals." : "Only journals linked to a vendor invoice are shown here."}</p> : null}
         {!entries.length && <p>No saved journals for this view yet.</p>}
         {entries.map(entry => <article key={entry.id} className={styles.record}>
           <div className={styles.rowHead}>
@@ -175,7 +176,7 @@ export function ShadowLedger({ canReview, viewerId, mode }: { canReview: boolean
           </div>
           <LedgerRows entry={entry} />
           {entry.status === "DRAFT" && <div className={styles.actions}>
-            {canReview && entry.createdBy !== viewerId && <button className={styles.button} type="button" disabled={busy} onClick={() => void run({ action: "SHADOW_POST", id: entry.id }, "Journal posted in the shadow ledger.")}>Post journal</button>}
+            {canReview && entry.createdBy !== viewerId && <button className={styles.button} type="button" disabled={busy} onClick={() => void run({ action: "SHADOW_POST", id: entry.id }, "Journal posted in the shadow ledger.")}>{entry.routine ? "Approve and post transaction" : "Post journal"}</button>}
             {entry.createdBy === viewerId && <span>Another reviewer must post your draft.</span>}
             {(canReview || entry.createdBy === viewerId) && <button className={styles.button} type="button" disabled={busy} onClick={() => void run({ action: "SHADOW_DISCARD", id: entry.id }, "Draft discarded. It was not posted.")}>Discard draft</button>}
           </div>}

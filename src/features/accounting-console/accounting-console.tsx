@@ -12,6 +12,8 @@ import { historicalReview, historicalStart } from "@/lib/accounting-console/hist
 import { monthlyCloseQueue, signedMonthBalances } from "@/lib/accounting-console/month-close";
 import styles from "./accounting-console.module.css";
 import { ShadowLedger } from "./shadow-ledger";
+import { Transactions } from "./transactions";
+import { shadowAccounts } from "@/lib/accounting-console/shadow-journal";
 import { BankAccountWorklist } from "./bank-account-worklist";
 
 const endpoint = "/api/accounting-console";
@@ -31,15 +33,15 @@ const timestamp = (value: string) => new Date(value).toLocaleString();
 const range = (batch: Pick<AccountingBatch, "from" | "to">) => `${batch.from} – ${batch.to}`;
 const batchKinds = { BANK: "Bank statement", WAVE: "Wave ledger", PROCESSOR: "Processor activity", TEST_FEED: "Test feed file" };
 const pageLabels = {
-  status: "Overview", accounts: "Bank & card accounts", reconcile: "Reconcile accounts", allocations: "Allocations", transfers: "Transfers",
+  status: "Overview", transactions: "Transactions", chart: "Chart of accounts", accounts: "Bank & card accounts", reconcile: "Reconcile accounts", allocations: "Allocations", transfers: "Transfers",
   close: "Account sign-off", month: "Month-end", vendors: "Vendor balances", ledger: "Journal entries",
   integrations: "Import statements", "vendor-journals": "Vendor invoice journals", locks: "Period locks",
   trial: "Trial balance", position: "Balance sheet preview", profit: "Profit & loss preview",
 } as const;
 type Tab = keyof typeof pageLabels;
 const categories = [
+  { id: "journals", label: "Accounting", icon: BookOpen, items: ["transactions", "ledger", "chart"] },
   { id: "banking", label: "Banking", icon: Landmark, items: ["accounts", "integrations", "reconcile", "transfers", "allocations"] },
-  { id: "journals", label: "Journals", icon: BookOpen, items: ["ledger"] },
   { id: "vendors", label: "Vendors", icon: Building2, items: ["vendors", "vendor-journals"] },
   { id: "closing", label: "Close Center", icon: CalendarCheck, items: ["month", "close", "locks"] },
   { id: "reports", label: "Reports", icon: ChartNoAxesColumn, items: ["trial", "position", "profit"] },
@@ -255,7 +257,9 @@ export function AccountingConsole({ canReview, canManage }: { canReview: boolean
   const showWorkingAccount = current === "integrations" || current === "reconcile" || current === "allocations" || current === "close";
   const expandedCategory = categoryChoice === undefined ? currentCategory : categoryChoice;
   const mode = shadowMode(current);
+  const [journalId, setJournalId] = useState<string>();
   function navigate(destination: Tab) {
+    setJournalId(undefined);
     setTab(destination);
     setCategoryChoice(categoryFor(destination));
     setShowOpening(false);
@@ -366,8 +370,14 @@ export function AccountingConsole({ canReview, canManage }: { canReview: boolean
           current === "integrations" ? <Integrations key={`${account?.id}:${target?.from}:${target?.missingSource}`} monthTarget={target} showOpening={showOpening} view={view} account={account} batches={batches} canManage={canManage} canReview={canReview} disabled={disabled} run={run} /> :
           current === "status" ? <Status view={view} navigate={navigate} /> :
           current === "transfers" ? <TransferWorkbench view={view} canReview={canReview} disabled={disabled} mutate={async (action, fields, success) => Boolean(await run({ action, ...fields }, success))} /> :
+          current === "transactions" ? <Transactions openJournal={id => { navigate("ledger"); setJournalId(id); }}
+            openVendor={() => navigate("vendor-journals")} openBank={() => navigate("reconcile")}
+            openTransfer={() => navigate("transfers")} openImport={() => navigate("integrations")} /> :
+          current === "chart" ? <Panel title="Chart of accounts" description="Accounts used by the Accounting Console preview. This list is read-only.">
+            <ul className={styles.lineList}>{Object.entries(shadowAccounts).map(([code, name]) => <li key={code}><strong>{code}</strong><span>{name}</span></li>)}</ul>
+          </Panel> :
           current === "vendors" ? <VendorBalancesPanel view={view} /> :
-          mode ? <ShadowLedger key={mode} mode={mode} canReview={canReview} viewerId={view.viewerId ?? ""} /> :
+          mode ? <ShadowLedger key={mode + (journalId ?? "")} mode={mode} canReview={canReview} viewerId={view.viewerId ?? ""} journalId={journalId} showAll={() => setJournalId(undefined)} /> :
           current === "month" ? <MonthEnd view={view} month={month} setMonth={setMonth} onOpening={accountId => openAccountPeriod(accountId, historicalStart, "integrations", true)}
           onOpen={item => openAccountPeriod(item.account.id, item.from.slice(0, 7), item.next)} /> :
           !account ? <Panel title="Choose a working account"><Empty action={openImport}>Set up a financial account in Integrations to start the pilot.</Empty></Panel> :
@@ -1091,7 +1101,7 @@ function Status({ view, navigate }: { view: AccountingView; navigate: (tab: Tab)
       <div className={styles.quickActions}>
         <Button primary onClick={() => navigate("integrations")}>Import statement</Button>
         <Button onClick={() => navigate("accounts")}>View bank accounts</Button>
-        <Button onClick={() => navigate("ledger")}>New journal</Button>
+        <Button onClick={() => navigate("transactions")}>Record a transaction</Button>
         <Button onClick={() => navigate("month")}>Continue close</Button>
       </div>
     </Panel>

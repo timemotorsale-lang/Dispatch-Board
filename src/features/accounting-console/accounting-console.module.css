@@ -334,3 +334,5 @@
   .lineList li { grid-template-columns: minmax(0, 1fr) auto; }
   .lineList li span { grid-row: 2; }
 }
+
+.transactionFields { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
