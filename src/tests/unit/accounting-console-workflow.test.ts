@@ -36,7 +36,6 @@ describe("Accounting Console pilot", () => {
   });
   it("routes delayed or plausible payout links to a reviewer and requires documented approval", () => {
     const state = start();
-    const from = state.accounts[0].id;
     applyAccountingCommand(state, { action: "ADD_ACCOUNT", name: "Business card", kind: "CARD" }, manager);
     const to = state.accounts[1].id;
     applyAccountingCommand(state, report(state, "BANK", "2026-11-08,Payment,-20", "80"), staff);
@@ -55,7 +54,6 @@ describe("Accounting Console pilot", () => {
   });
   it("records both transfer sides once, blocks an expense allocation, and only lets a reviewer reopen", () => {
     const state = start();
-    const from = state.accounts[0].id;
     applyAccountingCommand(state, { action: "ADD_ACCOUNT", name: "Business card", kind: "CARD" }, manager);
     const to = state.accounts[1].id;
     applyAccountingCommand(state, report(state, "BANK", "2026-11-08,Card payment,-20", "80"), staff);
