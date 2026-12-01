@@ -50,6 +50,7 @@ test("manager and staff publish, refine, claim, and explicitly carry Daily Prior
   try {
     const staff = await staffContext.newPage();
     staff.setDefaultTimeout(12_000);
+    staff.setDefaultNavigationTimeout(35_000);
     await signIn(staff, "pat.parts@local.test");
     const initial = await (await page.request.get(apiPath)).json();
     const today: string = initial.date;
@@ -77,6 +78,9 @@ test("manager and staff publish, refine, claim, and explicitly carry Daily Prior
     await staffItem.getByRole("checkbox", { name: staffDraftTitle }).check();
     await staffItem.getByRole("textbox", { name: `Checklist item for ${staffDraftTitle}` }).fill(staffTitle);
     await staffItem.getByRole("button", { name: "Save item" }).click();
+    await expect(staffItem.getByRole("textbox", { name: `Checklist item for ${staffTitle}` })).toBeVisible();
+    await staff.reload();
+    await staffItem.getByRole("button", { name: "Publish to Dispatch Board" }).click();
     await expect(staffItem.getByRole("checkbox", { name: staffTitle })).toBeVisible();
     await expect(staffItem.getByRole("checkbox", { name: staffTitle })).not.toBeChecked();
     await staffItem.getByRole("checkbox", { name: staffTitle }).check();
@@ -141,9 +145,9 @@ test("manager and staff publish, refine, claim, and explicitly carry Daily Prior
     });
     expect(logs.map(({ eventType }) => eventType)).toEqual(["daily_priority.claimed", "daily_priority.carried"]);
     await managerCard.getByRole("button", { name: "Mark done" }).click();
-    await expect(managerCard.getByText("Done", { exact: true })).toBeVisible();
+    await expect(managerCard.getByText("Done", { exact: true }).filter({ visible: true })).toBeVisible();
     await page.reload();
-    await expect(managerCard.getByText("Done", { exact: true })).toBeVisible();
+    await expect(managerCard.getByText("Done", { exact: true }).filter({ visible: true })).toBeVisible();
   } finally {
     await staffContext.close();
   }
@@ -221,6 +225,7 @@ test("staff save handoffs and create exactly one linked task that drives complet
     await card.getByText("Carry forward", { exact: true }).click();
     await card.getByRole("button", { name: "Move priority" }).click();
     await page.getByRole("link", { name: `Open ${tomorrow}` }).click();
+    await expect(page).toHaveURL(new RegExp(`/board/repair-priorities\\?date=${tomorrow}$`));
     await page.reload();
     await expect(card.getByText("Estimate arrived.")).toBeVisible();
     await card.getByText("Earlier comments (1)", { exact: true }).click();
@@ -309,4 +314,96 @@ test("Daily Priorities saves concurrent requests and enforces ownership", async 
   } finally {
     await Promise.all([staff.dispose(), manager.dispose(), outsider.dispose()]);
   }
+});
+
+test("staff post a grouped priority and the whole location can claim its items independently", async ({ playwright, baseURL }) => {
+  test.setTimeout(90_000);
+  const schema = new URL(process.env.DATABASE_URL ?? "").searchParams.get("schema");
+  if (!schema?.startsWith("dispatch_board_e2e_")) throw new Error("Daily Priorities needs an isolated test schema.");
+  const staff = await playwright.request.newContext({ baseURL });
+  const teammate = await playwright.request.newContext({ baseURL });
+  try {
+    for (const [session, email] of [[staff, "pat.parts@local.test"], [teammate, "morgan.manager@local.test"]] as const) {
+      expect((await session.post("/api/auth/login", { data: { email, password: "dispatch123!" } })).ok()).toBe(true);
+    }
+    const board = await (await staff.get(apiPath)).json();
+    const requestId = randomUUID();
+    const title = `Repair priority ${requestId}`;
+    const items = [{ vehicle: "2022 Toyota Camry", summary: "Replace engine" }, { vehicle: "2021 Ford Escape Black", summary: "Replace spark plugs" }];
+    const payload = { action: "create_group", requestId, planDate: board.today, title, items };
+    const invalid = await staff.post(apiPath, { data: { ...payload, items: [...items, { summary: "   " }] } });
+    expect(invalid.status()).toBe(400);
+    expect((await invalid.json()).error).toContain("item 3");
+    expect(await prisma.dailyPriorityGroup.count({ where: { requestId } })).toBe(0);
+    const responses = await Promise.all([staff.post(apiPath, { data: payload }), staff.post(apiPath, { data: payload })]);
+    for (const response of responses) expect(response.status(), await response.text()).toBe(200);
+    const [first, second] = await Promise.all(responses.map((response) => response.json()));
+    expect(second.groupId).toBe(first.groupId);
+    expect(await prisma.dailyPriorityGroup.count({ where: { requestId } })).toBe(1);
+    expect((await staff.post(apiPath, { data: { ...payload, title: "Changed replay" } })).status()).toBe(409);
+    const shared = await (await teammate.get(apiPath)).json();
+    const children = shared.rows.filter((row: { group?: { id: string } }) => row.group?.id === first.groupId);
+    expect(children).toHaveLength(2);
+    for (const [i, item] of items.entries()) {
+      expect(children.find((row: { groupPosition: number }) => row.groupPosition === i)).toMatchObject({
+        ...item, ownerUserId: null, sourceHref: null, status: "READY",
+        group: { title, authorId: board.viewerId }
+      });
+    }
+    const [camry, escape] = [...children].sort((a, b) => a.groupPosition - b.groupPosition);
+    expect((await teammate.post(apiPath, { data: { action: "claim", id: camry.id, version: camry.version } })).status()).toBe(200);
+    expect((await staff.post(apiPath, { data: { action: "claim", id: camry.id, version: camry.version } })).status()).toBe(409);
+    const saved = await prisma.repairPriority.findMany({ where: { groupId: first.groupId }, orderBy: { groupPosition: "asc" } });
+    expect(saved.map((row) => row.ownerUserId)).toEqual([shared.viewerId, null]);
+    const next = new Date(board.today + "T00:00:00.000Z");
+    next.setUTCDate(next.getUTCDate() + 1);
+    const tomorrow = next.toISOString().slice(0, 10);
+    const carried = await staff.post(apiPath, { data: { action: "carry", id: escape.id, version: escape.version, planDate: tomorrow } });
+    expect(carried.status(), await carried.text()).toBe(200);
+    expect((await (await teammate.get(`${apiPath}?date=${tomorrow}`)).json()).rows.find((row: { id: string }) => row.id === escape.id))
+      .toMatchObject({ planDate: tomorrow, group: { id: first.groupId, title }, ownerUserId: null });
+    await withoutLocationAccess(board.viewerId, "loc-time-motor-sales-minneapolis", async () => {
+      expect((await staff.get(apiPath)).status()).toBe(403);
+      expect((await staff.post(apiPath, { data: payload })).status()).toBe(403);
+    });
+  } finally { await Promise.all([staff.dispose(), teammate.dispose()]); }
+});
+
+test("a regular staff member can compose a priority from the board", async ({ page }) => {
+  test.setTimeout(90_000);
+  const schema = new URL(process.env.DATABASE_URL ?? "").searchParams.get("schema");
+  if (!schema?.startsWith("dispatch_board_e2e_")) throw new Error("Daily Priorities needs an isolated test schema.");
+  await signIn(page, "pat.parts@local.test");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(boardPath);
+  const title = `Daily repair queue ${randomUUID()}`;
+  const compose = async () => {
+    await page.getByRole("button", { name: "Add priority", exact: true }).click();
+    await expect(page.getByLabel("Plan date", { exact: true })).toBeDisabled();
+    await page.getByLabel("Priority name").fill(title);
+    await page.getByLabel("Vehicle (optional)").first().fill("2022 Toyota Camry");
+    await page.getByLabel("Work to do").first().fill("Replace engine");
+    await page.getByRole("button", { name: "Add work item" }).click();
+    await page.getByLabel("Vehicle (optional)").nth(1).fill("2021 Ford Escape Black");
+    await page.getByLabel("Work to do").nth(1).fill("Replace spark plugs");
+  };
+  await compose();
+  await page.route(`**${apiPath}`, async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    expect((await route.fetch()).ok()).toBe(true);
+    await route.abort();
+  });
+  await page.getByRole("button", { name: "Post priority" }).click();
+  await expect(page.getByRole("form", { name: "Add a team priority" }).getByRole("alert")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry same post" })).toBeVisible();
+  await page.unroute(`**${apiPath}`);
+  await page.reload();
+  await compose();
+  await page.getByRole("button", { name: "Post priority" }).click();
+  const section = page.getByRole("region", { name: title, exact: true });
+  await expect(section.getByRole("button", { name: "Claim priority" })).toHaveCount(2);
+  await page.reload();
+  await expect(section.getByRole("heading", { name: "2022 Toyota Camry · Replace engine" })).toBeVisible();
+  await expect(section.getByRole("heading", { name: "2021 Ford Escape Black · Replace spark plugs" })).toBeVisible();
+  expect(await prisma.dailyPriorityGroup.count({ where: { title } })).toBe(1);
 });

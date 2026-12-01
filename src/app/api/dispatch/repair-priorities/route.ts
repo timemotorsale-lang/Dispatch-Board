@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import { repairPrioritySources } from "@/lib/repair-priority-source";
+import { normalizeDailyPriorityGroup } from "@/lib/daily-priority-entry";
 import { INITIAL_MINNEAPOLIS_LOCATION as location } from "@/server/appointments/location-foundation";
 import { locationLocalDateMinuteToInstant } from "@/server/appointments/location-time-service";
 import { getCurrentUser } from "@/server/auth/current-user";
@@ -112,6 +113,8 @@ export async function GET(request: Request) {
           blocker: true,
           durationMinutes: true,
           ownerUserId: true,
+          groupPosition: true,
+          group: { select: { id: true, title: true, authorId: true, author: { select: { name: true } } } },
           appointment: { select: { appointmentNumber: true, bookingStatus: true, startsAt: true } },
           task: { select: { id: true, status: true, dueAt: true, blockerReason: true, assignedUser: { select: { id: true, name: true } } } },
           comments: {
@@ -131,8 +134,9 @@ export async function GET(request: Request) {
         orderBy: { user: { name: "asc" } }
       })
     ]);
-    const sources = rows.length ? await prisma.workdayChecklistItem.findMany({
-      where: { id: { in: rows.map((row) => row.checklistItemId) }, workbook: ownedChecklist(user.id) },
+    const sourceIds = rows.flatMap((row) => row.checklistItemId ? [row.checklistItemId] : []);
+    const sources = sourceIds.length ? await prisma.workdayChecklistItem.findMany({
+      where: { id: { in: sourceIds }, workbook: ownedChecklist(user.id) },
       select: { id: true, workbook: { select: { scope: true, boardDay: { select: { date: true } } } } }
     }) : [];
     const ownedSources = new Map(sources.map(({ id, workbook }) => [id, workbook]));
@@ -141,8 +145,8 @@ export async function GET(request: Request) {
       canAssignTasks: canManageAssignments(user),
       staff: staff.map(({ user: member }) => member),
       rows: rows.map(({ checklistItemId, ...row }) => {
-        const source = ownedSources.get(checklistItemId);
-        const sourceHref = source
+        const source = checklistItemId ? ownedSources.get(checklistItemId) : undefined;
+        const sourceHref = source && checklistItemId
           ? `/vehicles/coo-workbook/checklist?date=${source.boardDay.date.toISOString().slice(0, 10)}&workbookScope=${source.scope === "COO" ? "COO" : "MY"}#source-${encodeURIComponent(checklistItemId)}`
           : null;
         return { ...row, sourceHref };
@@ -159,6 +163,46 @@ export async function POST(request: Request) {
     const { user, today, membership, canPlan } = await access();
     const body = await request.json().catch(() => null);
     if (!body || typeof body !== "object") throw new QueueError("A Daily Priorities action is required.");
+
+    if (body.action === "create_group") {
+      const requestId = text(body.requestId, 36);
+      if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(requestId)) {
+        throw new QueueError("Reopen Add priority and try again.");
+      }
+      const date = planDate(body.planDate);
+      const entry = (() => {
+        try { return normalizeDailyPriorityGroup(body); }
+        catch (error) { throw new QueueError(error instanceof Error ? error.message : "Check the priority details."); }
+      })();
+      const fingerprint = sourceKey(JSON.stringify([date, entry]));
+      const key = { locationId: location.id, authorId: user.id, requestId };
+      const result = await prisma.$transaction(async (tx) => {
+        const replay = await tx.dailyPriorityGroup.findUnique({ where: { locationId_authorId_requestId: key } });
+        if (!replay && date < today) throw new QueueError("Add priorities to today or a future plan date.");
+        const inserted = replay ? [] : await tx.dailyPriorityGroup.createManyAndReturn({
+          data: { ...key, title: entry.title, fingerprint }, skipDuplicates: true, select: { id: true, fingerprint: true }
+        });
+        const group = replay ?? inserted[0] ?? await tx.dailyPriorityGroup.findUniqueOrThrow({
+          where: { locationId_authorId_requestId: key }
+        });
+        if (group.fingerprint !== fingerprint) {
+          throw new QueueError("This priority was already posted. Refresh the board before posting another.", 409);
+        }
+        if (inserted.length) {
+          const rows = await tx.repairPriority.createManyAndReturn({
+            data: entry.items.map((item, index) => ({
+              ...item, locationId: location.id, groupId: group.id, groupPosition: index, planDate: date
+            })),
+            select: { id: true }
+          });
+          await recordActivity(tx, today, user.id, "group_created", "Added a priority to Daily Priorities.", {
+            groupId: group.id, priorityIds: rows.map(({ id }) => id), planDate: date
+          });
+        }
+        return { groupId: group.id, date, count: entry.items.length };
+      });
+      return NextResponse.json(result);
+    }
 
     if (body.action === "publish" || body.action === "refine_source") {
       const result = await prisma.$transaction(async (tx) => {
@@ -227,7 +271,7 @@ export async function POST(request: Request) {
     if (!["save", "claim", "carry", "comment", "follow_up", "progress"].includes(body.action)) throw new QueueError("Unknown Daily Priorities action.");
     const row = await prisma.repairPriority.findFirst({
       where: { id: text(body.id, 120), locationId: location.id },
-      include: { task: { select: { status: true, assignedUserId: true } } }
+      include: { task: { select: { status: true, assignedUserId: true } }, group: { select: { authorId: true } } }
     });
     if (!row) throw new QueueError("Priority not found.", 404);
     const ownerUserId = row.task?.assignedUserId ?? row.ownerUserId;
@@ -332,9 +376,9 @@ export async function POST(request: Request) {
         if (row.planDate !== today || row.ownerUserId || row.status !== "READY" || !open) {
           throw new QueueError("Only an unassigned, ready priority on today’s board can be claimed.", 409);
         }
-      } else if (!canEdit && !await prisma.workdayChecklistItem.findFirst({
+      } else if (!canEdit && row.group?.authorId !== user.id && !(row.checklistItemId && await prisma.workdayChecklistItem.findFirst({
         where: { id: row.checklistItemId, workbook: ownedChecklist(user.id) }, select: { id: true }
-      })) {
+      }))) {
         throw new QueueError("Only the publisher, assigned owner, or planner can carry this priority forward.", 403);
       }
       const date = claim ? row.planDate : carryDate(body.planDate);

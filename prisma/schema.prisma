@@ -2179,6 +2179,7 @@ model User {
   uploadedTaskAttachments                      TaskAttachment[]                       @relation("TaskAttachmentUploadedBy")
   activityEvents                               ActivityEvent[]
   repairPriorityComments                       RepairPriorityComment[]
+  authoredDailyPriorityGroups                  DailyPriorityGroup[]
   triggeredGenerationRuns                      GenerationRun[]                        @relation("GenerationRunTriggeredByUser")
   createdLocationClosures                      LocationClosure[]                      @relation("LocationClosureCreatedByUser")
   ownedAppointments                            Appointment[]                          @relation("AppointmentOwnerUser")
@@ -2899,6 +2900,7 @@ model Location {
   appointmentCommandLedgerEntries    AppointmentCommandLedger[]
   userAccess                         UserLocationAccess[]
   repairPriorities                   RepairPriority[]
+  dailyPriorityGroups                DailyPriorityGroup[]
   resources                          SchedulableResource[]
   enterpriseAggregateVersions        EnterpriseAggregateVersion[]
   enterpriseCommandLedgerEntries     EnterpriseCommandLedger[]
@@ -8302,11 +8304,30 @@ model WorkdayChecklistItem {
   @@index([workbookId, sourceType, sourceId])
 }
 
+model DailyPriorityGroup {
+  id          String           @id @default(cuid())
+  locationId  String
+  authorId    String
+  requestId   String
+  fingerprint String
+  title       String
+  createdAt   DateTime         @default(now())
+  location    Location         @relation(fields: [locationId], references: [id], onDelete: Cascade)
+  author      User             @relation(fields: [authorId], references: [id], onDelete: Restrict)
+  items       RepairPriority[]
+
+  @@unique([locationId, authorId, requestId])
+  @@unique([id, locationId])
+  @@index([authorId])
+}
+
 model RepairPriority {
   id              String   @id @default(cuid())
   locationId      String
-  checklistItemId String
-  sourceKey       String
+  checklistItemId String?
+  sourceKey       String?
+  groupId         String?
+  groupPosition   Int?
   planDate        String
   vehicle         String   @default("")
   summary         String
@@ -8325,9 +8346,11 @@ model RepairPriority {
   task            Task? @relation(fields: [taskId], references: [id], onDelete: SetNull)
   appointment     Appointment? @relation(fields: [appointmentId], references: [id], onDelete: SetNull)
   comments        RepairPriorityComment[]
+  group           DailyPriorityGroup? @relation(fields: [groupId, locationId], references: [id, locationId], onDelete: Cascade)
 
   @@unique([locationId, checklistItemId, sourceKey])
   @@index([locationId, planDate, priority])
+  @@unique([groupId, groupPosition])
 }
 
 model RepairPriorityComment {

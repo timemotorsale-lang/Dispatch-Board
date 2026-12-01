@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { dailyPriorityLimits, normalizeDailyPriorityGroup } from "@/lib/daily-priority-entry";
 import styles from "./repair-priority-queue.module.css";
 
 const endpoint = "/api/dispatch/repair-priorities";
@@ -24,6 +25,8 @@ type RepairRow = {
   durationMinutes: number | null;
   ownerUserId: string | null;
   sourceHref: string | null;
+  groupPosition: number | null;
+  group: { id: string; title: string; authorId: string; author: { name: string } } | null;
   task: { id: string; status: string; dueAt: string; blockerReason: string | null; assignedUser: { id: string; name: string } } | null;
   comments: { id: string; body: string; createdAt: string; author: { name: string } }[];
   appointment: { appointmentNumber: string; bookingStatus: string; startsAt: string | null } | null;
@@ -51,8 +54,10 @@ export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, link
   const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState("");
   const [carriedTo, setCarriedTo] = useState("");
+  const [composer, setComposer] = useState<{ date: string; viewerId: string } | null>(null);
+  const [created, setCreated] = useState<{ groupId: string; count: number } | null>(null);
   const [resolveHandoff, setResolveHandoff] = useState(Boolean(linkRow));
-  const date = selectedDate || queue?.date || initialDate;
+  const date = composer?.date || selectedDate || queue?.date || initialDate;
 
   useEffect(() => {
     const onRefresh = () => setRefresh((value) => value + 1);
@@ -98,6 +103,29 @@ export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, link
     }
   }, [resolveHandoff, linkRow, hasHandoffRow]);
 
+  const grouped = new Map<string, RepairRow[]>();
+  for (const row of queue?.rows ?? []) {
+    if (row.group) {
+      const items = grouped.get(row.group.id) ?? [];
+      items.push(row);
+      grouped.set(row.group.id, items);
+    }
+  }
+  const hasCreatedGroup = created && grouped.has(created.groupId);
+  useEffect(() => {
+    if (created && hasCreatedGroup) document.getElementById(`daily-group-${created.groupId}`)?.focus();
+  }, [created, hasCreatedGroup]);
+
+  const refreshing = !queue || queue.date !== date;
+  function renderCard(row: RepairRow, data: Queue) {
+    return <RepairCard key={row.id} row={row} queue={data}
+      proposedAppointment={linkRow === row.id ? linkAppointment : undefined}
+      onSave={(carriedDate) => {
+        if (carriedDate) setCarriedTo(carriedDate);
+        setRefresh((value) => value + 1);
+      }} />;
+  }
+
   return (
     <section className="page-stack">
       <header>
@@ -106,9 +134,17 @@ export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, link
         <Link href={`/board?date=${date}`}>Dispatch Board</Link>
         {" · "}
         <Link href={`/appointments?view=calendar&localDate=${date}`}>Appointment calendar</Link>
+        <div className={styles.actions}>
+          <button className={styles.primary} type="button" aria-expanded={Boolean(composer)}
+            disabled={refreshing || date < queue.today || Boolean(composer)} onClick={() => {
+              if (!queue) return;
+              setCreated(null);
+              setComposer({ date, viewerId: queue.viewerId });
+            }}>Add priority</button>
+        </div>
       </header>
       <div>
-        <label>Plan date <input type="date" value={date} onChange={(event) => {
+        <label>Plan date <input type="date" value={date} disabled={Boolean(composer)} onChange={(event) => {
           if (event.target.value) {
             setSelectedDate(event.target.value);
             setResolveHandoff(false);
@@ -116,7 +152,7 @@ export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, link
           }
         }} /></label>
         {" "}
-        <button onClick={() => {
+        <button disabled={Boolean(composer)} onClick={() => {
           setSelectedDate("");
           setResolveHandoff(false);
           setCarriedTo("");
@@ -125,22 +161,118 @@ export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, link
         {" "}
         <button onClick={() => setRefresh((value) => value + 1)} type="button">Refresh</button>
       </div>
+      {composer && <DailyPriorityComposer date={composer.date} viewerId={composer.viewerId}
+        today={queue?.today ?? initialToday}
+        onMoveToToday={(today) => setComposer({ ...composer, date: today })}
+        onCancel={() => setComposer(null)}
+        onCreated={(result) => {
+          setComposer(null);
+          setCreated(result);
+          setSelectedDate(result.date);
+          setResolveHandoff(false);
+          setCarriedTo("");
+          setRefresh((value) => value + 1);
+        }} />}
+      {created && <p role="status">Priority posted with {created.count} {created.count === 1 ? "work item" : "work items"} for your team.</p>}
       {carriedTo && <p role="status">Priority carried forward. <Link href={`/board/repair-priorities?date=${carriedTo}`}>Open {carriedTo}</Link></p>}
       {error ? <p role="alert">{error}</p> : !queue || queue.date !== date ? <p>Loading Daily Priorities…</p> :
-        queue.rows.length ? queue.rows.map((row) => (
-          <RepairCard
-            key={row.id}
-            row={row}
-            queue={queue}
-            proposedAppointment={linkRow === row.id ? linkAppointment : undefined}
-            onSave={(carriedDate) => {
-              if (carriedDate) setCarriedTo(carriedDate);
-              setRefresh((value) => value + 1);
-            }}
-          />
-        )) : <p>No priorities have been published for this date.</p>}
+        queue.rows.length ? queue.rows.map((row) => {
+          if (!row.group) return renderCard(row, queue);
+          const items = grouped.get(row.group.id);
+          if (!items || items[0]?.id !== row.id) return null;
+          const done = items.filter((item) => item.task ? item.task.status === "COMPLETED" : item.status === "DONE").length;
+          return <section key={row.group.id} className={styles.group} aria-labelledby={`daily-group-${row.group.id}`}>
+            <header>
+              <h2 id={`daily-group-${row.group.id}`} tabIndex={-1}>{row.group.title}</h2>
+              <p>Posted by {row.group.author.name} · {done} of {items.length} done</p>
+            </header>
+            {[...items].sort((a, b) => (a.groupPosition ?? 0) - (b.groupPosition ?? 0)).map((item) => renderCard(item, queue))}
+          </section>;
+        }) : <p>No priorities have been published for this date.</p>}
     </section>
   );
+}
+
+function DailyPriorityComposer({ date, today, viewerId, onMoveToToday, onCancel, onCreated }: {
+  date: string;
+  today: string;
+  viewerId: string;
+  onMoveToToday: (date: string) => void;
+  onCancel: () => void;
+  onCreated: (result: { groupId: string; date: string; count: number }) => void;
+}) {
+  const [rows, setRows] = useState([0]);
+  const [nextRow, setNextRow] = useState(1);
+  const pendingRequests = useRef(new Map<string, string>());
+  const [busy, setBusy] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const [error, setError] = useState("");
+
+  async function post(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const form = new FormData(event.currentTarget);
+    setBusy(true);
+    setError("");
+    try {
+      const entry = normalizeDailyPriorityGroup({
+        title: form.get("title"),
+        items: rows.map((id) => ({ vehicle: form.get(`vehicle-${id}`), summary: form.get(`summary-${id}`) }))
+      });
+      // Keep only the request ID and a digest while a publish is unacknowledged.
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([date, entry]))));
+      const storageKey = `daily-priority-post:${viewerId}:${Array.from(digest, (part) => part.toString(16).padStart(2, "0")).join("")}`;
+      let key = pendingRequests.current.get(storageKey);
+      try { key ??= sessionStorage.getItem(storageKey) ?? undefined; } catch { /* Storage may be unavailable. */ }
+      key ??= crypto.randomUUID();
+      pendingRequests.current.set(storageKey, key);
+      try { sessionStorage.setItem(storageKey, key); } catch { /* Keep retry identity in memory for this form. */ }
+      setUnconfirmed(true);
+      const response = await fetch(endpoint, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...entry, action: "create_group", requestId: key, planDate: date })
+      });
+      const result = await response.json().catch(() => null);
+      // An access denial does not say whether the original submission succeeded.
+      if (result && response.status === 400) setUnconfirmed(false);
+      if (!response.ok || !result) throw new Error(result?.error ?? "Could not post this priority. Try again.");
+      pendingRequests.current.delete(storageKey);
+      try { sessionStorage.removeItem(storageKey); } catch { /* Posting already succeeded. */ }
+      onCreated(result);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not post this priority.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <form className={styles.editor} aria-labelledby="new-daily-priority" onSubmit={post}>
+    <h2 id="new-daily-priority">Add a team priority</h2>
+    <p>Posting for {date}. Each work item starts unassigned so someone on your team can claim it.</p>
+    {date < today && !unconfirmed && <div className={styles.actions}>
+      <p>This plan date has passed. Move the draft to today to post new work.</p>
+      <button type="button" disabled={busy} onClick={() => { setError(""); onMoveToToday(today); }}>Move draft to today</button>
+    </div>}
+    <fieldset className={styles.entryFields} disabled={busy}>
+      <label>Priority name <input name="title" readOnly={unconfirmed} required maxLength={dailyPriorityLimits.title} placeholder="e.g. Repairs to get moving" /></label>
+      {rows.map((id, index) => <fieldset key={id} className={styles.workItem}>
+        <legend>Work item {index + 1}</legend>
+        <label>Vehicle (optional) <input name={`vehicle-${id}`} readOnly={unconfirmed} maxLength={dailyPriorityLimits.vehicle} placeholder="e.g. 2022 Toyota Camry" /></label>
+        <label>Work to do <input name={`summary-${id}`} readOnly={unconfirmed} required maxLength={dailyPriorityLimits.summary} placeholder="e.g. Replace engine" /></label>
+        {rows.length > 1 && <button type="button" disabled={unconfirmed} aria-label={`Remove work item ${index + 1}`} onClick={() => setRows(rows.filter((key) => key !== id))}>Remove</button>}
+      </fieldset>)}
+      <div className={styles.actions}>
+        <button type="button" disabled={unconfirmed || rows.length >= dailyPriorityLimits.items} onClick={() => {
+          setRows([...rows, nextRow]);
+          setNextRow(nextRow + 1);
+        }}>Add work item</button>
+        <button className={styles.primary} type="submit">{unconfirmed && !busy ? "Retry same post" : "Post priority"}</button>
+        <button type="button" onClick={onCancel}>Cancel</button>
+      </div>
+    </fieldset>
+    {busy && <p role="status">Posting priority…</p>}
+    {error && <p role="alert">{error}</p>}
+  </form>;
 }
 
 function RepairCard({ row, queue, proposedAppointment, onSave }: {
@@ -160,7 +292,7 @@ function RepairCard({ row, queue, proposedAppointment, onSave }: {
   const open = row.task ? row.task.status !== "COMPLETED" : row.status !== "DONE";
   const canClaim = open && row.planDate === queue.today && row.status === "READY" && !ownerId;
   const canFollowUp = open && !row.task && canEdit && (!ownerId || mine || queue.canAssignTasks);
-  const canCarry = open && (canEdit || Boolean(row.sourceHref));
+  const canCarry = open && (canEdit || Boolean(row.sourceHref) || row.group?.authorId === queue.viewerId);
   const taskStatus = row.task?.status;
   const statusLabel = taskStatus === "COMPLETED" ? "Done" : taskStatus === "NOT_STARTED" ? "Follow-up open"
     : taskStatus ? taskStatus.toLowerCase().replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase()) : statuses[row.status];
@@ -226,7 +358,8 @@ function RepairCard({ row, queue, proposedAppointment, onSave }: {
   return (
     <article id={`priority-${row.id}`} className={`panel-card ${styles.card}`}>
       <header>
-        <h2>{row.vehicle ? `${row.vehicle} · ` : ""}{row.summary}</h2>
+        {row.group ? <h3>{row.vehicle ? `${row.vehicle} · ` : ""}{row.summary}</h3> :
+          <h2>{row.vehicle ? `${row.vehicle} · ` : ""}{row.summary}</h2>}
         <p className={styles.meta}><span className={styles.badge} data-tone={!open ? "done" : needsAttention ? "blocked" : "open"}>{statusLabel}</span>
           <span>{mine ? `Assigned to you · ${owner?.name ?? "You"}` : owner?.name ?? (ownerId ? "Inactive owner" : "Unassigned")}</span>
           <span>{priorities[row.priority]} priority{row.durationMinutes ? ` · ${row.durationMinutes} min` : ""}</span></p>
