@@ -9,6 +9,7 @@ import { canUseStaffCalendar } from "@/server/policies/access";
 import { getPermittedWorkspaces, type WorkspaceKey } from "@/server/auth/navigation";
 import { SessionHealthGuard } from "@/features/auth/session-health-guard";
 
+import { SidebarRailLabels } from "./sidebar-rail-labels";
 import { AppSidebar } from "./app-sidebar";
 import { AppTopbar } from "./app-topbar";
 import { MobileToolsNavigation } from "./mobile-tools-navigation";
@@ -162,6 +163,7 @@ function AppShellContent({ children, collectionsNavigation = false, preferredWor
       ].filter(Boolean).join(" ")}
     >
       <SessionHealthGuard />
+      {hasSidebar && navigation.collapsed && !drawerOpen && <SidebarRailLabels key={pathname} sidebarId={navigation.id} enabled breakpoint={980} />}
       {commandCenterHome ? <AppSidebar collectionsNavigation={collectionsNavigation} compact={false} isOpen={drawerOpen} onClose={navigation.closeDrawer} navigation={sidebarControls} user={user} /> : null}
       {managerWorkspaceHome ? <ManagerWorkspaceSidebar isOpen={drawerOpen} onClose={navigation.closeDrawer} navigation={sidebarControls} user={user} /> : null}
       {tasksConsoleHome ? <TasksWorkspaceSidebar compact={false} isOpen={drawerOpen} onClose={navigation.closeDrawer} navigation={sidebarControls} user={user} /> : null}

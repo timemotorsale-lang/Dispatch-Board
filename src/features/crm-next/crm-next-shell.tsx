@@ -5,6 +5,7 @@ import type { DealCustomerList } from "@/lib/deal-continuity";
 import Link from "next/link";
 import { CustomerContactDetails } from "@/features/crm/customer-contact-details";
 import { usePathname, useRouter } from "next/navigation";
+import { SidebarRailLabels } from "@/components/layout/sidebar-rail-labels";
 import { useWorkspaceNavigation, WorkspaceNavigationClose, WorkspaceNavigationScrim, WorkspaceNavigationToggle } from "@/components/layout/workspace-navigation";
 import { useId, useRef, useState, useSyncExternalStore } from "react";
 import {
@@ -621,6 +622,7 @@ export function CrmNextFrame({ active, children, userName }: { active: "command"
         <div className={styles.mobileNavigation} inert={navigation.drawerOpen}>
           <WorkspaceNavigationToggle id={navigation.id} expanded={navigation.drawerOpen} label="Open navigation" onClick={navigation.openDrawer} />
         </div>
+        {navigation.collapsed && !navigation.drawerOpen && <SidebarRailLabels key={pathname} sidebarId={navigation.id} enabled breakpoint={1100} />}
         {navigation.drawerOpen && <WorkspaceNavigationScrim onClick={navigation.closeDrawer} />}
         <aside className={styles.sidebar} id={navigation.id} aria-label="Customer Console navigation" data-drawer-open={navigation.drawerOpen}
           onClick={event => {
@@ -631,32 +633,32 @@ export function CrmNextFrame({ active, children, userName }: { active: "command"
           {navigation.drawerOpen && <WorkspaceNavigationClose onClick={navigation.closeDrawer} />}
           <div className={styles.sidebarItems}>
           <div className={styles.brand}>Time Motor Sales</div>
-          <Link className={styles.consoleReturn} href={CRM_CUSTOMER_LANDING_HREF}>
-            <ArrowLeft size={16} /> Customers console
+          <Link className={styles.consoleReturn} href={CRM_CUSTOMER_LANDING_HREF} data-rail-item>
+            <ArrowLeft size={16} aria-hidden="true" /><span>Customers console</span>
           </Link>
           <nav className={styles.nav}>
             {links.slice(0, 1).map(({ id, href, label, icon: Icon }) => (
-              <Link aria-current={active === id ? "page" : undefined} href={href} key={id}>
-                <Icon size={17} /> {label}
+              <Link aria-current={active === id ? "page" : undefined} href={href} key={id} data-rail-item>
+                <Icon size={17} aria-hidden="true" /><span>{label}</span>
               </Link>
             ))}
             <div className={styles.navGroup} data-active={active === "customers" || active === "customer" || active === "new" ? "true" : undefined}>
-              <Link aria-current={active === "customers" || active === "customer" ? "page" : undefined} href={CRM_NEXT_CUSTOMERS_HREF}>
-                <Users size={17} /> Customers
+              <Link aria-current={active === "customers" || active === "customer" ? "page" : undefined} href={CRM_NEXT_CUSTOMERS_HREF} data-rail-item>
+                <Users size={17} aria-hidden="true" /><span>Customers</span>
               </Link>
               <div className={styles.navChildren}>
-                <Link aria-current={active === "customers" ? "page" : undefined} href={CRM_NEXT_CUSTOMER_LIST_HREF}>Customer List</Link>
-                <Link aria-current={active === "new" ? "page" : undefined} href="/crm-next/new">Add Customer</Link>
-                <Link href="/crm-next/pipeline">Leads</Link>
+                <Link aria-current={active === "customers" ? "page" : undefined} href={CRM_NEXT_CUSTOMER_LIST_HREF} data-rail-item><ClipboardCheck className="sidebar-rail-only" size={17} aria-hidden="true" /><span>Customer List</span></Link>
+                <Link aria-current={active === "new" ? "page" : undefined} href="/crm-next/new" data-rail-item><UserPlus className="sidebar-rail-only" size={17} aria-hidden="true" /><span>Add Customer</span></Link>
+                <Link href="/crm-next/pipeline" data-rail-item><Target className="sidebar-rail-only" size={17} aria-hidden="true" /><span>Leads</span></Link>
               </div>
             </div>
             {links.slice(1).map(({ id, href, label, icon: Icon }) => (
-              <Link aria-current={active === id ? "page" : undefined} href={href} key={id}>
-                <Icon size={17} /> {label}
+              <Link aria-current={active === id ? "page" : undefined} href={href} key={id} data-rail-item>
+                <Icon size={17} aria-hidden="true" /><span>{label}</span>
               </Link>
             ))}
-            <Link href={LEGACY_CRM_FALLBACK_HREF}><ChevronRight size={17} /> Older Customer Tools</Link>
-            <Link href={LEGACY_CUSTOMER_ARCHIVE_HREF}><ChevronRight size={17} /> Customer Archive</Link>
+            <Link href={LEGACY_CRM_FALLBACK_HREF} data-rail-item><ChevronRight size={17} aria-hidden="true" /><span>Older Customer Tools</span></Link>
+            <Link href={LEGACY_CUSTOMER_ARCHIVE_HREF} data-rail-item><FileSearch size={17} aria-hidden="true" /><span>Customer Archive</span></Link>
           </nav>
           <div className={styles.operator}>
             <strong>{userName}</strong>

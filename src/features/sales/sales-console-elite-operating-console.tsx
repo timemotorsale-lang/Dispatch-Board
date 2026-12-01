@@ -3,9 +3,10 @@
 import { useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Moon, Sun } from "lucide-react";
+import { Activity, ClipboardList, Compass, Gauge, House, Moon, Sun, Wallet } from "lucide-react";
 
 import { useAppearance } from "@/components/layout/appearance";
+import { SidebarRailLabels } from "@/components/layout/sidebar-rail-labels";
 import { useWorkspaceNavigation, WorkspaceNavigationClose, WorkspaceNavigationScrim, WorkspaceNavigationToggle } from "@/components/layout/workspace-navigation";
 import { CRM_NEXT_DEAL_START_HREF } from "@/features/crm/crm-route-authority";
 import { salesConsoleMvpAcceptanceChecklist, salesConsoleSourceHealthSummary } from "./sales-console-mvp-release-hardening";
@@ -114,6 +115,8 @@ const navigation = [
   enterpriseDashboardNav,
   sourceHealthNav
 ];
+
+const navigationIcons = [House, ClipboardList, Compass, Wallet, Gauge, Activity];
 
 const roleLanding: Record<StaffRole, string> = {
   "Salesperson": salesIntentHomeNav,
@@ -649,6 +652,7 @@ export function SalesConsoleEliteOperatingConsole({ initialSearchParams }: { ini
       data-workspace-nav={sidebar.collapsed ? "collapsed" : "expanded"}
       aria-label="Elite enterprise Sales Console operational MVP"
     >
+      {sidebar.collapsed && !sidebar.drawerOpen && <SidebarRailLabels sidebarId={sidebar.id} enabled breakpoint={1180} />}
       {sidebar.drawerOpen && <WorkspaceNavigationScrim onClick={sidebar.closeDrawer} />}
       <aside className={styles.sidebar} id={sidebar.id} aria-label="Sales Workspace sidebar" data-drawer-open={sidebar.drawerOpen}>
         <WorkspaceNavigationToggle id={sidebar.id} className={styles.desktopNavigation} expanded={!sidebar.collapsed}
@@ -669,17 +673,21 @@ export function SalesConsoleEliteOperatingConsole({ initialSearchParams }: { ini
         </div>
 
         <nav className={styles.nav} aria-label="Sales Console navigation">
-          {navigation.map((item) => (
+          {navigation.map((item, index) => {
+            const Icon = navigationIcons[index];
+            return (
             <button
               key={item}
               type="button"
               className={item === activeNav ? styles.activeNav : undefined}
               onClick={() => { setActiveNav(item); if (sidebar.drawerOpen) sidebar.closeDrawer(); }}
               aria-pressed={item === activeNav}
+              data-rail-item
             >
-              {item}
+              <Icon className="sidebar-rail-only" size={19} aria-hidden="true" /><span>{item}</span>
             </button>
-          ))}
+            );
+          })}
         </nav>
 
         <section className={styles.actionKey} aria-label="Action key">

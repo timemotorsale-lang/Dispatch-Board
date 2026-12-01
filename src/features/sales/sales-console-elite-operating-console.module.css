@@ -3379,7 +3379,17 @@
 .sidebar .desktopNavigation { align-self: flex-start; }
 @media (min-width: 1181px) {
   .console[data-workspace-nav="collapsed"] { grid-template-columns: 60px minmax(0, 1fr); }
-  .console[data-workspace-nav="collapsed"] .sidebar > :not(.desktopNavigation) { display: none; }
+  .console[data-workspace-nav="collapsed"] .sidebar { position: sticky; top: 0; height: 100dvh; align-self: start; }
+  .console[data-workspace-nav="collapsed"] .sidebar > :not(.desktopNavigation, .nav) { display: none; }
+  .console[data-workspace-nav="collapsed"] .nav {
+    min-height: 0; align-content: start; overflow-y: auto;
+    overscroll-behavior-y: contain; scrollbar-width: thin; scrollbar-color: #8299be transparent;
+  }
+  .console[data-workspace-nav="collapsed"] .nav button { position: relative; display: grid; place-items: center; min-height: 44px; padding: 0; }
+  .console[data-workspace-nav="collapsed"] .nav button > svg { display: block; }
+  .console[data-workspace-nav="collapsed"] .nav button > span {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
 }
 @media (max-width: 1180px) {
   .main .mobileNavigation { display: inline-grid; }

@@ -85,7 +85,8 @@ export function ConsoleSidebar({ console, isOpen, managerContext, onClose, prese
           <div aria-label="Inventory tools">
             {console.inventoryMenu.map(item => {
               const active = isActive(pathname, searchParams, item);
-              return <Link aria-current={active ? "page" : undefined} className={`sidebar-link sidebar-link-child${active ? " sidebar-link-active" : ""}`} href={containedHref(preserveBoardDate(item.href, selectedBoardDate))} key={item.title} onClick={onClose}><span>{item.title}</span></Link>;
+              const Icon = item.icon;
+              return <Link aria-current={active ? "page" : undefined} className={`sidebar-link sidebar-link-child${active ? " sidebar-link-active" : ""}`} href={containedHref(preserveBoardDate(item.href, selectedBoardDate))} key={item.title} onClick={onClose}><Icon className="sidebar-rail-only" aria-hidden="true" size={18} /><span>{item.title}</span></Link>;
             })}
           </div>
         </details> : null}
