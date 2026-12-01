@@ -83,6 +83,24 @@ export function detectDocumentCorners(pixels: Uint8ClampedArray, width: number, 
   return validCorners(corners) ? corners : null;
 }
 
+export function photoReviewHints({ data, width, height }: ImageData) {
+  if (width < 16 || height < 16) return ["Very small image. Retake it if the details are hard to read."];
+  const hints = documentQualityHints(data, width, height);
+  if (hints.length) return ["Photo may be blurry or poorly lit. Retake it if the details are hard to read."];
+  const corners = detectDocumentCorners(data, width, height);
+  if (!corners) return [];
+  if (corners.some(({ horizontal, vertical }) => Math.min(horizontal, vertical, 1 - horizontal, 1 - vertical) < 0.015)) {
+    return ["The subject may touch the frame edge. Check for missing detail and retake if needed."];
+  }
+  const skewed = corners.some((point, index) => {
+    const next = corners[(index + 1) % corners.length];
+    const dx = Math.abs(point.horizontal - next.horizontal) * width;
+    const dy = Math.abs(point.vertical - next.vertical) * height;
+    return (index % 2 === 0 ? dy / dx : dx / dy) > Math.tan(7 * Math.PI / 180);
+  });
+  return skewed ? ["Photo may be crooked. Use Crop and align if the subject looks tilted."] : [];
+}
+
 export function perspectiveMap(corners: DocumentCorners) {
   if (!validCorners(corners)) throw new Error("Keep four corners in order around the document without crossing the edges.");
   const [topLeft, topRight, bottomRight, bottomLeft] = corners;

@@ -6,6 +6,7 @@ import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
   Camera,
+  Crop,
   CheckCircle2,
   FileText,
   IdCard,
@@ -20,6 +21,7 @@ import styles from "./mobile-capture-tool.module.css";
 import { idFromBarcode, vinFromBarcode } from "./barcode-review";
 import { BarcodeScanner } from "./barcode-scanner";
 import { PhotoCamera } from "./photo-camera";
+import { photoReviewHints } from "./document-image";
 import { DocumentScanner } from "./document-scanner";
 import { IdFrontCapture } from "./id-front-capture";
 import type { FrontIdFields } from "./id-capture-fields";
@@ -36,21 +38,52 @@ type CaptureKindKey = ArchiveKind | "AUTO";
 type CaptureMode = "READY" | "CAMERA" | "PREVIEW" | "SENT";
 type CaptureIntent = "PHOTO" | "BARCODE" | "DOCUMENT";
 type BarcodeResult = { format: string; value: string };
-type BatchFile = { id: string; file: File; kind: ArchiveKind; description: string };
+type BatchFile = { id: string; file: File; kind: ArchiveKind; description: string; original?: File; beforeRetake?: { file: File; original?: File } };
 type Receipt = { batchId: string; items: { id: string; fileName: string; kind: ArchiveKind; contentType: string }[] };
 
-function BatchPreview({ file }: { file: File }) {
-  const [url, setUrl] = useState("");
+function BatchPreview({ file, showHints }: { file: File; showHints: boolean }) {
+  const [preview, setPreview] = useState<{ file: File; url: string } | null>(null);
+  const [hints, setHints] = useState<string[]>([]);
+  const [zoomed, setZoomed] = useState(false);
   useEffect(() => {
-    const current = URL.createObjectURL(file);
-    const timer = window.setTimeout(() => setUrl(current), 0);
-    return () => { window.clearTimeout(timer); URL.revokeObjectURL(current); };
-  }, [file]);
-  if (!url) return null;
-  return <details><summary>Review original</summary>{file.type === "application/pdf" ?
-    <a href={url} target="_blank" rel="noreferrer">Open PDF preview</a> :
-    // eslint-disable-next-line @next/next/no-img-element
-    <img className={archiveStyles.thumbnail} src={url} alt={`Preview of ${file.name}`} />}</details>;
+    const url = URL.createObjectURL(file);
+    let active = true;
+    const timer = window.setTimeout(() => {
+      setPreview({ file, url });
+      setHints([]);
+      setZoomed(false);
+      if (!showHints) return;
+      const image = new Image();
+      image.src = url;
+      void image.decode().then(() => {
+        if (!active) return;
+        const scale = Math.min(1, 240 / Math.max(image.naturalWidth, image.naturalHeight));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        const context = canvas.getContext("2d");
+        if (!context) return;
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        setHints(photoReviewHints(context.getImageData(0, 0, canvas.width, canvas.height)));
+      }).catch(() => { /* Visual review remains available if analysis fails. */ });
+    }, 0);
+    return () => { active = false; window.clearTimeout(timer); URL.revokeObjectURL(url); };
+  }, [file, showHints]);
+
+  if (preview?.file !== file) return null;
+  if (file.type === "application/pdf") return <a href={preview.url} target="_blank" rel="noreferrer">Open PDF for final review</a>;
+  return <>
+    <div className={archiveStyles.previewFrame} data-zoomed={zoomed} tabIndex={zoomed ? 0 : undefined} aria-label={zoomed ? "Scrollable zoomed photo" : undefined}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={preview.url} alt={`Preview of ${file.name}`} />
+    </div>
+    <div className={archiveStyles.actions}><button type="button" aria-pressed={zoomed} onClick={() => setZoomed(value => !value)}>{zoomed ? "Fit photo" : "Zoom photo"}</button></div>
+    {showHints && hints.length > 0 && <ul className={archiveStyles.photoHints} aria-label="Photo quality suggestions">{hints.map(hint => <li key={hint}>{hint}</li>)}</ul>}
+  </>;
+}
+
+function canAlign(item: BatchFile) {
+  return (item.kind === "PHOTO" || item.kind === "BUSINESS_CARD") && item.file.type.startsWith("image/");
 }
 
 export function MobileCaptureTool({ canPrintId = false }: { canPrintId?: boolean }) {
@@ -73,7 +106,9 @@ function MobileCaptureSession({ canPrintId, searchParams }: { canPrintId: boolea
   const [captureKind, setCaptureKind] = useState<CaptureKindKey>(() => requestedKind === "BUSINESS_CARD" || requestedKind === "ID" ? requestedKind : "AUTO");
   const [batch, setBatch] = useState<BatchFile[]>([]);
   const [reviewing, setReviewing] = useState(false);
-  const [accepted, setAccepted] = useState(false);
+  const [photoEdit, setPhotoEdit] = useState<{ id: string; action: "crop" | "retake" } | null>(null);
+  const photoEditFocus = useRef<HTMLButtonElement | null>(null);
+  const editingPhoto = photoEdit ? batch.find(item => item.id === photoEdit.id && canAlign(item)) : undefined;
   const batchKey = useRef("");
   const sending = useRef(false);
   const userSelected = useRef(false);
@@ -81,8 +116,10 @@ function MobileCaptureSession({ canPrintId, searchParams }: { canPrintId: boolea
   const [activeIntent, setActiveIntent] = useState<CaptureIntent>("PHOTO");
   const [notice, setNotice] = useState("Choose Photo or Barcode Scan to start capture.");
   const [busy, setBusy] = useState(false);
+  const [saveConflict, setSaveConflict] = useState(false);
   const [capturedImageUrl, setCapturedImageUrl] = useState("");
   const [capturedFile, setCapturedFile] = useState<File | null>(null);
+  const [knownIdPhoto, setKnownIdPhoto] = useState(false);
   const [barcode, setBarcode] = useState<BarcodeResult | null>(null);
   const [barcodeNotice, setBarcodeNotice] = useState("");
   const [readingBarcode, setReadingBarcode] = useState(false);
@@ -131,7 +168,6 @@ function MobileCaptureSession({ canPrintId, searchParams }: { canPrintId: boolea
         if (controller.signal.aborted || userSelected.current) return;
         if (!response.ok || !data.items?.[0]) throw new Error(data.error ?? "The requested destination is unavailable.");
         setDestination(data.items[0]);
-        setAccepted(false);
       }).catch(error => {
         if (!controller.signal.aborted && !userSelected.current) setNotice(recordScoped ? `Could not verify this ${recordLabel}. Retry or go back to the record.` : error instanceof Error ? error.message : "Choose a destination or send to the archive.");
       }).finally(() => { if (!controller.signal.aborted) setResolving(false); });
@@ -171,6 +207,7 @@ function MobileCaptureSession({ canPrintId, searchParams }: { canPrintId: boolea
     setCapturedImageUrl("");
     setCapturedFile(null);
     setBarcode(null);
+    setKnownIdPhoto(false);
     setBarcodeNotice("");
   }
 
@@ -197,7 +234,9 @@ function MobileCaptureSession({ canPrintId, searchParams }: { canPrintId: boolea
         if (captureKind !== "ID") result = new BrowserPDF417Reader().decodeFromCanvas(canvas);
       }
       if (!result) { setBarcodeNotice("No barcode found. Retake with the barcode sharp and fully in frame."); return; }
-      setBarcode({ format: BarcodeFormat[result.getBarcodeFormat()], value: result.getText() });
+      const decoded = { format: BarcodeFormat[result.getBarcodeFormat()], value: result.getText() };
+      if (decoded.format === "PDF_417" && idFromBarcode(decoded.value)) setKnownIdPhoto(true);
+      setBarcode(decoded);
       setBarcodeNotice("Barcode read. Confirm it against the physical document before using it.");
     } catch {
       if (request === barcodeRequest.current) setBarcodeNotice("No barcode found. Retake with the barcode sharp and fully in frame.");
@@ -236,7 +275,7 @@ function MobileCaptureSession({ canPrintId, searchParams }: { canPrintId: boolea
     setCapturedFile(file);
     setCapturedImageUrl(URL.createObjectURL(file));
     setMode("PREVIEW");
-    setNotice("Photo captured. Review it, retake it, or accept and send.");
+    setNotice("Photo captured. Review it before adding it to the batch.");
     return "";
   }
 
@@ -291,15 +330,37 @@ function MobileCaptureSession({ canPrintId, searchParams }: { canPrintId: boolea
     setBatch(current => [...current, ...files.map(file => ({
       file, kind: kind ?? (file.type === "application/pdf" ? "DOCUMENT" : "PHOTO"), id: crypto.randomUUID(), description
     }))]);
-    setAccepted(false);
     setReviewing(false);
     setMode("READY");
     setNotice(`${files.length === 1 ? "File" : `${files.length} files`} added. Add another or review the batch.`);
     return true;
   }
 
-  const previewKind: ArchiveKind = captureKind === "ID" || idFields ? "ID" : captureKind === "BUSINESS_CARD" ? "BUSINESS_CARD" :
+  const previewKind: ArchiveKind = captureKind === "ID" || knownIdPhoto || idFields ? "ID" : captureKind === "BUSINESS_CARD" ? "BUSINESS_CARD" :
     capturedFile?.type === "application/pdf" ? "DOCUMENT" : "PHOTO";
+
+  function closePhotoEdit() {
+    setPhotoEdit(null);
+    const trigger = photoEditFocus.current;
+    photoEditFocus.current = null;
+    window.requestAnimationFrame(() => { if (trigger?.isConnected) trigger.focus(); });
+  }
+
+  function replaceBatchPhoto(item: BatchFile, file: File, action: "crop" | "retake" | "restore" | "undo-retake") {
+    if (busy || !canAlign(item)) return "This photo cannot be changed right now.";
+    const error = captureFileError(file);
+    if (error || !file.type.startsWith("image/")) return error || "Choose a supported photo.";
+    if (file.size + batch.reduce((total, row) => total + (row.id === item.id ? 0 : row.file.size), 0) > captureByteLimit) return "This photo would take the batch over 25 MB. Choose a smaller photo or split the batch.";
+    if (file !== item.file) {
+      setBatch(items => items.map(row => row.id === item.id ? {
+        ...row, file,
+        original: action === "crop" ? row.original ?? row.file : action === "undo-retake" ? row.beforeRetake?.original : undefined,
+        beforeRetake: action === "retake" ? { file: row.file, original: row.original } : action === "undo-retake" ? undefined : row.beforeRetake,
+      } : row));
+    }
+    setNotice(action === "crop" ? "Crop applied. Review the updated photo before saving." : action === "retake" ? "Photo replaced. Review the new photo before saving." : action === "undo-retake" ? "Previous photo restored." : "Original photo restored.");
+    return "";
+  }
 
   function addCurrent() {
     const description = idMismatch ? "ID front/back mismatch. Manual review required." : unreadIdBack ? "Back photo kept. Barcode unread. Manual review required." : "";
@@ -309,8 +370,9 @@ function MobileCaptureSession({ canPrintId, searchParams }: { canPrintId: boolea
   }
 
   async function sendCapture() {
-    if (!accepted || !batch.length || sending.current || resolving || recordBlocked) return;
+    if (!reviewing || photoEdit || !batch.length || sending.current || resolving || recordBlocked) return;
     sending.current = true;
+    setSaveConflict(false);
     setBusy(true);
     setNotice(`Saving to ${destination?.label ?? archiveDestination}…`);
     if (!batchKey.current) batchKey.current = crypto.randomUUID();
@@ -325,6 +387,7 @@ function MobileCaptureSession({ canPrintId, searchParams }: { canPrintId: boolea
       batch.forEach(item => form.append("file", item.file));
       const response = await fetch("/api/capture-archive", { method: "POST", body: form });
       const body = await response.json();
+      if (response.status === 409) setSaveConflict(true);
       if (!response.ok) throw new Error(recordScoped && response.status === 403
         ? `This ${recordLabel} can no longer receive files with your access. Nothing was sent. Your batch is still here.`
         : body.error ?? "The batch could not be sent.");
@@ -333,9 +396,8 @@ function MobileCaptureSession({ canPrintId, searchParams }: { canPrintId: boolea
       setBatch([]);
       batchKey.current = "";
       setReviewing(false);
-      setAccepted(false);
-      setMode("SENT");
-      setNotice("Originals saved. Open the saved batch to check filing.");
+        setMode("SENT");
+      setNotice("Files saved. Open the saved batch to check filing.");
       // Confirm the current filing with a fresh, access-checked read. A retry may
       // return a saved batch that was refiled after the initial request.
       try {
@@ -367,7 +429,7 @@ function MobileCaptureSession({ canPrintId, searchParams }: { canPrintId: boolea
   if (customerIntakeOpen) return <MobileCustomerIntake initialFields={customerDraft ?? undefined} onSaved={() => setCustomerDraft(null)} onCancel={() => { if (window.confirm("Leave customer entry and return to capture? Any unsaved details will be discarded.")) { setCustomerDraft(null); setCustomerIntakeOpen(false); } }} />;
 
   return (
-    <main className={styles.page} aria-labelledby="mobile-capture-title">
+    <main className={styles.page} aria-labelledby="mobile-capture-title" inert={Boolean(editingPhoto)}>
       <Link href="/capture/documents">Read receipts, sales packets, titles, parts, transport and warranty documents</Link>
       <header className={styles.header}>
         {recordScoped
@@ -397,7 +459,7 @@ function MobileCaptureSession({ canPrintId, searchParams }: { canPrintId: boolea
       </section> : <CaptureDestinationPicker
         value={destination} disabled={busy || resolving}
         initialType={requestedDestination === "CUSTOMER" || requestedDestination === "VEHICLE" ? requestedDestination : undefined}
-        onChange={value => { userSelected.current = true; setDestination(value); setAccepted(false); }}
+        onChange={value => { userSelected.current = true; setDestination(value); }}
       />}
 
       {!recordBlocked && <section aria-busy={busy} className={styles.actions} aria-label="Capture actions">
@@ -494,28 +556,54 @@ function MobileCaptureSession({ canPrintId, searchParams }: { canPrintId: boolea
 
       {!!batch.length && <section className={archiveStyles.panel} aria-label="Capture batch">
         <h2>{reviewing ? "Review batch" : "Current batch"} · {batch.length} {batch.length === 1 ? "file" : "files"}</h2>
-        <p>{destination ? `File to ${destination.label} and retain the originals in the archive.` : recordScoped ? `A verified ${recordLabel} is required before saving.` : `Unfiled originals will go to the ${archiveDestination}. Choose a customer or vehicle above to file them directly.`}</p>
+        <p>{destination ? `Save the versions shown below to ${destination.label} and the archive.` : recordScoped ? `A verified ${recordLabel} is required before saving.` : `Unfiled files will go to the ${archiveDestination}. Choose a customer or vehicle above to file them directly.`}</p>
         <ul className={archiveStyles.items}>{batch.map((item, index) => <li className={archiveStyles.item} key={item.id}>
           <strong>{index + 1}. {item.file.name} · {archiveKindLabel[item.kind]}</strong>
-          {reviewing && <BatchPreview file={item.file} />}
+          {reviewing && (item.kind === "ID" ? <details><summary>Review ID image</summary><BatchPreview file={item.file} showHints={false} /></details> :
+            <BatchPreview file={item.file} showHints={canAlign(item)} />)}
+          {reviewing && canAlign(item) && <div className={archiveStyles.actions}>
+              <button type="button" disabled={busy || Boolean(photoEdit)} onClick={event => { photoEditFocus.current = event.currentTarget; setPhotoEdit({ id: item.id, action: "crop" }); }}><Crop size={18} /> Crop and align</button>
+              <button data-retake type="button" disabled={busy || Boolean(photoEdit)} onClick={event => { photoEditFocus.current = event.currentTarget; setPhotoEdit({ id: item.id, action: "retake" }); }}><RotateCcw size={18} /> Retake</button>
+              {item.original && <button type="button" disabled={busy || Boolean(photoEdit)} onClick={event => {
+                const crop = event.currentTarget.parentElement?.querySelector<HTMLButtonElement>("button");
+                const error = replaceBatchPhoto(item, item.original!, "restore");
+                if (error) setNotice(error); else crop?.focus();
+              }}>Use original photo</button>}
+              {item.beforeRetake && <button type="button" disabled={busy || Boolean(photoEdit)} onClick={event => {
+                const retake = event.currentTarget.parentElement?.querySelector<HTMLButtonElement>("[data-retake]");
+                const error = replaceBatchPhoto(item, item.beforeRetake!.file, "undo-retake");
+                if (error) setNotice(error); else retake?.focus();
+              }}>Undo retake</button>}
+            </div>}
           {reviewing && <><label>File type<select value={item.kind} disabled={busy || item.kind === "ID"} onChange={event => {
-            setBatch(items => items.map(row => row.id === item.id ? { ...row, kind: event.target.value as ArchiveKind } : row)); setAccepted(false);
+            setBatch(items => items.map(row => row.id === item.id ? { ...row, kind: event.target.value as ArchiveKind } : row));
           }}>{captureKinds.filter(kind => !vehicleScoped || kind !== "ID").filter(kind => item.file.type !== "application/pdf" || kind === "DOCUMENT" || kind === "ID").map(kind => <option key={kind} value={kind}>{archiveKindLabel[kind]}</option>)}</select></label>
           <label>{item.kind === "BUSINESS_CARD" ? "Business description (if unclear on card)" : "Description (optional)"}<input value={item.description} maxLength={240} disabled={busy} onChange={event => {
-            setBatch(items => items.map(row => row.id === item.id ? { ...row, description: event.target.value } : row)); setAccepted(false);
+            setBatch(items => items.map(row => row.id === item.id ? { ...row, description: event.target.value } : row));
           }} /></label></>}
           <div className={archiveStyles.actions}>
             {(item.kind !== "ID" || canPrintId) && <button type="button" disabled={busy} onClick={() => printBeforeSending(item.file)}>Print now</button>}
-            <button type="button" disabled={busy} onClick={() => { setBatch(items => items.filter(row => row.id !== item.id)); setAccepted(false); }}>Remove</button>
+            <button type="button" disabled={busy} onClick={() => { setBatch(items => items.filter(row => row.id !== item.id)); }}>Remove</button>
           </div>
         </li>)}</ul>
         <div className={archiveStyles.actions}>
-          {!reviewing ? <button className={archiveStyles.primary} type="button" onClick={() => { setReviewing(true); setAccepted(false); setNotice("Review the file types and destination, then accept the batch."); }}>Review batch</button> :
-            accepted ? <button className={archiveStyles.primary} type="button" disabled={busy || recordBlocked} onClick={() => void sendCapture()}>{busy ? "Saving…" : saveLabel}</button> :
-              <button className={archiveStyles.primary} disabled={resolving || recordBlocked} type="button" onClick={() => { setAccepted(true); setNotice(`Ready to save to ${destination?.label ?? archiveDestination}.`); }}>Accept batch</button>}
+          {!reviewing ? <button className={archiveStyles.primary} type="button" onClick={() => { setReviewing(true); setNotice("Check each preview and confirm the destination before saving."); }}>Review batch</button> :
+            <button className={archiveStyles.primary} type="button" disabled={busy || resolving || recordBlocked || Boolean(photoEdit)} onClick={() => void sendCapture()}>{busy ? "Saving…" : saveLabel}</button>}
         </div>
         {reviewing && <p role="status">{notice}</p>}
+        {reviewing && saveConflict && <Link href={archiveDestination === "Business Cards inbox" ? BUSINESS_CARD_INBOX_HREF : "/capture/archive"} target="_blank" rel="noreferrer">Check the archive in a new tab</Link>}
       </section>}
+      {editingPhoto && photoEdit?.action === "crop" && <DocumentScanner initialImage={editingPhoto.file} onClose={closePhotoEdit} onImageComplete={file => {
+        const error = replaceBatchPhoto(editingPhoto, file, "crop");
+        if (error) setNotice(error);
+        closePhotoEdit();
+      }} />}
+      {editingPhoto && photoEdit?.action === "retake" && <PhotoCamera titleText="Retake photo" autoCapture={false} onClose={closePhotoEdit}
+        framing={editingPhoto.kind === "BUSINESS_CARD" ? "business" : undefined} onPhoto={file => {
+          const error = replaceBatchPhoto(editingPhoto, file, "retake");
+          if (!error) closePhotoEdit();
+          return error;
+        }} />}
       {mode === "SENT" && result ? <section className={styles.sentPanel} aria-label="Capture result">
         <CheckCircle2 size={26} /><h2>{result.items.length} {result.items.length === 1 ? "file" : "files"} saved</h2>
         {savedLocation ? <p>Saved to <strong>{savedLocation}</strong>.</p> : <p>Open the saved batch to see where each file is filed.</p>}

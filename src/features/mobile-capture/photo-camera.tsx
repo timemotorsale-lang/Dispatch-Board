@@ -7,8 +7,8 @@ import { cameraErrorMessage, captureCameraFrame, createCameraSession } from "./s
 import { qualifyAutoCapture, sameCaptureFrame, type AutoCaptureSample } from "./auto-capture";
 import styles from "./photo-camera.module.css";
 
-export function PhotoCamera({ onClose, onPhoto, titleText = "Take a photo", shutterLabel = "Capture photo", guidance = "Frame the subject, then take the photo.", framing }: {
-  onClose: () => void; onPhoto: (file: File) => string | void; titleText?: string; shutterLabel?: string; guidance?: string; framing?: "document" | "id" | "business";
+export function PhotoCamera({ onClose, onPhoto, titleText = "Take a photo", shutterLabel = "Capture photo", guidance = "Frame the subject, then take the photo.", framing, autoCapture = Boolean(framing) }: {
+  autoCapture?: boolean; onClose: () => void; onPhoto: (file: File) => string | void; titleText?: string; shutterLabel?: string; guidance?: string; framing?: "document" | "id" | "business";
 }) {
   const title = useId();
   const statusId = useId();
@@ -22,7 +22,7 @@ export function PhotoCamera({ onClose, onPhoto, titleText = "Take a photo", shut
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<"opening" | "ready" | "taking" | "unavailable">("opening");
   const [status, setStatus] = useState("Starting camera…");
-  const [automatic, setAutomatic] = useState(Boolean(framing));
+  const [automatic, setAutomatic] = useState(autoCapture);
   const [framed, setFramed] = useState(false);
   const [canUseLight, setCanUseLight] = useState(false);
   const [light, setLight] = useState(false);
