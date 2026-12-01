@@ -296,9 +296,17 @@ export function AppTopbar({ collectionsNavigation = false, commandCenterHome, co
       {showNavigationMenu ? (
         <WorkspaceNavigationToggle className="topbar-icon topbar-menu" id={navigationId} expanded={navigationExpanded} label="Open navigation" onClick={onMenuOpen} />
       ) : null}
-      {compactDispatch ? <Link aria-label="Back to My Workspace" title="Back to My Workspace" className="ccc-home-link ccc-dispatch-workspace-home" href={dispatchBoardReturnHref(user, sourceReturnTo, preferredWorkspace)}>
-        <House size={16} aria-hidden="true" /><span>My Workspace</span>
-      </Link> : <>
+      {compactDispatch ? <nav aria-label="Dispatch shortcuts" className="ccc-dispatch-shortcuts">
+        {canOpenManagementWorkspace ? (
+          <Link className="ccc-home-link" href="/command-center">
+            <House size={16} aria-hidden="true" /><span>CCC Home</span>
+          </Link>
+        ) : null}
+        <Link aria-label="Back to My Workspace" title="Back to My Workspace" className="ccc-home-link" href={dispatchBoardReturnHref(user, sourceReturnTo, preferredWorkspace)}>
+          <ArrowLeft size={16} aria-hidden="true" /><span>My Workspace</span>
+        </Link>
+        <WorkspaceSwitcher preferredWorkspace={preferredWorkspace} user={user} compact />
+      </nav> : <>
       <Link aria-label={roleWorkspace ? `${activeWorkspaceDefinition.label} Home` : "Time Motor Sales Command Control Center Home"} className="ccc-topbar-brand" href={roleWorkspace ? workspaceHome : "/command-center"}>
         <TimeMotorSalesLogo className="ccc-topbar-brand-horizontal" decorative priority variant="horizontal-reversed" />
         <TimeMotorSalesLogo className="ccc-topbar-brand-mark" decorative priority variant="mark" />

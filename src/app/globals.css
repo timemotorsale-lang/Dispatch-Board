@@ -33271,22 +33271,24 @@ html[data-app-theme="dark"] .app-content :where(
   gap: .45rem;
   justify-content: flex-start;
 }
-.ccc-topbar-dispatch > .ccc-dispatch-workspace-home {
-  flex: 0 0 auto;
-  min-height: 40px;
-  margin-inline-end: 0;
-}
+.ccc-dispatch-shortcuts { display: flex; align-items: center; flex: 0 0 auto; gap: .4rem; }
+.ccc-dispatch-shortcuts :is(.ccc-home-link, .workspace-switcher-trigger) { min-height: 40px; margin-inline: 0; }
+.ccc-dispatch-shortcuts .ccc-home-link span { position: static; overflow: visible; width: auto; height: auto; clip: auto; }
 .ccc-topbar-dispatch > .topbar-actions { margin-inline-start: auto; }
-.ccc-topbar-dispatch .ccc-search-trigger { width: 40px; min-width: 40px; padding-inline: 0; justify-content: center; }
-.ccc-topbar-dispatch .ccc-search-trigger :is(span, kbd) { display: none; }
-@media (min-width: 430px) {
-  .ccc-topbar-dispatch .ccc-dispatch-workspace-home span {
-    position: static;
-    overflow: visible;
-    width: auto;
-    height: auto;
-    clip: auto;
-  }
+@media (max-width: 1180px) {
+  .ccc-topbar-dispatch .ccc-search-shell { flex: 0 0 40px; width: 40px; }
+  .ccc-topbar-dispatch .ccc-search-trigger { padding-inline: 0; justify-content: center; }
+  .ccc-topbar-dispatch .ccc-search-trigger :is(span, kbd) { display: none; }
+}
+@media (max-width: 680px) {
+  .ccc-topbar.ccc-topbar-dispatch { flex-wrap: wrap; padding-block: 5px; }
+  .ccc-dispatch-shortcuts { flex-wrap: wrap; flex: 0 1 auto; min-width: 0; }
+  .ccc-dispatch-shortcuts .workspace-switcher { position: static; }
+  .ccc-dispatch-shortcuts .workspace-switcher-trigger { width: 40px; justify-content: center; padding-inline: 0; }
+  .ccc-dispatch-shortcuts .workspace-switcher-trigger > :not(:first-child) { display: none; }
+  .ccc-dispatch-shortcuts .workspace-switcher-menu { left: 8px; max-width: calc(100% - 16px); }
+  .ccc-topbar-dispatch .topbar-popover-shell { position: static; }
+  .ccc-topbar-dispatch .topbar-popover { position: absolute; top: calc(100% + 6px); left: auto; right: 8px; width: min(430px, calc(100% - 16px)); }
 }
 @media (min-width: 981px) {
   .app-frame[data-workspace-nav="collapsed"]:has(> .app-sidebar) { grid-template-columns: 60px minmax(0, 1fr); }

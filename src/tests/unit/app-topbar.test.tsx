@@ -202,7 +202,7 @@ describe("application top bar console switching", () => {
     expect(markup).not.toContain('aria-label="Return to Operations Coordinator workspace"');
   });
 
-  it("keeps a single workspace exit on Dispatch and ignores an unauthorized return route", () => {
+  it("preserves coordinator navigation without adding manager-only CCC Home access", () => {
     currentPathname = "/board/repair-priorities";
     currentSearchParams = new URLSearchParams("returnTo=%2Fadministration");
     const markup = renderToStaticMarkup(
@@ -213,8 +213,19 @@ describe("application top bar console switching", () => {
     expect(markup).toContain('aria-label="Back to My Workspace"');
     expect(markup).toContain('href="/operations-coordinator"');
     expect(markup).not.toContain('href="/administration"');
-    expect(markup).not.toContain("Switch workspace");
+    expect(markup).toContain("Switch workspace");
+    expect(markup).not.toContain('href="/command-center"');
     expect(markup).not.toContain('aria-label="Workspace breadcrumb"');
     expect(markup).toContain('aria-label="Quick search"');
+  });
+  it("keeps distinct CCC Home and workspace links for a manager on Dispatch", () => {
+    currentPathname = "/board";
+    const markup = renderToStaticMarkup(
+      <AppearanceProvider><AppTopbar commandCenterHome={false} onMenuOpen={() => undefined} showNavigationMenu user={testUser} /></AppearanceProvider>
+    );
+    expect(markup).toMatch(/<a[^>]*href="\/command-center"[^>]*>[\s\S]*?CCC Home<\/span>/);
+    expect(markup).toMatch(/<a[^>]*aria-label="Back to My Workspace"[^>]*href="\/manager-workspace"/);
+    expect(markup).toContain('aria-label="Quick search"');
+    expect(markup).toContain('aria-label="Notifications"');
   });
 });
