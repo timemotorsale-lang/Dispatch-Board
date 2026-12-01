@@ -1,4 +1,5 @@
 import { normalizeChecklistReminderDate } from "@/lib/checklist-reminder-date";
+import { dailyPriorityFocusSource, normalizeFocusSteps } from "@/lib/daily-priority-entry";
 import { quickUpdateIdentityKey } from "@/lib/quick-update-identity";
 import { assertDailyFocusMinimum } from "@/lib/daily-focus-policy";
 import { externalActivityPurpose, WORKDAY_ACTIVITY_TIME_ZONE } from "@/lib/workday-activity";
@@ -398,7 +399,7 @@ function workbookActivityReportRelevant(eventType: string, purpose: WorkdayActiv
   return activityReportRelevant(purpose);
 }
 
-async function recordWorkbookActivity(repository: WorkdayWorkbookRepository, user: AuthenticatedUser, workbook: { boardDayId: string; id: string; scope: WorkdayWorkbookScope }, eventType: string, message: string, metadata: Record<string, unknown> = {}) {
+export async function recordWorkbookActivity(repository: WorkdayWorkbookRepository, user: AuthenticatedUser, workbook: { boardDayId: string; id: string; scope: WorkdayWorkbookScope }, eventType: string, message: string, metadata: Record<string, unknown> = {}) {
   const purpose = classifyActivityPurpose(eventType, metadata);
   await repository.recordActivity({
     actorUserId: user.id,
@@ -1254,6 +1255,7 @@ function toReadModel(
     dailyFocusItems: workbook.dailyFocusItems.map((item) => ({
       id: item.id,
       outcome: item.outcome,
+      steps: item.steps,
       mustCloseToday: item.mustCloseToday,
       priority: item.priority,
       riskLevel: item.riskLevel,
@@ -1543,6 +1545,8 @@ async function createWorkbookDailyFocusItem(actor: AuthenticatedUser | null, boa
   const payload = normalizeObject(input);
   const outcome = normalizeRequiredText(payload.outcome, "Daily Focus outcome is required.", 500);
   const sourceLineage = normalizeSourceLineageFromPayload(payload, user);
+  if (sourceLineage.sourceType === dailyPriorityFocusSource) throw new Error("This source is not supported here. Add shared work through Daily Priorities.");
+  const steps = payload.steps === undefined ? undefined : normalizeFocusSteps(payload.steps);
   const repository = dependencies.repository ?? createWorkdayWorkbookRepository();
   const boardDay = await repository.getOrCreateBoardDay(normalizeBoardDate(boardDate));
   const workbook = await repository.getOrCreateWorkbook({ boardDayId: boardDay.id, scope, userId: user.id });
@@ -1555,6 +1559,7 @@ async function createWorkbookDailyFocusItem(actor: AuthenticatedUser | null, boa
   await repository.createDailyFocusItem({
     mustCloseToday: normalizeBoolean(payload.mustCloseToday, "mustCloseToday") ?? false,
     outcome,
+    ...(steps === undefined ? {} : { steps }),
     priority: normalizePriority(payload.priority, WorkdayPriority.HIGH),
     riskLevel: normalizeRiskLevel(payload.riskLevel, WorkdayRiskLevel.NONE),
     riskNote: normalizeOptionalText(payload.riskNote, "riskNote", 500) ?? "",
@@ -1691,6 +1696,9 @@ export async function updateWorkbookDailyFocusItem(actor: AuthenticatedUser | nu
     return { ok: true };
   }
   const replaceOutcome = normalizeBoolean(payload.replaceOutcome, "replaceOutcome") ?? false;
+  if (item.sourceType === dailyPriorityFocusSource && payload.convertedTaskId != null) {
+    throw new Error("Replacing the task link is not supported here. Open the shared priority to manage its task.");
+  }
   await repository.updateDailyFocusItem({
     convertedTaskId: replaceOutcome ? null : normalizeOptionalText(payload.convertedTaskId, "convertedTaskId", 120),
     id: item.id,
@@ -1703,6 +1711,7 @@ export async function updateWorkbookDailyFocusItem(actor: AuthenticatedUser | nu
     riskNote: normalizeOptionalText(payload.riskNote, "riskNote", 500),
     sortOrder: payload.sortOrder === undefined ? undefined : normalizeNumber(payload.sortOrder, "sortOrder"),
     status: normalizeDailyFocusStatus(payload.status),
+    ...(payload.steps === undefined ? {} : { steps: normalizeFocusSteps(payload.steps) }),
     supportNeeded: normalizeOptionalText(payload.supportNeeded, "supportNeeded", 500)
   });
   const progressUpdate = normalizeOptionalText(payload.progressUpdate, "progressUpdate", 1000);

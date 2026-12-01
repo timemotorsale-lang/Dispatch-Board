@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { dailyPriorityLimits, normalizeDailyPriorityGroup } from "@/lib/daily-priority-entry";
+import { dailyPriorityLimits, myStartDayHref, normalizeDailyPriorityGroup } from "@/lib/daily-priority-entry";
 import styles from "./repair-priority-queue.module.css";
 
 const endpoint = "/api/dispatch/repair-priorities";
@@ -25,6 +25,7 @@ type RepairRow = {
   durationMinutes: number | null;
   ownerUserId: string | null;
   sourceHref: string | null;
+  focusItemId: string | null;
   groupPosition: number | null;
   group: { id: string; title: string; authorId: string; author: { name: string } } | null;
   task: { id: string; status: string; dueAt: string; blockerReason: string | null; assignedUser: { id: string; name: string } } | null;
@@ -119,6 +120,7 @@ export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, link
   const refreshing = !queue || queue.date !== date;
   function renderCard(row: RepairRow, data: Queue) {
     return <RepairCard key={row.id} row={row} queue={data}
+      initiallyExpanded={resolveHandoff && linkRow === row.id}
       proposedAppointment={linkRow === row.id ? linkAppointment : undefined}
       onSave={(carriedDate) => {
         if (carriedDate) setCarriedTo(carriedDate);
@@ -275,12 +277,14 @@ function DailyPriorityComposer({ date, today, viewerId, onMoveToToday, onCancel,
   </form>;
 }
 
-function RepairCard({ row, queue, proposedAppointment, onSave }: {
+function RepairCard({ row, queue, initiallyExpanded, proposedAppointment, onSave }: {
   row: RepairRow;
   queue: Queue;
+  initiallyExpanded: boolean;
   proposedAppointment?: string;
   onSave: (carriedDate?: string) => void;
 }) {
+  const [expanded, setExpanded] = useState(initiallyExpanded);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState({ message: "", error: false });
   const [editor, setEditor] = useState<"comment" | "follow_up" | "blocked" | null>(null);
@@ -310,8 +314,10 @@ function RepairCard({ row, queue, proposedAppointment, onSave }: {
   if (row.durationMinutes) schedule.set("durationMinutes", String(row.durationMinutes));
   if (row.task) schedule.set("sourceTask", row.task.id);
   const activeAppointment = row.appointment && row.appointment.bookingStatus !== "CANCELLED";
+  const detailsId = `priority-details-${row.id}`;
+  const Heading = row.group ? "h3" : "h2";
 
-  async function send(action: "save" | "claim" | "carry" | "comment" | "follow_up" | "progress", details: object = {}) {
+  async function send(action: "save" | "claim" | "carry" | "comment" | "follow_up" | "progress" | "add_focus", details: object = {}) {
     setBusy(true);
     setNotice({ message: "", error: false });
     try {
@@ -330,7 +336,8 @@ function RepairCard({ row, queue, proposedAppointment, onSave }: {
       setEditor(null);
       setNotice({ message: {
         save: "Priority updated.", claim: "Priority assigned to you.", carry: "Priority moved.",
-        comment: "Comment posted.", follow_up: "Follow-up task linked.", progress: "Progress saved."
+        comment: "Comment posted.", follow_up: "Follow-up task linked.", progress: "Progress saved.",
+        add_focus: payload.alreadyAdded ? "Already in your focus." : "Added to your focus."
       }[action], error: false });
       onSave(action === "carry" ? payload.date : undefined);
     } catch (error) {
@@ -358,11 +365,18 @@ function RepairCard({ row, queue, proposedAppointment, onSave }: {
   return (
     <article id={`priority-${row.id}`} className={`panel-card ${styles.card}`}>
       <header>
-        {row.group ? <h3>{row.vehicle ? `${row.vehicle} · ` : ""}{row.summary}</h3> :
-          <h2>{row.vehicle ? `${row.vehicle} · ` : ""}{row.summary}</h2>}
+        <Heading><button type="button" className={styles.cardToggle} aria-expanded={expanded}
+          aria-controls={detailsId} onClick={() => setExpanded((value) => !value)}>
+          <span>{row.vehicle ? `${row.vehicle} · ` : ""}{row.summary}</span>
+          <svg aria-hidden="true" className={styles.cardChevron} width="16" height="16" viewBox="0 0 16 16" fill="none">
+            <path d="m6 3 5 5-5 5" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button></Heading>
         <p className={styles.meta}><span className={styles.badge} data-tone={!open ? "done" : needsAttention ? "blocked" : "open"}>{statusLabel}</span>
           <span>{mine ? `Assigned to you · ${owner?.name ?? "You"}` : owner?.name ?? (ownerId ? "Inactive owner" : "Unassigned")}</span>
           <span>{priorities[row.priority]} priority{row.durationMinutes ? ` · ${row.durationMinutes} min` : ""}</span></p>
+      </header>
+      <div id={detailsId} className={styles.cardDetails} hidden={!expanded}>
         {row.nextAction && <p><strong>Next action</strong> · {row.nextAction}</p>}
         {blocker && <p><strong>Blocker</strong> · {blocker}</p>}
         {row.task && <p>Follow-up due {locationTime.format(new Date(row.task.dueAt))}</p>}
@@ -372,9 +386,13 @@ function RepairCard({ row, queue, proposedAppointment, onSave }: {
             {row.appointment.startsAt && ` · ${locationTime.format(new Date(row.appointment.startsAt))}`}
           </p>
         ) : null}
-      </header>
       <div className={styles.actions} aria-label="Priority actions">
         {canClaim && <button className={styles.primary} disabled={busy} onClick={() => void send("claim")} type="button">Claim priority</button>}
+        {row.focusItemId ? <Link href={myStartDayHref}>Open in my focus</Link> :
+          (canClaim || open && mine && row.planDate === queue.today) &&
+          <button disabled={busy} type="button" onClick={() => void send("add_focus", { claim: canClaim, mustCloseToday: false, planDate: row.planDate })}>
+            {canClaim ? "Claim & add to my focus" : "Add to my focus"}
+          </button>}
         {row.task && <Link className={styles.primary} href={`/tasks/${encodeURIComponent(row.task.id)}`}>Open task</Link>}
         {!row.task && open && canEdit && <button className={styles.primary} disabled={busy} onClick={() => void send("progress", { status: "DONE" })} type="button">Mark done</button>}
         <button disabled={busy} type="button" aria-expanded={editor === "comment"} onClick={() => {
@@ -406,8 +424,7 @@ function RepairCard({ row, queue, proposedAppointment, onSave }: {
           {row.comments.slice(1).map((comment) => <PriorityComment key={comment.id} comment={comment} />)}
         </details>}
       </section>}
-      {(canCarry || row.sourceHref || queue.canPlan || (canEdit && !row.task)) && <details className={styles.more}>
-      <summary>More actions</summary>
+      {(canCarry || row.sourceHref || queue.canPlan || (canEdit && !row.task)) && <div className={styles.more}>
       {row.sourceHref && <p><Link href={row.sourceHref}>Open originating checklist item</Link></p>}
       {!row.task && canEdit && <div className={styles.actions}>
         {!open && <button disabled={busy} type="button" onClick={() => void send("progress", { status: "READY" })}>Reopen priority</button>}
@@ -456,8 +473,9 @@ function RepairCard({ row, queue, proposedAppointment, onSave }: {
           </form>
         </details>
       )}
-      </details>}
+      </div>}
       {notice.message && <p role={notice.error ? "alert" : "status"}>{notice.message}</p>}
+      </div>
     </article>
   );
 }

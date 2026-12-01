@@ -1,4 +1,15 @@
 export const dailyPriorityLimits = { title: 120, vehicle: 250, summary: 500, items: 20 } as const;
+export const dailyPriorityFocusSource = "DAILY_PRIORITY";
+export const myStartDayHref = "/vehicles/coo-workbook/effectiveness-pilot?workbookScope=MY#start-the-day";
+export const focusStepLimits = { count: 8, length: 180 } as const;
+
+export function normalizeFocusSteps(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > focusStepLimits.count) throw new Error("Steps must be a list of up to 8 items.");
+  return value.map((step) => {
+    if (typeof step !== "string" || step.trim().length > focusStepLimits.length) throw new Error("Each step must be text of 180 characters or fewer.");
+    return step.trim();
+  }).filter(Boolean);
+}
 
 export function normalizeDailyPriorityGroup(value: Record<string, unknown>) {
   function read(field: unknown, max: number, message: string, required = true) {

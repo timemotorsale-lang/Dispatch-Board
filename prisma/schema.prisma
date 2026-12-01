@@ -8373,6 +8373,7 @@ model WorkdayDailyFocusItem {
   id                     String                  @id @default(cuid())
   workbookId             String
   outcome                String
+  steps                  String[]                @default([])
   mustCloseToday         Boolean                 @default(false)
   priority               WorkdayPriority         @default(HIGH)
   riskLevel              WorkdayRiskLevel        @default(NONE)

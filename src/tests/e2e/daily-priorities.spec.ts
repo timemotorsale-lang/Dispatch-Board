@@ -6,6 +6,116 @@ const boardPath = "/board/repair-priorities";
 const apiPath = "/api/dispatch/repair-priorities";
 const checklistPath = "/vehicles/coo-workbook/checklist";
 
+test("claiming a priority into personal focus is atomic and does not create a task", async ({ playwright, baseURL }) => {
+  test.setTimeout(90_000);
+  const schema = new URL(process.env.DATABASE_URL ?? "").searchParams.get("schema");
+  if (!schema?.startsWith("dispatch_board_e2e_")) throw new Error("Daily Priorities needs an isolated test schema.");
+  const staff = await playwright.request.newContext({ baseURL });
+  const teammate = await playwright.request.newContext({ baseURL });
+  try {
+    for (const [session, email] of [[staff, "pat.parts@local.test"], [teammate, "morgan.manager@local.test"]] as const) {
+      expect((await session.post("/api/auth/login", { data: { email, password: "dispatch123!" } })).ok()).toBe(true);
+    }
+    const board = await (await staff.get(apiPath)).json();
+    const queue = await (await teammate.get(apiPath)).json();
+    const key = randomUUID();
+    const title = `Camry estimate ${key}`;
+    const created = await staff.post(apiPath, {
+      data: { action: "create_group", requestId: key, planDate: board.today, title, items: [{ summary: title }] }
+    });
+    expect(created.ok(), await created.text()).toBe(true);
+    const { groupId } = await created.json();
+    const row = await prisma.repairPriority.findFirstOrThrow({ where: { groupId } });
+    const data = { action: "add_focus", id: row.id, planDate: board.today, claim: true, mustCloseToday: true };
+    expect((await staff.post(apiPath, { data: { ...data, claim: false } })).status()).toBe(409);
+    const boardDay = await prisma.boardDay.findUniqueOrThrow({ where: { date: new Date(board.today) } });
+    const workbook = await prisma.workdayWorkbook.upsert({
+      where: { boardDayId_userId_scope: { boardDayId: boardDay.id, userId: board.viewerId, scope: "STAFF" } },
+      create: { boardDayId: boardDay.id, userId: board.viewerId, scope: "STAFF" }, update: {}
+    });
+    await prisma.workdayWorkbook.update({ where: { id: workbook.id }, data: { status: "CLOSED" } });
+    try {
+      expect((await staff.post(apiPath, { data })).status()).toBe(409);
+      expect(await prisma.repairPriority.findUnique({ where: { id: row.id } })).toMatchObject({ ownerUserId: null });
+    } finally {
+      await prisma.workdayWorkbook.update({ where: { id: workbook.id }, data: { status: workbook.status } });
+    }
+    const responses = await Promise.all([staff.post(apiPath, { data }), staff.post(apiPath, { data })]);
+    for (const response of responses) expect(response.status(), await response.text()).toBe(200);
+    const [first, second] = await Promise.all(responses.map((response) => response.json()));
+    expect(second.focusItemId).toBe(first.focusItemId);
+    expect((await teammate.post(apiPath, { data })).status()).toBe(409);
+    const personal = await (await staff.get(`/api/coo-workbook/staff?date=${board.today}`)).json();
+    expect(personal.workbook.dailyFocusItems.find(({ id }: { id: string }) => id === first.focusItemId))
+      .toMatchObject({ outcome: title, sourceId: row.id, mustCloseToday: true, convertedTaskId: null });
+    const otherBoard = await (await teammate.get(apiPath)).json();
+    expect(otherBoard.rows.find(({ id }: { id: string }) => id === row.id)).toMatchObject({ focusItemId: null, ownerUserId: board.viewerId });
+    expect(queue.viewerId).not.toBe(board.viewerId);
+    expect(await prisma.task.count({ where: { title } })).toBe(0);
+    const edit = await staff.patch(`/api/coo-workbook/daily-focus/${first.focusItemId}`, {
+      data: { outcome: `Get an ETA for ${title}`, replaceOutcome: true, status: "PLANNED" }
+    });
+    expect(edit.ok(), await edit.text()).toBe(true);
+    expect(await prisma.workdayDailyFocusItem.findUnique({ where: { id: first.focusItemId } }))
+      .toMatchObject({ outcome: `Get an ETA for ${title}`, sourceId: row.id });
+    expect(await prisma.repairPriority.findUnique({ where: { id: row.id } })).toMatchObject({ summary: title });
+    expect((await staff.delete(`/api/coo-workbook/daily-focus/${first.focusItemId}`)).ok()).toBe(true);
+    expect(await prisma.repairPriority.findUnique({ where: { id: row.id } })).toMatchObject({ ownerUserId: board.viewerId });
+
+    const manual = await staff.post(`/api/coo-workbook/daily-focus?scope=STAFF&date=${board.today}`, {
+      data: { outcome: `Manual focus ${key}`, steps: ["Call the shop", "Share the ETA"] }
+    });
+    expect(manual.ok(), await manual.text()).toBe(true);
+    expect(await prisma.workdayDailyFocusItem.findFirstOrThrow({ where: { outcome: `Manual focus ${key}`, workbookId: workbook.id } }))
+      .toMatchObject({ steps: ["Call the shop", "Share the ETA"] });
+  } finally { await Promise.all([staff.dispose(), teammate.dispose()]); }
+});
+
+test("staff add shared and manual outcomes in Start Your Day", async ({ page }) => {
+  test.setTimeout(100_000);
+  const schema = new URL(process.env.DATABASE_URL ?? "").searchParams.get("schema");
+  if (!schema?.startsWith("dispatch_board_e2e_")) throw new Error("Daily Priorities needs an isolated test schema.");
+  await signIn(page, "pat.parts@local.test");
+  const { today } = await (await page.request.get(apiPath)).json();
+  const token = randomUUID();
+  const heading = `Personal focus browser ${token}`;
+  const fromBoard = `Call engine supplier ${token}`;
+  const fromPicker = `Confirm repair ETA ${token}`;
+  const published = await page.request.post(apiPath, { data: {
+    action: "create_group", requestId: token, planDate: today, title: heading,
+    items: [{ summary: fromBoard }, { summary: fromPicker }]
+  } });
+  expect(published.ok(), await published.text()).toBe(true);
+  const { groupId } = await published.json();
+  const [boardItem, pickerItem] = await prisma.repairPriority.findMany({ where: { groupId }, orderBy: { groupPosition: "asc" } });
+  await page.goto(boardPath);
+  const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: fromBoard }) });
+  await card.getByRole("button", { name: fromBoard, exact: true }).click();
+  await card.getByRole("button", { name: "Claim & add to my focus" }).click();
+  await card.getByRole("link", { name: "Open in my focus" }).click();
+  await expect(page.getByText(fromBoard, { exact: true }).first()).toBeVisible();
+  await page.getByText("Choose from Daily Priorities", { exact: true }).click();
+  const picker = page.locator("details").filter({ has: page.getByText("Choose from Daily Priorities", { exact: true }) });
+  await picker.getByLabel("Shared priority").selectOption(pickerItem.id);
+  await picker.getByLabel("Must close today").check();
+  await picker.getByRole("button", { name: "Claim & add to my focus" }).click();
+  await expect(page.getByText(fromPicker, { exact: true }).first()).toBeVisible();
+  await page.getByText("Write my own", { exact: true }).click();
+  const manual = `Send customer update ${token}`;
+  await page.getByLabel("Daily Focus outcome").fill(manual);
+  await page.getByLabel("Steps (optional, one per line)").fill("Check the shop schedule\nSend new ETA");
+  await page.getByRole("button", { name: "Add outcome", exact: true }).click();
+  await expect(page.getByText(manual, { exact: true }).first()).toBeVisible();
+  await page.reload();
+  const manualCard = page.getByRole("article").filter({ has: page.getByText(manual, { exact: true }) });
+  await manualCard.getByLabel(`Read details: ${manual}`, { exact: true }).click();
+  await expect(manualCard.getByText("Check the shop schedule", { exact: true })).toBeVisible();
+  const linked = page.getByRole("article").filter({ has: page.getByText(fromBoard, { exact: true }) });
+  await linked.getByRole("button", { name: "Remove from my focus" }).click();
+  await expect(linked).toHaveCount(0);
+  expect((await prisma.repairPriority.findUniqueOrThrow({ where: { id: boardItem.id } })).ownerUserId).toBeTruthy();
+});
+
 async function signIn(page: Page, email: string) {
   const response = await page.request.post("/api/auth/login", { data: { email, password: "dispatch123!" } });
   expect(response.ok()).toBe(true);
@@ -90,6 +200,7 @@ test("manager and staff publish, refine, claim, and explicitly carry Daily Prior
     await staff.goto(boardPath);
     const staffCard = staff.getByRole("article").filter({ has: staff.getByRole("heading", { name: revisedUpdate }) });
     await expect(staffCard).toBeVisible();
+    await staffCard.getByRole("button", { name: revisedUpdate, exact: true }).click();
     await expect(staffCard.getByRole("link", { name: "Open originating checklist item" })).toHaveCount(0);
     await staffCard.getByRole("button", { name: "Claim priority" }).click();
     await expect(staffCard.getByRole("button", { name: "Claim priority" })).toHaveCount(0);
@@ -119,7 +230,7 @@ test("manager and staff publish, refine, claim, and explicitly carry Daily Prior
     await expect(page.getByRole("heading", { name: "Today’s Daily Priorities", exact: true })).toBeVisible();
     await expect(page.getByRole("heading", { name: staffTitle })).toBeVisible();
     const managerCard = page.getByRole("article").filter({ has: page.getByRole("heading", { name: revisedUpdate }) });
-    await managerCard.getByText("More actions", { exact: true }).click();
+    await managerCard.getByRole("button", { name: revisedUpdate, exact: true }).click();
     await expect(managerCard.getByRole("link", { name: "Open originating checklist item" })).toBeVisible();
     await managerCard.getByText("Carry forward", { exact: true }).click();
     await managerCard.getByRole("button", { name: "Move priority" }).click();
@@ -144,6 +255,7 @@ test("manager and staff publish, refine, claim, and explicitly carry Daily Prior
       orderBy: { createdAt: "asc" }
     });
     expect(logs.map(({ eventType }) => eventType)).toEqual(["daily_priority.claimed", "daily_priority.carried"]);
+    await managerCard.getByRole("button", { name: revisedUpdate, exact: true }).click();
     await managerCard.getByRole("button", { name: "Mark done" }).click();
     await expect(managerCard.getByText("Done", { exact: true }).filter({ visible: true })).toBeVisible();
     await page.reload();
@@ -185,8 +297,16 @@ test("staff save handoffs and create exactly one linked task that drives complet
 
     await page.goto(boardPath);
     const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: title }) });
+    const toggle = card.getByRole("button", { name: title, exact: true });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(card.getByRole("button", { name: "Add comment" })).toHaveCount(0);
+    await toggle.press("Enter");
     await card.getByRole("button", { name: "Add comment" }).click();
     await card.getByRole("textbox", { name: "Comment" }).fill("Called insurer; awaiting the estimate.");
+    await toggle.press("Space");
+    await expect(card.getByRole("textbox", { name: "Comment" })).toHaveCount(0);
+    await toggle.press("Enter");
+    await expect(card.getByRole("textbox", { name: "Comment" })).toHaveValue("Called insurer; awaiting the estimate.");
     await card.getByRole("button", { name: "Post comment" }).click();
     await expect(card.getByText("Called insurer; awaiting the estimate.")).toBeVisible();
     const comment = { ...request, action: "comment", requestId: randomUUID(), comment: "Estimate arrived." };
@@ -221,12 +341,12 @@ test("staff save handoffs and create exactly one linked task that drives complet
     expect((await (await page.request.post(apiPath, { data: followUpData })).json()).taskId).toBe(linked.taskId);
     expect((await page.request.post(apiPath, { data: { ...request, version: linked.version, action: "progress", status: "DONE" } })).status()).toBe(409);
 
-    await card.getByText("More actions", { exact: true }).click();
     await card.getByText("Carry forward", { exact: true }).click();
     await card.getByRole("button", { name: "Move priority" }).click();
     await page.getByRole("link", { name: `Open ${tomorrow}` }).click();
     await expect(page).toHaveURL(new RegExp(`/board/repair-priorities\\?date=${tomorrow}$`));
     await page.reload();
+    await toggle.click();
     await expect(card.getByText("Estimate arrived.")).toBeVisible();
     await card.getByText("Earlier comments (1)", { exact: true }).click();
     await expect(card.getByText("Called insurer; awaiting the estimate.")).toBeVisible();
@@ -239,6 +359,7 @@ test("staff save handoffs and create exactly one linked task that drives complet
     expect(completion.status(), await completion.text()).toBe(200);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${boardPath}?linkRow=${row.id}`);
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
     await expect(card.getByText("Done", { exact: true })).toBeVisible();
     await expect(card.getByRole("button", { name: "Mark done" })).toHaveCount(0);
     await expect(card.getByRole("button", { name: "Add comment" })).toBeInViewport();
@@ -401,7 +522,14 @@ test("a regular staff member can compose a priority from the board", async ({ pa
   await compose();
   await page.getByRole("button", { name: "Post priority" }).click();
   const section = page.getByRole("region", { name: title, exact: true });
-  await expect(section.getByRole("button", { name: "Claim priority" })).toHaveCount(2);
+  const camry = section.getByRole("button", { name: "2022 Toyota Camry · Replace engine", exact: true });
+  const escape = section.getByRole("button", { name: "2021 Ford Escape Black · Replace spark plugs", exact: true });
+  await expect(camry).toHaveAttribute("aria-expanded", "false");
+  await expect(escape).toHaveAttribute("aria-expanded", "false");
+  await camry.click();
+  await expect(camry).toHaveAttribute("aria-expanded", "true");
+  await expect(escape).toHaveAttribute("aria-expanded", "false");
+  await expect(section.getByRole("button", { name: "Claim priority" })).toHaveCount(1);
   await page.reload();
   await expect(section.getByRole("heading", { name: "2022 Toyota Camry · Replace engine" })).toBeVisible();
   await expect(section.getByRole("heading", { name: "2021 Ford Escape Black · Replace spark plugs" })).toBeVisible();

@@ -30,6 +30,8 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
+import { dailyPriorityFocusSource, myStartDayHref, normalizeFocusSteps } from "@/lib/daily-priority-entry";
+import { DailyPriorityFocusPicker } from "./daily-priority-focus-picker";
 import { useRouter } from "next/navigation";
 import { type CSSProperties, useEffect, useId, useRef, useState } from "react";
 
@@ -1432,6 +1434,7 @@ export function CooDailyWorkbook({ compact = false, closedRepairOrderId = null, 
   const carryoverSourceIds = new Set(activeCarryovers.map((item) => item.sourceId));
   const normalizeSourceTitle = (value: string) => value.toLocaleLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
   const dailyFocusSource = (item: DailyFocusItem) => {
+    if (item.sourceType === dailyPriorityFocusSource && item.sourceHref) return { href: item.sourceHref, toolLabel: "Open priority" };
     if (item.convertedTaskId) return { href: `/tasks/${encodeURIComponent(item.convertedTaskId)}`, toolLabel: "Open task" };
     if (item.sourceHref) {
       const sourceHref = item.sourceHref;
@@ -4698,12 +4701,13 @@ export function CooDailyWorkbook({ compact = false, closedRepairOrderId = null, 
   </section>;
 }
 
-export function CooEffectivenessPilotWorkbook({ model }: { model: ServiceAdvisorWorkspaceModel }) {
-  const searchParams = currentWorkbookSearchParams();
+export function CooEffectivenessPilotWorkbook({ initialSearch, model }: { initialSearch?: string; model: ServiceAdvisorWorkspaceModel }) {
+  const searchParams = initialSearch === undefined ? currentWorkbookSearchParams() : new URLSearchParams(initialSearch);
   const [workbook, setWorkbook] = useState<WorkdayWorkbookModel>(model.workbook);
   const [staffWorkbook, setStaffWorkbook] = useState<WorkdayWorkbookModel>(model.staffWorkbook);
   const [, setStaffWorkbookSummaries] = useState(model.staffWorkbookSummaries);
   const [focusOutcome, setFocusOutcome] = useState("");
+  const [focusSteps, setFocusSteps] = useState("");
   const [focusPriority, setFocusPriority] = useState<DailyFocusPriority>("HIGH");
   const [focusMustClose, setFocusMustClose] = useState(true);
   const [capacityState, setCapacityState] = useState<StartDayCapacity>("ON_TRACK");
@@ -4712,6 +4716,7 @@ export function CooEffectivenessPilotWorkbook({ model }: { model: ServiceAdvisor
   const [supportBy, setSupportBy] = useState("");
   const [editingFocus, setEditingFocus] = useState<DailyFocusItem | null>(null);
   const [editedOutcome, setEditedOutcome] = useState("");
+  const [editedSteps, setEditedSteps] = useState("");
   const [editedPriority, setEditedPriority] = useState<DailyFocusPriority>("HIGH");
   const [editedMustClose, setEditedMustClose] = useState(true);
   const [reviewingStartDay, setReviewingStartDay] = useState(false);
@@ -4776,6 +4781,7 @@ export function CooEffectivenessPilotWorkbook({ model }: { model: ServiceAdvisor
   const unapprovedFocusCount = dailyFocus.filter((item) => !approvedFocusIds.has(item.id)).length;
   const normalizedSourceTitle = (value: string) => value.toLocaleLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
   const dailyFocusSource = (item: DailyFocusItem) => {
+    if (item.sourceType === dailyPriorityFocusSource) return { actionLabel: "Open shared priority", description: "This is your plan for an existing priority. Ownership and the work status are managed on the shared board.", href: item.sourceHref, isOperationalRecord: true, label: "Daily Priorities" };
     if (item.convertedTaskId) return { actionLabel: "Open linked task", description: "This outcome is linked to an existing task.", href: `/tasks/${encodeURIComponent(item.convertedTaskId)}`, isOperationalRecord: true, label: "Linked task" };
     const normalizedOutcome = normalizedSourceTitle(item.outcome);
     const repairOrderNumber = item.outcome.match(/\bRO-[A-Z0-9]+\b/i)?.[0]?.toLocaleUpperCase();
@@ -4857,7 +4863,7 @@ export function CooEffectivenessPilotWorkbook({ model }: { model: ServiceAdvisor
     setWorkbook(payload.workbook);
   }
 
-  async function createDailyFocusFromSuggestion(suggestion: DailyFocusSuggestion, sortOrder: number) {
+  async function createDailyFocusFromSuggestion(suggestion: DailyFocusSuggestion, sortOrder: number, steps?: string[]) {
       const response = await fetch(`/api/coo-workbook/daily-focus?date=${encodeURIComponent(model.boardDate)}&scope=${effectiveWorkbookView === "MY" ? "STAFF" : "COO"}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -4867,6 +4873,7 @@ export function CooEffectivenessPilotWorkbook({ model }: { model: ServiceAdvisor
         priority: suggestion.priority,
         riskLevel: suggestion.riskLevel,
         sortOrder,
+        ...(steps ? { steps } : {}),
         supportNeeded: suggestion.riskLevel === "BLOCKED" ? suggestion.detail : "",
         riskNote: suggestion.riskLevel === "WATCH" ? suggestion.detail : ""
       })
@@ -4897,7 +4904,7 @@ export function CooEffectivenessPilotWorkbook({ model }: { model: ServiceAdvisor
         roleFit: "DIRECT",
         sourceId: "manual",
         sourceLabel: "Manual"
-      }, dailyFocus.length);
+      }, dailyFocus.length, suggestion ? undefined : normalizeFocusSteps(focusSteps.split(/\r?\n/).filter((line) => line.trim())));
       if (result?.duplicate) {
         setNotice("This item is already in Today’s Focus.");
         setReviewingStartDay(false);
@@ -4906,6 +4913,7 @@ export function CooEffectivenessPilotWorkbook({ model }: { model: ServiceAdvisor
       }
       if (!suggestion) {
         setFocusOutcome("");
+        setFocusSteps("");
         setSupportNeeded("");
       }
       setNotice(suggestion ? "Suggested Daily Focus added." : "Daily Focus saved.");
@@ -4942,28 +4950,13 @@ export function CooEffectivenessPilotWorkbook({ model }: { model: ServiceAdvisor
   }
 
   function chooseManualOutcome() {
-    const outcome = focusOutcome.trim();
-    if (!outcome) return;
-    const suggestion: DailyFocusSuggestion = {
-      detail: "Designed manually during Start The Day.",
-      href: "/vehicles/coo-workbook/effectiveness-pilot#start-the-day",
-      mustCloseToday: focusMustClose,
-      outcome,
-      priority: focusPriority,
-      rank: 0,
-      reason: "Manually designed by staff.",
-      riskLevel: capacityState === "SUPPORT_NEEDED" ? "BLOCKED" : capacityState === "AT_RISK" ? "WATCH" : "NONE",
-      roleFit: "DIRECT",
-      sourceId: `manual-${outcome.toLocaleLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`,
-      sourceLabel: "Manual"
-    };
-    setFocusOutcome("");
-    chooseSuggestedOutcome(suggestion);
+    void addDailyFocus();
   }
 
   function beginFocusEdit(item: DailyFocusItem) {
     setEditingFocus(item);
     setEditedOutcome(item.outcome);
+    setEditedSteps((item.steps ?? []).join("\n"));
     setEditedPriority(item.priority);
     setEditedMustClose(item.mustCloseToday);
   }
@@ -4980,6 +4973,7 @@ export function CooEffectivenessPilotWorkbook({ model }: { model: ServiceAdvisor
           mustCloseToday: editedMustClose,
           outcome: editedOutcome.trim(),
           priority: editedPriority,
+          ...(editingFocus.sourceType !== dailyPriorityFocusSource ? { steps: normalizeFocusSteps(editedSteps.split(/\r?\n/).filter((line) => line.trim())) } : {}),
           replaceOutcome: true,
           riskLevel: editingFocus.riskLevel,
           riskNote: editingFocus.riskNote,
@@ -4998,6 +4992,22 @@ export function CooEffectivenessPilotWorkbook({ model }: { model: ServiceAdvisor
     } finally {
       setSaving(false);
     }
+  }
+
+  async function removeSharedFocus(item: DailyFocusItem) {
+    setSaving(true);
+    setNotice(null);
+    try {
+      const response = await fetch(`/api/coo-workbook/daily-focus/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+      const result = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(result?.error ?? "Could not remove this outcome.");
+      setEditingFocus(null);
+      setReviewingStartDay(false);
+      await refreshPilotWorkbook();
+      setNotice("Removed from your focus. The shared priority and its assignment are unchanged.");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not remove this outcome.");
+    } finally { setSaving(false); }
   }
 
   async function approveDailyFocus(item: DailyFocusItem) {
@@ -5203,6 +5213,7 @@ export function CooEffectivenessPilotWorkbook({ model }: { model: ServiceAdvisor
             <div className="advisor-start-day-outcome-actions">
               <button className={approvedFocusIds.has(item.id) ? "approved" : ""} disabled={saving || isPilotClosed || approvedFocusIds.has(item.id)} onClick={() => void approveDailyFocus(item)} type="button"><CheckCircle2 /> {approvedFocusIds.has(item.id) ? "Approved" : "Approve"}</button>
               <button disabled={saving || isPilotClosed} onClick={() => beginFocusEdit(item)} title="Edit the outcome and refine its scope." type="button"><Pencil /> Edit outcome</button>
+              {item.sourceType === dailyPriorityFocusSource && <button disabled={saving || isPilotClosed} onClick={() => void removeSharedFocus(item)} type="button">Remove from my focus</button>}
             </div>
           </article>;
           }) : <p className="advisor-start-day-empty"><CheckCircle2 /> Add at least 3 distinct daily focuses before submitting your morning plan.</p>}
@@ -5213,17 +5224,25 @@ export function CooEffectivenessPilotWorkbook({ model }: { model: ServiceAdvisor
             <input aria-label="Edited outcome" onChange={(event) => setEditedOutcome(event.target.value)} value={editedOutcome} />
             <select aria-label="Edited priority" onChange={(event) => setEditedPriority(event.target.value as DailyFocusPriority)} value={editedPriority}>{focusPriorities.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select>
             <label><input checked={editedMustClose} onChange={(event) => setEditedMustClose(event.target.checked)} type="checkbox" /> Must close today</label>
-            <button disabled={saving || !editedOutcome.trim()} onClick={() => void saveFocusEdit()} type="button"><Save /> Save scope</button>
           </div>
+          {editingFocus.sourceType !== dailyPriorityFocusSource && <label>Steps (optional, one per line)<textarea rows={3} value={editedSteps} onChange={(event) => setEditedSteps(event.target.value)} /></label>}
+          <button disabled={saving || !editedOutcome.trim()} onClick={() => void saveFocusEdit()} type="button"><Save /> Save scope</button>
         </section> : null}
+        <h3>Add an outcome</h3>
+        {effectiveWorkbookView === "MY" ? <DailyPriorityFocusPicker date={model.boardDate} disabled={saving || isPilotClosed}
+          onAdded={async () => {
+            setReviewingStartDay(false);
+            await refreshPilotWorkbook();
+          }} /> : <p><Link href={myStartDayHref}>Choose from Daily Priorities in My Start Day</Link></p>}
         <details className="advisor-start-day-manual">
-          <summary>Design an outcome manually</summary>
+          <summary aria-label="Write my own">Write my own</summary>
           <div>
             <input aria-label="Daily Focus outcome" onChange={(event) => setFocusOutcome(event.target.value)} placeholder="Add one of at least 3 daily focuses" value={focusOutcome} />
             <select aria-label="Priority" onChange={(event) => setFocusPriority(event.target.value as DailyFocusPriority)} value={focusPriority}>{focusPriorities.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select>
             <label><input checked={focusMustClose} onChange={(event) => setFocusMustClose(event.target.checked)} type="checkbox" /> Must close today</label>
-            <button disabled={saving || isPilotClosed || !focusOutcome.trim()} onClick={chooseManualOutcome} type="button"><Plus /> Add outcome</button>
           </div>
+          <label>Steps (optional, one per line)<textarea rows={3} value={focusSteps} onChange={(event) => setFocusSteps(event.target.value)} /></label>
+          <button disabled={saving || isPilotClosed || !focusOutcome.trim()} onClick={chooseManualOutcome} type="button"><Plus /> Add outcome</button>
         </details>
       </section>
 

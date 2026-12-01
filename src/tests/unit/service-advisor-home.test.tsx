@@ -1150,7 +1150,7 @@ describe("ServiceAdvisorHome", () => {
 
     expect(html).toContain("What needs your attention today?");
     expect(html).toContain("Call Maria about approval");
-    expect(html).toContain("Design an outcome manually");
+    expect(html).toContain("Write my own");
     expect(html).toContain("Add at least 3 distinct daily focuses before submitting your morning plan.");
   });
 
@@ -1160,7 +1160,7 @@ describe("ServiceAdvisorHome", () => {
     expect(html).toContain("Approve");
     expect(html).toContain("Edit outcome");
     expect(html).toContain("Edit the outcome and refine its scope.");
-    expect(html).toContain("Design an outcome manually");
+    expect(html).toContain("Write my own");
   });
 
   it("identifies an unlinked manual outcome without pretending it is an existing task", () => {
@@ -1266,7 +1266,7 @@ describe("ServiceAdvisorHome", () => {
 
     expect(html).toContain("3 chosen");
     expect(html).toContain("Add to Today");
-    expect(html).toContain("Design an outcome manually");
+    expect(html).toContain("Write my own");
     expect(html).toContain("Add outcome");
     expect(html).not.toContain("Swap into Today");
     expect(html).not.toContain("Plan full");

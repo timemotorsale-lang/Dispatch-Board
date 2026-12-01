@@ -3,6 +3,7 @@ import styles from "./expandable-focus-details.module.css";
 
 type FocusDetails = {
   outcome: string;
+  steps?: string[];
   priority: string;
   mustCloseToday: boolean;
   riskNote?: string | null;
@@ -50,6 +51,7 @@ export function ExpandableFocusDetails({ converting = false, disabled = false, i
       <dl>
         <dt>Source</dt><dd>{resolvedSource.description}</dd>
         <dt>Full outcome</dt><dd>{item.outcome}</dd>
+        {!!item.steps?.length && <><dt>Steps</dt><dd><ol>{item.steps.map((step, index) => <li key={index}>{step}</li>)}</ol></dd></>}
         <dt>Latest saved progress</dt><dd>{item.progressUpdate || "No progress update saved yet."}</dd>
         {item.riskNote ? <><dt>Risk / blocker</dt><dd>{item.riskNote}</dd></> : null}
         {item.supportNeeded ? <><dt>Support needed</dt><dd>{item.supportNeeded}</dd></> : null}
