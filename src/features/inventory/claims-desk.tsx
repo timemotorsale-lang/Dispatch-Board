@@ -119,7 +119,9 @@ function claimCandidateMatches(candidate: DeskClaimCandidate, query: string) {
   return terms.every((term) => searchableText.includes(term));
 }
 
-export function ClaimsDesk({ initialTool = "start", model }: { initialTool?: DeskWorkbenchTool; model?: ClaimsDeskReadModel }) {
+export function ClaimsDesk({ initialTool = "start", model, returningCustomer }: { initialTool?: DeskWorkbenchTool; model?: ClaimsDeskReadModel;
+  returningCustomer?: { customerId: string; customerName: string; returnTo: string; vehicle: { id: string; vin: string | null; year: number | null; make: string | null; model: string | null } | null };
+}) {
   const [error, setError] = useState("");
   const [activeFilter, setActiveFilter] = useState<DeskQueueFilter>("all");
   const [activeTool, setActiveTool] = useState<DeskWorkbenchTool>(initialTool);
@@ -217,7 +219,9 @@ export function ClaimsDesk({ initialTool = "start", model }: { initialTool?: Des
     setIsSubmitting(true);
     try {
       const response = await fetch("/api/claims-workspace/claims", {
-        body: JSON.stringify(Object.fromEntries(formData.entries())),
+        body: JSON.stringify({ ...Object.fromEntries(formData.entries()), ...(returningCustomer ? {
+          afterSaleCustomerId: returningCustomer.customerId, afterSaleVehicleId: returningCustomer.vehicle?.id,
+        } : {}) }),
         headers: { "Content-Type": "application/json" },
         method: "POST"
       });
@@ -490,12 +494,13 @@ export function ClaimsDesk({ initialTool = "start", model }: { initialTool?: Des
                   </div>
                   <Badge>Focused intake</Badge>
                 </div>
+                {returningCustomer && <a href={returningCustomer.returnTo}>Back to after-sale support</a>}
                 <form action={startClaim} className={styles.intakeForm}>
                   <fieldset>
                     <legend>Customer</legend>
                     <label>
                       <span>Customer name</span>
-                      <input name="customerName" placeholder="Customer full name" ref={customerNameRef} required />
+                      <input name="customerName" defaultValue={returningCustomer?.customerName} readOnly={Boolean(returningCustomer)} placeholder="Customer full name" ref={customerNameRef} required />
                     </label>
                     <label>
                       <span>Phone</span>
@@ -530,19 +535,19 @@ export function ClaimsDesk({ initialTool = "start", model }: { initialTool?: Des
                     <legend>Vehicle</legend>
                     <label>
                       <span>VIN</span>
-                      <input name="vehicleVin" placeholder="VIN" required />
+                      <input name="vehicleVin" defaultValue={returningCustomer?.vehicle?.vin ?? undefined} readOnly={Boolean(returningCustomer?.vehicle?.vin)} placeholder="VIN" required />
                     </label>
                     <label>
                       <span>Year</span>
-                      <input name="vehicleYear" placeholder="Year" />
+                      <input name="vehicleYear" defaultValue={returningCustomer?.vehicle?.year ?? undefined} placeholder="Year" />
                     </label>
                     <label>
                       <span>Make</span>
-                      <input name="vehicleMake" placeholder="Make" />
+                      <input name="vehicleMake" defaultValue={returningCustomer?.vehicle?.make ?? undefined} placeholder="Make" />
                     </label>
                     <label>
                       <span>Model</span>
-                      <input name="vehicleModel" placeholder="Model" />
+                      <input name="vehicleModel" defaultValue={returningCustomer?.vehicle?.model ?? undefined} placeholder="Model" />
                     </label>
                     <label>
                       <span>Color</span>

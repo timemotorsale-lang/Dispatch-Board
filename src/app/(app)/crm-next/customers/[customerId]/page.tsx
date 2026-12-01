@@ -1,10 +1,14 @@
-import { canUseOwnDeals } from "@/server/policies/access";
+import { assertCrmFeatureEnabled } from "@/server/services/crm-rollout-service";
+import { canManageAssignments, canUseOwnDeals } from "@/server/policies/access";
 import { readCustomerWishlist } from "@/server/crm-next/customer-wishlist";
 import { customerVehicleToolsEnabled } from "@/server/crm-next/customer-vehicle-tools";
 import { canCreateUnifiedCrmCustomerNote } from "@/server/unified-crm/customer-note-access";
 import { canOpenDocumentLibrary } from "@/server/document-library/permission-policy";
 import { CaptureArchiveError, resolveCaptureTarget } from "@/server/document-library/capture-archive";
-import { getCustomerCollectionsCard } from "@/features/collections/server/customer-card";
+import { canWorkInsuranceClaims } from "@/server/claims-workspace/service";
+import { canOpenReturningRepair } from "@/server/crm-next/returning-customer-context";
+import { readReturningSales, readUsableLinkedVehicles } from "@/server/crm-next/returning-sales";
+import { getActiveCustomerAccountTypes, getCustomerCollectionsCard } from "@/features/collections/server/customer-card";
 import { CrmNextCustomer360View, CrmNextCustomerRecordUnavailable, CrmNextUnavailable } from "@/features/crm-next/crm-next-shell";
 import { requireCurrentUser } from "@/server/auth/current-user";
 import { resolveCrmNextAccess } from "@/server/crm-next/access";
@@ -42,7 +46,7 @@ export default async function CrmNextCustomerPage({ params, searchParams }: CrmN
       }
       return false;
     });
-  const [wishlist, canLinkVehicle, duplicateReview] = await Promise.all([
+  const [wishlist, canLinkVehicle, duplicateReview, returningSales, activeAccounts, returningVehicles, repairEnabled, warrantyEnabled] = await Promise.all([
     readCustomerWishlist(user, customer.id).catch(() => null),
     customerVehicleToolsEnabled(user, customer.id).catch(() => false),
     // Check against the scoped customer record, not against masked list values.
@@ -53,7 +57,12 @@ export default async function CrmNextCustomerPage({ params, searchParams }: CrmN
         phoneNumber: contacts.find(contact => contact.type === "PHONE")?.value
       }, { readMode: "REVIEW", shellMode: "REVIEW" }))
       .then(result => result.candidates)
-      .catch(() => null)
+      .catch(() => null),
+    canUseOwnDeals(user) ? readReturningSales(user, customer.id).catch(() => []) : Promise.resolve([]),
+    getActiveCustomerAccountTypes(user, [customer.id]).catch(() => ({})),
+    readUsableLinkedVehicles(customer.vehicles).catch(() => []),
+    canOpenReturningRepair(user),
+    canManageAssignments(user) ? assertCrmFeatureEnabled(user, "CRM_CASES").then(() => true, () => false) : Promise.resolve(false),
   ]);
   return (
     <CrmNextCustomer360View
@@ -66,6 +75,10 @@ export default async function CrmNextCustomerPage({ params, searchParams }: CrmN
       customer={customer}
       model={model}
       collections={collections}
+      returningSales={returningSales}
+      returningVehicles={returningVehicles}
+      afterSaleAccess={{ repair: repairEnabled, warranty: warrantyEnabled, claim: canWorkInsuranceClaims(user) }}
+      activeAccountTypes={(activeAccounts as Awaited<ReturnType<typeof getActiveCustomerAccountTypes>>)[customer.id] ?? []}
       duplicateReview={duplicateReview}
       initialOpportunityId={typeof query?.opportunity === "string" ? query.opportunity : undefined}
     />
