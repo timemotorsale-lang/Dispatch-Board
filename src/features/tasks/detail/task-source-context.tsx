@@ -14,6 +14,7 @@ export function TaskSourceContext({ canEdit, task }: { canEdit: boolean; task: T
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
   const source = task.sourceContext;
+  const dailyPriority = source?.sourceKind === "Daily Priority";
   const rawLabel = source?.sourceKind ?? task.sourceType;
   const label = rawLabel.toLowerCase().replaceAll("_", " ").replace(/\b\w/g, letter => letter.toUpperCase());
   const compactLabel = /quick update/i.test(label) ? "Workbook Quick Update" : /checklist/i.test(label) ? "Workbook checklist" : /workbook/i.test(label) ? "Workbook" : label;
@@ -42,11 +43,11 @@ export function TaskSourceContext({ canEdit, task }: { canEdit: boolean; task: T
     </div> : null}
     {open ? <div className={styles.details}>
       <dl><div><dt>Created from</dt><dd>{label}</dd></div>{source?.channel ? <div><dt>Channel</dt><dd>{source.channel}</dd></div> : null}{source?.sourceId ? <div><dt>Source reference</dt><dd>{source.sourceId}</dd></div> : null}</dl>
-      <div><b>Original workbook context</b><p>{source?.text || description || "No additional source context was preserved for this older task."}</p></div>
-      {source?.href ? <Link href={source.href}><ExternalLink size={15} /> Open source in workbook</Link> : <small>A direct workbook link is unavailable because this task does not contain a verified workbook source reference.</small>}
+      <div><b>{dailyPriority ? "Original priority" : "Original workbook context"}</b><p>{source?.text || description || "No additional source context was preserved for this older task."}</p></div>
+      {source?.href ? <Link href={source.href}><ExternalLink size={15} /> {dailyPriority ? "Open Daily Priority" : "Open source in workbook"}</Link> : <small>A direct workbook link is unavailable because this task does not contain a verified workbook source reference.</small>}
       {editing ? <div className={styles.editor} role="group" aria-label="Refine task description">
         <label>Task description<textarea maxLength={4000} disabled={saving} value={draft} onChange={event => setDraft(event.target.value)} /></label>
-        <p>Refining the task does not overwrite its original workbook context.</p>
+        <p>Refining the task does not overwrite its original {dailyPriority ? "priority" : "workbook context"}.</p>
         <span><button disabled={saving || !draft.trim() || draft.trim() === description} type="button" onClick={() => void save()}>{saving ? "Saving…" : "Save task changes"}</button><button disabled={saving} type="button" onClick={() => { setEditing(false); setDraft(description); setNotice(""); }}>Cancel</button></span>
       </div> : null}
       {notice ? <p role="status">{notice}</p> : null}

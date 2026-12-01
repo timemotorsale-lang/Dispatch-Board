@@ -414,7 +414,9 @@ function toTaskReadModel(task: TaskReadRecord): TaskReadModel {
       sourceId,
       sourceKind: sourceKind || "Workbook item",
       text: typeof origin.text === "string" ? origin.text : task.description,
-      href: workbookSource ? `/vehicles/coo-workbook/${sourceKind.toLowerCase().includes("quick") ? "quick-update" : sourceKind.toLowerCase().includes("checklist") ? "checklist" : ""}${sourceId ? `#source-${encodeURIComponent(sourceId)}` : ""}` : null
+      href: sourceKind === "Daily Priority" && sourceId
+        ? `/board/repair-priorities?linkRow=${encodeURIComponent(sourceId)}`
+        : workbookSource ? `/vehicles/coo-workbook/${sourceKind.toLowerCase().includes("quick") ? "quick-update" : sourceKind.toLowerCase().includes("checklist") ? "checklist" : ""}${sourceId ? `#source-${encodeURIComponent(sourceId)}` : ""}` : null
     } : null,
     repairOrderHref: task.sourceType === "REPAIR_ORDER" && snapshot && typeof snapshot === "object" &&
       "repairOrderId" in snapshot && typeof snapshot.repairOrderId === "string"

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { randomUUID } from "node:crypto";
 import { prisma } from "@/server/db/client";
 
 const boardPath = "/board/repair-priorities";
@@ -8,6 +9,17 @@ const checklistPath = "/vehicles/coo-workbook/checklist";
 async function signIn(page: Page, email: string) {
   const response = await page.request.post("/api/auth/login", { data: { email, password: "dispatch123!" } });
   expect(response.ok()).toBe(true);
+}
+
+async function withoutLocationAccess(userId: string, locationId: string, check: () => Promise<void>) {
+  const where = { userId_locationId: { userId, locationId } };
+  const original = await prisma.userLocationAccess.findUniqueOrThrow({
+    where, select: { validFrom: true, validTo: true }
+  });
+  const expired = new Date("2020-01-01T00:00:00.000Z");
+  await prisma.userLocationAccess.update({ where, data: { validFrom: expired, validTo: expired } });
+  try { await check(); }
+  finally { await prisma.userLocationAccess.update({ where, data: original }); }
 }
 
 async function addChecklistEntry(page: Page, title: string, scope: "COO" | "MY") {
@@ -103,6 +115,7 @@ test("manager and staff publish, refine, claim, and explicitly carry Daily Prior
     await expect(page.getByRole("heading", { name: "Today’s Daily Priorities", exact: true })).toBeVisible();
     await expect(page.getByRole("heading", { name: staffTitle })).toBeVisible();
     const managerCard = page.getByRole("article").filter({ has: page.getByRole("heading", { name: revisedUpdate }) });
+    await managerCard.getByText("More actions", { exact: true }).click();
     await expect(managerCard.getByRole("link", { name: "Open originating checklist item" })).toBeVisible();
     await managerCard.getByText("Carry forward", { exact: true }).click();
     await managerCard.getByRole("button", { name: "Move priority" }).click();
@@ -127,7 +140,173 @@ test("manager and staff publish, refine, claim, and explicitly carry Daily Prior
       orderBy: { createdAt: "asc" }
     });
     expect(logs.map(({ eventType }) => eventType)).toEqual(["daily_priority.claimed", "daily_priority.carried"]);
+    await managerCard.getByRole("button", { name: "Mark done" }).click();
+    await expect(managerCard.getByText("Done", { exact: true })).toBeVisible();
+    await page.reload();
+    await expect(managerCard.getByText("Done", { exact: true })).toBeVisible();
   } finally {
     await staffContext.close();
+  }
+});
+
+test("staff save handoffs and create exactly one linked task that drives completion", async ({ page, browser }) => {
+  test.setTimeout(150_000);
+  const schema = new URL(process.env.DATABASE_URL ?? "").searchParams.get("schema");
+  if (!schema?.startsWith("dispatch_board_e2e_")) throw new Error("Daily Priorities needs an isolated browser test schema.");
+  await signIn(page, "pat.parts@local.test");
+  const anotherSession = await browser.newContext();
+  const tag = randomUUID();
+  try {
+    const manager = await anotherSession.newPage();
+    await signIn(manager, "morgan.manager@local.test");
+    const queue = await (await page.request.get(apiPath)).json();
+    const nextDay = new Date(queue.today + "T00:00:00.000Z");
+    nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+    const tomorrow = nextDay.toISOString().slice(0, 10);
+    const title = `Insurer follow-up ${tag}`;
+    const row = await prisma.repairPriority.create({ data: {
+      locationId: "loc-time-motor-sales-minneapolis", checklistItemId: tag,
+      sourceKey: tag, planDate: queue.today, summary: title
+    } });
+    const request = { id: row.id, version: row.version };
+    expect((await page.request.post(apiPath, { data: { ...request, action: "follow_up", title, dueDate: tomorrow } })).status()).toBe(403);
+    await withoutLocationAccess(queue.viewerId, row.locationId, async () => {
+      expect((await page.request.get(`${apiPath}?linkRow=${row.id}`)).status()).toBe(403);
+      expect((await page.request.post(apiPath, { data: { ...request, action: "comment", comment: "Location denied", requestId: tag } })).status()).toBe(403);
+    });
+    const denied = await browser.newContext();
+    try {
+      expect((await denied.request.post(apiPath, { data: { ...request, action: "comment", comment: "Not allowed", requestId: tag } })).status()).toBe(401);
+    } finally { await denied.close(); }
+
+    await page.goto(boardPath);
+    const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: title }) });
+    await card.getByRole("button", { name: "Add comment" }).click();
+    await card.getByRole("textbox", { name: "Comment" }).fill("Called insurer; awaiting the estimate.");
+    await card.getByRole("button", { name: "Post comment" }).click();
+    await expect(card.getByText("Called insurer; awaiting the estimate.")).toBeVisible();
+    const comment = { ...request, action: "comment", requestId: randomUUID(), comment: "Estimate arrived." };
+    const replays = await Promise.all([manager.request.post(apiPath, { data: comment }), manager.request.post(apiPath, { data: comment })]);
+    expect(replays.map((response) => response.status())).toEqual([200, 200]);
+    expect(await prisma.repairPriorityComment.count({ where: { priorityId: row.id } })).toBe(2);
+
+    await card.getByRole("button", { name: "Claim priority" }).click();
+    await expect(card.getByText(/Assigned to you/)).toBeVisible();
+    const conflict = await manager.request.post(apiPath, { data: { ...request, action: "claim" } });
+    expect(conflict.status()).toBe(409);
+    expect((await conflict.json()).error).toContain("Pat");
+    await card.getByRole("button", { name: "Blocked", exact: true }).click();
+    await card.getByRole("textbox", { name: "What’s blocking this?" }).fill("Need the repair invoice");
+    await card.getByRole("textbox", { name: "What needs to happen next?" }).fill("Call the shop");
+    await card.getByRole("button", { name: "Save blocker" }).click();
+    await expect(card.getByText(/Need the repair invoice/)).toBeVisible();
+
+    const beforeFollowUp = await prisma.repairPriority.findUniqueOrThrow({ where: { id: row.id } });
+    const followUpData = { ...request, version: beforeFollowUp.version, action: "follow_up", title, dueDate: tomorrow };
+    await card.getByRole("button", { name: "Create follow-up task" }).click();
+    await expect(card.getByRole("textbox", { name: "Task title" })).toHaveValue(title);
+    await card.getByLabel("Due date").fill(tomorrow);
+    const concurrent = page.request.post(apiPath, { data: followUpData });
+    await card.getByRole("button", { name: "Create task", exact: true }).click();
+    expect((await concurrent).status()).toBe(200);
+    await expect(card.getByRole("link", { name: "Open task" })).toBeVisible();
+    const linked = await prisma.repairPriority.findUniqueOrThrow({ where: { id: row.id }, include: { task: { include: { boardDay: true } } } });
+    expect(linked.task?.assignedUserId).toBe(queue.viewerId);
+    expect(linked.task?.boardDay.date.toISOString().slice(0, 10)).toBe(tomorrow);
+    expect(await prisma.task.count({ where: { title } })).toBe(1);
+    expect((await (await page.request.post(apiPath, { data: followUpData })).json()).taskId).toBe(linked.taskId);
+    expect((await page.request.post(apiPath, { data: { ...request, version: linked.version, action: "progress", status: "DONE" } })).status()).toBe(409);
+
+    await card.getByText("More actions", { exact: true }).click();
+    await card.getByText("Carry forward", { exact: true }).click();
+    await card.getByRole("button", { name: "Move priority" }).click();
+    await page.getByRole("link", { name: `Open ${tomorrow}` }).click();
+    await page.reload();
+    await expect(card.getByText("Estimate arrived.")).toBeVisible();
+    await card.getByText("Earlier comments (1)", { exact: true }).click();
+    await expect(card.getByText("Called insurer; awaiting the estimate.")).toBeVisible();
+    await expect(card.getByRole("link", { name: "Open task" })).toHaveAttribute("href", `/tasks/${linked.taskId}`);
+    const taskResult = await page.request.get(`/api/tasks/${linked.taskId}`);
+    expect((await taskResult.json()).task.sourceContext.href).toBe(`${boardPath}?linkRow=${row.id}`);
+    await page.goto(`/my-tasks?date=${tomorrow}`);
+    await expect(page.getByText(title, { exact: true }).first()).toBeVisible();
+    const completion = await page.request.post(`/api/tasks/${linked.taskId}/status`, { data: { status: "COMPLETED" } });
+    expect(completion.status(), await completion.text()).toBe(200);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${boardPath}?linkRow=${row.id}`);
+    await expect(card.getByText("Done", { exact: true })).toBeVisible();
+    await expect(card.getByRole("button", { name: "Mark done" })).toHaveCount(0);
+    await expect(card.getByRole("button", { name: "Add comment" })).toBeInViewport();
+  } finally {
+    await anotherSession.close();
+  }
+});
+
+test("Daily Priorities saves concurrent requests and enforces ownership", async ({ playwright, baseURL }) => {
+  test.setTimeout(90_000);
+  const schema = new URL(process.env.DATABASE_URL ?? "").searchParams.get("schema");
+  if (!schema?.startsWith("dispatch_board_e2e_")) throw new Error("Daily Priorities needs an isolated browser test schema.");
+  const staff = await playwright.request.newContext({ baseURL });
+  const manager = await playwright.request.newContext({ baseURL });
+  const outsider = await playwright.request.newContext({ baseURL });
+  try {
+    for (const [context, email] of [[staff, "pat.parts@local.test"], [manager, "morgan.manager@local.test"]] as const) {
+      const login = await context.post("/api/auth/login", { data: { email, password: "dispatch123!" } });
+      expect(login.ok(), await login.text()).toBe(true);
+    }
+    const queue = await (await staff.get(apiPath)).json();
+    const key = randomUUID();
+    const title = `Verify daily follow-up ${key}`;
+    const row = await prisma.repairPriority.create({ data: {
+      locationId: "loc-time-motor-sales-minneapolis", checklistItemId: key,
+      sourceKey: key, planDate: queue.today, summary: title
+    } });
+    const submit = (context: typeof staff, data: Record<string, unknown>) =>
+      context.post(apiPath, { data: { id: row.id, version: row.version, ...data } });
+    const comment = { action: "comment", comment: "Waiting for the estimate.", requestId: randomUUID() };
+    expect((await submit(outsider, comment)).status()).toBe(401);
+    const withoutOwnership = await submit(staff, { action: "follow_up", title, dueDate: queue.today });
+    expect(withoutOwnership.status()).toBe(403);
+    const comments = await Promise.all([submit(staff, comment), submit(staff, comment)]);
+    expect(comments.map((response) => response.status())).toEqual([200, 200]);
+    expect(await prisma.repairPriorityComment.count({ where: { priorityId: row.id } })).toBe(1);
+    const claim = await submit(staff, { action: "claim" });
+    expect(claim.status(), await claim.text()).toBe(200);
+    const competingClaim = await submit(manager, { action: "claim" });
+    expect(competingClaim.status()).toBe(409);
+    expect((await competingClaim.json()).error).toContain("Pat");
+    const current = await prisma.repairPriority.findUniqueOrThrow({ where: { id: row.id } });
+    const block = { action: "progress", status: "BLOCKED", version: current.version, blocker: "No estimate", nextAction: "" };
+    expect((await submit(staff, block)).status()).toBe(400);
+    expect((await submit(staff, { ...block, nextAction: "Call the shop" })).status()).toBe(200);
+    const conversion = { action: "follow_up", version: current.version + 1, title, dueDate: queue.today };
+    const attempts = await Promise.all([submit(staff, conversion), submit(staff, conversion)]);
+    for (const attempt of attempts) expect(attempt.status(), await attempt.text()).toBe(200);
+    const [first, second] = await Promise.all(attempts.map((response) => response.json()));
+    expect(second.taskId).toBe(first.taskId);
+    expect(await prisma.task.count({ where: { title, assignedUserId: queue.viewerId } })).toBe(1);
+    const linked = await prisma.repairPriority.findUniqueOrThrow({ where: { id: row.id } });
+    expect((await submit(staff, { action: "progress", status: "DONE", version: linked.version })).status()).toBe(409);
+    const nextDay = new Date(queue.today + "T00:00:00.000Z");
+    nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+    const tomorrow = nextDay.toISOString().slice(0, 10);
+    const carry = await submit(staff, { action: "carry", version: linked.version, planDate: tomorrow });
+    expect(carry.status(), await carry.text()).toBe(200);
+    const task = await (await staff.get(`/api/tasks/${first.taskId}`)).json();
+    expect(task.task.sourceContext.href).toBe(`${boardPath}?linkRow=${row.id}`);
+    const done = await staff.post(`/api/tasks/${first.taskId}/status`, { data: { status: "COMPLETED" } });
+    expect(done.status(), await done.text()).toBe(200);
+    const persisted = await (await staff.get(`${apiPath}?linkRow=${row.id}`)).json();
+    expect(persisted.date).toBe(tomorrow);
+    expect(persisted.rows.find((entry: { id: string }) => entry.id === row.id)).toMatchObject({
+      comments: [{ body: comment.comment }], task: { id: first.taskId, status: "COMPLETED" }
+    });
+    await withoutLocationAccess(queue.viewerId, row.locationId, async () => {
+      expect((await staff.get(`${apiPath}?linkRow=${row.id}`)).status()).toBe(403);
+      expect((await submit(staff, comment)).status()).toBe(403);
+      expect((await submit(staff, conversion)).status()).toBe(403);
+    });
+  } finally {
+    await Promise.all([staff.dispose(), manager.dispose(), outsider.dispose()]);
   }
 });

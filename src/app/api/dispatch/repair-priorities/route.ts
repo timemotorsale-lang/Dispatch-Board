@@ -2,10 +2,13 @@ import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import { repairPrioritySources } from "@/lib/repair-priority-source";
 import { INITIAL_MINNEAPOLIS_LOCATION as location } from "@/server/appointments/location-foundation";
+import { locationLocalDateMinuteToInstant } from "@/server/appointments/location-time-service";
 import { getCurrentUser } from "@/server/auth/current-user";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/client";
-import { isAppointmentCoordinator, isManager } from "@/server/policies/access";
+import { canManageAssignments, isAppointmentCoordinator, isManager } from "@/server/policies/access";
+import { createTaskCreateRepository } from "@/server/repositories/task-create-repository";
+import { createManualTask } from "@/server/services/task-create-service";
 import { getTaskReadModelById } from "@/server/services/task-read";
 import { getBoardDateInTimeZone, normalizeBoardDate } from "@/server/validation/board-date";
 
@@ -59,6 +62,12 @@ function sourceKey(source: string) {
   return createHash("sha256").update(source).digest("hex");
 }
 
+async function alreadyClaimed(db: Prisma.TransactionClient, ownerId: string, viewerId: string) {
+  const owner = await db.user.findUnique({ where: { id: ownerId }, select: { name: true } });
+  return new QueueError(ownerId === viewerId ? "This priority is already assigned to you." :
+    `This priority is already assigned to ${owner?.name ?? "another team member"}.`, 409);
+}
+
 async function recordActivity(
   tx: Prisma.TransactionClient, today: string, actorUserId: string,
   action: string, message: string, metadata: Prisma.InputJsonObject
@@ -84,7 +93,7 @@ export async function GET(request: Request) {
     const requestedDate = planDate(params.get("date") ?? today);
     const linkRow = params.get("linkRow");
     const lookup = async (db: Prisma.TransactionClient) => {
-      const handoff = canPlan && linkRow ? await db.repairPriority.findFirst({
+      const handoff = linkRow ? await db.repairPriority.findFirst({
         where: { id: text(linkRow, 120), locationId: location.id }, select: { planDate: true }
       }) : null;
       const date = handoff?.planDate ?? requestedDate;
@@ -104,14 +113,18 @@ export async function GET(request: Request) {
           durationMinutes: true,
           ownerUserId: true,
           appointment: { select: { appointmentNumber: true, bookingStatus: true, startsAt: true } },
-          task: { select: { id: true, status: true, dueAt: true } }
+          task: { select: { id: true, status: true, dueAt: true, blockerReason: true, assignedUser: { select: { id: true, name: true } } } },
+          comments: {
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            select: { id: true, body: true, createdAt: true, author: { select: { name: true } } }
+          }
         },
         orderBy: [{ priority: "asc" }, { planDate: "asc" }, { createdAt: "asc" }]
       });
       return { date, rows };
     };
     const [{ date, rows }, staff] = await Promise.all([
-      canPlan && linkRow ? prisma.$transaction(lookup, { isolationLevel: "RepeatableRead" }) : lookup(prisma),
+      linkRow ? prisma.$transaction(lookup, { isolationLevel: "RepeatableRead" }) : lookup(prisma),
       prisma.userLocationAccess.findMany({
         where: membership,
         select: { user: { select: { id: true, name: true } } },
@@ -125,6 +138,7 @@ export async function GET(request: Request) {
     const ownedSources = new Map(sources.map(({ id, workbook }) => [id, workbook]));
     return NextResponse.json({
       date, today, canPlan, viewerId: user.id,
+      canAssignTasks: canManageAssignments(user),
       staff: staff.map(({ user: member }) => member),
       rows: rows.map(({ checklistItemId, ...row }) => {
         const source = ownedSources.get(checklistItemId);
@@ -210,15 +224,100 @@ export async function POST(request: Request) {
       return NextResponse.json(result);
     }
 
-    if (!["save", "claim", "carry"].includes(body.action)) throw new QueueError("Unknown Daily Priorities action.");
+    if (!["save", "claim", "carry", "comment", "follow_up", "progress"].includes(body.action)) throw new QueueError("Unknown Daily Priorities action.");
     const row = await prisma.repairPriority.findFirst({
       where: { id: text(body.id, 120), locationId: location.id },
-      include: { task: { select: { status: true } } }
+      include: { task: { select: { status: true, assignedUserId: true } } }
     });
     if (!row) throw new QueueError("Priority not found.", 404);
-    if (body.version !== row.version) throw new QueueError("This priority changed. Refresh and try again.", 409);
+    const ownerUserId = row.task?.assignedUserId ?? row.ownerUserId;
+    const canEdit = canPlan || ownerUserId === user.id;
+    if (body.action === "comment") {
+      const message = text(body.comment, 1000);
+      const requestId = text(body.requestId, 36);
+      if (!message || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(requestId)) {
+        throw new QueueError("Enter a comment before posting.");
+      }
+      const key = { priorityId: row.id, authorUserId: user.id, requestId };
+      await prisma.repairPriorityComment.createMany({ data: { ...key, body: message }, skipDuplicates: true });
+      const saved = await prisma.repairPriorityComment.findUniqueOrThrow({ where: { priorityId_authorUserId_requestId: key } });
+      if (saved.body !== message) throw new QueueError("This comment was already posted. Open a new comment to add another update.", 409);
+      return NextResponse.json({ ok: true });
+    }
+    if (body.action === "follow_up" && !canEdit) {
+      throw new QueueError("Claim this priority first or ask its owner or planner to create the follow-up.", 403);
+    }
+    if (body.action === "follow_up" && row.taskId) return NextResponse.json({ ok: true, taskId: row.taskId });
+    if (body.action === "claim" && ownerUserId) {
+      throw await alreadyClaimed(prisma, ownerUserId, user.id);
+    }
+    if (body.version !== row.version) throw new QueueError("This priority changed. Review the latest details and try again.", 409);
     const where = { id: row.id, locationId: location.id, version: row.version };
-    const open = row.status !== "DONE" && row.task?.status !== "COMPLETED";
+    const open = row.task ? row.task.status !== "COMPLETED" : row.status !== "DONE";
+    if (body.action === "follow_up") {
+      if (!open) throw new QueueError("This priority is done. Reopen it before creating another follow-up.", 409);
+      const assignee = ownerUserId ?? user.id;
+      if (assignee !== user.id && !canManageAssignments(user)) {
+        throw new QueueError("Ask the priority owner or a manager to create this assigned task.", 403);
+      }
+      const dueDate = planDate(body.dueDate);
+      const title = text(body.title, 250);
+      if (!title || dueDate < today) throw new QueueError("Enter a title and a due date on or after today.");
+      const task = await prisma.$transaction(async (tx) => {
+        if (!await tx.userLocationAccess.findFirst({ where: { ...membership, userId: assignee }, select: { userId: true } })) {
+          throw new QueueError("Assign this priority to an active team member at this location first.");
+        }
+        const reserved = await tx.repairPriority.updateMany({
+          where: { ...where, taskId: null, status: { not: "DONE" } },
+          data: { ownerUserId: assignee, version: { increment: 1 } }
+        });
+        if (!reserved.count) {
+          const current = await tx.repairPriority.findFirst({ where: { id: row.id, locationId: location.id } });
+          if (current?.taskId && (canPlan || current.ownerUserId === user.id)) return { id: current.taskId };
+          throw new QueueError("This priority changed. Review the latest details and try again.", 409);
+        }
+        const created = await createManualTask(user, {
+          assignedUserId: assignee, boardDate: dueDate,
+          dueAt: locationLocalDateMinuteToInstant({ localDate: dueDate, minuteOfDay: 17 * 60, timezone: location.timezone }),
+          title, description: [
+            row.summary, row.status === "BLOCKED" && row.blocker && `Blocker at handoff: ${row.blocker}`,
+            row.nextAction && `Next action: ${row.nextAction}`
+          ].filter(Boolean).join("\n"),
+          priority: row.priority === 1 ? "HIGH" : row.priority === 3 ? "LOW" : "MEDIUM",
+          workflowArea: "ADMIN", status: "NOT_STARTED", requiresManagerApproval: false,
+          ...(row.vehicle ? { vehicleReference: row.vehicle } : {}),
+          conversionContext: { sourceKind: "Daily Priority", sourceId: row.id, originText: row.summary }
+        }, createTaskCreateRepository(tx));
+        await tx.repairPriority.update({ where: { id: row.id }, data: { taskId: created.id } });
+        await recordActivity(tx, today, user.id, "follow_up_created", "Created a follow-up task from Daily Priorities.", {
+          priorityId: row.id, taskId: created.id, ownerUserId: assignee, dueDate
+        });
+        return created;
+      });
+      return NextResponse.json({ ok: true, taskId: task.id });
+    }
+    if (body.action === "progress") {
+      if (!canEdit) throw new QueueError("Only the planner or assigned owner can update this priority.", 403);
+      if (row.taskId) throw new QueueError("Open the linked task to update its progress.", 409);
+      const status = text(body.status, 20);
+      const blocker = status === "BLOCKED" ? text(body.blocker, 500) : "";
+      const nextAction = status === "BLOCKED" ? text(body.nextAction, 500) : status === "DONE" ? "" : row.nextAction;
+      if (status === "BLOCKED" && (!blocker || !nextAction)) throw new QueueError("Enter what is blocking the priority and what needs to happen next.");
+      if (row.status === "DONE" ? status !== "READY" : !["IN_PROGRESS", "BLOCKED", "DONE"].includes(status)) {
+        throw new QueueError("This progress change is no longer available.", 409);
+      }
+      await prisma.$transaction(async (tx) => {
+        const updated = await tx.repairPriority.updateMany({
+          where: { ...where, taskId: null },
+          data: { status, blocker, nextAction, version: { increment: 1 } }
+        });
+        if (!updated.count) throw new QueueError("This priority changed. Review the latest details and try again.", 409);
+        await recordActivity(tx, today, user.id, "updated", "Updated a Daily Priority.", {
+          priorityId: row.id, planDate: row.planDate, previousStatus: row.status, status
+        });
+      });
+      return NextResponse.json({ ok: true });
+    }
     const carryDate = (value: unknown) => {
       const date = planDate(value);
       if (!open || date < today || date <= row.planDate) {
@@ -233,7 +332,7 @@ export async function POST(request: Request) {
         if (row.planDate !== today || row.ownerUserId || row.status !== "READY" || !open) {
           throw new QueueError("Only an unassigned, ready priority on today’s board can be claimed.", 409);
         }
-      } else if (!canPlan && row.ownerUserId !== user.id && !await prisma.workdayChecklistItem.findFirst({
+      } else if (!canEdit && !await prisma.workdayChecklistItem.findFirst({
         where: { id: row.checklistItemId, workbook: ownedChecklist(user.id) }, select: { id: true }
       })) {
         throw new QueueError("Only the publisher, assigned owner, or planner can carry this priority forward.", 403);
@@ -247,7 +346,17 @@ export async function POST(request: Request) {
           } : { ...where, OR: [{ taskId: null }, { task: { status: { not: "COMPLETED" } } }] },
           data: { ...(claim ? { ownerUserId: user.id } : { planDate: date }), version: { increment: 1 } }
         });
-        if (!updated.count) throw new QueueError("This priority changed. Refresh and try again.", 409);
+        if (!updated.count) {
+          if (claim) {
+            const current = await tx.repairPriority.findFirst({
+              where: { id: row.id, locationId: location.id },
+              select: { ownerUserId: true, task: { select: { assignedUserId: true } } }
+            });
+            const currentOwner = current?.task?.assignedUserId ?? current?.ownerUserId;
+            if (currentOwner) throw await alreadyClaimed(tx, currentOwner, user.id);
+          }
+          throw new QueueError("This priority changed. Refresh and try again.", 409);
+        }
         await recordActivity(tx, today, user.id, claim ? "claimed" : "carried", claim
           ? "Claimed a Daily Priority." : "Carried a Daily Priority forward.", {
           priorityId: row.id, previousPlanDate: row.planDate, planDate: date
@@ -255,7 +364,7 @@ export async function POST(request: Request) {
       });
       return NextResponse.json({ ok: true, date });
     }
-    if (!canPlan && row.ownerUserId !== user.id) throw new QueueError("Only the planner or assigned owner can update this priority.", 403);
+    if (!canEdit) throw new QueueError("Only the planner or assigned owner can update this priority.", 403);
     const status = text(body.status, 20);
     const blocker = text(body.blocker, 500);
     if (!["READY", "IN_PROGRESS", "BLOCKED", "DONE"].includes(status)) throw new QueueError("Select a valid status.");
@@ -278,12 +387,12 @@ export async function POST(request: Request) {
         throw new QueueError("Estimated duration must be between 5 and 1,440 minutes.");
       }
       plan.durationMinutes = body.durationMinutes;
-      plan.ownerUserId = text(body.ownerUserId, 120) || null;
+      plan.ownerUserId = row.taskId ? row.ownerUserId : text(body.ownerUserId, 120) || null;
       if (plan.ownerUserId && plan.ownerUserId !== row.ownerUserId &&
         !await prisma.userLocationAccess.findFirst({ where: { ...membership, userId: plan.ownerUserId } })) {
         throw new QueueError("Choose an active team member at this location.");
       }
-      plan.taskId = text(body.taskId, 120) || null;
+      plan.taskId = row.taskId ?? (text(body.taskId, 120) || null);
       if (plan.taskId && plan.taskId !== row.taskId &&
         !await getTaskReadModelById(user, plan.taskId).catch(() => null)) {
         throw new QueueError("Choose a task you can open.");
@@ -296,6 +405,8 @@ export async function POST(request: Request) {
       if (number && !appointment) throw new QueueError("Enter an appointment number from this location.");
       plan.appointmentId = appointment?.id ?? null;
     }
+    if (row.taskId && status !== row.status) throw new QueueError("Open the linked task to update its progress.", 409);
+    if (!row.taskId && plan.taskId && status === "DONE") throw new QueueError("Reopen this priority before linking an active task.", 409);
     await prisma.$transaction(async (tx) => {
       const updated = await tx.repairPriority.updateMany({
         where,

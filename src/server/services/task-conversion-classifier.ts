@@ -109,6 +109,19 @@ function compactReason(parts: string[]) {
 }
 
 export function classifyConvertedTask(input: ConversionClassificationInput): TaskConversionContract | null {
+  if (input.conversionContext?.sourceKind === "Daily Priority" && input.conversionContext.sourceId) {
+    return {
+      classificationReason: "Follow-up from the Daily Priorities work queue.",
+      confidence: "HIGH", executionIntent: "MANAGEMENT_COORDINATION", linkedWorkflowAreas: [],
+      origin: {
+        channel: "Dispatch Board", sourceKind: "Daily Priority",
+        sourceId: input.conversionContext.sourceId, text: input.conversionContext.originText || input.title
+      },
+      selectedWorkflowArea: input.requestedWorkflowArea,
+      suggestedWorkflowArea: input.requestedWorkflowArea,
+      version: 1
+    };
+  }
   if (!isWorkbookConversion(input)) return null;
 
   const originText = input.conversionContext?.originText || input.description || input.title;

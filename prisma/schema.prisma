@@ -2178,6 +2178,7 @@ model User {
   authoredTaskComments                         TaskComment[]                          @relation("TaskCommentAuthorUser")
   uploadedTaskAttachments                      TaskAttachment[]                       @relation("TaskAttachmentUploadedBy")
   activityEvents                               ActivityEvent[]
+  repairPriorityComments                       RepairPriorityComment[]
   triggeredGenerationRuns                      GenerationRun[]                        @relation("GenerationRunTriggeredByUser")
   createdLocationClosures                      LocationClosure[]                      @relation("LocationClosureCreatedByUser")
   ownedAppointments                            Appointment[]                          @relation("AppointmentOwnerUser")
@@ -8323,9 +8324,25 @@ model RepairPriority {
   location        Location @relation(fields: [locationId], references: [id], onDelete: Cascade)
   task            Task? @relation(fields: [taskId], references: [id], onDelete: SetNull)
   appointment     Appointment? @relation(fields: [appointmentId], references: [id], onDelete: SetNull)
+  comments        RepairPriorityComment[]
 
   @@unique([locationId, checklistItemId, sourceKey])
   @@index([locationId, planDate, priority])
+}
+
+model RepairPriorityComment {
+  id           String         @id @default(cuid())
+  priorityId   String
+  authorUserId String
+  requestId    String
+  body         String
+  createdAt    DateTime       @default(now())
+  priority     RepairPriority @relation(fields: [priorityId], references: [id], onDelete: Cascade)
+  author       User           @relation(fields: [authorUserId], references: [id], onDelete: Restrict)
+
+  @@unique([priorityId, authorUserId, requestId])
+  @@index([priorityId, createdAt, id])
+  @@index([authorUserId])
 }
 
 model WorkdayDailyFocusItem {
