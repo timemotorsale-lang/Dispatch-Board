@@ -214,9 +214,9 @@ describe("application shell Sales Console return navigation", () => {
     expect(markup).not.toContain('aria-label="Dispatch Board navigation"');
   });
 
-  it("keeps the Operations Coordinator sidebar available on Dispatch Board", () => {
+  it("shows the shared Dispatch sidebar to a coordinator and keeps the workspace return", () => {
     currentPathname = "/board";
-    currentSearchParams = new URLSearchParams();
+    currentSearchParams = new URLSearchParams("returnTo=%2Foperations-coordinator");
 
     const markup = renderToStaticMarkup(
       <AppShell user={{ ...testUser, roles: ["Operations Coordinator"] }}>
@@ -224,14 +224,15 @@ describe("application shell Sales Console return navigation", () => {
       </AppShell>
     );
 
-    expect(markup).toContain("app-frame-operations-coordinator");
-    expect(markup).toContain('aria-label="Operations Coordinator navigation"');
-    expect(markup).toContain('href="/board"');
-    expect(markup).toContain("Coordinator Home");
-    expect(markup).toContain("Service Advisor");
-    expect(markup).toContain("Appointment Console");
-    expect(markup).toContain("Check In Vehicle");
-    expect(markup).toContain("Paperwork Center");
+    expect(markup).toContain('aria-label="Dispatch Board navigation"');
+    expect(markup).not.toContain('aria-label="Operations Coordinator sidebar"');
+    expect(markup).toContain("/board/repair-priorities?returnTo=%2Foperations-coordinator");
+    expect(markup).toContain("Live Board");
+    expect(markup).toContain("Daily Priorities");
+    expect(markup).toContain("Projects");
+    expect(markup).not.toContain('href="/manager-review"');
+    expect(markup).toContain('aria-label="Back to My Workspace"');
+    expect(markup).toContain('href="/operations-coordinator"');
   });
 
   it("keeps the Service Advisor sidebar on a manager-contained advisor workspace", () => {

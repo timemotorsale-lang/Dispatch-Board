@@ -21,7 +21,7 @@ import { TimeMotorSalesLogo } from "@/components/brand/time-motor-sales-logo";
 import { CrmModeSwitch } from "@/features/crm/crm-mode-switch";
 import { getAppBreadcrumb } from "./app-topbar-breadcrumbs";
 
-import { getNavigationGroups, getNavigationItemsForPath, isDispatchConsolePath } from "./navigation";
+import { dispatchBoardReturnHref, getNavigationGroups, getNavigationItemsForPath, isDispatchBoardSurface, isDispatchConsolePath, withDispatchBoardReturn } from "./navigation";
 import { isAppointmentConsolePath, isInventoryConsolePath } from "./console-navigation";
 import { useAppearance } from "./appearance";
 import inventoryStatusStyles from "./inventory-status.module.css";
@@ -128,6 +128,7 @@ export function AppTopbar({ collectionsNavigation = false, commandCenterHome, co
     ? "ADVISOR"
     : resolveWorkspaceForPath(user, pathname, preferredWorkspace);
   const permittedWorkspaces = getPermittedWorkspaces(user);
+  const compactDispatch = isDispatchBoardSurface(pathname) && canOpenDispatchBoard(user);
   const canOpenManagementWorkspace = permittedWorkspaces.some((workspace) => workspace.key === "MANAGEMENT");
   const canOpenRoleDispatchBoard = canOpenDispatchBoard(user) && activeWorkspace !== "TECHNICIAN";
   const activeWorkspaceDefinition = getWorkspaceDefinition(activeWorkspace);
@@ -291,10 +292,13 @@ export function AppTopbar({ collectionsNavigation = false, commandCenterHome, co
   );
 
   return (
-    <header className={`app-topbar ccc-topbar${showInventoryStatus ? ` ${inventoryStatusStyles.inventoryHeader}` : ""}${showCrmModeSwitch ? ` ${crmHeaderStyles.header}` : ""}`}>
+    <header className={`app-topbar ccc-topbar${compactDispatch ? " ccc-topbar-dispatch" : ""}${showInventoryStatus ? ` ${inventoryStatusStyles.inventoryHeader}` : ""}${showCrmModeSwitch ? ` ${crmHeaderStyles.header}` : ""}`}>
       {showNavigationMenu ? (
         <WorkspaceNavigationToggle className="topbar-icon topbar-menu" id={navigationId} expanded={navigationExpanded} label="Open navigation" onClick={onMenuOpen} />
       ) : null}
+      {compactDispatch ? <Link aria-label="Back to My Workspace" title="Back to My Workspace" className="ccc-home-link ccc-dispatch-workspace-home" href={dispatchBoardReturnHref(user, sourceReturnTo, preferredWorkspace)}>
+        <House size={16} aria-hidden="true" /><span>My Workspace</span>
+      </Link> : <>
       <Link aria-label={roleWorkspace ? `${activeWorkspaceDefinition.label} Home` : "Time Motor Sales Command Control Center Home"} className="ccc-topbar-brand" href={roleWorkspace ? workspaceHome : "/command-center"}>
         <TimeMotorSalesLogo className="ccc-topbar-brand-horizontal" decorative priority variant="horizontal-reversed" />
         <TimeMotorSalesLogo className="ccc-topbar-brand-mark" decorative priority variant="mark" />
@@ -310,7 +314,7 @@ export function AppTopbar({ collectionsNavigation = false, commandCenterHome, co
         </Link>
       ) : null}
       {showDispatchBoardSwitch ? (
-        <Link aria-label="Open Dispatch Board console" className="ccc-home-link ccc-dispatch-link ccc-global-exit-link" href="/board">
+        <Link aria-label="Open Dispatch Board console" className="ccc-home-link ccc-dispatch-link ccc-global-exit-link" href={withDispatchBoardReturn("/board", roleWorkspace ? workspaceHome : null)}>
           <Columns3 size={15} /><span>Dispatch Board</span>
         </Link>
       ) : null}
@@ -342,10 +346,11 @@ export function AppTopbar({ collectionsNavigation = false, commandCenterHome, co
         {breadcrumbNav}
         {!showCrmModeSwitch && <span className="ccc-dispatch-status"><i aria-hidden="true" />{commandCenterHome ? "CCC online" : activeWorkspace === "ADVISOR" ? "Advisor ready" : dispatchConsole ? "Dispatch online" : "Console active"}</span>}
       </>}
+      </>}
 
       {showCrmModeSwitch ? <CrmModeSwitch /> : null}
 
-      <MobileToolsNavigation key={pathname} />
+      <MobileToolsNavigation key={pathname} showHome={!compactDispatch} />
       <div className="topbar-actions" ref={actionsRef}>
         <div aria-label="Application appearance" className="app-appearance-switch" role="group">
           <button aria-label="Use light appearance" aria-pressed={appearance === "light"} className={appearance === "light" ? "active" : ""} onClick={() => setAppearance("light")} title="Light appearance" type="button"><Sun size={14} /><span>Light</span></button>

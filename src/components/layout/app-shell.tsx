@@ -6,7 +6,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { canUseStaffCalendar } from "@/server/policies/access";
-import { getPermittedWorkspaces, resolveWorkspaceForPath, type WorkspaceKey } from "@/server/auth/navigation";
+import { getPermittedWorkspaces, type WorkspaceKey } from "@/server/auth/navigation";
 import { SessionHealthGuard } from "@/features/auth/session-health-guard";
 
 import { AppSidebar } from "./app-sidebar";
@@ -62,7 +62,6 @@ function AppShellContent({ children, collectionsNavigation = false, preferredWor
   const salesConsole = isSalesConsolePath(pathname);
   const operationsCoordinatorConsole = isOperationsCoordinatorConsolePath(pathname);
   const dispatchConsole = isDispatchConsolePath(pathname) && !isInventoryConsolePath(pathname) && !isAppointmentConsolePath(pathname) && !isSalesConsolePath(pathname);
-  const operationsCoordinatorBoard = pathname === "/board" && resolveWorkspaceForPath(user, pathname, preferredWorkspace) === "OPERATIONS_COORDINATOR";
   const containedConsoleWorkspace: WorkspaceKey | null = managerContext
     ? searchParams.get("launch") === "advisor" || pathname === "/vehicles/advisor"
       ? "ADVISOR"
@@ -158,7 +157,7 @@ function AppShellContent({ children, collectionsNavigation = false, preferredWor
         !commandCenterHome ? "app-frame-console" : "",
         consoleNavigation || managerWorkspaceHome || tasksConsoleHome ? "app-frame-console-sidebar" : "",
         salesConsole ? "app-frame-sales-standalone" : "",
-        operationsCoordinatorConsole || operationsCoordinatorBoard ? "app-frame-operations-coordinator" : "",
+        operationsCoordinatorConsole ? "app-frame-operations-coordinator" : "",
         tasksWorkspace ? `app-frame-workspace-${mode}` : ""
       ].filter(Boolean).join(" ")}
     >

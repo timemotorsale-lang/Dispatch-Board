@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { withDispatchBoardReturn } from "@/components/layout/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { dailyPriorityLimits, myStartDayHref, normalizeDailyPriorityGroup } from "@/lib/daily-priority-entry";
 import styles from "./repair-priority-queue.module.css";
@@ -43,12 +44,13 @@ type Queue = {
   rows: RepairRow[];
 };
 
-export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, linkRow, linkAppointment }: {
+export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, linkRow, linkAppointment, workspaceReturnTo }: {
   initialDate: string;
   initialToday: string;
   fixedDate: boolean;
   linkRow?: string;
   linkAppointment?: string;
+  workspaceReturnTo?: string | null;
 }) {
   const [selectedDate, setSelectedDate] = useState(fixedDate ? initialDate : "");
   const [queue, setQueue] = useState<Queue | null>(null);
@@ -121,6 +123,7 @@ export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, link
   function renderCard(row: RepairRow, data: Queue) {
     return <RepairCard key={row.id} row={row} queue={data}
       initiallyExpanded={resolveHandoff && linkRow === row.id}
+      workspaceReturnTo={workspaceReturnTo}
       proposedAppointment={linkRow === row.id ? linkAppointment : undefined}
       onSave={(carriedDate) => {
         if (carriedDate) setCarriedTo(carriedDate);
@@ -133,7 +136,7 @@ export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, link
       <header>
         <h1>{date === (queue?.today ?? initialToday) ? "Today’s Daily Priorities" : "Daily Priorities"}</h1>
         <p>See what your location team has shared for this day. Unfinished priorities move to another day only when someone carries them forward.</p>
-        <Link href={`/board?date=${date}`}>Dispatch Board</Link>
+        <Link href={withDispatchBoardReturn(`/board?date=${date}`, workspaceReturnTo)}>Dispatch Board</Link>
         {" · "}
         <Link href={`/appointments?view=calendar&localDate=${date}`}>Appointment calendar</Link>
         <div className={styles.actions}>
@@ -176,7 +179,7 @@ export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, link
           setRefresh((value) => value + 1);
         }} />}
       {created && <p role="status">Priority posted with {created.count} {created.count === 1 ? "work item" : "work items"} for your team.</p>}
-      {carriedTo && <p role="status">Priority carried forward. <Link href={`/board/repair-priorities?date=${carriedTo}`}>Open {carriedTo}</Link></p>}
+      {carriedTo && <p role="status">Priority carried forward. <Link href={withDispatchBoardReturn(`/board/repair-priorities?date=${carriedTo}`, workspaceReturnTo)}>Open {carriedTo}</Link></p>}
       {error ? <p role="alert">{error}</p> : !queue || queue.date !== date ? <p>Loading Daily Priorities…</p> :
         queue.rows.length ? queue.rows.map((row) => {
           if (!row.group) return renderCard(row, queue);
@@ -277,11 +280,12 @@ function DailyPriorityComposer({ date, today, viewerId, onMoveToToday, onCancel,
   </form>;
 }
 
-function RepairCard({ row, queue, initiallyExpanded, proposedAppointment, onSave }: {
+function RepairCard({ row, queue, initiallyExpanded, proposedAppointment, onSave, workspaceReturnTo }: {
   row: RepairRow;
   queue: Queue;
   initiallyExpanded: boolean;
   proposedAppointment?: string;
+  workspaceReturnTo?: string | null;
   onSave: (carriedDate?: string) => void;
 }) {
   const [expanded, setExpanded] = useState(initiallyExpanded);
@@ -306,7 +310,7 @@ function RepairCard({ row, queue, initiallyExpanded, proposedAppointment, onSave
   followingDay.setUTCDate(followingDay.getUTCDate() + 1);
   const nextDate = followingDay.toISOString().slice(0, 10);
   const firstCarryDate = nextDate > queue.today ? nextDate : queue.today;
-  const returnTo = `/board/repair-priorities?${new URLSearchParams({ date: queue.date, linkRow: row.id })}`;
+  const returnTo = withDispatchBoardReturn(`/board/repair-priorities?${new URLSearchParams({ date: queue.date, linkRow: row.id })}`, workspaceReturnTo);
   const schedule = new URLSearchParams({
     action: "new", purpose: "repair", localDate: queue.date,
     vehicleReference: row.vehicle, reason: row.summary.slice(0, 500), returnTo

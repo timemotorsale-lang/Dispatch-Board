@@ -37,7 +37,11 @@ import type { AuthenticatedUser } from "@/server/auth/store";
 import { CRM_CUSTOMER_LANDING_HREF, CRM_NEXT_CUSTOMERS_HREF, CRM_NEXT_HOME_HREF } from "@/features/crm/crm-route-authority";
 import {
   canOpenDispatchBoard,
+  getDefaultLandingRoute,
+  getSafePostLoginRedirect,
+  getPermittedWorkspaces,
   getWorkspaceKey,
+  isRoutePermittedForUser,
   resolveWorkspaceForPath,
   type WorkspaceKey
 } from "@/server/auth/navigation";
@@ -618,10 +622,42 @@ export function getNavigationItemsForPath(
   pathname: string,
   preferredWorkspace?: WorkspaceKey | null
 ) {
+  if (isDispatchBoardSurface(pathname) && canOpenDispatchBoard(user)) return getFullDispatchBoardNavigation(user);
   return getDispatchNavigationItems(
     user,
     resolveWorkspaceForPath(user, pathname, preferredWorkspace)
   );
+}
+
+export function isDispatchBoardSurface(pathname: string) {
+  return pathname === "/board" || pathname.startsWith("/board/");
+}
+
+export function getFullDispatchBoardNavigation(user: AuthenticatedUser) {
+  return dispatchNavigationItems.filter((item) => {
+    if (item.isVisible && !item.isVisible(user)) return false;
+    if (item.href === CRM_NEXT_HOME_HREF) return true; // Checked by the CRM capability above.
+    if (item.href === "/growth") {
+      return getPermittedWorkspaces(user).some(({ key }) => key === "MANAGEMENT" || key === "MARKETING");
+    }
+    return isRoutePermittedForUser(user, item.href);
+  });
+}
+
+export function dispatchBoardReturnHref(user: AuthenticatedUser, returnTo: string | null, preferred?: WorkspaceKey | null) {
+  const safe = getSafePostLoginRedirect(returnTo, "");
+  return safe && !isDispatchBoardSurface(safe.split(/[?#]/, 1)[0]) && isRoutePermittedForUser(user, safe)
+    ? safe : getDefaultLandingRoute(user, preferred);
+}
+
+export function withDispatchBoardReturn(href: string, returnTo: string | null | undefined) {
+  const safe = getSafePostLoginRedirect(returnTo, "");
+  if (!safe || isDispatchBoardSurface(safe.split(/[?#]/, 1)[0]) || !isDispatchBoardSurface(href.split(/[?#]/, 1)[0])) return href;
+  const [path, hash] = href.split("#", 2);
+  const [pathname, query] = path.split("?", 2);
+  const params = new URLSearchParams(query);
+  params.set("returnTo", safe);
+  return `${pathname}?${params}${hash ? `#${hash}` : ""}`;
 }
 
 export function isDispatchConsolePath(pathname: string) {

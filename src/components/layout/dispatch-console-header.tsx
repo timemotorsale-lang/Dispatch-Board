@@ -7,6 +7,7 @@ import { useMemo, useState } from "react";
 
 import type { AuthenticatedUser } from "@/server/auth/store";
 import {
+  canOpenDispatchBoard,
   getWorkspaceDefinition,
   resolveWorkspaceForPath,
   type WorkspaceKey
@@ -14,7 +15,7 @@ import {
 import { isManager } from "@/server/policies/access";
 import { CRM_NEXT_CUSTOMERS_HREF } from "@/features/crm/crm-route-authority";
 
-import { getNavigationItemsForPath } from "./navigation";
+import { getNavigationItemsForPath, isDispatchBoardSurface, withDispatchBoardReturn } from "./navigation";
 import { searchWorkflowFinder } from "./workflow-finder-registry";
 
 type DispatchConsoleHeaderProps = {
@@ -135,7 +136,8 @@ export function DispatchConsoleHeaderView({
 }) {
   const dateQuery = boardDate ? `date=${encodeURIComponent(boardDate)}` : "";
   const items = getNavigationItemsForPath(user, pathname, preferredWorkspace);
-  const dispatchHref = dateQuery ? `/board?${dateQuery}` : "/board";
+  const boardSurface = isDispatchBoardSurface(pathname);
+  const dispatchHref = withDispatchBoardReturn(dateQuery ? `/board?${dateQuery}` : "/board", boardSurface ? returnTo : null);
   const activeItem = items.find((item) => {
     if (!isActiveDestination(pathname, live, item.href)) return false;
     const expectedDepartment = item.activeQuery?.department;
@@ -147,7 +149,7 @@ export function DispatchConsoleHeaderView({
     : getConsoleCopy(pathname, live);
   const workspace = resolveWorkspaceForPath(user, pathname, preferredWorkspace);
   const workspaceDefinition = getWorkspaceDefinition(workspace);
-  const roleWorkspace = workspace !== "MANAGEMENT";
+  const roleWorkspace = workspace !== "MANAGEMENT" && (!boardSurface || !canOpenDispatchBoard(user));
   const canOpenManagerWorkspace = isManager(user);
   const roleCopy = workspace === "TECHNICIAN" && pathname === "/my-tasks/available"
     ? { title: "Available Work", description: "Eligible work ready for you to claim" }
@@ -162,9 +164,9 @@ export function DispatchConsoleHeaderView({
   const diagnosticsReturnHref = returnTo ?? "/diagnostics/labor-guide";
 
   const getWorkspaceHref = (href: string) => {
-    if (href.startsWith("/board?view=live")) return `/board?${["view=live", dateQuery].filter(Boolean).join("&")}`;
-    if (!dateQuery || href.includes("date=")) return href;
-    return `${href}${href.includes("?") ? "&" : "?"}${dateQuery}`;
+    const dated = href.startsWith("/board?view=live") ? `/board?${["view=live", dateQuery].filter(Boolean).join("&")}`
+      : !dateQuery || href.includes("date=") ? href : `${href}${href.includes("?") ? "&" : "?"}${dateQuery}`;
+    return withDispatchBoardReturn(dated, boardSurface ? returnTo : null);
   };
 
   return (

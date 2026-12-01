@@ -33265,6 +33265,29 @@ html[data-app-theme="dark"] .app-content :where(
 .appointment-schedule-heading { display: flex; align-items: center; gap: .65rem; }
 .appointment-schedule-heading > div { min-width: 0; }
 .app-sidebar > .workspace-navigation-desktop { margin-block-end: 6px; }
+
+.ccc-topbar.ccc-topbar-dispatch {
+  flex-wrap: nowrap;
+  gap: .45rem;
+  justify-content: flex-start;
+}
+.ccc-topbar-dispatch > .ccc-dispatch-workspace-home {
+  flex: 0 0 auto;
+  min-height: 40px;
+  margin-inline-end: 0;
+}
+.ccc-topbar-dispatch > .topbar-actions { margin-inline-start: auto; }
+.ccc-topbar-dispatch .ccc-search-trigger { width: 40px; min-width: 40px; padding-inline: 0; justify-content: center; }
+.ccc-topbar-dispatch .ccc-search-trigger :is(span, kbd) { display: none; }
+@media (min-width: 430px) {
+  .ccc-topbar-dispatch .ccc-dispatch-workspace-home span {
+    position: static;
+    overflow: visible;
+    width: auto;
+    height: auto;
+    clip: auto;
+  }
+}
 @media (min-width: 981px) {
   .app-frame[data-workspace-nav="collapsed"]:has(> .app-sidebar) { grid-template-columns: 60px minmax(0, 1fr); }
   .app-frame[data-workspace-nav="collapsed"] > .app-sidebar { width: 60px; padding-inline: 7px; }

@@ -12,6 +12,7 @@ import { TimeMotorSalesLogo } from "@/components/brand/time-motor-sales-logo";
 import { withManagerWorkspaceContext, type ManagerWorkspaceContext } from "@/lib/manager-workspace-context";
 
 import type { ConsoleNavigationDefinition } from "./console-navigation";
+import { isDispatchBoardSurface, withDispatchBoardReturn } from "./navigation";
 
 type ConsoleSidebarProps = {
   console: ConsoleNavigationDefinition;
@@ -52,6 +53,10 @@ export function ConsoleSidebar({ console, isOpen, managerContext, onClose, prese
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const selectedBoardDate = searchParams.get("date");
+  const boardReturnTo = isDispatchBoardSurface(pathname)
+    ? searchParams.get("returnTo")
+    : console.homeHref !== "/board" ? console.homeHref : null;
+  const boardHref = (href: string) => withDispatchBoardReturn(href, boardReturnTo);
   const containedHref = (href: string) => managerContext
     ? withManagerWorkspaceContext(href, managerContext.mode, {
         launch: preserveAdvisorLaunch && href.split(/[?#]/, 1)[0] === "/vehicles/advisor" ? "advisor" : undefined
@@ -62,7 +67,7 @@ export function ConsoleSidebar({ console, isOpen, managerContext, onClose, prese
     <aside id={navigation?.id} aria-label={`${console.subtitle} sidebar`} className={["app-sidebar", "app-sidebar-navigation-pane", "console-sidebar", isOpen ? "app-sidebar-open" : ""].filter(Boolean).join(" ")}>
       {navigation?.desktopToggle}
       <div className="sidebar-brand-row">
-        <Link aria-label={`${console.subtitle} home`} className="sidebar-brand" href={containedHref(console.homeHref)} onClick={onClose}>
+        <Link aria-label={`${console.subtitle} home`} className="sidebar-brand" href={containedHref(boardHref(console.homeHref))} onClick={onClose}>
           <span className="sidebar-logo" aria-hidden="true"><TimeMotorSalesLogo decorative priority variant="mark" /></span>
           <span><strong>{console.title}</strong><small>{console.subtitle}</small></span>
         </Link>
@@ -87,7 +92,7 @@ export function ConsoleSidebar({ console, isOpen, managerContext, onClose, prese
         {console.items.map((item) => {
           const Icon = item.icon;
           const active = isActive(pathname, searchParams, item);
-          const href = containedHref(preserveBoardDate(item.href, selectedBoardDate));
+          const href = containedHref(boardHref(preserveBoardDate(item.href, selectedBoardDate)));
 
           const className = ["sidebar-link", item.isNested ? "sidebar-link-child" : "", active ? "sidebar-link-active" : ""].filter(Boolean).join(" ");
 

@@ -10,7 +10,7 @@ import styles from "./mobile-tools-navigation.module.css";
 
 const toolIcons = { photo: Camera, barcode: ScanBarcode, "id-front": IdCard, "id-barcode": IdCard, document: FileText };
 
-export function MobileToolsNavigation({ standalone = false }: { standalone?: boolean }) {
+export function MobileToolsNavigation({ showHome = true, standalone = false }: { showHome?: boolean; standalone?: boolean }) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const detailsRef = useRef<HTMLDetailsElement>(null);
@@ -36,7 +36,7 @@ export function MobileToolsNavigation({ standalone = false }: { standalone?: boo
   }
 
   return <nav className={`${styles.toolbar} ${standalone ? styles.standalone : ""}`} aria-label="Mobile home and capture tools">
-    <Link aria-label="Mobile home" className={styles.home} href={MOBILE_HOME_HREF} prefetch={false}><House aria-hidden="true" size={19} /><span>Home</span></Link>
+    {showHome ? <Link aria-label="Mobile home" className={styles.home} href={MOBILE_HOME_HREF} prefetch={false}><House aria-hidden="true" size={19} /><span>Home</span></Link> : null}
     <details className={styles.launcher} ref={detailsRef}>
       <summary aria-label="Scan and capture"><Camera aria-hidden="true" size={19} /><span>Capture</span><ChevronDown aria-hidden="true" size={16} /></summary>
       <div className={styles.panel}>

@@ -1,6 +1,7 @@
 ﻿"use client";
 
 import Link from "next/link";
+import { withDispatchBoardReturn } from "@/components/layout/navigation";
 import { useEffect, useEffectEvent, useRef, useState, useTransition } from "react";
 
 import { EmptyStateCard, ErrorStateCard, LoadingStateCard } from "@/components/ui/state-card";
@@ -36,6 +37,7 @@ import {
 import { BoardToolbar } from "./board-toolbar";
 
 type BoardScreenProps = {
+  workspaceReturnTo?: string | null;
   assignableUsers: ActiveUserSummary[];
   initialBoardDate: string;
   todayBoardDate: string;
@@ -158,6 +160,7 @@ function getLiveStatusTone(isRefreshing: boolean, delayed = false) {
 }
 
 export function BoardScreen({
+  workspaceReturnTo,
   assignableUsers,
   initialBoardDate,
   todayBoardDate,
@@ -421,7 +424,7 @@ export function BoardScreen({
         informational={initialView === "live"}
         toolbar={
           <>
-            <Link className="pill pill-secondary" href={`/board/repair-priorities?date=${selectedBoardDate}`}>Daily Priorities</Link>
+            <Link className="pill pill-secondary" href={withDispatchBoardReturn(`/board/repair-priorities?date=${selectedBoardDate}`, workspaceReturnTo)}>Daily Priorities</Link>
             <span className={getLiveStatusTone(isRefreshing, updatesDelayed)}>
               {updatesDelayed ? "Updates delayed" : isRefreshing ? "Updating..." : "Live"}
             </span>
