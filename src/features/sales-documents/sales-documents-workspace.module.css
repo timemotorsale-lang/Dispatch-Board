@@ -74,3 +74,8 @@
 .workspace button.completeSaleButton:hover:not(:disabled) { background: #c5e7cf; }
 .saleCompletion a { color: #17459c; text-decoration: underline; }
 .workspace li[id^="paperwork-item-"] { scroll-margin-top: 110px; }
+.dealStatusMenu { position: relative; flex: 0 0 auto; }
+.dealStatusMenu summary { display: inline-flex; align-items: center; gap: .35rem; cursor: pointer; border-radius: .35rem; }
+.dealStatusMenu summary::-webkit-details-marker { display: none; }
+.dealStatusOptions { position: absolute; z-index: 4; inset-inline-end: 0; top: 100%; display: grid; gap: .35rem; width: max-content; max-width: min(260px, 75vw); padding: .55rem; margin-top: .35rem; border: 1px solid var(--border, #cbd5e1); border-radius: .5rem; background: var(--surface, #fff); box-shadow: 0 5px 16px #17243c29; }
+.dealStatusOptions button { text-align: start; }

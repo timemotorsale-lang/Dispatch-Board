@@ -97,6 +97,21 @@ describe("Saved deal draft controls", () => {
     await expect(saveDealDeskDraft(actor, draft)).rejects.toMatchObject({ status: 409 });
     expect(mocks.updateMany).not.toHaveBeenCalled();
   });
+  it("saves corrections on the same pending draft but refuses a different vehicle or ordinary status change", async () => {
+    const statusHistory = [{ from: "SOLD", to: "PENDING", action: "MOVE_PENDING" }];
+    const current = { ...draft, organizationId: "test-org", ownerUserId: actor.id, status: "PENDING", statusHistory, customerId: null, dealNumber: 1234 };
+    mocks.findUnique.mockResolvedValue(current);
+    mocks.findUniqueOrThrow.mockResolvedValue(current);
+    mocks.updateMany.mockResolvedValue({ count: 1 });
+    await expect(saveDealDeskDraft(actor, { ...draft, vehicleReference: "Different vehicle" })).rejects.toMatchObject({ status: 422 });
+    await expect(saveDealDeskDraft(actor, { ...draft, status: "LOST" })).rejects.toMatchObject({ status: 409 });
+    await expect(saveDealDeskDraft(actor, { ...draft, snapshot: { ...draft.snapshot, jackets: { bhph: "packet-from-another-deal" } } })).rejects.toMatchObject({ status: 422 });
+    await expect(saveDealDeskDraft(actor, { ...draft, snapshot: { ...draft.snapshot, "bhph:vehicleFacts": { stockNumber: "Different stock" } } })).rejects.toMatchObject({ status: 422 });
+    const snapshot = { "bhph:terms": { salePrice: "$14500" } };
+    await expect(saveDealDeskDraft({ ...actor, dealStatusRestricted: true }, { ...draft, snapshot })).resolves.toMatchObject({ dealNumber: 1234 });
+    expect(mocks.updateMany).toHaveBeenCalledOnce();
+    expect(mocks.updateMany.mock.calls[0][0].data).toMatchObject({ status: "PENDING", snapshot, statusHistory: [...statusHistory, expect.objectContaining({ action: "CORRECTIONS_SAVED", actorId: actor.id })] });
+  });
   it("rejects oversized snapshots, invalid pathways and missing working data", async () => {
     await expect(saveDealDeskDraft(actor, { ...draft, pathway: "unknown" })).rejects.toMatchObject({ status: 400 });
     await expect(saveDealDeskDraft(actor, { ...draft, snapshot: null })).rejects.toMatchObject({ status: 400 });

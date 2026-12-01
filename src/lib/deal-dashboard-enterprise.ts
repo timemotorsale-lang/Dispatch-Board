@@ -49,5 +49,5 @@ export function financialEntryError(entries: DealFinancialEntry[], proposed: Pic
   if (proposed.kind === "REFUND") return original.kind !== "PAYMENT" ? "A refund must reference an original payment." : proposed.amountCents > original.amountCents - refunds.reduce((sum, entry) => sum + entry.amountCents, 0) ? "The refund exceeds the original payment's remaining refundable amount." : null;
   return proposed.amountCents !== original.amountCents ? "A reversal must match the full original amount." : original.kind === "PAYMENT" && refunds.length ? "Reverse its recorded refunds before reversing this payment." : null;
 }
-export type DealMilestone = { state: "VERIFIED" | "NOT_REQUIRED" | "PENDING"; reference: string; reason: string; actorName: string; at: string };
+export type DealMilestone = { state: "VERIFIED" | "NOT_REQUIRED" | "PENDING"; reference: string; reason: string; actorName: string; at: string; businessDate?: string | null };
 export type DealWorkIndicators = { canEdit: boolean; ageDays: number; soldAgeDays: number; unattended: boolean; overdue: boolean; returnDueAt: string | null; alerts: string[]; funding: DealMilestone | null; delivery: DealMilestone | null; title?: DealMilestone | null; financials: ReturnType<typeof summarizeDealFinancials> | null };

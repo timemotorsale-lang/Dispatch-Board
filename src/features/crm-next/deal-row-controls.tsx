@@ -40,7 +40,7 @@ export function DealRowStatus({ deal, onDetails }: { deal: DealLibraryRow; onDet
   </div>;
 }
 
-export function DealRowActions({ deal, canManage, disabled, archiveBusy, onOpen, onDetails, onLifecycle, onArchive }: { deal: DealLibraryRow; canManage: boolean; disabled: boolean; archiveBusy: boolean; onOpen: () => void; onDetails: (tab: string) => void; onLifecycle: (action: DealLifecycleAction) => void; onArchive: () => void }) {
+export function DealRowActions({ deal, canManage, canChangeStatus = true, disabled, archiveBusy, onOpen, onDetails, onLifecycle, onArchive }: { deal: DealLibraryRow; canManage: boolean; canChangeStatus?: boolean; disabled: boolean; archiveBusy: boolean; onOpen: () => void; onDetails: (tab: string) => void; onLifecycle: (action: DealLifecycleAction) => void; onArchive: () => void }) {
   const repair = deal.pathway === "repairs";
   const inactive = ["ARCHIVED", "CANCELLED", "LOST"].includes(deal.status);
   const preserved = ["CLOSED", "DELIVERED_FUNDING_PENDING", "UNWIND_PENDING"].includes(deal.packetState || "");
@@ -48,9 +48,9 @@ export function DealRowActions({ deal, canManage, disabled, archiveBusy, onOpen,
   const canClose = !inactive && Boolean(deal.draftId) && (deal.indicators?.canEdit !== false || canManage) && ["SALES", "LEASING"].includes(dealGroup(deal.pathway)) && deal.packetState !== "UNWIND_PENDING";
   const paperwork = canClose && deal.status === "SOLD" && deal.stage !== "Completed";
   const primary = paperwork ? "paperwork" : canContinue && deal.stage !== "Completed" ? "continue" : deal.jacketId ? "packet" : "details";
-  const canReopen = canManage && Boolean(deal.draftId && deal.jacketId) && ["SALES", "LEASING"].includes(dealGroup(deal.pathway)) && ["CLOSED", "DELIVERED_FUNDING_PENDING"].includes(deal.packetState || "") && !inactive;
+  const canReopen = canChangeStatus && canManage && Boolean(deal.draftId && deal.jacketId) && ["SALES", "LEASING"].includes(dealGroup(deal.pathway)) && ["CLOSED", "DELIVERED_FUNDING_PENDING"].includes(deal.packetState || "") && !inactive;
   const hasRentalHold = deal.rental && !["DRAFT", "COMPLETE", "CANCELLED"].includes(deal.rental.stage);
-  const canArchive = !hasRentalHold && !preserved && Boolean(deal.draftId) && deal.indicators?.canEdit !== false && Number.isInteger(deal.draftRevision) && ["IN_PROGRESS", "PENDING"].includes(deal.status);
+  const canArchive = canChangeStatus && !hasRentalHold && !preserved && Boolean(deal.draftId) && deal.indicators?.canEdit !== false && Number.isInteger(deal.draftRevision) && ["IN_PROGRESS", "PENDING"].includes(deal.status);
   const loanerHref = `/crm-next/deals/start?${new URLSearchParams({ new: "1", pathway: "vehicle-loaner", ...(deal.draftId ? { sourceDraftId: deal.draftId } : { sourceJacketId: deal.jacketId || deal.id }) })}`;
   const menuItem = { role: "menuitem", tabIndex: -1 } as const;
   const rental = deal.rental;
@@ -72,7 +72,7 @@ export function DealRowActions({ deal, canManage, disabled, archiveBusy, onOpen,
         {!inactive && <button {...menuItem} type="button" disabled={disabled} onClick={() => onDetails("Follow-ups")}>Set deal reminder</button>}
         {!inactive && !["vehicle-loaner", "daily-rental", "test-drive"].includes(deal.pathway) && <Link {...menuItem} href={loanerHref}>Issue loaner</Link>}
       </div>
-      {canClose && !["SOLD", "COMPLETED"].includes(deal.status) && deal.stage !== "Completed" && <><div role="separator" /><button {...menuItem} type="button" disabled={disabled} onClick={() => onLifecycle("MARK_SOLD")}>Mark sold</button></>}
+      {canChangeStatus && canClose && !["SOLD", "COMPLETED"].includes(deal.status) && deal.stage !== "Completed" && <><div role="separator" /><button {...menuItem} type="button" disabled={disabled} onClick={() => onLifecycle("MARK_SOLD")}>Mark sold</button></>}
       {(canReopen || canArchive) && <><div role="separator" /><div role="group" aria-label="Manager and archive actions">
         {canReopen && <><button {...menuItem} type="button" disabled={disabled} onClick={() => onLifecycle("REOPEN")}>Reopen for corrections</button><button {...menuItem} type="button" disabled={disabled} className={styles.rowCautionAction} onClick={() => onLifecycle("REQUEST_UNWIND")}>Request unwind review</button></>}
         {canArchive && <button {...menuItem} type="button" disabled={disabled || archiveBusy} className={styles.rowCautionAction} onClick={onArchive}>Archive duplicate</button>}

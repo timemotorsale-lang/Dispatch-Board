@@ -30,7 +30,7 @@ describe("existing-deal lifecycle transaction", () => {
     mocks.version.mockImplementation(async ({ data }) => jacket.versions.unshift({ ...data, finalizedAt: new Date() }));
     mocks.transaction.mockImplementation(async run => {
       const before = structuredClone({ draft, jacket });
-      try { return await run({ dealDeskDraft: { findFirst: mocks.draft, updateMany: mocks.draftUpdate, update: mocks.draftSnapshot }, salesDocumentJacket: { findFirst: mocks.jacket, findMany: mocks.jacketMatches, findUnique: mocks.jacketExisting, create: mocks.jacketCreate, updateMany: mocks.jacketLock, update: mocks.jacketUpdate }, documentLibraryPacket: { create: mocks.packetCreate }, salesDocumentPacketVersion: { create: mocks.version }, documentLibraryAuditEvent: { create: mocks.audit } }); }
+      try { return await run({ dealDeskDraft: { findFirst: mocks.draft, findMany: async () => [draft], updateMany: mocks.draftUpdate, update: mocks.draftSnapshot }, salesDocumentJacket: { findFirst: mocks.jacket, findMany: mocks.jacketMatches, findUnique: mocks.jacketExisting, create: mocks.jacketCreate, updateMany: mocks.jacketLock, update: mocks.jacketUpdate }, documentLibraryPacket: { create: mocks.packetCreate }, salesDocumentPacketVersion: { create: mocks.version }, documentLibraryAuditEvent: { create: mocks.audit } }); }
       catch (error) { draft = before.draft; jacket = before.jacket; throw error; }
     });
   });
@@ -132,10 +132,75 @@ describe("existing-deal lifecycle transaction", () => {
   });
   it("requests unwind review without confirming a refund or removing the original packet", async () => {
     jacket.state = "CLOSED"; draft.status = "SOLD";
-    await expect(manageDealLifecycle(actor(), request("REQUEST_UNWIND"))).resolves.toMatchObject({ state: "UNWIND_PENDING", status: "PENDING" });
+    const unwind = { ...request("REQUEST_UNWIND"), confirmed: true };
+    await expect(manageDealLifecycle(actor(["Finance"]), unwind)).rejects.toMatchObject({ status: 403 });
+    await expect(manageDealLifecycle(actor(["General Manager"]), { ...unwind, confirmed: false })).rejects.toMatchObject({ status: 400 });
+    await expect(manageDealLifecycle(actor(["General Manager"]), unwind)).resolves.toMatchObject({ state: "UNWIND_PENDING", status: "PENDING" });
     expect(mocks.audit.mock.calls[0][0].data.note).toContain("No funds were reversed");
     await expect(manageDealLifecycle(actor(), { ...request(), revision: 4, jacketRevision: 6 })).rejects.toMatchObject({ status: 409 });
     expect(mocks.version).not.toHaveBeenCalled();
+  });
+  it("moves a finalized sale to Pending with permission and confirmation, preserving the original version", async () => {
+    draft.snapshot = { jackets: { "lease-to-own": jacket.id }, "desk:soldVehicleId": "vehicle-1" };
+    jacket.state = "CLOSED";
+    const originalDate = "2026-10-15T18:00:00.000Z";
+    jacket.versions = [{ version: 1, disposition: "CLOSED", phase: "CLOSING", finalizedAt: new Date(originalDate) }];
+    draft.statusHistory = [{ from: "IN_PROGRESS", to: "SOLD", at: originalDate }];
+    const move = { ...request("MOVE_PENDING"), confirmed: true };
+    await expect(manageDealLifecycle(actor(), { ...move, confirmed: false })).rejects.toMatchObject({ status: 400 });
+    await expect(manageDealLifecycle({ ...actor(["Sales"]), dealStatusRestricted: true }, move)).rejects.toMatchObject({ status: 403 });
+    await expect(manageDealLifecycle(actor(), { ...move, jacketRevision: 4 })).rejects.toMatchObject({ status: 409 });
+    expect(mocks.draftUpdate).not.toHaveBeenCalled();
+    await expect(manageDealLifecycle(actor(["Sales"]), move)).resolves.toMatchObject({ id: draft.id, status: "PENDING", state: "WORKING" });
+    expect(draft.dealNumber).toBe(1234);
+    expect(jacket.versions).toHaveLength(1);
+    expect(draft.statusHistory.at(-1)).toMatchObject({ from: "SOLD", to: "PENDING", effectiveAt: originalDate, reason: move.note });
+    await expect(manageDealLifecycle(actor(), move)).rejects.toMatchObject({ status: 409 });
+
+    const sold = { ...request("MARK_SOLD"), revision: 4, confirmed: true };
+    await expect(manageDealLifecycle(actor(["Sales"]), sold)).rejects.toThrow("save the corrected details");
+    draft.statusHistory.push({ from: "PENDING", to: "PENDING", action: "CORRECTIONS_SAVED" });
+    await expect(manageDealLifecycle(actor(["Sales"]), { ...sold, confirmed: false })).rejects.toMatchObject({ status: 400 });
+    await expect(manageDealLifecycle(actor(["Sales"]), sold)).resolves.toMatchObject({ id: draft.id, status: "SOLD", state: "WORKING" });
+    expect(draft.statusHistory.at(-1)).toMatchObject({ effectiveAt: originalDate });
+    expect(jacket.versions).toHaveLength(1);
+  });
+  it("lets the deal owner move an unfinalized sale to pending without creating a packet", async () => {
+    draft.snapshot = { "desk:soldVehicleId": "vehicle-1" };
+    await expect(manageDealLifecycle(actor(["Sales"]), { ...request("MOVE_PENDING"), jacketId: undefined, confirmed: true })).resolves.toMatchObject({ status: "PENDING", jacketId: null });
+    expect(mocks.jacketCreate).not.toHaveBeenCalled();
+  });
+  it("rejects an unconfirmed, impossible or stale sold date and records the old and new dates without changing status", async () => {
+    draft.snapshot = {};
+    draft.statusHistory = [{ from: "IN_PROGRESS", to: "SOLD", at: "2025-04-03T18:00:00.000Z" }];
+    const change = { id: draft.id, revision: 3, action: "CORRECT_DEAL_DATE", field: "SOLD", previousDate: "2025-04-03", businessDate: "2025-04-02", note: "Corrected from the signed agreement.", confirmed: true };
+    await expect(manageDealLifecycle(actor(["Sales"]), { ...change, confirmed: false })).rejects.toMatchObject({ status: 400 });
+    await expect(manageDealLifecycle(actor(["Sales"]), { ...change, businessDate: "2025-02-30" })).rejects.toMatchObject({ status: 400 });
+    await expect(manageDealLifecycle(actor(["Sales"]), { ...change, previousDate: "2025-04-01" })).rejects.toMatchObject({ status: 409 });
+    expect(mocks.draftUpdate).not.toHaveBeenCalled();
+    await expect(manageDealLifecycle(actor(["Sales"]), change)).resolves.toMatchObject({ status: "SOLD", businessDate: "2025-04-02" });
+    expect(draft.statusHistory.at(-1)).toMatchObject({ action: "CORRECT_DEAL_DATE", field: "SOLD", previousDate: "2025-04-03", businessDate: "2025-04-02", actorId: "staff-1" });
+  });
+  it("rolls back re-marking Sold if inventory resolves to a different vehicle", async () => {
+    draft.status = "PENDING";
+    draft.snapshot = { "desk:soldVehicleId": "original-vehicle" };
+    draft.statusHistory = [{ action: "MOVE_PENDING", from: "SOLD", to: "PENDING" }, { action: "CORRECTIONS_SAVED", from: "PENDING", to: "PENDING" }];
+    mocks.draft.mockResolvedValueOnce(structuredClone(draft)).mockResolvedValueOnce({ snapshot: { "desk:soldVehicleId": "different-vehicle" } });
+    await expect(manageDealLifecycle(actor(["Sales"]), { ...request("MARK_SOLD"), jacketId: undefined, confirmed: true })).rejects.toThrow("original vehicle");
+    expect(draft.status).toBe("PENDING");
+    expect(draft.revision).toBe(3);
+  });
+  it("allows a manager to escalate a correction to unwind and prevents restoring it as sold", async () => {
+    const manager = actor(["General Manager"]);
+    draft.status = "PENDING";
+    draft.statusHistory = [{ action: "MOVE_PENDING", from: "SOLD", to: "PENDING" }, { action: "CORRECTIONS_SAVED", from: "PENDING", to: "PENDING" }];
+    jacket.versions = [{ version: 1, disposition: "CLOSED", phase: "CLOSING", finalizedAt: new Date() }];
+    await expect(updateSalesDocumentJacket(manager, jacket.id, { action: "FINALIZE", revision: 5 })).rejects.toThrow("mark the linked deal Sold");
+    await expect(updateSalesDocumentJacket(manager, jacket.id, { action: "REQUEST_UNWIND", revision: 5 })).rejects.toThrow("linked deal's status menu");
+    expect(mocks.jacketLock).not.toHaveBeenCalled();
+    await expect(manageDealLifecycle(manager, { ...request("REQUEST_UNWIND"), confirmed: true })).resolves.toMatchObject({ state: "UNWIND_PENDING" });
+    await expect(manageDealLifecycle(manager, { ...request("MARK_SOLD"), revision: 4, confirmed: true })).rejects.toThrow("An unwind review is pending");
+    expect(jacket.versions).toHaveLength(1);
   });
   it("keeps the original close date when recording sold status on an already closed packet", async () => {
     draft.status = "IN_PROGRESS";

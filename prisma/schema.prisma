@@ -2128,6 +2128,7 @@ model DispatchTaskRepeatBatch {
 model User {
   dealerCenterReportImports DealerCenterReportImport[]
   dealsRestricted Boolean @default(false)
+  dealStatusRestricted Boolean @default(false)
   calendarRestricted Boolean @default(false)
   dispatchTaskRepeatBatches DispatchTaskRepeatBatch[]
   personalTaskLists PersonalTaskList[]

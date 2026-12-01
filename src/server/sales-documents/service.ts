@@ -2,6 +2,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { Prisma } from "@prisma/client";
+import { isDealCorrectionPending } from "@/lib/saved-deal-status";
 import { PDFDocument } from "pdf-lib";
 import { zipSync, strToU8 } from "fflate";
 import { prisma } from "@/server/db/client";
@@ -238,11 +239,27 @@ export async function saveSalesDocument(actor: AuthenticatedUser | null, id: str
   return getSalesDocumentJacket(user, id);
 }
 
-export async function updateSalesDocumentJacket(actor: AuthenticatedUser | null, id: string, raw: Record<string, unknown>, transaction?: Transaction, completionMode?: "recorded-sale") {
-  const user = requireSalesDocumentsUser(actor, ["WAIVE", "MARK_NOT_NEEDED", "CONFIRM_NO_CHARGE_REPAIR", "CLOSING_REVIEW", "ADDENDUM", "REQUEST_UNWIND"].includes(String(raw.action)));
+export async function updateSalesDocumentJacket(actor: AuthenticatedUser | null, id: string, raw: Record<string, unknown>, transaction?: Transaction, completionMode?: "recorded-sale" | "deal-unwind" | "deal-correction") {
+  const scopedAddendum = Boolean(transaction && completionMode === "deal-correction" && raw.action === "ADDENDUM");
+  const user = requireSalesDocumentsUser(actor, !scopedAddendum && ["WAIVE", "MARK_NOT_NEEDED", "CONFIRM_NO_CHARGE_REPAIR", "CLOSING_REVIEW", "ADDENDUM", "REQUEST_UNWIND"].includes(String(raw.action)));
   const execute = async (db: Transaction) => {
     const jacket = await findJacket(id, db);
+    if (user.dealStatusRestricted && ["ADDENDUM", "FINALIZE", "REQUEST_UNWIND"].includes(String(raw.action)) && ["SALES", "LEASING"].includes(dealGroup(jacket.pathway))) throw new SalesDocumentsError("A General Manager has turned off your deal status changes.", 403);
     const completingSale = completionMode === "recorded-sale" && raw.action === "FINALIZE" && raw.disposition !== "DELIVERED_FUNDING_PENDING" && ["SALES", "LEASING"].includes(dealGroup(jacket.pathway));
+    if (raw.action === "REQUEST_UNWIND" && completionMode !== "deal-unwind") {
+      throw new SalesDocumentsError("Start unwind review from the linked deal's status menu.", 409);
+    }
+    if (raw.action === "FINALIZE" && completionMode !== "recorded-sale" && ["SALES", "LEASING"].includes(dealGroup(jacket.pathway))) {
+      const related = await db.dealDeskDraft.findMany({
+        where: { organizationId: jacket.organizationId, pathway: jacket.pathway, status: "PENDING", OR: [
+          { id: jacket.dealReference }, { snapshot: { path: ["jackets", jacket.pathway], equals: jacket.id } },
+        ] },
+        select: { status: true, statusHistory: true },
+      });
+      if (related.some(draft => isDealCorrectionPending(draft.status, draft.statusHistory))) {
+        throw new SalesDocumentsError("Save corrections and mark the linked deal Sold before finalizing its paperwork.", 409);
+      }
+    }
     await lock(db, jacket, raw.revision);
     const note = text(raw.note, 1000);
     if (raw.action === "DOCUMENT_AUDIT") {
@@ -268,7 +285,8 @@ export async function updateSalesDocumentJacket(actor: AuthenticatedUser | null,
       await db.salesDocumentJacket.update({ where: { id }, data: { state: "WORKING" } });
       await audit(db, jacket, user, "ADDENDUM_OPENED", note);
     } else if (raw.action === "REQUEST_UNWIND") {
-      if (!["CLOSED", "DELIVERED_FUNDING_PENDING"].includes(jacket.state)) throw new SalesDocumentsError("Only a finalized deal can be unwound.", 409);
+      const hasFinalVersion = jacket.versions.some(version => ["CLOSED", "DELIVERED_FUNDING_PENDING"].includes(version.disposition));
+      if (!["CLOSED", "DELIVERED_FUNDING_PENDING"].includes(jacket.state) && !(jacket.state === "WORKING" && hasFinalVersion)) throw new SalesDocumentsError("Only a finalized deal or a correction with a preserved final packet can start unwind review.", 409);
       if (!note) throw new SalesDocumentsError("Record why this deal is being unwound.");
       await db.salesDocumentJacket.update({ where: { id }, data: { state: "UNWIND_PENDING" } });
       await audit(db, jacket, user, "UNWIND_REQUESTED", `${note} Review pending. Original final packets preserved. Customer refunds, lender funding, title, vehicle return and tax corrections must be reconciled separately. No funds were reversed.`);

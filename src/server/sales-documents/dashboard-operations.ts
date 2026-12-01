@@ -10,8 +10,12 @@ import { resolveDocumentStorageRuntimeFromEnv } from "@/server/document-library/
 import { createManualTask } from "@/server/services/task-create-service";
 import { createTaskCreateRepository } from "@/server/repositories/task-create-repository";
 import { businessDate, moneyToday } from "@/lib/money-resources";
-import { dealGroup } from "@/lib/deal-dashboard";
+import { chicagoDate, dealGroup } from "@/lib/deal-dashboard";
+import { correctedDealDate } from "@/lib/deal-date-corrections";
+import { hasSavedDealCorrection, isDealCorrectionPending } from "@/lib/saved-deal-status";
 import { isRentalPathway } from "@/lib/rental-operations";
+import { canChangeDealStatus } from "@/server/policies/access";
+import { readDealDates } from "./deal-dates";
 import { canWorkRentalIncidentClaims, connectRentalIncidentClaim } from "@/server/claims-workspace/rental-incident";
 import { financialEntry, financialEntryError, record, summarizeDealFinancials, taskDealLink, type DealFinancialKind, type DealMilestone } from "@/lib/deal-dashboard-enterprise";
 import { getRentalReceipt, RENTAL_PAYMENT_METHODS, rentalReceiptAdjustment, validRentalPaymentReference, type RentalPaymentMethod, type RentalReceipt } from "@/lib/rental-payment";
@@ -71,13 +75,18 @@ export async function readSoldDealPaperwork(actor: AuthenticatedUser | null, dra
   const user = requireSalesDocumentsUser(requireOwnDealUser(actor?.dealsRestricted ? null : actor));
   const organizationId = org();
   const draft = await prisma.dealDeskDraft.findFirst({ where: { id: draftId, organizationId, ...(!canManageDeals(user) ? { ownerUserId: user.id } : {}) } });
-  if (!draft || draft.status !== "SOLD" || !["SALES", "LEASING"].includes(dealGroup(draft.pathway))) {
+  if (!draft || !["SOLD", "PENDING"].includes(draft.status) || !["SALES", "LEASING"].includes(dealGroup(draft.pathway))) {
     throw new SalesDocumentsError("The selected deal is not available for sold paperwork.", 404);
   }
   const jacket = await resolveSoldPaperworkPacket(prisma, organizationId, draft);
+  if (draft.status === "PENDING" && !isDealCorrectionPending(draft.status, draft.statusHistory) && jacket?.state !== "UNWIND_PENDING") {
+    throw new SalesDocumentsError("The selected deal is not available for sold paperwork.", 404);
+  }
   return {
     id: draft.id, revision: draft.revision, dealNumber: String(draft.dealNumber), pathway: draft.pathway,
     customerName: draft.customerName, vehicleReference: draft.vehicleReference, jacketId: jacket?.id ?? null,
+    status: draft.status, correctionsSaved: hasSavedDealCorrection(draft.statusHistory), canManage: canManageDeals(user), canEdit: draft.ownerUserId === user.id,
+    canChangeStatus: canChangeDealStatus(user), dates: await readDealDates(prisma, organizationId, draft.statusHistory, jacket),
   };
 }
 
@@ -144,7 +153,7 @@ export async function readDealOperations(actor: AuthenticatedUser | null, input:
     return receipt ? [{ id: event.id, receiptNumber: receipt.receiptNumber, amountCents: receipt.amountCents, businessDate: receipt.businessDate }] : [];
   }).reverse() : [];
   const history = [...events.filter(event => !["DEAL_REMINDER", "DEAL_REASSIGN", "DEAL_FINANCIAL", "DEAL_RENTAL_PAYMENT", "DEAL_MILESTONE", ...rentalActions, rentalNoteAction, rentalIncidentAction, rentalClaimAction].includes(event.action)).map(event => ({ id: event.id, action: event.action, note: event.note, actorName: text(record(event.metadata).actorName) || actorNames.get(event.actorUserId) || "Former staff member", at: event.occurredAt.toISOString() })), ...draftHistory.map((value, index) => ({ id: `draft-${index}`, action: text(value.action) || `${text(value.from) || "New"} → ${text(value.to)}`, note: text(value.reason, 1000), actorName: text(value.actorName) || actorNames.get(text(value.actorId)) || "Former staff member", at: text(value.at) }))].sort((a, b) => b.at.localeCompare(a.at));
-  return { rentalActivity, rentalReceipts, pathway: draft?.pathway || jacket?.pathway || "", draftId: draft?.id ?? null, jacketId: jacket?.id ?? null, draftRevision: draft?.revision ?? null, draftStatus: draft?.status ?? null, jacketRevision: jacket?.revision ?? null, customerName: draft?.customerName || jacket?.customerName || "Customer", vehicleReference: draft?.vehicleReference || jacket?.vehicleReference || "", ownerId: draft?.ownerUserId || jacket?.createdByUserId, canManage: canManageDeals(user), canEdit: !draft || draft.ownerUserId === user.id, inactive: Boolean(draft && ["ARCHIVED", "LOST", "CANCELLED"].includes(draft.status)), history, tasks: tasks.filter(task => taskDealLink(task.templateSnapshot)?.organizationId === organizationId).map(task => ({ id: task.id, title: task.title, dueAt: task.dueAt.toISOString(), status: task.status, assignedUserId: task.assignedUserId, ownerName: task.assignedUser.name })), staff: staffChoices.filter((person): person is NonNullable<typeof person> => person !== null), financialEntries, financials: summarizeDealFinancials(financialEntries), milestones: Object.fromEntries(events.filter(event => event.action === "DEAL_MILESTONE_RECORDED").map(event => [text(record(event.metadata).dimension), { ...record(event.metadata), at: event.occurredAt.toISOString() } as DealMilestone])) };
+  return { rentalActivity, rentalReceipts, pathway: draft?.pathway || jacket?.pathway || "", draftId: draft?.id ?? null, jacketId: jacket?.id ?? null, draftRevision: draft?.revision ?? null, draftStatus: draft?.status ?? null, jacketRevision: jacket?.revision ?? null, customerName: draft?.customerName || jacket?.customerName || "Customer", vehicleReference: draft?.vehicleReference || jacket?.vehicleReference || "", ownerId: draft?.ownerUserId || jacket?.createdByUserId, canManage: canManageDeals(user), canEdit: !draft || draft.ownerUserId === user.id, inactive: Boolean(draft && ["ARCHIVED", "LOST", "CANCELLED"].includes(draft.status)), history, tasks: tasks.filter(task => taskDealLink(task.templateSnapshot)?.organizationId === organizationId).map(task => ({ id: task.id, title: task.title, dueAt: task.dueAt.toISOString(), status: task.status, assignedUserId: task.assignedUserId, ownerName: task.assignedUser.name })), staff: staffChoices.filter((person): person is NonNullable<typeof person> => person !== null), financialEntries, financials: summarizeDealFinancials(financialEntries), milestones: Object.fromEntries(events.filter(event => event.action === "DEAL_MILESTONE_RECORDED").map(event => [text(record(event.metadata).dimension), { ...record(event.metadata), at: event.occurredAt.toISOString(), ...(record(event.metadata).dimension === "DELIVERY" && record(event.metadata).state === "VERIFIED" ? { businessDate: correctedDealDate(draftHistory, "DELIVERY") ?? chicagoDate(event.occurredAt) } : {}) } as DealMilestone])) };
 }
 export type DealOperationsView = Awaited<ReturnType<typeof readDealOperations>>;
 

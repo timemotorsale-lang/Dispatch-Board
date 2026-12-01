@@ -4636,14 +4636,14 @@ function OutsideFinanceExecutionDesk({
   );
 }
 
-export function CrmNextDealStartTool(props: { captureEnabled?: boolean; initialCustomerList?: DealCustomerList; reviewTestDrive?: boolean; initialCustomerId?: string; initialWorkflowId?: string; initialVehicleReference?: string; initialVehicleFacts?: Record<string, string>; model: CrmNextCommandCenter }) {
+export function CrmNextDealStartTool(props: { canChangeStatus?: boolean; captureEnabled?: boolean; initialCustomerList?: DealCustomerList; reviewTestDrive?: boolean; initialCustomerId?: string; initialWorkflowId?: string; initialVehicleReference?: string; initialVehicleFacts?: Record<string, string>; model: CrmNextCommandCenter }) {
   const params = useSearchParams();
   const router = useRouter();
   const requested = props.initialWorkflowId ?? params?.get("pathway");
   const preset = DEAL_START_PRESETS.find(item => item.workflowId === requested);
   const chooser = <NewDealPathway options={DEAL_START_PRESETS} onChoose={id => { const choice = DEAL_START_PRESETS.find(item => item.id === id); if (!choice) return; const next = new URLSearchParams(params?.toString()); next.delete("draftId"); next.set("new", "1"); next.set("pathway", choice.workflowId); router.replace(`/crm-next/deals/start?${next}`); }} />;
   if (!params?.get("draftId") && !preset && !props.initialCustomerId) return chooser;
-  return <DealDraftWorkspace key={params?.toString() ?? ""} newDealPrompt={!preset ? chooser : undefined} initialPathway={preset?.workflowId} initialPresetId={preset?.id} initialCustomerId={props.initialCustomerId} initialVehicleFacts={props.initialVehicleFacts} customers={props.model.customers}><DealStartDesk {...props} initialWorkflowId={preset?.workflowId ?? props.initialWorkflowId} /></DealDraftWorkspace>;
+  return <DealDraftWorkspace canChangeStatus={props.canChangeStatus} key={params?.toString() ?? ""} newDealPrompt={!preset ? chooser : undefined} initialPathway={preset?.workflowId} initialPresetId={preset?.id} initialCustomerId={props.initialCustomerId} initialVehicleFacts={props.initialVehicleFacts} customers={props.model.customers}><DealStartDesk {...props} initialWorkflowId={preset?.workflowId ?? props.initialWorkflowId} /></DealDraftWorkspace>;
 }
 
 function DealStartDesk({

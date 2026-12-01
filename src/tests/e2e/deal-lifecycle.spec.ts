@@ -61,6 +61,7 @@ test(`deal list offers the exact sold packet and retains manager actions (existi
   const unwind = page.getByRole("dialog", { name: "Request unwind review", exact: true });
   await expect(unwind).toContainText("does not refund the customer");
   await unwind.getByLabel("Reason", { exact: true }).fill("Customer requested cancellation; accounting review needed.");
+  await unwind.getByRole("checkbox").check();
   await unwind.getByRole("button", { name: "Request unwind review", exact: true }).click();
   await expect(row).toContainText("Unwind review pending");
   expect(actions).toEqual(["MARK_SOLD", "REOPEN", "REQUEST_UNWIND"]);

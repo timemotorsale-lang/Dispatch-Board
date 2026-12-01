@@ -1643,6 +1643,7 @@ export function CrmNextDealsView({ model }: { model: CrmNextCommandCenter }) {
 }
 
 export function CrmNextDealStartView({
+  canChangeStatus,
   captureEnabled,
   reviewTestDrive,
   initialCustomerId,
@@ -1653,6 +1654,7 @@ export function CrmNextDealStartView({
   model,
   backToCustomerId
 }: {
+  canChangeStatus?: boolean;
   captureEnabled?: boolean;
   reviewTestDrive?: boolean;
   initialCustomerId?: string;
@@ -1666,7 +1668,7 @@ export function CrmNextDealStartView({
   return (
     <CrmNextFrame active="deals" userName={model.userName}>
       {backToCustomerId && <Link className={styles.secondaryButton} href={customer360Href(backToCustomerId)}>Back to Customer 360</Link>}
-      <CrmNextDealStartTool captureEnabled={captureEnabled} initialCustomerList={initialCustomerList} reviewTestDrive={reviewTestDrive} initialCustomerId={initialCustomerId} initialWorkflowId={initialWorkflowId} initialVehicleReference={initialVehicleReference} initialVehicleFacts={initialVehicleFacts} model={model} />
+      <CrmNextDealStartTool canChangeStatus={canChangeStatus} captureEnabled={captureEnabled} initialCustomerList={initialCustomerList} reviewTestDrive={reviewTestDrive} initialCustomerId={initialCustomerId} initialWorkflowId={initialWorkflowId} initialVehicleReference={initialVehicleReference} initialVehicleFacts={initialVehicleFacts} model={model} />
     </CrmNextFrame>
   );
 }
