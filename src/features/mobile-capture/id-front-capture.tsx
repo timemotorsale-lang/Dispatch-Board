@@ -15,6 +15,7 @@ export function IdFrontCapture({ onClose, onComplete }: { onClose: () => void; o
   const [front, setFront] = useState<File | null>(null);
   const [back, setBack] = useState<{ scan?: ScanResult; image?: File } | null>(null);
   const [fields, setFields] = useState<FrontIdFields>(emptyIdFields);
+  const [uncertain, setUncertain] = useState<IdFieldKey[]>([]);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [confirmed, setConfirmed] = useState(false);
@@ -48,16 +49,17 @@ export function IdFrontCapture({ onClose, onComplete }: { onClose: () => void; o
   async function readFront(file: File) {
     controllerRef.current?.abort();
     const controller = new AbortController(); controllerRef.current = controller;
-    setFront(file); setFrontUrl(URL.createObjectURL(file)); setBack(null); setFields(emptyIdFields()); setConfirmed(false); setMismatchConfirmed(false); setRevealed(false);
+    setFront(file); setFrontUrl(URL.createObjectURL(file)); setBack(null); setFields(emptyIdFields()); setUncertain([]); setConfirmed(false); setMismatchConfirmed(false); setRevealed(false);
     setPhase("REVIEW"); setBusy(true); setNotice("Reading the front of the ID. Check and correct the suggested fields when ready…");
     const timeout = setTimeout(() => controller.abort(), 60000);
     try {
       const form = new FormData(); form.append("file", file);
       const response = await fetch("/api/document-library/id-front", { method: "POST", body: form, signal: controller.signal });
-      const body = await response.json() as { error?: string; fields?: FrontIdFields; warnings?: string[] };
+      const body = await response.json() as { error?: string; fields?: FrontIdFields; uncertainFields?: IdFieldKey[]; warnings?: string[] };
       if (!activeRef.current || controllerRef.current !== controller) return;
       if (!response.ok || !body.fields) throw new Error(body.error || "Text could not be read. Enter the visible fields manually.");
       setFields({ ...emptyIdFields(), ...body.fields });
+      setUncertain(body.uncertainFields ?? []);
       setNotice((body.warnings ?? ["Review and correct every field against the physical ID."]).join(" "));
     } catch (error) {
       if (activeRef.current && controllerRef.current === controller) setNotice(controller.signal.aborted ? "Reading timed out. Retake the photo or enter the fields manually." : error instanceof Error ? error.message : "Text could not be read. Enter the fields manually.");
@@ -108,7 +110,8 @@ export function IdFrontCapture({ onClose, onComplete }: { onClose: () => void; o
     <p role="status">{notice}</p>
     {frontUrl ? <details><summary>View captured front</summary><ImagePreview unoptimized src={frontUrl} alt="Captured front of ID" width={960} height={640} style={{ width: "100%", height: "auto", maxHeight: "40dvh", objectFit: "contain" }} /></details> : null}
     <button aria-pressed={revealed} onClick={() => setRevealed(!revealed)} type="button">{revealed ? "Hide sensitive fields" : "Show sensitive fields"}</button>
-    <div className={styles.idFields}>{(Object.keys(idFieldLabels) as IdFieldKey[]).map((key) => <label key={key} htmlFor={`${titleId}-${key}`}>{idFieldLabels[key]}<input autoComplete="off" id={`${titleId}-${key}`} disabled={busy} type={!revealed && !["fullName", "issuingState"].includes(key) ? "password" : "text"} value={fields[key]} maxLength={key === "address" ? 180 : 160} placeholder="Not read — enter from card" onChange={(event) => { setFields((current) => ({ ...current, [key]: event.target.value })); setConfirmed(false); setMismatchConfirmed(false); }} /></label>)}</div>
+    {!busy && <p>{Object.values(fields).filter(Boolean).length} fields filled. Blank fields may be missing from the card or unreadable.</p>}
+    <div className={styles.idFields}>{(Object.keys(idFieldLabels) as IdFieldKey[]).map((key) => <label key={key} htmlFor={`${titleId}-${key}`}>{idFieldLabels[key]}<input autoComplete="off" id={`${titleId}-${key}`} disabled={busy} type={!revealed && !["fullName", "issuingState"].includes(key) ? "password" : "text"} value={fields[key]} maxLength={key === "address" ? 180 : 160} placeholder={uncertain.includes(key) ? "Readings disagree — check card" : "Not read — enter from card"} onChange={(event) => { setFields((current) => ({ ...current, [key]: event.target.value })); setUncertain(current => current.filter(field => field !== key)); setConfirmed(false); setMismatchConfirmed(false); }} /></label>)}</div>
     {comparison.length ? <section aria-label="Front and back comparison"><h3>Front / back comparison</h3><ul>{comparison.map((item) => <li key={item.key}>{item.label}: {item.status === "MATCH" ? "Fields agree" : item.status === "MISMATCH" ? "Mismatch — check both sides" : "Not read on both sides — check manually"}</li>)}</ul></section> : null}
     <div className={styles.controls}><button disabled={busy} onClick={() => setPhase("BACK")} type="button">{back ? "Rescan back barcode" : "Scan back barcode · optional"}</button><button disabled={busy} onClick={() => setPhase("FRONT")} type="button">Retake front</button></div>
     <label><input disabled={busy} type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /> I checked the fields against the physical ID.</label>

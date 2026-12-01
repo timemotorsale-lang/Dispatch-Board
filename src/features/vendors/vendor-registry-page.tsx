@@ -111,7 +111,10 @@ export function VendorRegistryPage({ initialReadModel }: { initialReadModel: Ven
           <h1>Vendor Registry</h1>
           <p>Manage banks, warranties, transport, parts, recon, auction partners, and internal vendor contacts from one clean workspace.</p>
         </div>
-        <Link className="vendor-secondary-link" href="/customers">Back to CRM Console</Link>
+        <div>
+          <Link className="vendor-secondary-link" href="/capture/archive?kind=BUSINESS_CARD">Business Cards inbox</Link>
+          <Link className="vendor-secondary-link" href="/customers">Back to CRM Console</Link>
+        </div>
       </header>
 
       <section className="vendor-stat-grid" aria-label="Vendor registry health">

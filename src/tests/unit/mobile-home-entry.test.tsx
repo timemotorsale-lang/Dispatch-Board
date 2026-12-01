@@ -35,8 +35,8 @@ describe("explicit mobile icon home", () => {
     expect(markup).toContain('aria-label="Mobile operational launcher"');
     expect(markup).toContain("Scan &amp; Capture");
     expect(markup).toContain('href="/capture?returnTo=%2F%3Fview%3Dmobile"');
-    expect(markup).toContain("Scan Document");
-    expect(markup).toContain("Scan ID");
+    expect(markup).not.toContain("Scan Document");
+    expect(markup).not.toContain("Scan ID");
     expect(markup).toContain('aria-label="Open scan and capture tools"');
     expect(markup).toContain("Manager Review");
   });

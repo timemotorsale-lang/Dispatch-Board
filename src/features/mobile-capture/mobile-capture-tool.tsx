@@ -23,7 +23,7 @@ import { PhotoCamera } from "./photo-camera";
 import { DocumentScanner } from "./document-scanner";
 import { IdFrontCapture } from "./id-front-capture";
 import type { FrontIdFields } from "./id-capture-fields";
-import { captureReturnHref, captureToolFromQuery, MOBILE_HOME_HREF } from "./capture-navigation";
+import { BUSINESS_CARD_INBOX_HREF, captureReturnHref, captureToolFromQuery, MOBILE_HOME_HREF } from "./capture-navigation";
 import { MobileCustomerIntake } from "./mobile-customer-intake";
 import { customerFieldsFromBarcode } from "./mobile-intake-utils";
 
@@ -91,6 +91,10 @@ function MobileCaptureSession({ canPrintId, searchParams }: { canPrintId: boolea
   const [frontScannerOpen, setFrontScannerOpen] = useState(false);
   const [reviewedIdFields, setReviewedIdFields] = useState<FrontIdFields | null>(null);
   const [result, setResult] = useState<Receipt | null>(null);
+  const [savedLocation, setSavedLocation] = useState("");
+  const [savedTarget, setSavedTarget] = useState<ArchiveTarget | null>(null);
+  const archiveDestination = batch.length > 0 && batch.every(item => item.kind === "BUSINESS_CARD") ? "Business Cards inbox" : "Capture Archive";
+  const saveLabel = destination ? `Save to ${destination.label}` : `Save to ${archiveDestination}`;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const barcodeRequest = useRef(0);
   const previewDialog = useRef<HTMLDialogElement>(null);
@@ -308,7 +312,7 @@ function MobileCaptureSession({ canPrintId, searchParams }: { canPrintId: boolea
     if (!accepted || !batch.length || sending.current || resolving || recordBlocked) return;
     sending.current = true;
     setBusy(true);
-    setNotice("Sending reviewed batch…");
+    setNotice(`Saving to ${destination?.label ?? archiveDestination}…`);
     if (!batchKey.current) batchKey.current = crypto.randomUUID();
     try {
       const form = new FormData();
@@ -325,12 +329,29 @@ function MobileCaptureSession({ canPrintId, searchParams }: { canPrintId: boolea
         ? `This ${recordLabel} can no longer receive files with your access. Nothing was sent. Your batch is still here.`
         : body.error ?? "The batch could not be sent.");
       setResult(body);
+      setSavedLocation(""); setSavedTarget(null);
       setBatch([]);
       batchKey.current = "";
       setReviewing(false);
       setAccepted(false);
       setMode("SENT");
-      setNotice(destination ? `Filed to ${destination.label}. Originals are in the Capture Archive.` : "Originals saved in the Capture Archive.");
+      setNotice("Originals saved. Open the saved batch to check filing.");
+      // Confirm the current filing with a fresh, access-checked read. A retry may
+      // return a saved batch that was refiled after the initial request.
+      try {
+        const check = await fetch(`/api/capture-archive?batch=${encodeURIComponent(body.batchId)}`, { cache: "no-store" });
+        if (check.ok) {
+          const { items } = await check.json() as { items: { id: string; destination: ArchiveTarget | null; originalAvailable: boolean }[] };
+          const matches = items.filter(item => item.originalAvailable && (body as Receipt).items.some(saved => saved.id === item.id));
+          if (matches.length && matches.length === (body as Receipt).items.length) {
+            const first = matches[0].destination;
+            if (matches.every(item => item.destination?.type === first?.type && item.destination?.id === first?.id)) {
+              setSavedTarget(first);
+              setSavedLocation(first?.label ?? archiveDestination);
+            }
+          }
+        }
+      } catch { /* The upload is durable even when the receipt lookup is unavailable. */ }
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Could not send the batch. Your files are still here.");
     } finally {
@@ -365,7 +386,7 @@ function MobileCaptureSession({ canPrintId, searchParams }: { canPrintId: boolea
 
       <nav className={archiveStyles.actions} aria-label="Capture destinations">
         <Link href="/capture/archive">Capture Archive</Link>
-        <Link href="/capture/archive?kind=BUSINESS_CARD">Business Cards</Link>
+        <Link href={BUSINESS_CARD_INBOX_HREF}>Business Cards inbox</Link>
       </nav>
       {recordScoped ? <section className={archiveStyles.panel} aria-label={vehicleScoped ? "Vehicle filing" : "Customer filing"}>
         {recordBlocked ? <>
@@ -452,7 +473,7 @@ function MobileCaptureSession({ canPrintId, searchParams }: { canPrintId: boolea
             {capturedFile?.type === "application/pdf" ? <a href={capturedImageUrl} target="_blank" rel="noreferrer">Open PDF preview</a> : capturedFile ? <button disabled={readingBarcode || busy} onClick={() => void readBarcode()} type="button">{readingBarcode ? "Reading..." : activeIntent === "BARCODE" ? "Read again" : "Read barcode"}</button> : null}
             {capturedFile && (previewKind !== "ID" || canPrintId) && <button type="button" onClick={() => printBeforeSending(capturedFile)}>Print now</button>}
             {barcodeNotice ? <p>{barcodeNotice}</p> : null}
-            {reviewedIdFields ? <><p>Reviewed ID: {reviewedIdFields.fullName || "Name not entered"} · {reviewedIdFields.issuingState || "State not entered"} · ID ending {reviewedIdFields.licenseNumber.slice(-4) || "not entered"}</p><button onClick={async () => { try { await navigator.clipboard.writeText(JSON.stringify(reviewedIdFields, null, 2)); setBarcodeNotice("Reviewed fields copied. Paste only into the intended customer intake form."); } catch { setBarcodeNotice("Copy is unavailable in this browser."); } }} type="button">Copy reviewed ID fields</button></> : null}
+            {reviewedIdFields ? <><p>Reviewed ID: {reviewedIdFields.fullName || "Name not entered"} · {reviewedIdFields.issuingState || "State not entered"} · ID ending {reviewedIdFields.licenseNumber.slice(-4) || "not entered"}</p><button onClick={async () => { try { await navigator.clipboard.writeText(JSON.stringify(Object.fromEntries((["fullName", "licenseNumber", "issuingState", "dateOfBirth", "expirationDate", "address"] as const).map(key => [key, reviewedIdFields[key]])), null, 2)); setBarcodeNotice("Reviewed fields copied. Paste only into the intended customer intake form."); } catch { setBarcodeNotice("Copy is unavailable in this browser."); } }} type="button">Copy reviewed ID fields</button></> : null}
             {scannedVin && !recordScoped ? <Link href={`/capture/vehicle?vin=${encodeURIComponent(scannedVin)}`}>Decode &amp; add vehicle · {scannedVin}</Link> : null}
             {!recordScoped && (reviewedIdFields || idFields) ? <button disabled={idMismatch} type="button" onClick={() => { const draft = reviewedIdFields ?? (barcode ? customerFieldsFromBarcode(barcode.value) : null); if (draft) { setCustomerDraft(draft); setCustomerIntakeOpen(true); resetCapturedImage(); setMode("READY"); } }}>Add customer · enter phone &amp; email</button> : null}
             {idMismatch ? <p>{recordScoped ? "The front and back do not match. Retake the ID or keep it for manual review." : "Resolve the front/back mismatch before creating a customer from this capture. Retake the ID or use manual customer entry."}</p> : null}
@@ -463,6 +484,7 @@ function MobileCaptureSession({ canPrintId, searchParams }: { canPrintId: boolea
           </div>
           <footer>
             {vehicleScoped && previewKind === "ID" && <p>Save IDs from the customer record, not the vehicle record.</p>}
+            <p>{destination ? `Current destination: ${destination.label}.` : recordScoped ? `Verify the ${recordLabel} before saving.` : `Current destination: ${previewKind === "BUSINESS_CARD" ? "Business Cards inbox" : "Capture Archive"} (unfiled unless you choose a record).`}</p>
             <button disabled={busy || !capturedFile || (vehicleScoped && previewKind === "ID")} onClick={addCurrent} type="button"><Send size={20} /> Add to batch</button>
             <button disabled={busy} onClick={retake} type="button"><RotateCcw size={20} /> Retake</button>
             <button disabled={busy} onClick={cancelPreview} type="button"><X size={20} /> Cancel</button>
@@ -472,7 +494,7 @@ function MobileCaptureSession({ canPrintId, searchParams }: { canPrintId: boolea
 
       {!!batch.length && <section className={archiveStyles.panel} aria-label="Capture batch">
         <h2>{reviewing ? "Review batch" : "Current batch"} · {batch.length} {batch.length === 1 ? "file" : "files"}</h2>
-        <p>{destination ? `File to ${destination.label} and retain the originals in the archive.` : recordScoped ? `A verified ${recordLabel} is required before sending.` : "Unfiled originals will go to the Capture Archive."}</p>
+        <p>{destination ? `File to ${destination.label} and retain the originals in the archive.` : recordScoped ? `A verified ${recordLabel} is required before saving.` : `Unfiled originals will go to the ${archiveDestination}. Choose a customer or vehicle above to file them directly.`}</p>
         <ul className={archiveStyles.items}>{batch.map((item, index) => <li className={archiveStyles.item} key={item.id}>
           <strong>{index + 1}. {item.file.name} · {archiveKindLabel[item.kind]}</strong>
           {reviewing && <BatchPreview file={item.file} />}
@@ -489,19 +511,21 @@ function MobileCaptureSession({ canPrintId, searchParams }: { canPrintId: boolea
         </li>)}</ul>
         <div className={archiveStyles.actions}>
           {!reviewing ? <button className={archiveStyles.primary} type="button" onClick={() => { setReviewing(true); setAccepted(false); setNotice("Review the file types and destination, then accept the batch."); }}>Review batch</button> :
-            accepted ? <button className={archiveStyles.primary} type="button" disabled={busy || recordBlocked} onClick={() => void sendCapture()}>{busy ? "Sending…" : "Send batch"}</button> :
-              <button className={archiveStyles.primary} disabled={resolving || recordBlocked} type="button" onClick={() => { setAccepted(true); setNotice("Batch accepted. Choose Send batch to save the originals."); }}>Accept batch</button>}
+            accepted ? <button className={archiveStyles.primary} type="button" disabled={busy || recordBlocked} onClick={() => void sendCapture()}>{busy ? "Saving…" : saveLabel}</button> :
+              <button className={archiveStyles.primary} disabled={resolving || recordBlocked} type="button" onClick={() => { setAccepted(true); setNotice(`Ready to save to ${destination?.label ?? archiveDestination}.`); }}>Accept batch</button>}
         </div>
         {reviewing && <p role="status">{notice}</p>}
       </section>}
       {mode === "SENT" && result ? <section className={styles.sentPanel} aria-label="Capture result">
         <CheckCircle2 size={26} /><h2>{result.items.length} {result.items.length === 1 ? "file" : "files"} saved</h2>
+        {savedLocation ? <p>Saved to <strong>{savedLocation}</strong>.</p> : <p>Open the saved batch to see where each file is filed.</p>}
         {!canPrintId && result.items.some(item => item.kind === "ID") && <p>ID saved. Only authorized staff can reopen it.</p>}
         <div className={styles.sentActions}>
           <Link href={`/capture/archive?batch=${encodeURIComponent(result.batchId)}`}>Open saved batch</Link>
           <Link href="/capture/archive">Search archive</Link>
-          {destination && <Link href={`/capture/archive?${new URLSearchParams({ ownerType: destination.type, ownerId: destination.id })}`}>Open filed captures</Link>}
-          <button type="button" onClick={() => { setMode("READY"); setResult(null); setNotice("Choose a capture tool to start a new batch."); }}>Capture another</button>
+          {result.items.some(item => item.kind === "BUSINESS_CARD") && <Link href={BUSINESS_CARD_INBOX_HREF}>Open Business Cards inbox</Link>}
+          {savedTarget && <Link href={`/capture/archive?${new URLSearchParams({ ownerType: savedTarget.type, ownerId: savedTarget.id })}`}>Open filed captures</Link>}
+          <button type="button" disabled={busy} onClick={() => { setMode("READY"); setResult(null); setNotice("Choose a capture tool to start a new batch."); }}>Capture another</button>
         </div>
         <ul className={archiveStyles.items}>{result.items.filter(item => item.kind !== "ID" || canPrintId).map(item => <li key={item.id}>
           <button type="button" onClick={() => void printCapture(`${archiveFileHref(item.id)}&print=1`, item.contentType).catch(error => setNotice(error.message))}>Print {item.fileName}</button>

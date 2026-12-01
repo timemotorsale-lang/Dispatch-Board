@@ -8,7 +8,7 @@ import { captureIntakeHref, captureToolHref, captureTools, MOBILE_HOME_HREF } fr
 import { rememberMobileScroll } from "./mobile-scroll";
 import styles from "./mobile-tools-navigation.module.css";
 
-const toolIcons = { photo: Camera, barcode: ScanBarcode, "id-front": IdCard, "id-barcode": IdCard, document: FileText };
+const toolIcons = { photo: Camera, barcode: ScanBarcode, "id-front": IdCard, "id-barcode": IdCard, document: FileText, "business-card": IdCard };
 
 export function MobileToolsNavigation({ showHome = true, standalone = false }: { showHome?: boolean; standalone?: boolean }) {
   const pathname = usePathname();
@@ -43,7 +43,7 @@ export function MobileToolsNavigation({ showHome = true, standalone = false }: {
         <strong>Choose a tool</strong><span>Return to this page when finished.</span>
         <Link href={captureIntakeHref("vehicle", returnTo)} prefetch={false} onNavigate={openCapture}>Add vehicle · scan VIN</Link>
         <Link href={captureIntakeHref("customer", returnTo)} prefetch={false} onNavigate={openCapture}>Add customer · scan ID</Link>
-        {captureTools.map((tool) => { const Icon = toolIcons[tool.key]; return <Link href={captureToolHref(tool.key, returnTo)} key={tool.key} prefetch={false} onNavigate={openCapture}><Icon aria-hidden="true" size={22} /><span><b>{tool.label}</b><small>{tool.detail}</small></span></Link>; })}
+        {captureTools.filter(tool => tool.key !== "id-barcode").map((tool) => { const Icon = toolIcons[tool.key]; return <Link href={captureToolHref(tool.key, returnTo)} key={tool.key} prefetch={false} onNavigate={openCapture}><Icon aria-hidden="true" size={22} /><span><b>{tool.label}</b><small>{tool.detail}</small></span></Link>; })}
         <Link href={captureToolHref(null, returnTo)} prefetch={false} onNavigate={openCapture}>All capture tools</Link>
       </div>
     </details>

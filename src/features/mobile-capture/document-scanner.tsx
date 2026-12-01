@@ -71,7 +71,7 @@ export function DocumentScanner({ onClose, onComplete, onImageComplete, initialP
       image.src = url;
       await image.decode();
       if (current !== generation.current) return;
-      const scale = Math.min(1, 2400 / Math.max(image.naturalWidth, image.naturalHeight));
+      const scale = Math.min(1, (isIdFront ? 3200 : 2400) / Math.max(image.naturalWidth, image.naturalHeight));
       const canvas = document.createElement("canvas");
       canvas.width = Math.round(image.naturalWidth * scale); canvas.height = Math.round(image.naturalHeight * scale);
       const context = canvas.getContext("2d", { willReadFrequently: true });
@@ -120,10 +120,10 @@ export function DocumentScanner({ onClose, onComplete, onImageComplete, initialP
     setBusy(true); setNotice("Straightening and preparing the page…");
     try {
       await new Promise((resolve) => setTimeout(resolve, 0));
-      const corrected = correctDocument(draft.source, corners, grayscale);
+      const corrected = correctDocument(draft.source, corners, grayscale, isIdFront ? 3000 : 2200);
       const canvas = document.createElement("canvas"); canvas.width = corrected.width; canvas.height = corrected.height;
       canvas.getContext("2d")!.putImageData(new ImageData(corrected.pixels, corrected.width, corrected.height), 0, 0);
-      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.9));
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", isIdFront ? 0.94 : 0.9));
       if (current !== generation.current) return;
       if (!blob) throw new Error("Could not prepare this page. Try again.");
       if (onImageComplete) { onImageComplete(new File([blob], "id-front.jpg", { type: "image/jpeg" })); return; }

@@ -102,12 +102,12 @@ export function perspectiveMap(corners: DocumentCorners) {
   };
 }
 
-export function correctDocument(source: ImageData, corners: DocumentCorners, grayscale: boolean) {
+export function correctDocument(source: ImageData, corners: DocumentCorners, grayscale: boolean, maxDimension = 2200) {
   const map = perspectiveMap(corners);
   const distance = (first: Corner, second: Corner) => Math.hypot((first.horizontal - second.horizontal) * source.width, (first.vertical - second.vertical) * source.height);
   const targetWidth = Math.max(distance(corners[0], corners[1]), distance(corners[3], corners[2]));
   const targetHeight = Math.max(distance(corners[0], corners[3]), distance(corners[1], corners[2]));
-  const scale = Math.min(1, 2200 / Math.max(targetWidth, targetHeight));
+  const scale = Math.min(1, maxDimension / Math.max(targetWidth, targetHeight));
   const width = Math.max(2, Math.round(targetWidth * scale)), height = Math.max(2, Math.round(targetHeight * scale));
   const pixels = new Uint8ClampedArray(width * height * 4);
   for (let row = 0; row < height; row++) {

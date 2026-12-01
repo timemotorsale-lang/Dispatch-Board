@@ -1,11 +1,13 @@
 export const MOBILE_HOME_HREF = "/?view=mobile";
+export const BUSINESS_CARD_INBOX_HREF = "/capture/archive?kind=BUSINESS_CARD";
 
 export const captureTools = [
   { key: "photo", label: "Take a photo", detail: "Camera photos and attachments", kind: "PHOTO", destination: "GENERAL" },
   { key: "barcode", label: "VIN / barcode / QR", detail: "Read a vehicle label or code", kind: "AUTO", destination: "VEHICLE" },
   { key: "id-front", label: "ID front / back", detail: "Read and review ID information", kind: "ID", destination: "CUSTOMER" },
   { key: "id-barcode", label: "ID barcode", detail: "Read the barcode on the back", kind: "ID", destination: "CUSTOMER" },
-  { key: "document", label: "Scan a document", detail: "Crop pages and create a PDF", kind: "DOCUMENT", destination: "GENERAL" }
+  { key: "document", label: "Scan a document", detail: "Crop pages and create a PDF", kind: "DOCUMENT", destination: "GENERAL" },
+  { key: "business-card", label: "Capture business card", detail: "Save to the Business Cards inbox", kind: "BUSINESS_CARD", destination: "GENERAL" }
 ] as const;
 export type CaptureToolKey = typeof captureTools[number]["key"];
 
