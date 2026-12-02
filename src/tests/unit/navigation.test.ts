@@ -32,7 +32,7 @@ describe("enterprise shell navigation", () => {
 
     expect(dispatch?.href).toBe("/board");
     expect(dispatch?.badge).toBe("Live");
-    expect(liveItems.map((item) => item.title)).toEqual(["Dispatch Board", "Time & Attendance", "Document Library", "Reports"]);
+    expect(liveItems.map((item) => item.title)).toEqual(["Dispatch Board", "Collections Queue", "Time & Attendance", "Document Library", "Reports"]);
     expect(links.find((item) => item.title === "Reports")).toMatchObject({ href: "/reports", badge: "Live" });
   });
 
@@ -91,6 +91,7 @@ describe("enterprise shell navigation", () => {
       "Live Board",
       "My Tasks",
       "Daily Priorities",
+      "Collections Queue",
       "Tasks",
       "Projects",
       "Appointments",
@@ -122,6 +123,7 @@ describe("enterprise shell navigation", () => {
       "Live Board",
       "My Tasks",
       "Daily Priorities",
+      "Collections Queue",
       "Tasks",
       "Projects",
       "Appointments",

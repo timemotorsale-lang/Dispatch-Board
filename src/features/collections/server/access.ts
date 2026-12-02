@@ -18,8 +18,7 @@ export type CollectionsAccess = {
   role: "ADMIN" | "COLLECTOR";
 };
 
-export async function collectionsAccess(actor: AuthenticatedUser | null, permission: CollectionsPermission, db: Db = prisma): Promise<CollectionsAccess> {
-  const user = assertCollectionsPermission(actor, permission);
+async function collectionsOrganization(user: AuthenticatedUser, db: Db) {
   const now = new Date();
   const grants = await db.userLocationAccess.findMany({
     where: { userId: user.id, validFrom: { lte: now }, OR: [{ validTo: null }, { validTo: { gte: now } }] },
@@ -32,7 +31,19 @@ export async function collectionsAccess(actor: AuthenticatedUser | null, permiss
   if (organizations.length > 1) {
     throw new CollectionsError("Your staff account has access to more than one company. Ask the General Manager to review your company assignments before using Collections.", 403);
   }
-  return { actor: user, organizationId: organizations[0], role: resolveCollectionsRole(user) === "ADMIN" ? "ADMIN" : "COLLECTOR" };
+  return organizations[0];
+}
+
+export async function collectionsAccess(actor: AuthenticatedUser | null, permission: CollectionsPermission, db: Db = prisma): Promise<CollectionsAccess> {
+  const user = assertCollectionsPermission(actor, permission);
+  const organizationId = await collectionsOrganization(user, db);
+  return { actor: user, organizationId, role: resolveCollectionsRole(user) === "ADMIN" ? "ADMIN" : "COLLECTOR" };
+}
+
+/** Staff queue visibility never inherits Collector or Admin permissions. */
+export async function collectionsStaffQueueScope(user: AuthenticatedUser | null, db: Db = prisma) {
+  if (!user?.isActive) throw new CollectionsError("Sign in with an active staff account.", 401);
+  return { organizationId: await collectionsOrganization(user, db), assignedCollectorUserId: user.id };
 }
 
 /** Append-only audit record (spec section 17). */

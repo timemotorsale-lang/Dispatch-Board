@@ -243,3 +243,6 @@ a.kpi:hover { background: #f8fafd; }
 .quickDates { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
 .quickDates a { text-decoration: none; }
 .chipOn { outline: 2px solid currentColor; outline-offset: -2px; font-weight: 700; }
+
+.staffQueueRow { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1.25fr); }
+@media (max-width: 680px) { .staffQueueRow { grid-template-columns: 1fr; } }

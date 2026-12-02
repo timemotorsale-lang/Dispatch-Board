@@ -1,13 +1,35 @@
 import { parseQueueDateFilters, QUEUE_TABS, type QueueTab } from "@/features/collections/domain/queue";
-import { getQueue } from "@/features/collections/server/account-service";
-import { requireCollectionsPage } from "@/features/collections/server/page-gate";
+import { getAssignedStaffQueue, getQueue } from "@/features/collections/server/account-service";
+import { CollectionsError, hasCollectionsPermission } from "@/features/collections/config/permissions";
+import { requireCurrentUser } from "@/server/auth/current-user";
+import styles from "@/features/collections/ui/collections.module.css";
 import { CollectionsFrame } from "@/features/collections/ui/collections-frame";
 import { QueueScreen } from "@/features/collections/ui/queue-screen";
 
 type Search = Promise<Record<string, string | string[] | undefined>>;
 
 export default async function CollectionsQueuePage({ searchParams }: { searchParams?: Search }) {
-  const user = await requireCollectionsPage("VIEW");
+  const user = await requireCurrentUser();
+  if (!hasCollectionsPermission(user, "VIEW")) {
+    const assigned = await getAssignedStaffQueue(user).catch((error: unknown) => {
+      if (!(error instanceof CollectionsError) || error.status !== 403) throw error;
+      return error.message;
+    });
+    if (typeof assigned === "string") {
+      return <CollectionsFrame section="queue" title="Today's collections queue"><p role="status">{assigned}</p></CollectionsFrame>;
+    }
+    const dateTime = new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", dateStyle: "medium", timeStyle: "short" });
+    return <CollectionsFrame section="queue" title="Today's collections queue" description="Read-only view of the open accounts assigned to you.">
+      {assigned.length === 100 && <p>Showing the first 100 assigned accounts.</p>}
+      {assigned.length > 0 ? <ul className={styles.callList} aria-label="Your assigned collections accounts">
+        {assigned.map(item => <li key={item.id} className={`${styles.callRow} ${styles.staffQueueRow}`}>
+          <div><strong>{item.buyerNameRaw}</strong><div className={styles.callSub}>{item.vehicleDescriptionRaw ?? "Vehicle not listed"}</div></div>
+          <div>{item.daysPastDue > 0 ? `${item.daysPastDue} days past due` : "Current"}</div>
+          <div>{item.nextActionAt ? <time dateTime={item.nextActionAt.toISOString()}>{dateTime.format(item.nextActionAt)} Central</time> : "No follow-up scheduled"}</div>
+        </li>)}
+      </ul> : <p className={styles.empty}>No open collections accounts are assigned to you.</p>}
+    </CollectionsFrame>;
+  }
   const query = (await searchParams) ?? {};
   const value = (key: string) => (typeof query[key] === "string" ? (query[key] as string) : "");
   const dates = parseQueueDateFilters(value);

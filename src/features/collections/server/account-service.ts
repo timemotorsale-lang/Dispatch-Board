@@ -12,7 +12,7 @@ import { chicagoToday, dateOnly, toE164, toYmd } from "../domain/money-dates";
 import { buildQueue, queueReason, queueSummary, type QueueFacts, type QueueFilters } from "../domain/queue";
 import type { Bucket } from "../domain/status";
 import { effectiveInsuranceStatus } from "../domain/tasks";
-import { collectionsAccess, recordAccountEvent, type CollectionsAccess } from "./access";
+import { collectionsAccess, collectionsStaffQueueScope, recordAccountEvent, type CollectionsAccess } from "./access";
 import { recalculateAccounts } from "./account-state";
 import { assertAccountDocument } from "./documents";
 import { loadCollectionsSettings } from "./settings-store";
@@ -113,6 +113,16 @@ export async function loadQueueFacts(access: CollectionsAccess): Promise<QueueFa
       insuranceProblem: insurance ? ["EXPIRED", "MISSING", "EXPIRING_SOON"].includes(insurance) : ["EXPIRED", "MISSING", "CANCELLED", "LAPSED"].includes(dmsInsurance),
       unreadInbound: account.inboundMessages.length
     };
+  });
+}
+
+export async function getAssignedStaffQueue(actor: AuthenticatedUser | null) {
+  const scope = await collectionsStaffQueueScope(actor);
+  return prisma.collectionAccount.findMany({
+    where: { ...scope, archivedAt: null, closedStatus: null },
+    orderBy: [{ daysPastDue: "desc" }, { buyerNameRaw: "asc" }, { id: "asc" }],
+    take: 100,
+    select: { id: true, buyerNameRaw: true, vehicleDescriptionRaw: true, daysPastDue: true, nextActionAt: true }
   });
 }
 

@@ -174,6 +174,7 @@ const ROUTE_WORKSPACES: Array<{ prefix: string; workspaces: WorkspaceKey[] }> = 
   { prefix: "/today", workspaces: [...WORKSPACE_KEYS] },
   { prefix: "/board/repair-priorities", workspaces: [...WORKSPACE_KEYS] },
   { prefix: "/board", workspaces: DISPATCH_BOARD_WORKSPACES },
+  { prefix: "/collections/queue", workspaces: [...WORKSPACE_KEYS] },
   { prefix: "/command-center", workspaces: ["MANAGEMENT"] },
   { prefix: "/website-console", workspaces: ["MANAGEMENT"] },
   { prefix: "/website-review", workspaces: ["MANAGEMENT"] },

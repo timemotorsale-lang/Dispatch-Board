@@ -5,14 +5,9 @@ import { requireCurrentUser } from "@/server/auth/current-user";
 
 type Search = Promise<Record<string, string | string[] | undefined>>;
 
-/**
- * Entry point used by the Collections workspace menu on the dispatch board.
- * When the Collections module is on for this person, it opens the module; otherwise it falls
- * back to the older board view of Collections tasks, so the menu works either way.
- */
+/** Backward-compatible entry point for saved menu and queue links. */
 export default async function CollectionsGoPage({ searchParams }: { searchParams?: Search }) {
   const user = await requireCurrentUser();
   const to = ((await searchParams) ?? {}).to;
-  if (!hasCollectionsPermission(user, "VIEW")) redirect("/tasks?department=COLLECTIONS");
-  redirect(to === "home" ? "/collections" : "/collections/queue");
+  redirect(to === "home" && hasCollectionsPermission(user, "VIEW") ? "/collections" : "/collections/queue");
 }

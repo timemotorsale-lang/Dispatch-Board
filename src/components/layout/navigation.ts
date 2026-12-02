@@ -147,6 +147,15 @@ export const appointmentConsoleNavigationItems: NavigationItem[] = [
   }
 ];
 
+const collectionsQueueNavigationItem: NavigationItem = {
+  href: "/collections/queue",
+  title: "Collections Queue",
+  description: "Review collections follow-up and assigned accounts.",
+  icon: BadgeDollarSign,
+  parentHref: "/board",
+  matchExact: true
+};
+
 export const dispatchNavigationItems: NavigationItem[] = [
   {
     href: "/board",
@@ -179,6 +188,7 @@ export const dispatchNavigationItems: NavigationItem[] = [
     parentHref: "/board",
     matchExact: true
   },
+  collectionsQueueNavigationItem,
   {
     href: "/tasks",
     title: "Tasks",
@@ -454,7 +464,7 @@ const workspaceNavigationItems: Partial<Record<WorkspaceKey, NavigationItem[]>> 
   ],
   COLLECTIONS: [
     { href: "/my-tasks?workspace=collections", title: "My Collections", description: "Assigned payment follow-up and account actions.", icon: UserRoundCheck },
-    { href: "/collections/go?to=queue", title: "Collections Queue", description: "Today's call list in the Collections module (or Collections tasks when the module is off).", icon: BadgeDollarSign, activePaths: ["/collections"] },
+    collectionsQueueNavigationItem,
     { href: CRM_NEXT_CUSTOMERS_HREF, title: "Account Context", description: "Minimum permitted Customer Console customer and account context.", icon: ContactRound, activePaths: ["/customers"] }
   ],
   GENERAL_STAFF: [
@@ -489,6 +499,7 @@ export const navigationGroups: NavigationGroup[] = [
     label: "Operations",
     items: [
       dispatchBoardNavigationItem,
+      collectionsQueueNavigationItem,
       {
         href: "/website-console",
         title: "Website Console",
@@ -661,6 +672,7 @@ export function withDispatchBoardReturn(href: string, returnTo: string | null | 
 }
 
 export function isDispatchConsolePath(pathname: string) {
+  if (pathname === "/collections" || pathname.startsWith("/collections/")) return false;
   if (pathname === "/crm" || pathname.startsWith("/crm/")) return false;
   if (pathname === "/crm-next" || pathname.startsWith("/crm-next/")) return false;
   if (pathname === "/growth" || pathname.startsWith("/growth/")) return false;
