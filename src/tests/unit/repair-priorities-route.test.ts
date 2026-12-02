@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   staff: vi.fn(),
   checklist: vi.fn(),
   sources: vi.fn(),
+  focusLinks: vi.fn(),
   editSource: vi.fn(),
   appointment: vi.fn(),
   create: vi.fn(),
@@ -23,6 +24,7 @@ vi.mock("@/server/db/client", () => {
     userLocationAccess: { findFirst: mocks.membership, findMany: mocks.staff },
     appointment: { findFirst: mocks.appointment },
     workdayChecklistItem: { findFirst: mocks.checklist, findMany: mocks.sources, update: mocks.editSource },
+    workdayDailyFocusItem: { findMany: mocks.focusLinks },
     repairPriority: { createManyAndReturn: mocks.create, findFirst: mocks.find, findMany: mocks.list, updateMany: mocks.update },
     boardDay: { upsert: mocks.boardDay },
     activityEvent: { create: mocks.audit },
@@ -55,6 +57,7 @@ describe("Daily Priorities", () => {
     mocks.membership.mockResolvedValue({ userId: "advisor" });
     mocks.staff.mockResolvedValue([]);
     mocks.sources.mockResolvedValue([]);
+    mocks.focusLinks.mockResolvedValue([]);
     mocks.boardDay.mockResolvedValue({ id: "today" });
     mocks.transaction.mockImplementation((callback) => callback(prisma));
     mocks.checklist.mockResolvedValue({
