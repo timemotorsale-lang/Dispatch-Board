@@ -2177,6 +2177,10 @@ export function CrmNextCustomerRecordUnavailable({ userName }: { userName: strin
   </CrmNextFrame>;
 }
 
+const customerActivityTime = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Chicago", dateStyle: "medium", timeStyle: "short"
+});
+
 const CUSTOMER_TOOLS = [["overview", "Work"], ["deals", "Deals & deposits"], ["vehicles", "Vehicles"], ["wishlist", "Wishlist"], ["documents-held", "Documents"], ["timeline", "Activity"], ["pipeline", "Pipeline"], ["previous-sale", "After-sale support"]] as const;
 
 function subscribeCustomerTool(listener: () => void) {
@@ -2392,8 +2396,15 @@ export function CrmNextCustomer360View({ customer, model, collections = [], capt
       </section>}
       {section === "timeline" && <section id="timeline" className={`${styles.panel} ${customerTools.panel}`} aria-label="Customer activity">
         <h2>Recent activity</h2>
-        {customer.communications.length ? <ul className={customerTools.rows}>{customer.communications.map(item =>
-          <li key={item.id}><div>{item.detail}</div></li>)}</ul> : <p>No verified activity is available yet.</p>}
+        {customer.communications.length ? <ul className={customerTools.rows}>{customer.communications.map(item => {
+          const recordedAt = new Date(item.occurredAt);
+          return <li key={item.id}><div>
+            <div>{item.detail}</div>
+            <small className={styles.muted}>{Number.isFinite(recordedAt.getTime())
+              ? <time dateTime={recordedAt.toISOString()}>{customerActivityTime.format(recordedAt)} Central</time>
+              : "Time not recorded"}</small>
+          </div></li>;
+        })}</ul> : <p>No verified activity is available yet.</p>}
         <Link href={crmNextTimelineHref(customer.id)}>Open full timeline</Link>
       </section>}
       {section === "dashboard" && <section id="dashboard" className={customerTools.dashboard} aria-label="Customer dashboard">

@@ -395,9 +395,12 @@ describe("CRM Next operational read model", () => {
     process.env.CRM_NEXT = "REVIEW";
     const customer360Reader = vi.fn().mockResolvedValue(customer360());
     const result = await getCrmNextOperationalCustomer360(user(), "customer-amina", {
+      appointmentReader: vi.fn().mockResolvedValue({ appointmentCount: 0 }),
       customer360Reader,
       customerListReader: vi.fn().mockResolvedValue(customerList()),
+      leadReader: vi.fn().mockResolvedValue([]),
       now: () => fixedNow,
+      salesReader: vi.fn().mockResolvedValue({ dataSources: [] }),
       searchReader: vi.fn().mockResolvedValue(globalSearch())
     });
 
@@ -406,6 +409,7 @@ describe("CRM Next operational read model", () => {
     expect(result.customer.vehicles).toEqual([
       { id: "vehicle-1", label: "2021 Toyota RAV4", status: "Owned", vin: "", relationship: "Owned", href: "/vehicles/vehicle-1" }
     ]);
+    expect(result.customer.communications[0]).toMatchObject({ occurredAt: "2026-08-30T14:00:00.000Z" });
     expect(result.model.timeline[0]).toMatchObject({
       href: "/customers/customer-amina",
       label: "Phone follow-up",
