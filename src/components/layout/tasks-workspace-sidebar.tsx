@@ -2,7 +2,7 @@
 
 import type { WorkspaceSidebarControls } from "./workspace-navigation";
 
-import { AlertTriangle, CheckCircle2, ChevronDown, CircleDot, Clock3, Inbox, ListChecks, LogOut, PackageSearch, ShieldQuestion, UserRoundCheck, UsersRound, Wrench, X } from "lucide-react";
+import { AlertTriangle, BadgeDollarSign, CheckCircle2, ChevronDown, CircleDot, Clock3, Inbox, ListChecks, LogOut, PackageSearch, ShieldQuestion, UserRoundCheck, UsersRound, Wrench, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 
@@ -16,6 +16,7 @@ type Props = { compact: boolean; isOpen: boolean; onClose(): void; user: Authent
 const workViews = [
   { href: "/tasks?queue=ALL", key: "team", label: "Team Queue", icon: UsersRound },
   { href: "/my-tasks", key: "mine", label: "My Tasks", icon: UserRoundCheck },
+  { href: "/collections/queue", key: "collections", label: "Collections Queue", icon: BadgeDollarSign },
   { href: "/tasks?view=available", key: "available", label: "Available Work", icon: PackageSearch },
   { href: "/tasks?view=my-requests", key: "my-requests", label: "My Requests", icon: Inbox },
   { href: "/tasks?view=needs-help", key: "needs-help", label: "Needs Help", icon: ShieldQuestion },

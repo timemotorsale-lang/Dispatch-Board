@@ -7,6 +7,7 @@ export type AuthenticatedUser = {
   email: string;
   isActive: boolean;
   dealsRestricted?: boolean;
+  dealStatusRestricted?: boolean;
   calendarRestricted?: boolean;
   mustChangePassword?: boolean;
   roles: string[];
@@ -131,6 +132,7 @@ export function toAuthenticatedUser(user: UserWithAssignments): AuthenticatedUse
     email: user.email,
     isActive: user.isActive,
     ...(user.dealsRestricted ? { dealsRestricted: true } : {}),
+    ...(user.dealStatusRestricted ? { dealStatusRestricted: true } : {}),
     ...(user.calendarRestricted ? { calendarRestricted: true } : {}),
     mustChangePassword: false,
     roles: uniqueSorted(user.userRoles.map((assignment) => assignment.role.name)),

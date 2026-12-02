@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { getDefaultLandingRoute } from "@/server/auth/navigation";
 import CommandCenterHomePage from "@/app/(app)/command-center/page";
@@ -16,6 +16,8 @@ describe("Command Center launcher", () => {
     mocks.currentUser.mockResolvedValue(manager);
     mocks.redirect.mockImplementation(() => { throw new Error("Redirected to permitted workspace"); });
   });
+  afterEach(() => vi.unstubAllEnvs());
+
   it("opens reporting from a live tile without offering a self-linked console", async () => {
     const html = renderToStaticMarkup(await CommandCenterHomePage());
     expect(html).toContain('href="/reports"');
@@ -24,6 +26,13 @@ describe("Command Center launcher", () => {
     expect(html).toContain('href="/manager-workspace"');
     expect(mocks.redirect).not.toHaveBeenCalled();
   });
+  it.each(["OFF", "REVIEW"] as const)("always shows the direct Collections Queue tile (%s)", async (mode) => {
+    vi.stubEnv("COLLECTIONS_MODULE", mode);
+    const html = renderToStaticMarkup(await CommandCenterHomePage());
+    expect(html).toContain('href="/collections/queue"');
+    expect(html).toContain("<strong>Collections Queue</strong>");
+  });
+
   it("retains the management-workspace access boundary", async () => {
     const staff = { ...manager, roles: ["Sales"] };
     mocks.currentUser.mockResolvedValue(staff);

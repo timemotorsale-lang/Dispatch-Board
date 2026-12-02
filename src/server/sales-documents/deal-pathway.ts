@@ -1,11 +1,12 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/client";
 import type { AuthenticatedUser } from "@/server/auth/store";
-import { isManager } from "@/server/policies/access";
+import { canChangeDealStatus, isManager } from "@/server/policies/access";
 import { dealOrganization } from "@/server/deal-continuity/identities";
 import { resolveDocumentStorageRuntimeFromEnv } from "@/server/document-library/storage-config";
 import { isSalesDocumentPathway } from "@/lib/sales-document-pathways";
 import { dealGroup } from "@/lib/deal-dashboard";
+import { isDealCorrectionPending, isDealUnwindPending } from "@/lib/saved-deal-status";
 import { isRentalPathway } from "@/lib/rental-operations";
 import { legacyRentalReturnWithoutCompletion } from "@/server/deal-continuity/custody-selection";
 import { requireOwnDealUser } from "@/server/deal-continuity/own-deal-access";
@@ -27,8 +28,9 @@ export async function changeDealPathway(actor: AuthenticatedUser | null, raw: Re
     if (!draft) throw new SalesDocumentsError("This saved deal is unavailable to your account.", 404);
     if (draft.pathway === target) return { id, pathway: target, status: draft.status, revision: draft.revision, unchanged: true };
     if (draft.revision !== raw.revision) throw new SalesDocumentsError("This deal changed. Refresh its details before changing the pathway.", 409);
-    if (draft.status === "SOLD" || object(draft.snapshot)["desk:soldVehicleId"]) throw new SalesDocumentsError("Resolve the sale through the sales unwind workflow before changing its pathway.", 409);
+    if (draft.status === "SOLD" || object(draft.snapshot)["desk:soldVehicleId"] || isDealCorrectionPending(draft.status, draft.statusHistory) || isDealUnwindPending(draft.status, draft.statusHistory)) throw new SalesDocumentsError("Resolve the sale through the sales unwind workflow before changing its pathway.", 409);
     const nextStatus = ["SOLD", "COMPLETED", "PENDING"].includes(draft.status) ? "PENDING" : "IN_PROGRESS";
+    if (nextStatus !== draft.status && !canChangeDealStatus(user)) throw new SalesDocumentsError("A General Manager has turned off your deal status changes.", 403);
     const activeAssignment = await database.vehicleUseBooking.count({ where: { contextId: id, OR: [{ status: { in: ["RESERVED", "CHECKED_OUT", "RETURNED_REVIEW"] } }, legacyRentalReturnWithoutCompletion] } });
     if (activeAssignment && dealGroup(draft.pathway) === "USE" && ["SALES", "LEASING"].includes(dealGroup(target))) {
       throw new SalesDocumentsError("Cancel the temporary reservation or complete the vehicle return and review before changing this deal to a sales or leasing pathway.", 409);

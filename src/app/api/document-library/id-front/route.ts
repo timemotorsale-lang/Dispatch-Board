@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/server/auth/current-user";
 import { extractDocumentText } from "@/server/document-library/text-extraction";
-import { frontIdFieldsFromText } from "@/features/mobile-capture/id-capture-fields";
+import { frontIdFieldsFromText, idFieldLabels, type IdFieldKey } from "@/features/mobile-capture/id-capture-fields";
 
 export const runtime = "nodejs";
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -37,9 +37,23 @@ export async function POST(request: Request) {
     const png = bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71;
     const webp = new TextDecoder().decode(bytes.slice(0, 4)) === "RIFF" && new TextDecoder().decode(bytes.slice(8, 12)) === "WEBP";
     if (!((file.type === "image/jpeg" && jpeg) || (file.type === "image/png" && png) || (file.type === "image/webp" && webp))) return NextResponse.json({ error: "This file is not a supported ID photo." }, { status: 400, headers });
-    const extraction = await extractDocumentText({ bytes, contentType: file.type, fileName: "id-front-photo" });
+    const extraction = await extractDocumentText({ bytes, contentType: file.type, fileName: "id-front-photo", idFront: true });
     const fields = frontIdFieldsFromText(extraction.text);
-    return NextResponse.json({ fields, method: extraction.method, needsReview: true, warnings: ["Check every field against the physical ID. Unread fields are left blank.", ...(extraction.text ? [] : ["No text was read. Retake the photo or enter the visible fields manually."])] }, { headers });
+    const alternate = frontIdFieldsFromText(extraction.alternateImageText ?? "");
+    const uncertainFields: IdFieldKey[] = [];
+    const compact = (value: string) => value.toUpperCase().replace(/[^\p{L}\p{N}]/gu, "");
+    for (const field of Object.keys(idFieldLabels) as IdFieldKey[]) {
+      if (!fields[field]) fields[field] = alternate[field];
+      else if (alternate[field] && compact(fields[field]) !== compact(alternate[field])) {
+        fields[field] = "";
+        uncertainFields.push(field);
+      }
+    }
+    return NextResponse.json({ fields, uncertainFields, method: extraction.method, needsReview: true, warnings: [
+      "Check every field against the physical ID. Unread fields are left blank.",
+      ...(uncertainFields.length ? ["Some readings disagreed. Check the marked fields against the card."] : []),
+      ...(extraction.text || extraction.alternateImageText ? [] : ["No text was read. Retake the photo or enter the visible fields manually."]),
+    ] }, { headers });
   } catch {
     return NextResponse.json({ error: "The ID photo could not be read. Retake it or enter the fields manually." }, { status: 422, headers });
   }

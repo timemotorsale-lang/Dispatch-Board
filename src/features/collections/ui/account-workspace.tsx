@@ -199,9 +199,9 @@ export function DetailsPanel({ d }: { d: AccountDetail }) {
           <form className={styles.form} onSubmit={event => void run("CHANGE_TYPE", formValues(event))}>
             <label>Type<select name="accountType" defaultValue={a.accountType}><option value="LEASE_TO_OWN">Lease-to-own</option><option value="BHPH">BHPH</option></select></label>
             <label>Reason<input name="reason" required minLength={5} /></label>
-            <div className={`${styles.actions} ${styles.wide}`}><button disabled={busy}>Change type</button></div>
+            <div className={`${styles.actions} ${styles.wide}`}><button disabled={busy}>Confirm or change type</button></div>
           </form>
-          <p className={styles.muted}>Re-imports never change the type you choose here.</p>
+          <p className={styles.muted}>Check the contract before confirming the current type or choosing another. Re-imports do not change this choice.</p>
         </>
       ) : null}
       {d.permissions.isAdmin && a.missingFromImportAt ? (

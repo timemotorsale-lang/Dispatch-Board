@@ -30,7 +30,7 @@ describe("saved deal actions behind the production proxy", () => {
     expect(mocks.lifecycle).toHaveBeenCalledWith({ id: "staff" }, body);
     expect(mocks.archive).not.toHaveBeenCalled();
   });
-  it.each(["PREPARE_PAPERWORK", "FINISH", "REOPEN", "REQUEST_UNWIND", "DEAL_REMINDER", "DEAL_REASSIGN", "DEAL_FINANCIAL", "DEAL_MILESTONE", "ARCHIVE_DUPLICATE"])("allows %s through the same proxy without bypassing its service", async action => {
+  it.each(["PREPARE_PAPERWORK", "FINISH", "REOPEN", "MOVE_PENDING", "REQUEST_UNWIND", "DEAL_REMINDER", "DEAL_REASSIGN", "DEAL_FINANCIAL", "DEAL_MILESTONE", "ARCHIVE_DUPLICATE"])("allows %s through the same proxy without bypassing its service", async action => {
     expect((await PATCH(request(proxyHeaders, action))).status).toBe(200);
     const handler = action === "ARCHIVE_DUPLICATE" ? mocks.archive : action.startsWith("DEAL_") ? mocks.operations : mocks.lifecycle;
     expect(handler).toHaveBeenCalledWith({ id: "staff" }, { ...body, action });

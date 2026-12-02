@@ -1,5 +1,7 @@
 "use client";
 
+import { CRM_DEALERSHIP_WORK_CATEGORIES as CRM_INTAKE_WORK_CATEGORIES } from "./customer-work-categories";
+
 import { type FormEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import { AlertCircle, Camera, CarFront, CheckCircle2, ClipboardCheck, FileText, Gauge, PackageCheck, PenLine, ShieldCheck, UserPlus, Wrench } from "lucide-react";
 import Link from "next/link";
@@ -37,21 +39,6 @@ const EMPTY_CUSTOMER_FIELDS: CustomerFields = {
   phoneNumber: "",
   preferredContactMethod: "PHONE"
 };
-
-const CRM_INTAKE_WORK_CATEGORIES = [
-  { id: "retail-sale", label: "Retail sale / purchase", path: "sales-deal" },
-  { id: "lead-follow-up", label: "Lead follow-up", path: "customer-follow-up" },
-  { id: "appointment-follow-up", label: "Appointment follow-up", path: "customer-follow-up" },
-  { id: "vehicle-delivery", label: "Vehicle delivery / transport", path: "delivery-transport" },
-  { id: "service-repair", label: "Service / repair", path: "service-repair" },
-  { id: "title-registration", label: "Title / registration", path: "title-document" },
-  { id: "finance-payment", label: "Finance / payment", path: "finance-payment" },
-  { id: "document-upload", label: "Document / proof collection", path: "title-document" },
-  { id: "customer-issue", label: "Customer issue / complaint", path: "general-issue" },
-  { id: "vendor-partner", label: "Vendor / partner", path: "vendor-partner" },
-  { id: "ownership-support", label: "Ownership support", path: "customer-follow-up" },
-  { id: "general-work", label: "General work / other", path: "general-issue" }
-] as const;
 
 function crmWorkPathStorageKey(customerId: string) {
   return `crm-next:work-path:${customerId}`;

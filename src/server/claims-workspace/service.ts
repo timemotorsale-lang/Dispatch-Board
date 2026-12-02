@@ -898,7 +898,7 @@ export async function getClaimWorkspaceReadModel(
 export async function createInsuranceClaim(
   actor: AuthenticatedUser | null,
   raw: ClaimCreateInput,
-  input: Dependencies & { rentalIncident?: { id: string; customerId: string; vehicleId: string } } = {}
+  input: Dependencies & { rentalIncident?: { id: string; customerId: string; vehicleId: string }; afterSaleSubject?: { customerId: string; vehicleId?: string } } = {}
 ) {
   const user = assertUser(actor);
   const context = deps(input);
@@ -912,6 +912,7 @@ export async function createInsuranceClaim(
 
   const claim: InsuranceClaimRecord = {
     ...normalized,
+    ...(input.afterSaleSubject ?? {}),
     ...(input.rentalIncident && { customerId: input.rentalIncident.customerId, vehicleId: input.rentalIncident.vehicleId }),
     createdByUserId: user.id,
     id: `claim-${randomUUID()}`,
@@ -929,7 +930,7 @@ export async function createInsuranceClaim(
     actorUserId: user.id,
     actorUserName: user.name,
     at: now,
-    detail: input.rentalIncident ? `Internal intake started from rental incident ${input.rentalIncident.id}.` : "Insurance claim created from Claims Desk intake.",
+    detail: input.rentalIncident ? `Internal intake started from rental incident ${input.rentalIncident.id}.` : input.afterSaleSubject ? "Insurance claim created from verified after-sale customer context." : "Insurance claim created from Claims Desk intake.",
     id: `claim-activity-${randomUUID()}`
   });
   return { duplicateWarnings, readModel: toClaimReadModel(aggregate, existingClaims) };

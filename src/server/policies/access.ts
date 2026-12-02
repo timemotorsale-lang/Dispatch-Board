@@ -53,6 +53,10 @@ export function canUseOwnDeals(user: AuthenticatedUser | null) {
   return Boolean(user?.isActive && !user.dealsRestricted);
 }
 
+export function canChangeDealStatus(user: AuthenticatedUser | null) {
+  return canUseOwnDeals(user) && !user?.dealStatusRestricted;
+}
+
 export function canUseStaffCalendar(user: AuthenticatedUser | null) {
   return Boolean(user?.isActive && !user.calendarRestricted);
 }

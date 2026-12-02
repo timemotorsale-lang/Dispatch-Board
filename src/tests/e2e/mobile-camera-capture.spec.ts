@@ -4,8 +4,16 @@ import { PrismaClient } from "@prisma/client";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-test.skip(!["http://127.0.0.1:3212", "http://localhost:3212"].includes(process.env.PLAYWRIGHT_BASE_URL ?? "") ||
-  process.env.PLAYWRIGHT_CAMERA_PREVIEW !== "isolated", "Requires the seeded isolated camera preview on port 3212.");
+const previewUrl = process.env.PLAYWRIGHT_BASE_URL ?? "";
+const isolatedPreviewDb = (() => {
+  try {
+    const db = new URL(process.env.DATABASE_URL ?? "");
+    return db.hostname === "127.0.0.1" && (db.searchParams.get("schema")?.startsWith("dispatch_board_e2e_") ?? false);
+  } catch { return false; }
+})();
+test.skip(!(["http://127.0.0.1:3212", "http://localhost:3212"].includes(previewUrl) ||
+  isolatedPreviewDb && /^http:\/\/127\.0\.0\.1:\d+$/.test(previewUrl)) ||
+  process.env.PLAYWRIGHT_CAMERA_PREVIEW !== "isolated", "Requires a seeded isolated local camera preview.");
 test.setTimeout(75_000);
 
 async function openCapture(page: Page, denyCamera = false, entry = "/capture", barcodePath?: string, subject = "id") {
@@ -31,15 +39,22 @@ async function openCapture(page: Page, denyCamera = false, entry = "/capture", b
           context.drawImage(code, (960 - width) / 2, (720 - height) / 2, width, height);
           return;
         }
+        context.save();
+        if (subject === "business-skew") context.transform(1, 0.16, 0, 1, 0, -70);
         context.fillStyle = "#fff";
         context.fillRect(150, 80, 660, 550);
         context.fillStyle = "#000";
         context.font = "bold 40px sans-serif";
-        context.fillText(subject === "business" ? "WEST METRO TOWING LLC" : "SYNTHETIC CAMERA SAMPLE", 177, 180);
+        context.fillText(subject.startsWith("business") ? "WEST METRO TOWING LLC" : "SYNTHETIC CAMERA SAMPLE", 177, 180);
         context.font = "30px sans-serif";
-        context.fillText(subject === "business" ? "24 hour towing and transport" : "Full name: TAYLOR EXAMPLE", 177, 250);
-        context.fillText(subject === "business" ? "Phone: 612-555-0100" : "ID number: SYNTH1234", 177, 302);
-        context.fillText(subject === "business" ? "office@example.test" : "Issuing state: MN", 177, 354);
+        context.fillText(subject.startsWith("business") ? "24 hour towing and transport" : "Full name: TAYLOR EXAMPLE", 177, 250);
+        context.fillText(subject.startsWith("business") ? "Phone: 612-555-0100" : "ID number: SYNTH1234", 177, 302);
+        context.fillText(subject.startsWith("business") ? "office@example.test" : "Issuing state: MN", 177, 354);
+        if (subject === "id") {
+          context.fillText("Class: D", 177, 406);
+          context.fillText("Eye color: BLU", 177, 458);
+        }
+        context.restore();
       };
       draw();
       const stream = canvas.captureStream(15);
@@ -148,6 +163,73 @@ test("photo shutter stays reachable, retakes, and never auto-uploads", async ({ 
   expect(uploads).toBe(0);
 });
 
+test("final review suggests alignment, supports zoom, and crops without uploading", async ({ page }) => {
+  await openCapture(page, false, "/capture", undefined, "business-skew");
+  let uploads = 0;
+  await page.route("**/api/capture-archive", route => {
+    if (route.request().method() !== "GET") { uploads += 1; return route.abort(); }
+    return route.continue();
+  });
+  await page.getByRole("button", { name: "Capture business card" }).click();
+  await page.getByRole("button", { name: "Capture card", exact: true }).click();
+  const preview = page.getByRole("dialog", { name: "Capture preview" });
+  await expect(preview.getByRole("button", { name: "Crop and align" })).toHaveCount(0);
+  await preview.getByRole("button", { name: "Add to batch" }).click();
+  const batch = page.getByRole("region", { name: "Capture batch" });
+  await expect(batch.getByRole("button", { name: /^Save to / })).toHaveCount(0);
+  await batch.getByRole("button", { name: "Review batch" }).click();
+  await expect(batch.getByText(/Photo may be crooked/)).toBeVisible();
+  await expect(batch.getByRole("button", { name: "Save to Business Cards inbox" })).toBeEnabled();
+  await batch.getByRole("button", { name: "Zoom photo" }).click();
+  await expect(batch.getByRole("button", { name: "Fit photo" })).toBeVisible();
+  await batch.getByRole("button", { name: "Fit photo" }).click();
+
+  const photo = batch.getByRole("img", { name: /^Preview of / });
+  const width = () => photo.evaluate(async (image: HTMLImageElement) => { await image.decode(); return image.naturalWidth; });
+  const originalWidth = await width();
+  const entry = batch.getByRole("button", { name: "Crop and align" });
+  const crop = page.getByRole("dialog", { name: "Crop and align photo" });
+  await entry.click();
+  await expect(crop.getByRole("button", { name: "Apply crop" })).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await expect.poll(width).toBe(originalWidth);
+  await expect(entry).toBeFocused();
+
+  await entry.click();
+  await crop.getByRole("button", { name: "Apply crop" }).click();
+  await expect(batch.getByText(/Crop applied/)).toBeVisible();
+  await expect.poll(width).toBeLessThan(originalWidth);
+  await expect(batch.getByText(/business-card-cropped\.jpg.*Business card/)).toBeVisible();
+  await batch.getByRole("button", { name: "Use original photo" }).click();
+  await expect.poll(width).toBe(originalWidth);
+  await expect(entry).toBeFocused();
+
+  await batch.getByRole("button", { name: "Retake" }).click();
+  const camera = page.getByRole("dialog", { name: "Retake photo" });
+  await expect(camera).toBeVisible();
+  await camera.getByRole("button", { name: "Close camera" }).click();
+  await expect.poll(width).toBe(originalWidth);
+  await batch.getByRole("button", { name: "Retake" }).click();
+  await camera.getByRole("button", { name: "Capture photo", exact: true }).click();
+  await expect(batch.getByText(/Photo replaced/)).toBeVisible({ timeout: 10000 });
+  await batch.getByRole("button", { name: "Undo retake" }).click();
+  await expect(batch.getByText("Previous photo restored.")).toBeVisible();
+  await expect(batch.getByText(/business-card\.jpg.*Business card/)).toHaveCount(1);
+  expect(uploads).toBe(0);
+});
+
+test("final review shows the ID image but does not offer photo edits", async ({ page }) => {
+  await openCapture(page, false, "/capture?kind=ID");
+  await page.locator('input[type="file"][multiple]').setInputFiles(idBarcode);
+  const batch = page.getByRole("region", { name: "Capture batch" });
+  await batch.getByRole("button", { name: "Review batch" }).click();
+  await expect(batch.getByRole("img", { name: /^Preview of / })).toBeHidden();
+  await batch.getByText("Review ID image").click();
+  await expect(batch.getByRole("img", { name: /^Preview of / })).toBeVisible();
+  await expect(batch.getByRole("button", { name: "Crop and align" })).toHaveCount(0);
+  await expect(batch.getByRole("button", { name: "Retake" })).toHaveCount(0);
+});
+
 test("Document Library opens the shared shutter and waits before sending to OCR", async ({ page }) => {
   await openCapture(page, false, "/documents");
   const intake = page.getByRole("region", { name: "Smart document intake" });
@@ -232,6 +314,8 @@ test("ID front suggests fields from the real OCR service and still requires conf
   const review = page.getByRole("dialog", { name: "Review front-of-ID details" });
   await mobileReady(review.getByLabel("Full name")).toHaveValue("TAYLOR EXAMPLE");
   await expect(review.getByLabel("Issuing state")).toHaveValue("MN");
+  await expect(review.getByLabel("License class", { exact: true })).toHaveValue("D");
+  await expect(review.getByLabel("Eye color", { exact: true })).toHaveValue("BLU");
   await expect(review.getByRole("button", { name: "Use reviewed ID capture" })).toBeDisabled();
 });
 
@@ -267,8 +351,7 @@ test("permission recovery and a scan that survives a fresh document queue read",
   await preview.getByRole("button", { name: "Add to batch" }).click();
   await page.getByRole("button", { name: "Review batch" }).click();
   await page.getByLabel("Description (optional)").fill(reference);
-  await page.getByRole("button", { name: "Accept batch" }).click();
-  const send = page.getByRole("button", { name: "Send batch" });
+  const send = page.getByRole("button", { name: /^Save to / });
   await page.route("**/api/capture-archive", route => route.fulfill({ status: 503, json: { error: "Preview storage unavailable. Retry the upload." } }), { times: 1 });
   await send.click();
   await expect(page.getByRole("region", { name: "Capture batch" }).getByRole("status")).toContainText("Preview storage unavailable");
@@ -302,9 +385,7 @@ test("auto-captures a business card, adds another photo, and prints before and a
   const batch = page.getByRole("region", { name: "Capture batch" });
   await expect(batch.getByRole("listitem")).toHaveCount(2);
   await batch.getByRole("button", { name: "Review batch" }).click();
-  await expect(batch.getByRole("button", { name: "Send batch" })).toHaveCount(0);
-  await batch.getByRole("button", { name: "Accept batch" }).click();
-  await batch.getByRole("button", { name: "Send batch" }).click();
+  await batch.getByRole("button", { name: /^Save to / }).click();
   const saved = page.getByRole("region", { name: "Capture result" });
   await expect(saved.getByRole("heading", { name: "2 files saved" })).toBeVisible({ timeout: 20000 });
   const laterPopup = page.waitForEvent("popup");
@@ -318,6 +399,28 @@ test("auto-captures a business card, adds another photo, and prints before and a
   await expect(page.getByRole("list", { name: "Saved captures" }).getByRole("listitem")).toHaveCount(1);
   await expect(page.getByText(/Towing & transport · Unfiled/)).toBeVisible();
   await expect(page.getByText("WEST METRO TOWING LLC", { exact: true })).toBeVisible();
+});
+
+test("Business Cards inbox opens the card camera and shows where the capture was saved", async ({ page }) => {
+  await openCapture(page, false, "/capture/archive?kind=BUSINESS_CARD", undefined, "business");
+  await expect(page.getByRole("heading", { name: "Business Cards" })).toBeVisible();
+  await page.getByRole("link", { name: "Capture business card", exact: true }).click();
+  const preview = page.getByRole("dialog", { name: "Capture preview" });
+  await expect(preview.getByText(/Current destination: Business Cards inbox/)).toBeVisible({ timeout: 15000 });
+  await preview.getByRole("button", { name: "Add to batch" }).click();
+  await page.getByRole("button", { name: "Review batch" }).click();
+  const description = "Synthetic card inbox " + randomUUID();
+  await page.getByLabel("Business description (if unclear on card)").fill(description);
+  await page.getByRole("button", { name: "Crop and align" }).click();
+  await page.getByRole("dialog", { name: "Crop and align photo" }).getByRole("button", { name: "Apply crop" }).click();
+  await expect(page.getByLabel("Business description (if unclear on card)")).toHaveValue(description);
+  await page.getByRole("button", { name: "Save to Business Cards inbox" }).click();
+  const receipt = page.getByRole("region", { name: "Capture result" });
+  await expect(receipt.getByText("Saved to Business Cards inbox.")).toBeVisible({ timeout: 20000 });
+  await expect(receipt.getByRole("button", { name: "Print business-card-cropped.jpg" })).toBeVisible();
+  await receipt.getByRole("link", { name: "Open Business Cards inbox" }).click();
+  await expect(page.getByRole("heading", { name: "Business Cards" })).toBeVisible();
+  await expect(page.getByText(description, { exact: true })).toBeVisible({ timeout: 15000 });
 });
 
 test("preselected vehicle and master resolve the same original, with idempotent retries and refiling", async ({ page, playwright, baseURL }) => {
@@ -334,9 +437,8 @@ test("preselected vehicle and master resolve the same original, with idempotent 
   await expect(page.getByRole("group", { name: "Filing destination" }).getByText(stock, { exact: true })).toBeVisible();
   await page.locator('input[type="file"][multiple]').setInputFiles(vinBarcode);
   await page.getByRole("button", { name: "Review batch" }).click();
-  await page.getByRole("button", { name: "Accept batch" }).click();
   const upload = page.waitForResponse(response => response.url().endsWith("/api/capture-archive") && response.request().method() === "POST");
-  await page.getByRole("button", { name: "Send batch" }).click();
+  await page.getByRole("button", { name: /^Save to / }).click();
   const response = await upload;
   expect(response.ok(), await response.text()).toBe(true);
   const receipt = await response.json();
@@ -468,9 +570,8 @@ test("customer captures reuse one restricted original on the saved deal", async 
   await preview.getByRole("button", { name: "Add to batch" }).click();
   await expect(page.getByRole("region", { name: "Customer filing" })).toContainText(name);
   await page.getByRole("button", { name: "Review batch" }).click();
-  await page.getByRole("button", { name: "Accept batch" }).click();
   const send = page.waitForResponse(response => response.url().endsWith("/api/capture-archive") && response.request().method() === "POST");
-  await page.getByRole("button", { name: "Send batch" }).click();
+  await page.getByRole("button", { name: /^Save to / }).click();
   const result = await send;
   expect(result.ok(), await result.text()).toBe(true);
   const receipt = await result.json();
@@ -530,8 +631,7 @@ test("customer captures reuse one restricted original on the saved deal", async 
   expect(wrongDealUpload.status()).toBe(409);
   await capture.locator('input[type="file"][multiple]').setInputFiles(vinBarcode);
   await capture.getByRole("button", { name: "Review batch" }).click();
-  await capture.getByRole("button", { name: "Accept batch" }).click();
-  await capture.getByRole("button", { name: "Send batch" }).click();
+  await capture.getByRole("button", { name: /^Save to / }).click();
   await expect(capture.getByRole("heading", { name: "1 file saved" })).toBeVisible();
   await capture.getByRole("link", { name: "Back to deal" }).click();
   await expect(capture.getByRole("tab", { name: "Documents", exact: true })).toHaveAttribute("aria-selected", "true");
@@ -555,7 +655,7 @@ test("customer capture cannot carry an unsent draft into another customer's sess
   await mobileReady(filing).toContainText(first.slice(0, 8));
   await page.locator('input[type="file"][multiple]').setInputFiles(vinBarcode);
   await page.getByRole("button", { name: "Review batch" }).click();
-  await expect(page.getByRole("button", { name: "Accept batch" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: /^Save to / })).toBeEnabled();
   await page.evaluate(href => window.history.pushState(null, "", href), path(second));
   await mobileReady(filing).toContainText(second.slice(0, 8));
   await expect(page.getByRole("region", { name: "Capture batch" })).toHaveCount(0);
@@ -570,8 +670,7 @@ test("customer capture cannot carry an unsent draft into another customer's sess
     { name: "synthetic-photo.png", mimeType: "image/png", buffer: readFileSync(vinBarcode) }
   ]);
   await page.getByRole("button", { name: "Review batch" }).click();
-  await page.getByRole("button", { name: "Accept batch" }).click();
-  await page.getByRole("button", { name: "Send batch" }).click();
+  await page.getByRole("button", { name: /^Save to / }).click();
   await expect(page.getByRole("heading", { name: "2 files saved" })).toBeVisible();
   const files = (await (await archive()).json()).items;
   expect(files).toEqual(expect.arrayContaining([
@@ -611,8 +710,7 @@ test("camera shortcut files photos to inventory and customer vehicle records", a
     await expect(page.getByRole("button", { name: "Capture ID front / back" })).toHaveCount(0);
     await page.locator('input[type="file"][multiple]').setInputFiles(vinBarcode);
     await page.getByRole("button", { name: "Review batch" }).click();
-    await page.getByRole("button", { name: "Accept batch" }).click();
-    await page.getByRole("button", { name: "Send batch" }).click();
+    await page.getByRole("button", { name: /^Save to / }).click();
     await expect(page.getByRole("heading", { name: "1 file saved" })).toBeVisible();
     const files = await page.request.get(`/api/capture-archive?ownerType=VEHICLE&ownerId=${id}`);
     expect(files.ok()).toBe(true);

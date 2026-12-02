@@ -4,11 +4,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthenticatedUser } from "@/server/auth/store";
 
 let currentPathname = "/vehicles";
+let currentSearchParams = new URLSearchParams();
 
 vi.mock("next/navigation", () => ({
   usePathname: () => currentPathname,
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
-  useSearchParams: () => new URLSearchParams()
+  useSearchParams: () => currentSearchParams
 }));
 
 import { AppTopbar } from "@/components/layout/app-topbar";
@@ -26,6 +27,7 @@ const testUser: AuthenticatedUser = {
 describe("application top bar console switching", () => {
   beforeEach(() => {
     currentPathname = "/vehicles";
+    currentSearchParams = new URLSearchParams();
   });
 
   it("provides direct CCC Home and Dispatch switches from the Inventory console", () => {
@@ -91,7 +93,7 @@ describe("application top bar console switching", () => {
     expect(markup).not.toContain('aria-label="Open Command Control Center home"');
     expect(markup).not.toContain('href="/command-center"');
     expect(markup).toContain('aria-label="Open Dispatch Board console"');
-    expect(markup).toContain('href="/board"');
+    expect(markup).toContain('href="/board?returnTo=%2Fvehicles%2Fparts-operations"');
   });
 
   it("offers a workspace switcher only to a multi-role user", () => {
@@ -198,5 +200,32 @@ describe("application top bar console switching", () => {
     );
 
     expect(markup).not.toContain('aria-label="Return to Operations Coordinator workspace"');
+  });
+
+  it("preserves coordinator navigation without adding manager-only CCC Home access", () => {
+    currentPathname = "/board/repair-priorities";
+    currentSearchParams = new URLSearchParams("returnTo=%2Fadministration");
+    const markup = renderToStaticMarkup(
+      <AppearanceProvider><AppTopbar commandCenterHome={false} onMenuOpen={() => undefined} showNavigationMenu
+        user={{ ...testUser, roles: ["Office Manager", "Marketing/Advertisement Manager"] }} /></AppearanceProvider>
+    );
+    expect(markup).toContain("ccc-topbar-dispatch");
+    expect(markup).toContain('aria-label="Back to My Workspace"');
+    expect(markup).toContain('href="/operations-coordinator"');
+    expect(markup).not.toContain('href="/administration"');
+    expect(markup).toContain("Switch workspace");
+    expect(markup).not.toContain('href="/command-center"');
+    expect(markup).not.toContain('aria-label="Workspace breadcrumb"');
+    expect(markup).toContain('aria-label="Quick search"');
+  });
+  it("keeps distinct CCC Home and workspace links for a manager on Dispatch", () => {
+    currentPathname = "/board";
+    const markup = renderToStaticMarkup(
+      <AppearanceProvider><AppTopbar commandCenterHome={false} onMenuOpen={() => undefined} showNavigationMenu user={testUser} /></AppearanceProvider>
+    );
+    expect(markup).toMatch(/<a[^>]*href="\/command-center"[^>]*>[\s\S]*?CCC Home<\/span>/);
+    expect(markup).toMatch(/<a[^>]*aria-label="Back to My Workspace"[^>]*href="\/manager-workspace"/);
+    expect(markup).toContain('aria-label="Quick search"');
+    expect(markup).toContain('aria-label="Notifications"');
   });
 });

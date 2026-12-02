@@ -8383,8 +8383,24 @@
     grid-template-columns: 60px minmax(0, 1fr);
     background: linear-gradient(90deg, #061426 0 60px, transparent 60px);
   }
-  .frame[data-workspace-nav="collapsed"] .sidebar { padding-inline: 7px; }
-  .frame[data-workspace-nav="collapsed"] .sidebarItems { display: none; }
+  .frame[data-workspace-nav="collapsed"] .sidebar {
+    align-self: start; top: 64px; height: calc(100dvh - 64px); min-height: 0; gap: 6px; padding-inline: 5px;
+  }
+  .frame[data-workspace-nav="collapsed"] :is(.brand, .operator) { display: none; }
+  .frame[data-workspace-nav="collapsed"] .sidebarItems {
+    display: grid; align-content: start; gap: 5px; min-height: 0; overflow-y: auto;
+    overscroll-behavior-y: contain; scrollbar-width: thin; scrollbar-color: #8299be transparent;
+  }
+  .frame[data-workspace-nav="collapsed"] .nav { gap: 3px; }
+  .frame[data-workspace-nav="collapsed"] [data-rail-item] { position: relative; display: grid; place-items: center; min-height: 44px; padding: 0; }
+  .frame[data-workspace-nav="collapsed"] [data-rail-item] > span {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  .frame[data-workspace-nav="collapsed"] [data-rail-item] > svg { display: block; }
+  .frame[data-workspace-nav="collapsed"] .navChildren {
+    position: static; min-width: 0; opacity: 1; pointer-events: auto; transform: none;
+    border: 0; border-radius: 0; background: none; box-shadow: none; padding: 0 0 0 3px; gap: 2px;
+  }
 }
 
 @media (max-width: 1100px) {

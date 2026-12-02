@@ -23,6 +23,6 @@
   .toolbar:not(.standalone) .home > span, .toolbar:not(.standalone) summary > :not(:first-child) { display: none; }
   :global(.ccc-topbar):has(> .toolbar) > :global(.ccc-topbar-brand),
   :global(.ccc-topbar):has(> .toolbar) > :global(.ccc-breadcrumb),
-  :global(.ccc-topbar):has(> .toolbar) > :global(.ccc-home-link:not(.oc-topbar-return):not(.appointment-topbar-return)) { display: none; }
+  :global(.ccc-topbar):has(> .toolbar) > :global(.ccc-home-link:not(.oc-topbar-return):not(.appointment-topbar-return):not(.ccc-dispatch-workspace-home)) { display: none; }
 }
 @media print { .toolbar { display: none; } }

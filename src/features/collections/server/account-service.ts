@@ -12,7 +12,7 @@ import { chicagoToday, dateOnly, toE164, toYmd } from "../domain/money-dates";
 import { buildQueue, queueReason, queueSummary, type QueueFacts, type QueueFilters } from "../domain/queue";
 import type { Bucket } from "../domain/status";
 import { effectiveInsuranceStatus } from "../domain/tasks";
-import { collectionsAccess, recordAccountEvent, type CollectionsAccess } from "./access";
+import { collectionsAccess, collectionsStaffQueueScope, recordAccountEvent, type CollectionsAccess } from "./access";
 import { recalculateAccounts } from "./account-state";
 import { assertAccountDocument } from "./documents";
 import { loadCollectionsSettings } from "./settings-store";
@@ -113,6 +113,16 @@ export async function loadQueueFacts(access: CollectionsAccess): Promise<QueueFa
       insuranceProblem: insurance ? ["EXPIRED", "MISSING", "EXPIRING_SOON"].includes(insurance) : ["EXPIRED", "MISSING", "CANCELLED", "LAPSED"].includes(dmsInsurance),
       unreadInbound: account.inboundMessages.length
     };
+  });
+}
+
+export async function getAssignedStaffQueue(actor: AuthenticatedUser | null) {
+  const scope = await collectionsStaffQueueScope(actor);
+  return prisma.collectionAccount.findMany({
+    where: { ...scope, archivedAt: null, closedStatus: null },
+    orderBy: [{ daysPastDue: "desc" }, { buyerNameRaw: "asc" }, { id: "asc" }],
+    take: 100,
+    select: { id: true, buyerNameRaw: true, vehicleDescriptionRaw: true, daysPastDue: true, nextActionAt: true }
   });
 }
 
@@ -219,7 +229,7 @@ export async function getAccountDetail(actor: AuthenticatedUser | null, accountI
     prisma.starterDisableAction.findMany({ where: { accountId }, orderBy: { createdAt: "desc" }, take: 20 }),
     prisma.repossessionCase.findMany({ where: { accountId }, orderBy: { createdAt: "desc" }, include: { letters: true, vendor: { select: { name: true } } } }),
     prisma.collectionLetter.findMany({ where: { accountId }, orderBy: { createdAt: "desc" } }),
-    prisma.collectionAccountEvent.findMany({ where: { accountId, type: { in: ["IMPORT_UPDATED", "IMPORT_CREATED", "STATUS_CHANGE", "TYPE_CHANGE", "NOT_IN_LATEST_IMPORT", "CLOSURE_CONFIRMED", "CONTACT_INFO_CHANGE", "CUSTOMER_LINKED", "ASSIGNMENT"] } }, orderBy: { occurredAt: "desc" }, take: 100 }),
+    prisma.collectionAccountEvent.findMany({ where: { accountId, type: { in: ["IMPORT_UPDATED", "IMPORT_CREATED", "STATUS_CHANGE", "TYPE_CHANGE", "TYPE_CONFIRMED", "NOT_IN_LATEST_IMPORT", "CLOSURE_CONFIRMED", "CONTACT_INFO_CHANGE", "CUSTOMER_LINKED", "ASSIGNMENT"] } }, orderBy: { occurredAt: "desc" }, take: 100 }),
     prisma.user.findMany({ where: { isActive: true, appointmentLocationAccess: { some: { location: { organizationId: access.organizationId } } } }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
     prisma.contactConsent.findMany({ where: { accountId }, orderBy: { recordedAt: "desc" }, take: 50 })
   ]);
@@ -368,8 +378,11 @@ export async function accountAction(actor: AuthenticatedUser | null, accountId: 
       }
       case "CHANGE_TYPE": {
         const accountType = oneOf(input.accountType, ["LEASE_TO_OWN", "BHPH"] as const, "account type") as CollectionAccountType;
-        if (accountType === account.accountType) return { ok: true, message: "The account already has this type." };
         const reason = requireReason(input.reason);
+        if (accountType === account.accountType) {
+          await event("TYPE_CONFIRMED", { accountType }, { accountType }, reason);
+          return { ok: true, message: "Account type confirmed against the supporting record." };
+        }
         await tx.collectionAccount.update({ where: { id: accountId }, data: { accountType, version: { increment: 1 } } });
         await event("TYPE_CHANGE", { accountType: account.accountType }, { accountType }, reason);
         return { ok: true, message: `Account type changed to ${accountType === "BHPH" ? "BHPH" : "Lease-to-own"}.` };

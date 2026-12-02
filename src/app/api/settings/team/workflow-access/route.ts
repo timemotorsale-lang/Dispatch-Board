@@ -15,23 +15,25 @@ export async function PATCH(request: Request) {
   const reason = typeof input?.reason === "string" ? input.reason.trim() : "";
   if (typeof input?.userId !== "string" || !input.userId || input.userId === actor.id ||
       typeof input.dealsRestricted !== "boolean" || typeof input.calendarRestricted !== "boolean" ||
+      (input.dealStatusRestricted !== undefined && typeof input.dealStatusRestricted !== "boolean") ||
       !reason || reason.length > 500) {
     return NextResponse.json({ error: "Choose another staff account, set both permissions, and enter a reason (up to 500 characters)." }, { status: 400 });
   }
   const { userId, dealsRestricted, calendarRestricted } = input;
+  const restrictions = { dealsRestricted, calendarRestricted, ...(typeof input.dealStatusRestricted === "boolean" ? { dealStatusRestricted: input.dealStatusRestricted } : {}) };
   const updated = await prisma.$transaction(async database => {
     const result = await database.user.updateMany({
       where: { id: userId, isActive: true, userRoles: { none: { role: { name: "General Manager" } } } },
-      data: { dealsRestricted, calendarRestricted }
+      data: restrictions
     });
     if (!result.count) return false;
     await database.enterpriseAuditEvent.create({ data: {
       organizationId: INITIAL_ORGANIZATION.id, actorUserId: actor.id, domain: "TEAM_SECURITY",
       subjectType: "USER", subjectId: userId, eventType: "STAFF_WORKFLOW_ACCESS_UPDATED",
-      reason, correlationId: randomUUID(), metadata: { dealsRestricted, calendarRestricted }
+      reason, correlationId: randomUUID(), metadata: restrictions
     } });
     return true;
   });
-  return updated ? NextResponse.json({ dealsRestricted, calendarRestricted })
+  return updated ? NextResponse.json(restrictions)
     : NextResponse.json({ error: "No eligible active staff account was found." }, { status: 404 });
 }

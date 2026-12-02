@@ -80,7 +80,8 @@ export function CrmNextDirectActionForm({
   fields,
   nextAction,
   saveLabel,
-  successMessage
+  successMessage,
+  warranty
 }: {
   actionId: string;
   cancelHref: string;
@@ -92,6 +93,7 @@ export function CrmNextDirectActionForm({
   nextAction: string;
   saveLabel: string;
   successMessage: string;
+  warranty?: { vehicleLabel?: string };
 }) {
   const [values, setValues] = useState(() => fields.map(() => ""));
   const [dateValues, setDateValues] = useState(() => fields.map(() => ""));
@@ -162,14 +164,15 @@ export function CrmNextDirectActionForm({
           body: JSON.stringify({
             customerId,
             customerReference: customerName,
+            ...(warranty?.vehicleLabel && { vehicleReference: warranty.vehicleLabel }),
             daysOverdue: priority.includes("urgent") || priority.includes("high") ? 1 : 0,
-            description: [summary, customerNote, resolution].filter(Boolean).join("\n\n"),
+            description: [warranty ? `Warranty concern: ${summary}` : summary, customerNote, resolution].filter(Boolean).join("\n\n"),
             managerSensitive: priority.includes("urgent") || priority.includes("high"),
             missingDocumentation: /document|insurance|title|proof/i.test(`${summary} ${customerNote} ${resolution}`),
             moneyRisk: /payment|finance|money|refund|deposit/i.test(`${summary} ${customerNote} ${resolution}`),
             repeatContactCount: 0,
             source: "QUICK_LOG",
-            title: summary
+            title: warranty ? `Warranty concern: ${summary}`.slice(0, 160) : summary
           }),
           headers: { "content-type": "application/json", "Idempotency-Key": idempotencyKey },
           method: "POST"

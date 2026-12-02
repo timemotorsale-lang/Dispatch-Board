@@ -12,6 +12,7 @@ export type DocumentTextExtractionResult = {
   method: "PDF_TEXT" | "PLAIN_TEXT" | "OCR_TEXT" | "OCR_FAILED" | "OCR_UNAVAILABLE" | "UNSUPPORTED";
   text: string;
   warnings: string[];
+  alternateImageText?: string;
 };
 
 export type DocumentTextExtractionDependencies = {
@@ -241,7 +242,7 @@ function ocrEnabled() {
   return (process.env.DOCUMENT_TEXT_OCR_MODE ?? "enabled").trim().toLowerCase() !== "disabled";
 }
 
-async function recognizeImageText(input: { bytes: Uint8Array; contentType: string; fileName: string }) {
+async function recognizeImageText(input: { bytes: Uint8Array; contentType: string; fileName: string }, layout: "AUTO" | "SPARSE_TEXT" = "AUTO") {
   const { createWorker, PSM } = await import("tesseract.js");
   const defaultLangPath = join(process.cwd(), "node_modules", "@tesseract.js-data", "eng", "4.0.0_best_int");
   const worker = await createWorker(process.env.DOCUMENT_TEXT_OCR_LANGUAGES?.trim() || "eng", undefined, {
@@ -253,7 +254,7 @@ async function recognizeImageText(input: { bytes: Uint8Array; contentType: strin
   try {
     await worker.setParameters({
       preserve_interword_spaces: "1",
-      tessedit_pageseg_mode: PSM.AUTO
+      tessedit_pageseg_mode: PSM[layout]
     });
     const result = await worker.recognize(Buffer.from(input.bytes), {}, {text:true,blocks:true});
     const words=result.data.blocks?.flatMap(block=>block.paragraphs.flatMap(paragraph=>paragraph.lines.flatMap(line=>line.words)))||[];
@@ -264,7 +265,7 @@ async function recognizeImageText(input: { bytes: Uint8Array; contentType: strin
 }
 
 async function extractImageText(
-  input: { bytes: Uint8Array; contentType: string; fileName: string },
+  input: { bytes: Uint8Array; contentType: string; fileName: string; idFront?: boolean },
   dependencies: DocumentTextExtractionDependencies
 ): Promise<DocumentTextExtractionResult> {
   if (!ocrEnabled() && !dependencies.recognizeImageText) {
@@ -277,10 +278,13 @@ async function extractImageText(
 
   try {
     const text = normalizeExtractedText(await (dependencies.recognizeImageText ?? recognizeImageText)(input));
+    const alternateImageText = input.idFront && !dependencies.recognizeImageText
+      ? await recognizeImageText(input, "SPARSE_TEXT").catch(() => "") : "";
     return {
-      method: text ? "OCR_TEXT" : "OCR_FAILED",
+      method: text || alternateImageText ? "OCR_TEXT" : "OCR_FAILED",
       text,
-      warnings: text ? [] : ["OCR ran, but no readable text was found in this image."]
+      ...(alternateImageText ? { alternateImageText } : {}),
+      warnings: text || alternateImageText ? [] : ["OCR ran, but no readable text was found in this image."]
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : "OCR failed.";
@@ -296,6 +300,7 @@ export async function extractDocumentText(input: {
   bytes: Uint8Array;
   contentType: string;
   fileName: string;
+  idFront?: boolean;
 }, dependencies: DocumentTextExtractionDependencies = {}): Promise<DocumentTextExtractionResult> {
   const contentType = input.contentType.toLowerCase();
   const fileName = input.fileName.toLowerCase();

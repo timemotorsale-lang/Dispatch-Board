@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { CaptureDestinationPicker } from "./capture-destination-picker";
 import { archiveFileHref, archiveKindLabel, businessCategories, captureKinds, type ArchiveTarget, type CaptureArchiveRow } from "./capture-archive-contract";
 import { printCapture } from "./print-capture";
+import { BUSINESS_CARD_INBOX_HREF, captureToolHref } from "./capture-navigation";
 import styles from "./capture-archive.module.css";
 
 type Result = { items: CaptureArchiveRow[]; next: string | null; destination: ArchiveTarget | null };
@@ -84,11 +85,12 @@ export function CaptureArchiveWorkspace({ ownerType, ownerId, batch, initialKind
 
   return <main className={styles.page}>
     <nav className={styles.actions} aria-label="Capture navigation">
-      <Link href="/capture">New capture</Link><Link href="/documents">Document Library</Link>
+      {kind === "BUSINESS_CARD" ? <Link href={captureToolHref("business-card", BUSINESS_CARD_INBOX_HREF)}>Capture business card</Link> : <Link href="/capture">New capture</Link>}
+      <Link href="/documents">Document Library</Link>
       {ownerId || batch ? <Link href="/capture/archive">All captures</Link> : null}
     </nav>
     <header><h1>{kind === "BUSINESS_CARD" ? "Business Cards" : "Capture Archive"}</h1>
-      <p>{result?.destination ? `Filed to ${result.destination.label}` : batch ? "Saved files in this batch." : "Find originals, print, or file items to a customer or vehicle."}</p>
+      <p>{result?.destination ? `Filed to ${result.destination.label}` : batch ? "Saved files in this batch." : kind === "BUSINESS_CARD" ? "Review saved cards, add a category or description, and file them to a supported record when appropriate. Saving a card does not create a contact or vendor." : "Find originals, print, or file items to a customer or vehicle."}</p>
     </header>
     <section className={styles.panel} aria-label="Find captures">
       <div className={styles.actions}>

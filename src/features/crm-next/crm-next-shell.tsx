@@ -5,6 +5,7 @@ import type { DealCustomerList } from "@/lib/deal-continuity";
 import Link from "next/link";
 import { CustomerContactDetails } from "@/features/crm/customer-contact-details";
 import { usePathname, useRouter } from "next/navigation";
+import { SidebarRailLabels } from "@/components/layout/sidebar-rail-labels";
 import { useWorkspaceNavigation, WorkspaceNavigationClose, WorkspaceNavigationScrim, WorkspaceNavigationToggle } from "@/components/layout/workspace-navigation";
 import { useId, useRef, useState, useSyncExternalStore } from "react";
 import {
@@ -38,6 +39,9 @@ import { SavedDealsLibrary } from "@/features/crm-next/saved-deals-library";
 import { CrmNextDirectActionForm } from "@/features/crm-next/crm-next-direct-action-form";
 import { CrmNextInlineTaskComposer } from "@/features/crm-next/crm-next-inline-task-composer";
 import { CrmNextWorkbenchSections } from "@/features/crm-next/crm-next-workbench-sections";
+import { activeAccountLabels, CRM_DEALERSHIP_WORK_CATEGORIES, categoryRequiresDeals, customerCategoryDestination, normalizeCrmWorkCategoryId, type ActiveCustomerAccountType, type CrmWorkCategoryId } from "./customer-work-categories";
+import { ReturningCustomerWork } from "./returning-customer-work";
+import type { ReturningSale } from "@/server/crm-next/returning-sales";
 import { normalizeCrmWorkPathId, type CrmWorkPathId } from "@/features/crm-next/crm-next-work-paths";
 import {
   CRM_CUSTOMER_LANDING_HREF,
@@ -269,26 +273,7 @@ const CRM_WORK_PATHS = {
 
 type CustomerJourneyStage = typeof CRM_WORK_PATHS[CrmWorkPathId]["stages"][number];
 
-const CRM_DEALERSHIP_WORK_CATEGORIES = [
-  { id: "retail-sale", label: "Retail sale / purchase", path: "sales-deal", summary: "Shopping, working numbers, deal creation, or sold/lost decision." },
-  { id: "lead-follow-up", label: "Lead follow-up", path: "customer-follow-up", summary: "Follow up with a lead, prospect, or previous conversation." },
-  { id: "appointment-follow-up", label: "Appointment follow-up", path: "customer-follow-up", summary: "Confirm, reschedule, or follow through after an appointment." },
-  { id: "vehicle-delivery", label: "Vehicle delivery / transport", path: "delivery-transport", summary: "Transporter, pickup, drop-off, delivery promise, or handoff close-out." },
-  { id: "service-repair", label: "Service / repair", path: "service-repair", summary: "Repair order, service visit, diagnosis, approval, or vehicle-ready update." },
-  { id: "title-registration", label: "Title / registration", path: "title-document", summary: "Title, lien, registration, plates, paperwork, or document blocker." },
-  { id: "finance-payment", label: "Finance / payment", path: "finance-payment", summary: "Deposit, down payment, collections, promise-to-pay, or lender issue." },
-  { id: "document-upload", label: "Document / proof collection", path: "title-document", summary: "Collect ID, insurance, proof, signed form, or other required document." },
-  { id: "customer-issue", label: "Customer issue / complaint", path: "general-issue", summary: "Complaint, support case, blocker, or customer concern needing resolution." },
-  { id: "vendor-partner", label: "Vendor / partner", path: "vendor-partner", summary: "Tow company, warranty company, transporter, auction, or outside party work." },
-  { id: "ownership-support", label: "Ownership support", path: "customer-follow-up", summary: "Post-sale ownership help, customer care, or continuity follow-up." },
-  { id: "general-work", label: "General work / other", path: "general-issue", summary: "Use when the customer or vendor needs help but no specific category fits." }
-] as const satisfies Array<{ id: string; label: string; path: CrmWorkPathId; summary: string }>;
 
-type CrmWorkCategoryId = typeof CRM_DEALERSHIP_WORK_CATEGORIES[number]["id"];
-
-function normalizeCrmWorkCategoryId(value: string | null | undefined): CrmWorkCategoryId | null {
-  return CRM_DEALERSHIP_WORK_CATEGORIES.some((category) => category.id === value) ? value as CrmWorkCategoryId : null;
-}
 
 function crmWorkCategoryStorageKey(customerId: string) {
   return `crm-next:work-category:${customerId}`;
@@ -296,6 +281,15 @@ function crmWorkCategoryStorageKey(customerId: string) {
 
 function crmWorkCategoryById(categoryId: CrmWorkCategoryId) {
   return CRM_DEALERSHIP_WORK_CATEGORIES.find((category) => category.id === categoryId) ?? CRM_DEALERSHIP_WORK_CATEGORIES[0];
+}
+
+function subscribeWorkCategory(listener: () => void) {
+  window.addEventListener("storage", listener);
+  return () => window.removeEventListener("storage", listener);
+}
+
+function readStoredWorkCategory(customerId: string) {
+  try { return normalizeCrmWorkCategoryId(window.localStorage.getItem(crmWorkCategoryStorageKey(customerId))); } catch { return null; }
 }
 
 function crmWorkPathStorageKey(customerId: string) {
@@ -628,6 +622,7 @@ export function CrmNextFrame({ active, children, userName }: { active: "command"
         <div className={styles.mobileNavigation} inert={navigation.drawerOpen}>
           <WorkspaceNavigationToggle id={navigation.id} expanded={navigation.drawerOpen} label="Open navigation" onClick={navigation.openDrawer} />
         </div>
+        {navigation.collapsed && !navigation.drawerOpen && <SidebarRailLabels key={pathname} sidebarId={navigation.id} enabled breakpoint={1100} />}
         {navigation.drawerOpen && <WorkspaceNavigationScrim onClick={navigation.closeDrawer} />}
         <aside className={styles.sidebar} id={navigation.id} aria-label="Customer Console navigation" data-drawer-open={navigation.drawerOpen}
           onClick={event => {
@@ -638,32 +633,32 @@ export function CrmNextFrame({ active, children, userName }: { active: "command"
           {navigation.drawerOpen && <WorkspaceNavigationClose onClick={navigation.closeDrawer} />}
           <div className={styles.sidebarItems}>
           <div className={styles.brand}>Time Motor Sales</div>
-          <Link className={styles.consoleReturn} href={CRM_CUSTOMER_LANDING_HREF}>
-            <ArrowLeft size={16} /> Customers console
+          <Link className={styles.consoleReturn} href={CRM_CUSTOMER_LANDING_HREF} data-rail-item>
+            <ArrowLeft size={16} aria-hidden="true" /><span>Customers console</span>
           </Link>
           <nav className={styles.nav}>
             {links.slice(0, 1).map(({ id, href, label, icon: Icon }) => (
-              <Link aria-current={active === id ? "page" : undefined} href={href} key={id}>
-                <Icon size={17} /> {label}
+              <Link aria-current={active === id ? "page" : undefined} href={href} key={id} data-rail-item>
+                <Icon size={17} aria-hidden="true" /><span>{label}</span>
               </Link>
             ))}
             <div className={styles.navGroup} data-active={active === "customers" || active === "customer" || active === "new" ? "true" : undefined}>
-              <Link aria-current={active === "customers" || active === "customer" ? "page" : undefined} href={CRM_NEXT_CUSTOMERS_HREF}>
-                <Users size={17} /> Customers
+              <Link aria-current={active === "customers" || active === "customer" ? "page" : undefined} href={CRM_NEXT_CUSTOMERS_HREF} data-rail-item>
+                <Users size={17} aria-hidden="true" /><span>Customers</span>
               </Link>
               <div className={styles.navChildren}>
-                <Link aria-current={active === "customers" ? "page" : undefined} href={CRM_NEXT_CUSTOMER_LIST_HREF}>Customer List</Link>
-                <Link aria-current={active === "new" ? "page" : undefined} href="/crm-next/new">Add Customer</Link>
-                <Link href="/crm-next/pipeline">Leads</Link>
+                <Link aria-current={active === "customers" ? "page" : undefined} href={CRM_NEXT_CUSTOMER_LIST_HREF} data-rail-item><ClipboardCheck className="sidebar-rail-only" size={17} aria-hidden="true" /><span>Customer List</span></Link>
+                <Link aria-current={active === "new" ? "page" : undefined} href="/crm-next/new" data-rail-item><UserPlus className="sidebar-rail-only" size={17} aria-hidden="true" /><span>Add Customer</span></Link>
+                <Link href="/crm-next/pipeline" data-rail-item><Target className="sidebar-rail-only" size={17} aria-hidden="true" /><span>Leads</span></Link>
               </div>
             </div>
             {links.slice(1).map(({ id, href, label, icon: Icon }) => (
-              <Link aria-current={active === id ? "page" : undefined} href={href} key={id}>
-                <Icon size={17} /> {label}
+              <Link aria-current={active === id ? "page" : undefined} href={href} key={id} data-rail-item>
+                <Icon size={17} aria-hidden="true" /><span>{label}</span>
               </Link>
             ))}
-            <Link href={LEGACY_CRM_FALLBACK_HREF}><ChevronRight size={17} /> Older Customer Tools</Link>
-            <Link href={LEGACY_CUSTOMER_ARCHIVE_HREF}><ChevronRight size={17} /> Customer Archive</Link>
+            <Link href={LEGACY_CRM_FALLBACK_HREF} data-rail-item><ChevronRight size={17} aria-hidden="true" /><span>Older Customer Tools</span></Link>
+            <Link href={LEGACY_CUSTOMER_ARCHIVE_HREF} data-rail-item><FileSearch size={17} aria-hidden="true" /><span>Customer Archive</span></Link>
           </nav>
           <div className={styles.operator}>
             <strong>{userName}</strong>
@@ -1413,7 +1408,7 @@ export function CrmNextNeedsAttentionView({ model }: { model: CrmNextCommandCent
   );
 }
 
-export function CrmNextSearchView({ model, returnAction }: { model: CrmNextCommandCenter; returnAction?: string }) {
+export function CrmNextSearchView({ model, returnAction, activeAccounts = {} }: { model: CrmNextCommandCenter; returnAction?: string; activeAccounts?: Record<string, ActiveCustomerAccountType[]> }) {
   const actionId = validReturnAction(returnAction);
   const actionLabel = crmNextActionLabel(actionId ?? "");
   const customers = model.customers ?? [];
@@ -1424,7 +1419,7 @@ export function CrmNextSearchView({ model, returnAction }: { model: CrmNextComma
   const matchingCustomers = searchTokens.length
     ? customers.filter((customer) => {
       const attentionItem = attention.find((item) => item.customerId === customer.id);
-      const searchText = customerSearchKeywords(customer, attentionItem).toLowerCase();
+      const searchText = [customerSearchKeywords(customer, attentionItem), ...(activeAccounts[customer.id] ?? []).map(type => activeAccountLabels[type])].join(" ").toLowerCase();
       return searchTokens.every((token) => searchText.includes(token));
     })
     : [];
@@ -1491,6 +1486,7 @@ export function CrmNextSearchView({ model, returnAction }: { model: CrmNextComma
           return (
             <article className={styles.card} key={`customer-${customer.id}`}>
               <header><h2><Link href={actionId ? crmNextActionHref(actionId, customer.id) : customer360Href(customer.id)}>{customer.name}</Link></h2><span className={styles.pill}>Customer</span></header>
+              {!!activeAccounts[customer.id]?.length && <p>{activeAccounts[customer.id].map(type => <span className={styles.pill} key={type}>{activeAccountLabels[type]}</span>)}</p>}
               <CustomerContactDetails surface="crm-next" autoReveal customerId={customer.id} phone={customer.phone} email={customer.email} />
               <p>{attentionItem?.nextAction ?? customer.nextAction}</p>
             </article>
@@ -1649,6 +1645,7 @@ export function CrmNextDealsView({ model }: { model: CrmNextCommandCenter }) {
 }
 
 export function CrmNextDealStartView({
+  canChangeStatus,
   captureEnabled,
   reviewTestDrive,
   initialCustomerId,
@@ -1659,6 +1656,7 @@ export function CrmNextDealStartView({
   model,
   backToCustomerId
 }: {
+  canChangeStatus?: boolean;
   captureEnabled?: boolean;
   reviewTestDrive?: boolean;
   initialCustomerId?: string;
@@ -1672,7 +1670,7 @@ export function CrmNextDealStartView({
   return (
     <CrmNextFrame active="deals" userName={model.userName}>
       {backToCustomerId && <Link className={styles.secondaryButton} href={customer360Href(backToCustomerId)}>Back to Customer 360</Link>}
-      <CrmNextDealStartTool captureEnabled={captureEnabled} initialCustomerList={initialCustomerList} reviewTestDrive={reviewTestDrive} initialCustomerId={initialCustomerId} initialWorkflowId={initialWorkflowId} initialVehicleReference={initialVehicleReference} initialVehicleFacts={initialVehicleFacts} model={model} />
+      <CrmNextDealStartTool canChangeStatus={canChangeStatus} captureEnabled={captureEnabled} initialCustomerList={initialCustomerList} reviewTestDrive={reviewTestDrive} initialCustomerId={initialCustomerId} initialWorkflowId={initialWorkflowId} initialVehicleReference={initialVehicleReference} initialVehicleFacts={initialVehicleFacts} model={model} />
     </CrmNextFrame>
   );
 }
@@ -2179,7 +2177,11 @@ export function CrmNextCustomerRecordUnavailable({ userName }: { userName: strin
   </CrmNextFrame>;
 }
 
-const CUSTOMER_TOOLS = [["overview", "Work"], ["deals", "Deals & deposits"], ["vehicles", "Vehicles"], ["wishlist", "Wishlist"], ["documents-held", "Documents"], ["timeline", "Activity"], ["pipeline", "Pipeline"]] as const;
+const customerActivityTime = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Chicago", dateStyle: "medium", timeStyle: "short"
+});
+
+const CUSTOMER_TOOLS = [["overview", "Work"], ["deals", "Deals & deposits"], ["vehicles", "Vehicles"], ["wishlist", "Wishlist"], ["documents-held", "Documents"], ["timeline", "Activity"], ["pipeline", "Pipeline"], ["previous-sale", "After-sale support"]] as const;
 
 function subscribeCustomerTool(listener: () => void) {
   window.addEventListener("hashchange", listener);
@@ -2193,11 +2195,15 @@ function currentCustomerTool() {
   return CUSTOMER_TOOLS.some(([id]) => id === hash) ? hash : "overview";
 }
 
-export function CrmNextCustomer360View({ customer, model, collections = [], captureEnabled = false, dealsEnabled = false, wishlist = null, wishlistEditable = false, canLinkVehicle = false, duplicateReview = null, initialOpportunityId }: {
+export function CrmNextCustomer360View({ customer, model, collections = [], captureEnabled = false, dealsEnabled = false, wishlist = null, wishlistEditable = false, canLinkVehicle = false, duplicateReview = null, initialOpportunityId, returningSales = [], activeAccountTypes = [], returningVehicles = [], afterSaleAccess }: {
   customer: CrmNextCustomer360; model: CrmNextCommandCenter; collections?: CustomerCollectionsAccount[];
   captureEnabled?: boolean; dealsEnabled?: boolean; wishlist?: CustomerWishlistValue | null; wishlistEditable?: boolean; canLinkVehicle?: boolean;
   duplicateReview?: import("@/server/unified-crm/customer-duplicate-candidate-contract").UnifiedCrmCustomerDuplicateCandidate[] | null;
   initialOpportunityId?: string;
+  returningSales?: ReturningSale[];
+  returningVehicles?: { id: string; label: string }[];
+  afterSaleAccess?: { repair: boolean; warranty: boolean; claim: boolean };
+  activeAccountTypes?: ActiveCustomerAccountType[];
 }) {
   const section = useSyncExternalStore(subscribeCustomerTool, currentCustomerTool, () => "overview");
   const pipeline = useCustomerPipeline(customer.id, initialOpportunityId);
@@ -2210,27 +2216,22 @@ export function CrmNextCustomer360View({ customer, model, collections = [], capt
   const attention = model.attention ?? [];
   const activeAttentionItem = attention.find((item) => item.customerId === customer.id);
   const attendHref = activeAttentionItem?.workHref ?? `/crm-next/work/customer-read-${encodeURIComponent(customer.id)}`;
-  const [selectedWorkCategory, setSelectedWorkCategory] = useState<CrmWorkCategoryId>(() => {
-    if (typeof window !== "undefined") {
-      try {
-        const stored = normalizeCrmWorkCategoryId(window.localStorage.getItem(crmWorkCategoryStorageKey(customer.id)));
-        if (stored) return stored;
-      } catch {
-        // A fresh category can still be selected when local storage is unavailable.
-      }
-    }
-    return customer.name.toLowerCase().includes("transport") ? "vehicle-delivery" : "retail-sale";
-  });
+  const [workCategoryOverride, setSelectedWorkCategory] = useState<CrmWorkCategoryId | null>(null);
+  const storedWorkCategory = useSyncExternalStore(subscribeWorkCategory, () => readStoredWorkCategory(customer.id), () => null);
+  const selectedWorkCategory = workCategoryOverride ?? storedWorkCategory ?? (customer.name.toLowerCase().includes("transport") ? "vehicle-delivery" : "retail-sale");
   const selectedCategoryConfig = crmWorkCategoryById(selectedWorkCategory);
+  const categoryBlocked = categoryRequiresDeals(selectedWorkCategory) && !dealsEnabled;
+  const supportBlocked = (selectedWorkCategory === "warranty" || selectedWorkCategory === "claim") && afterSaleAccess?.[selectedWorkCategory] === false;
   const checkInHref = workbenchCheckInHref(attendHref, selectedCategoryConfig.path, selectedWorkCategory);
   function startCheckedInWorkbench() {
+    if (categoryBlocked || supportBlocked) return;
     try {
       window.localStorage.setItem(crmWorkCategoryStorageKey(customer.id), selectedWorkCategory);
       window.localStorage.setItem(crmWorkPathStorageKey(customer.id), selectedCategoryConfig.path);
     } catch {
       // The URL still carries the selected work path into the workbench.
     }
-    window.location.assign(checkInHref);
+    window.location.assign(customerCategoryDestination(selectedWorkCategory, customer.id, dealsEnabled) ?? checkInHref);
   }
   const currentJourneyStage = customerJourneyStage(customer, activeAttentionItem);
   const appointmentHref = crmNextCustomerAppointmentHref({
@@ -2264,6 +2265,7 @@ export function CrmNextCustomer360View({ customer, model, collections = [], capt
           <Link href={CRM_NEXT_CUSTOMERS_HREF}>All customers</Link>
           <h1>{customer.name}</h1>
           <p className={styles.muted}>{[customer.customerNumber, displayCustomerStatus, customerOwner].filter(Boolean).join(" · ")}</p>
+          {!!activeAccountTypes.length && <p>{activeAccountTypes.map(type => <a className={styles.pill} href={dealsEnabled ? "#deals" : "#dashboard"} key={type}>{activeAccountLabels[type]}</a>)}</p>}
         </div>
         <div className={customerTools.actions}>
           {captureEnabled && <CaptureShortcut className={styles.secondaryButton} href={customerCaptureHref(customer.id)} />}
@@ -2303,9 +2305,9 @@ export function CrmNextCustomer360View({ customer, model, collections = [], capt
             <label>Work category <select value={selectedWorkCategory} onChange={event => setSelectedWorkCategory(event.target.value as CrmWorkCategoryId)}>
               {CRM_DEALERSHIP_WORK_CATEGORIES.map(category => <option key={category.id} value={category.id}>{category.label}</option>)}
             </select></label>
-            <button type="button" onClick={startCheckedInWorkbench}>Start {CRM_WORK_PATHS[selectedCategoryConfig.path].label}</button>
+            <button type="button" disabled={categoryBlocked || supportBlocked} onClick={startCheckedInWorkbench}>{customerCategoryDestination(selectedWorkCategory, customer.id, dealsEnabled) ? `Open ${selectedCategoryConfig.label}` : `Start ${CRM_WORK_PATHS[selectedCategoryConfig.path].label}`}</button>
           </div>
-          <p>{selectedCategoryConfig.summary}</p>
+          <p>{categoryBlocked ? "This path requires Deals access. Ask the deal owner to continue or choose another work category." : supportBlocked ? "Ask a manager or service advisor with access to continue this work." : selectedCategoryConfig.summary}</p>
         </details>
         <div className={customerTools.subsection}>
           <button className={`${styles.secondaryButton} ${customerTools.quickToggle}`} type="button"
@@ -2355,6 +2357,10 @@ export function CrmNextCustomer360View({ customer, model, collections = [], capt
               </li>)}</ul></>}
         </details>
       </section>}
+      {section === "previous-sale" && <section id="previous-sale" className={`${styles.panel} ${customerTools.panel}`} aria-label="After-sale support">
+        <h2>After-sale support</h2>
+        <ReturningCustomerWork customerId={customer.id} vehicles={returningVehicles} sales={returningSales} access={afterSaleAccess} />
+      </section>}
       {section === "deals" && <section id="deals" className={`${styles.panel} ${customerTools.panel}`} aria-label="Deals and deposits">
         <h2>Deals &amp; deposits</h2>
         {dealsEnabled ? <CustomerDealTools key={customer.id} customerId={customer.id} /> : <p>Your account does not have Deals access.</p>}
@@ -2390,8 +2396,15 @@ export function CrmNextCustomer360View({ customer, model, collections = [], capt
       </section>}
       {section === "timeline" && <section id="timeline" className={`${styles.panel} ${customerTools.panel}`} aria-label="Customer activity">
         <h2>Recent activity</h2>
-        {customer.communications.length ? <ul className={customerTools.rows}>{customer.communications.map(item =>
-          <li key={item.id}><div>{item.detail}</div></li>)}</ul> : <p>No verified activity is available yet.</p>}
+        {customer.communications.length ? <ul className={customerTools.rows}>{customer.communications.map(item => {
+          const recordedAt = new Date(item.occurredAt);
+          return <li key={item.id}><div>
+            <div>{item.detail}</div>
+            <small className={styles.muted}>{Number.isFinite(recordedAt.getTime())
+              ? <time dateTime={recordedAt.toISOString()}>{customerActivityTime.format(recordedAt)} Central</time>
+              : "Time not recorded"}</small>
+          </div></li>;
+        })}</ul> : <p>No verified activity is available yet.</p>}
         <Link href={crmNextTimelineHref(customer.id)}>Open full timeline</Link>
       </section>}
       {section === "dashboard" && <section id="dashboard" className={customerTools.dashboard} aria-label="Customer dashboard">
@@ -2550,7 +2563,7 @@ function CustomerOperatingLedger({
   );
 }
 
-export function CrmNextActionReadinessView({ action, customerId, model }: { action: CrmNextOperatingAction; customerId?: string; model: CrmNextCommandCenter }) {
+export function CrmNextActionReadinessView({ action, customerId, model, warranty }: { action: CrmNextOperatingAction; customerId?: string; model: CrmNextCommandCenter; warranty?: { returnTo: string; vehicleLabel?: string } }) {
   const customers = model.customers ?? [];
   const attention = model.attention ?? [];
   const requestedCustomer = customerId ? customers.find((customer) => customer.id === customerId) : undefined;
@@ -2558,7 +2571,7 @@ export function CrmNextActionReadinessView({ action, customerId, model }: { acti
   const missingRequestedCustomer = Boolean(customerId && !requestedCustomer);
   const customerDisplayName = relatedCustomer?.name ?? "Customer record unavailable";
   const findCustomerHref = crmNextActionSearchHref(action.id);
-  const backHref = relatedCustomer ? `/crm-next/customers/${relatedCustomer.id}` : findCustomerHref;
+  const backHref = warranty?.returnTo ?? (relatedCustomer ? `/crm-next/customers/${relatedCustomer.id}` : findCustomerHref);
   const activeAttentionItem = relatedCustomer ? attention.find((item) => item.customerId === relatedCustomer.id) : undefined;
   const workbenchHref = activeAttentionItem?.workHref ?? backHref;
   const caseReturnHref = relatedCustomer ? crmNextActionHref("new-case", relatedCustomer.id) : "/crm-next/actions/new-case";
@@ -2663,7 +2676,9 @@ export function CrmNextActionReadinessView({ action, customerId, model }: { acti
                 nextAction={relatedCustomer?.nextAction ?? action.response}
                 saveLabel={workspace.button}
                 successMessage={successMessage}
+                warranty={warranty}
               >
+                {warranty && <p>Warranty concern{warranty.vehicleLabel ? ` · ${warranty.vehicleLabel}` : ""}. This records a review request, not coverage approval.</p>}
                 {isCaseAction ? (
                   <div className={styles.caseControlGrid} aria-label="Case reminder and escalation controls">
                     <article>

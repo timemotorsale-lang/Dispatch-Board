@@ -11,6 +11,7 @@ type BoardPageProps = {
   searchParams?: Promise<{
     date?: string | string[];
     view?: string | string[];
+    returnTo?: string | string[];
   }>;
 };
 
@@ -58,6 +59,7 @@ export default async function BoardPage({ searchParams }: BoardPageProps) {
 
   return (
     <BoardScreen
+      workspaceReturnTo={typeof resolvedSearchParams?.returnTo === "string" ? resolvedSearchParams.returnTo : null}
       assignableUsers={assignableUsers}
       initialBoardDate={boardDate}
       initialDateError={errorMessage}

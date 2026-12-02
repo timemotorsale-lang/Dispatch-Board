@@ -14,7 +14,7 @@ import type { SalesDocumentRequirement } from "@/lib/sales-document-pathways";
 import { currentSalesDocumentRequirements } from "@/lib/sales-document-pathways";
 import { resolveDocumentStorageRuntimeFromEnv } from "@/server/document-library/storage-config";
 import { canManageDeals } from "./dashboard-operations";
-import { isManager } from "@/server/policies/access";
+import { canChangeDealStatus, isManager } from "@/server/policies/access";
 import { DEAL_WORK_VIEWS, dealAgeDays, financialEntry, record, summarizeDealFinancials, taskDealLink, type DealMilestone } from "@/lib/deal-dashboard-enterprise";
 
 type SourceRow = Omit<DashboardDeal, "stage" | "nextAction" | "dueAt" | "taskHref" | "completedDate" | "createdDate" | "documentsReady" | "documentsTotal" | "needsAttention" | "updatedAt"> & { updatedAt: Date; createdAt: Date; statusHistory: Prisma.JsonValue };
@@ -87,19 +87,24 @@ export async function buildDealDashboard(user: AuthenticatedUser, source: Prisma
     const historyDate = completion && typeof completion === "object" && !Array.isArray(completion) ? String(completion.effectiveAt || completion.at || "") : null;
     const closedDate = chicagoDate(jacket?.versions.filter(version => version.disposition === "CLOSED").reverse()[0]?.finalizedAt);
     const completedDate = rental ? chicagoDate(rental.completedAt) : stage === "Completed" ? closedDate || chicagoDate(historyDate) : null;
-    const soldDate = dealGroup(row.pathway) === "SALES" ? chicagoDate(historyDate) || closedDate : null;
+    const soldDate = dealGroup(row.pathway) === "SALES" ? correctedDealDate(history, "SOLD") ?? (chicagoDate(historyDate) || closedDate) : null;
     const missing = checklist.find(item => item.blocker);
     const overdue = Boolean(task && task.dueAt.getTime() < Date.now());
     const auditEvents = jacket?.packet.auditEvents || [];
     const rentalLedger = row.pathway === "daily-rental" && row.draftId ? draftLedgerMap.get(row.draftId) || [] : [];
     const financialEntries = [...auditEvents, ...rentalLedger].filter(event => event.action === "DEAL_FINANCIAL_RECORDED").flatMap(event => { const entry = financialEntry(event.id, event.metadata, event.occurredAt.toISOString()); return entry ? [entry] : []; });
-    const milestone = (dimension: string): DealMilestone | null => { const event = auditEvents.filter(event => event.action === "DEAL_MILESTONE_RECORDED" && record(event.metadata).dimension === dimension).at(-1); return event ? { ...record(event.metadata), at: event.occurredAt.toISOString() } as DealMilestone : null; };
+    const milestone = (dimension: string): DealMilestone | null => {
+      const event = auditEvents.filter(event => event.action === "DEAL_MILESTONE_RECORDED" && record(event.metadata).dimension === dimension).at(-1);
+      if (!event) return null;
+      const data = record(event.metadata);
+      return { ...data, at: event.occurredAt.toISOString(), ...(dimension === "DELIVERY" && data.state === "VERIFIED" ? { businessDate: correctedDealDate(history, "DELIVERY") ?? chicagoDate(event.occurredAt) } : {}) } as DealMilestone;
+    };
     const recordedSale = isRecordedSale({ ...row, stage, soldDate });
     const outstandingItems = recordedSale && !inactive ? [
       ...(row.packetState !== "CLOSED" ? ["Documents"] : []),
       ...(["FUNDING", "DELIVERY", "TITLE"] as const).filter(dimension => !["VERIFIED", "NOT_REQUIRED"].includes(milestone(dimension)?.state || "PENDING")).map(dimension => ({ FUNDING: "Funding", DELIVERY: "Delivery", TITLE: "Title" })[dimension]),
     ] : [];
-    const soldAgeDays = dealAgeDays(chicagoDate(historyDate)), ageDays = dealAgeDays(chicagoDate(row.createdAt));
+    const soldAgeDays = dealAgeDays(correctedDealDate(history, "SOLD") ?? chicagoDate(historyDate)), ageDays = dealAgeDays(chicagoDate(row.createdAt));
     const unattended = !inactive && stage !== "Completed" && !task;
     const returnOverdue = Boolean(booking?.status === "CHECKED_OUT" && booking.expectedReturnAt.getTime() <= now.getTime());
     const expiration = String((row as SourceRow & { insuranceExpirationDate?: string }).insuranceExpirationDate || "");
@@ -144,5 +149,6 @@ export async function buildDealDashboard(user: AuthenticatedUser, source: Prisma
   const financialDeals = unique.filter(row => belongsToDealArea(row, area)).filter(row => row.status !== "ARCHIVED" || (row.indicators?.financials?.entryCount ?? 0) > 0);
   const financialRows = financialDeals.flatMap(row => row.indicators?.financials ? [row.indicators.financials] : []);
   const financials = { scope: "Selected accessible deals, including archived deals with financial records. Balances are current; activity uses the selected business dates. Verified records only; no draft estimates or bank processing are implied.", recordedDeals: financialRows.filter(row => row.entryCount > 0).length, missingAgreedAmounts: financialDeals.length - financialRows.filter(row => row.agreedCents !== null).length, agreedCents: financialRows.reduce((sum, row) => sum + (row.agreedCents || 0), 0), outstandingCents: financialRows.reduce((sum, row) => sum + (row.outstandingCents || 0), 0), creditCents: financialRows.reduce((sum, row) => sum + row.creditCents, 0), paymentsCents: financialRows.reduce((sum, row) => sum + row.periodPaymentsCents, 0), refundsCents: financialRows.reduce((sum, row) => sum + row.periodRefundsCents, 0), reversalsCents: financialRows.reduce((sum, row) => sum + row.periodReversalsCents, 0), netCents: financialRows.reduce((sum, row) => sum + row.periodNetCents, 0) };
-  return { items: selected.slice((page - 1) * pageSize, page * pageSize), total: selected.length, pages: Math.max(1, Math.ceil(selected.length / pageSize)), page, counts, dashboard: { area, areaCounts, rentalCounts, range, summary, owners, taxes, canManage, actorId: user.id, workspace, financials: canManage ? financials : null, scope: `${DEAL_WORK_AREAS[area]} · ${team ? "Manager team work" : workspace === "MY" ? "My assigned work" : "Accessible work"}. Due dates come from exact deal-linked reminders or active vehicle returns. General customer reminders are unchanged in Tasks.` } };
+  return { items: selected.slice((page - 1) * pageSize, page * pageSize), total: selected.length, pages: Math.max(1, Math.ceil(selected.length / pageSize)), page, counts, dashboard: { area, areaCounts, rentalCounts, range, summary, owners, taxes, canManage, canChangeStatus: canChangeDealStatus(user), actorId: user.id, workspace, financials: canManage ? financials : null, scope: `${DEAL_WORK_AREAS[area]} · ${team ? "Manager team work" : workspace === "MY" ? "My assigned work" : "Accessible work"}. Due dates come from exact deal-linked reminders or active vehicle returns. General customer reminders are unchanged in Tasks.` } };
 }
+import { correctedDealDate } from "@/lib/deal-date-corrections";

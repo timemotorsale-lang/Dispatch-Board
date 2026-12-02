@@ -39,7 +39,7 @@ export async function CollectionsFrame({ section, title, description, actions, c
   const mode = resolveCollectionsMode();
   // Only show menu links this person can open.
   const user = await getCurrentUser();
-  const sections = COLLECTIONS_SECTIONS.filter(item => hasCollectionsPermission(user, item.permission));
+  const sections = COLLECTIONS_SECTIONS.filter(item => item.key === "queue" ? user?.isActive : hasCollectionsPermission(user, item.permission));
   return (
     <div className={styles.page} data-collections-page="">
       <div className={styles.moduleBar}>
@@ -55,7 +55,7 @@ export async function CollectionsFrame({ section, title, description, actions, c
             })}
           </ul>
         </nav>
-        {mode === "REVIEW" ? <span className={styles.modePill} role="note" title="Only admins can see Collections, and texts and emails are saved as dry runs, never sent.">Review mode · dry run</span> : null}
+        {mode === "REVIEW" && hasCollectionsPermission(user, "VIEW") ? <span className={styles.modePill} role="note" title="Only admins can open the full Collections workspace in Review mode. Customer messages are never sent in this mode.">Review mode · dry run</span> : null}
       </div>
       <header className={styles.pageHeader}>
         <div>

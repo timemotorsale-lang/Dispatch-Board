@@ -64,8 +64,6 @@ const sections: MobileSection[] = [
       { accent: "gold", count: "Today", description: "Appointments and promises due today.", href: "/appointments", icon: CalendarDays, label: "Appointments" },
       { accent: "red", count: "Live", description: "Active board work and operating pressure.", href: "/board", icon: Gauge, label: "Today's Board" },
       { accent: "violet", count: "Open", description: "Photos, barcodes, IDs, and documents.", href: captureToolHref(null, MOBILE_HOME_HREF), icon: Camera, label: "Scan & Capture" },
-      { accent: "blue", description: "Crop pages and create a PDF.", href: captureToolHref("document", MOBILE_HOME_HREF), icon: FileText, label: "Scan Document" },
-      { accent: "violet", description: "Capture and review ID details.", href: captureToolHref("id-front", MOBILE_HOME_HREF), icon: ContactRound, label: "Scan ID" },
       { accent: "green", description: "Scan VIN, decode, and add inventory.", href: "/capture/vehicle", icon: CarFront, label: "Add Vehicle" },
       { accent: "blue", description: "Scan ID, add phone / email, and save.", href: "/capture/customer", icon: UserPlus, label: "Add Customer" },
       { accent: "green", description: "Log a quick update or route a new action.", href: "/tasks/intake", icon: ClipboardList, label: "Quick Ops Log" },

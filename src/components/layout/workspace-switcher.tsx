@@ -13,8 +13,10 @@ import type { AuthenticatedUser } from "@/server/auth/store";
 
 export function WorkspaceSwitcher({
   preferredWorkspace,
-  user
+  user,
+  compact = false
 }: {
+  compact?: boolean;
   preferredWorkspace?: WorkspaceKey | null;
   user: AuthenticatedUser;
 }) {
@@ -63,7 +65,7 @@ export function WorkspaceSwitcher({
         type="button"
       >
         <Layers3 aria-hidden="true" size={15} />
-        <span>{active.label}</span>
+        <span>{compact ? "Workspaces" : active.label}</span>
         <ChevronDown aria-hidden="true" size={14} />
       </button>
       {open ? (

@@ -6,9 +6,10 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { canUseStaffCalendar } from "@/server/policies/access";
-import { getPermittedWorkspaces, resolveWorkspaceForPath, type WorkspaceKey } from "@/server/auth/navigation";
+import { getPermittedWorkspaces, type WorkspaceKey } from "@/server/auth/navigation";
 import { SessionHealthGuard } from "@/features/auth/session-health-guard";
 
+import { SidebarRailLabels } from "./sidebar-rail-labels";
 import { AppSidebar } from "./app-sidebar";
 import { AppTopbar } from "./app-topbar";
 import { MobileToolsNavigation } from "./mobile-tools-navigation";
@@ -63,7 +64,6 @@ function AppShellContent({ children, collectionsNavigation = false, preferredWor
   const accountingConsole = pathname === "/legal-accounting/accounting";
   const operationsCoordinatorConsole = isOperationsCoordinatorConsolePath(pathname);
   const dispatchConsole = isDispatchConsolePath(pathname) && !isInventoryConsolePath(pathname) && !isAppointmentConsolePath(pathname) && !isSalesConsolePath(pathname);
-  const operationsCoordinatorBoard = pathname === "/board" && resolveWorkspaceForPath(user, pathname, preferredWorkspace) === "OPERATIONS_COORDINATOR";
   const containedConsoleWorkspace: WorkspaceKey | null = managerContext
     ? searchParams.get("launch") === "advisor" || pathname === "/vehicles/advisor"
       ? "ADVISOR"
@@ -159,11 +159,12 @@ function AppShellContent({ children, collectionsNavigation = false, preferredWor
         !commandCenterHome ? "app-frame-console" : "",
         consoleNavigation || managerWorkspaceHome || tasksConsoleHome ? "app-frame-console-sidebar" : "",
         salesConsole ? "app-frame-sales-standalone" : "",
-        operationsCoordinatorConsole || operationsCoordinatorBoard ? "app-frame-operations-coordinator" : "",
+        operationsCoordinatorConsole ? "app-frame-operations-coordinator" : "",
         tasksWorkspace ? `app-frame-workspace-${mode}` : ""
       ].filter(Boolean).join(" ")}
     >
       <SessionHealthGuard />
+      {hasSidebar && navigation.collapsed && !drawerOpen && <SidebarRailLabels key={pathname} sidebarId={navigation.id} enabled breakpoint={980} />}
       {commandCenterHome ? <AppSidebar collectionsNavigation={collectionsNavigation} compact={false} isOpen={drawerOpen} onClose={navigation.closeDrawer} navigation={sidebarControls} user={user} /> : null}
       {managerWorkspaceHome ? <ManagerWorkspaceSidebar isOpen={drawerOpen} onClose={navigation.closeDrawer} navigation={sidebarControls} user={user} /> : null}
       {tasksConsoleHome ? <TasksWorkspaceSidebar compact={false} isOpen={drawerOpen} onClose={navigation.closeDrawer} navigation={sidebarControls} user={user} /> : null}

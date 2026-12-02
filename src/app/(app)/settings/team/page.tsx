@@ -80,7 +80,7 @@ export default async function TeamManagementSettingsPage() {
 
   const workflowStaff = canGrantManagerPowers(user) ? await prisma.user.findMany({
     where: { isActive: true, userRoles: { none: { role: { name: "General Manager" } } } },
-    select: { id: true, name: true, dealsRestricted: true, calendarRestricted: true },
+    select: { id: true, name: true, dealsRestricted: true, dealStatusRestricted: true, calendarRestricted: true },
     orderBy: { name: "asc" }
   }) : null;
 

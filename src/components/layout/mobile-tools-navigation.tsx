@@ -8,9 +8,9 @@ import { captureIntakeHref, captureToolHref, captureTools, MOBILE_HOME_HREF } fr
 import { rememberMobileScroll } from "./mobile-scroll";
 import styles from "./mobile-tools-navigation.module.css";
 
-const toolIcons = { photo: Camera, barcode: ScanBarcode, "id-front": IdCard, "id-barcode": IdCard, document: FileText };
+const toolIcons = { photo: Camera, barcode: ScanBarcode, "id-front": IdCard, "id-barcode": IdCard, document: FileText, "business-card": IdCard };
 
-export function MobileToolsNavigation({ standalone = false }: { standalone?: boolean }) {
+export function MobileToolsNavigation({ showHome = true, standalone = false }: { showHome?: boolean; standalone?: boolean }) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const detailsRef = useRef<HTMLDetailsElement>(null);
@@ -36,14 +36,14 @@ export function MobileToolsNavigation({ standalone = false }: { standalone?: boo
   }
 
   return <nav className={`${styles.toolbar} ${standalone ? styles.standalone : ""}`} aria-label="Mobile home and capture tools">
-    <Link aria-label="Mobile home" className={styles.home} href={MOBILE_HOME_HREF} prefetch={false}><House aria-hidden="true" size={19} /><span>Home</span></Link>
+    {showHome ? <Link aria-label="Mobile home" className={styles.home} href={MOBILE_HOME_HREF} prefetch={false}><House aria-hidden="true" size={19} /><span>Home</span></Link> : null}
     <details className={styles.launcher} ref={detailsRef}>
       <summary aria-label="Scan and capture"><Camera aria-hidden="true" size={19} /><span>Capture</span><ChevronDown aria-hidden="true" size={16} /></summary>
       <div className={styles.panel}>
         <strong>Choose a tool</strong><span>Return to this page when finished.</span>
         <Link href={captureIntakeHref("vehicle", returnTo)} prefetch={false} onNavigate={openCapture}>Add vehicle · scan VIN</Link>
         <Link href={captureIntakeHref("customer", returnTo)} prefetch={false} onNavigate={openCapture}>Add customer · scan ID</Link>
-        {captureTools.map((tool) => { const Icon = toolIcons[tool.key]; return <Link href={captureToolHref(tool.key, returnTo)} key={tool.key} prefetch={false} onNavigate={openCapture}><Icon aria-hidden="true" size={22} /><span><b>{tool.label}</b><small>{tool.detail}</small></span></Link>; })}
+        {captureTools.filter(tool => tool.key !== "id-barcode").map((tool) => { const Icon = toolIcons[tool.key]; return <Link href={captureToolHref(tool.key, returnTo)} key={tool.key} prefetch={false} onNavigate={openCapture}><Icon aria-hidden="true" size={22} /><span><b>{tool.label}</b><small>{tool.detail}</small></span></Link>; })}
         <Link href={captureToolHref(null, returnTo)} prefetch={false} onNavigate={openCapture}>All capture tools</Link>
       </div>
     </details>

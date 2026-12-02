@@ -113,7 +113,7 @@ export type WorkdayAttentionHeartbeatInput = {
 export type WorkdayWorkbookRepository = {
   closeWorkbook(input: { closeSnapshot: Prisma.InputJsonValue; closedByUserId: string; id: string }): Promise<void>;
   createChecklistItem(input: { carryoverReady?: boolean; priority?: WorkdayPriority; riskLevel?: WorkdayRiskLevel; riskNote?: string; text: string; workbookId: string } & BringForwardLineageInput): Promise<void>;
-  createDailyFocusItem(input: { mustCloseToday: boolean; outcome: string; priority: WorkdayPriority; riskLevel: WorkdayRiskLevel; riskNote: string; sortOrder: number; supportNeeded: string; workbookId: string } & BringForwardLineageInput): Promise<void>;
+  createDailyFocusItem(input: { mustCloseToday: boolean; outcome: string; steps?: string[]; priority: WorkdayPriority; riskLevel: WorkdayRiskLevel; riskNote: string; sortOrder: number; supportNeeded: string; workbookId: string } & BringForwardLineageInput): Promise<void>;
   createReportDraft(input: { cadence: WorkdayReportCadence; generatedByUserId: string; periodEnd: string; periodStart: string; sections: Prisma.InputJsonValue; sourceSeedIds: Prisma.InputJsonValue; summary: string; title: string; workbookId: string }): Promise<void>;
   createQuickUpdate(input: { category: WorkdayQuickUpdateCategory; company: string; dueWindow: string; followUpNeeded: boolean; identityKey: string; person: string; phoneNumber: string; relatedCustomerId?: string | null; text: string; workbookId: string }): Promise<void>;
   createSupportAction(input: { actorUserId: string; note: string; requestedUpdate: boolean; status: WorkdaySupportActionStatus; targetUserId: string; workbookId: string }): Promise<void>;
@@ -143,7 +143,7 @@ export type WorkdayWorkbookRepository = {
   reopenWorkbook(input: { id: string }): Promise<void>;
   updateChecklistItem(input: { reminderDate?: string; carryoverReady?: boolean; convertedTaskId?: string | null; done?: boolean; expectedUpdate?: string; id: string; priority?: WorkdayPriority; riskLevel?: WorkdayRiskLevel; riskNote?: string; status?: WorkdayChecklistStatus; text?: string; update?: string }): Promise<void>;
   updateCarryover(input: { convertedTaskId?: string | null; dismissedReason?: string; id: string; status: WorkdayCarryoverStatus }): Promise<void>;
-  updateDailyFocusItem(input: { convertedTaskId?: string | null; id: string; lastProgressAt?: Date | null; mustCloseToday?: boolean; outcome?: string; priority?: WorkdayPriority; progressUpdate?: string; riskLevel?: WorkdayRiskLevel; riskNote?: string; sortOrder?: number; status?: WorkdayDailyFocusStatus; supportNeeded?: string }): Promise<void>;
+  updateDailyFocusItem(input: { convertedTaskId?: string | null; id: string; lastProgressAt?: Date | null; mustCloseToday?: boolean; outcome?: string; steps?: string[]; priority?: WorkdayPriority; progressUpdate?: string; riskLevel?: WorkdayRiskLevel; riskNote?: string; sortOrder?: number; status?: WorkdayDailyFocusStatus; supportNeeded?: string }): Promise<void>;
   updateQuickUpdate(input: { carryoverReady?: boolean; category?: WorkdayQuickUpdateCategory; company?: string; convertedTaskId?: string | null; dueWindow?: string; followUpNeeded?: boolean; id: string; identityKey?: string; person?: string; phoneNumber?: string; relatedCustomerId?: string | null; text?: string }): Promise<void>;
   updateReportSeed(input: { detail?: string; id: string; reviewNote?: string; status?: WorkdayReportSeedStatus; title?: string }): Promise<void>;
   updateSupportAction(input: { id: string; note?: string; requestedUpdate?: boolean; status: WorkdaySupportActionStatus }): Promise<void>;
@@ -413,6 +413,7 @@ export function createWorkdayWorkbookRepository(database: WorkdayWorkbookDatabas
           ...(input.convertedTaskId !== undefined ? { convertedTaskId: input.convertedTaskId } : {}),
           ...(input.mustCloseToday !== undefined ? { mustCloseToday: input.mustCloseToday } : {}),
           ...(input.outcome !== undefined ? { outcome: input.outcome } : {}),
+          ...(input.steps !== undefined ? { steps: input.steps } : {}),
           ...(input.priority !== undefined ? { priority: input.priority } : {}),
           ...(input.progressUpdate !== undefined ? { progressUpdate: input.progressUpdate, lastProgressAt: input.lastProgressAt === undefined ? new Date() : input.lastProgressAt } : {}),
           ...(input.riskLevel !== undefined ? { riskLevel: input.riskLevel } : {}),

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PDFDocument } from "pdf-lib";
-import { correctDocument, detectDocumentCorners, documentQualityHints, fullPageCorners, perspectiveMap, validCorners, type DocumentCorners } from "@/features/mobile-capture/document-image";
+import { correctDocument, detectDocumentCorners, documentQualityHints, fullPageCorners, perspectiveMap, photoReviewHints, validCorners, type DocumentCorners } from "@/features/mobile-capture/document-image";
 import { buildScannedPdf,MAX_SALES_SCAN_PAGES } from "@/features/mobile-capture/document-pdf";
 
 describe("document geometry", () => {
@@ -22,6 +22,7 @@ describe("document geometry", () => {
   });
   it("gives quality suggestions for featureless bright and dark photos", () => {
     expect(documentQualityHints(new Uint8ClampedArray(100 * 100 * 4).fill(255), 100, 100)).toContain("Very bright image: check for glare or washed-out text.");
+    expect(photoReviewHints({ data: new Uint8ClampedArray(100 * 100 * 4), width: 100, height: 100 } as ImageData)).toEqual([expect.stringMatching(/Retake/)]);
     expect(documentQualityHints(new Uint8ClampedArray(100 * 100 * 4), 100, 100)).toContain("Very dark image: move to a brighter area.");
   });
   it("detects a contrasting page without assuming a blank photo is a document", () => {
@@ -32,6 +33,7 @@ describe("document geometry", () => {
       pixels[offset] = pixels[offset + 1] = pixels[offset + 2] = row > 10 && row < 90 && column > 15 && column < 85 ? 245 : 20;
       pixels[offset + 3] = 255;
     }
+    expect(photoReviewHints({ data: pixels, width, height } as ImageData)).toEqual([]);
     const corners = detectDocumentCorners(pixels, width, height);
     expect(corners).not.toBeNull();
     expect(corners![0].horizontal).toBeCloseTo(16 / 99);

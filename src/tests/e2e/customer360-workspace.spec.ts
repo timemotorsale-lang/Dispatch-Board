@@ -82,7 +82,7 @@ test("Customer 360 keeps daily work up front and reopens saved customer activity
   const expand = sidebar.getByRole("button", { name: "Expand navigation" });
   await ready(expand).toBeFocused();
   await expect(expand).toHaveAttribute("aria-expanded", "false");
-  await expect(sidebar.getByRole("link", { name: "Needs Attention", exact: true })).toBeHidden();
+  await expect(sidebar.getByRole("link", { name: "Needs Attention", exact: true })).toBeVisible();
   expect((await workspace.boundingBox())!.width).toBeGreaterThan(expandedWidth + 100);
   await expand.click();
   await ready(sidebar.getByRole("link", { name: "Needs Attention", exact: true })).toBeVisible();

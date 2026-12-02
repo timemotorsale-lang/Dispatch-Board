@@ -5,6 +5,7 @@ import { ServiceIntakeWorkspace } from "@/features/inventory/service-intake-work
 import { requireCurrentUser } from "@/server/auth/current-user";
 import { getWorkspaceKey } from "@/server/auth/navigation";
 import { getRepairOrderCreateOptions, listRepairOrders } from "@/server/repair-order/service";
+import { readReturningCustomerContext } from "@/server/crm-next/returning-customer-context";
 import { getServiceHandoffIntake } from "@/server/repair-order/task-handoff";
 import { getEarlyReconContext } from "@/server/inventory-execution/early-recon";
 import { repairReviewHref } from "@/lib/repair-workflow-review";
@@ -18,7 +19,7 @@ function safeSearch(value?: string) {
   return typeof value === "string" ? value.trim().slice(0, 120) : "";
 }
 
-export default async function RepairOrderCorePage({ searchParams }: { searchParams?: Promise<{ customerId?: string; reviewWorkbench?: string; concernSummary?: string; earlyRecon?: string; intakeSource?: string; repairOrderId?: string; returnTo?: string; search?: string; serviceHandoff?: string; source?: string; vehicleId?: string }> }) {
+export default async function RepairOrderCorePage({ searchParams }: { searchParams?: Promise<{ customerId?: string; reviewWorkbench?: string; concernSummary?: string; earlyRecon?: string; fromAfterSale?: string; intakeSource?: string; repairOrderId?: string; returnTo?: string; search?: string; serviceHandoff?: string; source?: string; vehicleId?: string }> }) {
   const user = await requireCurrentUser();
   const params = searchParams ? await searchParams : {};
   if (params.serviceHandoff) {
@@ -93,6 +94,18 @@ export default async function RepairOrderCorePage({ searchParams }: { searchPara
   const serializedOptions = JSON.parse(JSON.stringify(options));
   const requestedIntakeSource = params.intakeSource ?? params.source;
   const customerId = requestedIntakeSource === "WALK_IN" ? params.customerId?.trim() : undefined;
+  if (requestedIntakeSource === "WALK_IN" && params.fromAfterSale === "1") {
+    const context = typeof customerId === "string"
+      ? await readReturningCustomerContext(user, customerId, typeof params.vehicleId === "string" ? params.vehicleId : undefined).catch(() => null)
+      : null;
+    if (!context || (params.vehicleId && !context.vehicle)) {
+      return <section className="panel-card page-stack">
+        <h1>After-sale vehicle could not be verified</h1>
+        <p>Return to the customer and choose a linked vehicle before starting service intake.</p>
+        <Link href={context?.returnTo ?? "/crm-next/customers"}>Back to customer</Link>
+      </section>;
+    }
+  }
   if (customerId && (!options.customers.some(customer => customer.id === customerId) || (params.vehicleId && !options.vehicles.some(vehicle => vehicle.id === params.vehicleId)))) notFound();
   if (requestedIntakeSource === "WALK_IN" || requestedIntakeSource === "INVENTORY_RECON") return <ServiceIntakeWorkspace reviewWorkbench={params.reviewWorkbench === "1"} currentUserId={user.id} initialCustomerId={customerId} initialArrivalQuery={params.search?.slice(0, 120)} initialConcernSummary={params.concernSummary?.slice(0, 500)} initialTimestamp={new Date().toISOString()} initialVehicleId={params.vehicleId} initialVehicleRelationship={requestedIntakeSource === "INVENTORY_RECON" ? "DEALERSHIP_INVENTORY" : "CUSTOMER_VEHICLE"} options={serializedOptions} returnTo={safeReturnTo(params.returnTo)} showAdvisorReturn={showAdvisorReturn} />;
   const intakeSource = requestedIntakeSource === "WALK_IN" || requestedIntakeSource === "INVENTORY_RECON" ? requestedIntakeSource : "";

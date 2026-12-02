@@ -5,6 +5,7 @@ import { CRM_NEXT_CUSTOMERS_HREF } from "@/features/crm/crm-route-authority";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { INVENTORY_TEAM_FUNCTIONS } from "@/lib/inventory-team-functions";
 import {
+  canOpenDispatchBoard,
   getPermittedWorkspaces,
   getWorkspaceDefinition,
   getWorkspaceWorkbookLabel,
@@ -15,7 +16,7 @@ import { canManageSettings } from "@/server/policies/access";
 import { canOpenWebsiteConsole } from "@/features/website-console/policy";
 import { websiteConsoleNavigationItems } from "@/features/website-console/navigation";
 
-import { appointmentConsoleNavigationItems, getDispatchNavigationItems, isDispatchConsolePath, type NavigationItem } from "./navigation";
+import { appointmentConsoleNavigationItems, getDispatchNavigationItems, getFullDispatchBoardNavigation, isDispatchBoardSurface, isDispatchConsolePath, type NavigationItem } from "./navigation";
 
 export type ConsoleNavigationDefinition = {
   badge?: string;
@@ -331,6 +332,11 @@ export function getConsoleNavigation(
   preferredWorkspace?: WorkspaceKey | null,
   contextWorkspace?: WorkspaceKey | null
 ): ConsoleNavigationDefinition | null {
+  if (isDispatchBoardSurface(pathname) && canOpenDispatchBoard(user)) {
+    return { badge: "Live", homeHref: "/board", items: getFullDispatchBoardNavigation(user),
+      subtitle: "Dispatch Board", title: "Time Motor Sales" };
+  }
+
   if (pathname === "/website-console" || pathname.startsWith("/website-console/")) {
     if (!canOpenWebsiteConsole(user)) return null;
     return {

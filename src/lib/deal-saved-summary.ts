@@ -6,6 +6,7 @@ export type SavedDealReviewRecord = {
   id: string; dealNumber?: number; revision: number; updatedAt: string; customerId?: string | null; customerName: string; vehicleReference: string;
   pathway: string; status?: SavedDealStatus; snapshot: Record<string, unknown>;
   rentalActionOnly?: boolean;
+  statusHistory?: unknown;
 };
 export type DealSummaryLine = { label: string; value: string; emphasis?: boolean };
 const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};

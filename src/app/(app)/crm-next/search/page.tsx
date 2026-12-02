@@ -1,6 +1,7 @@
 import { CrmNextSearchView, CrmNextUnavailable } from "@/features/crm-next/crm-next-shell";
 import { requireCurrentUser } from "@/server/auth/current-user";
 import { resolveCrmNextAccess } from "@/server/crm-next/access";
+import { getActiveCustomerAccountTypes } from "@/features/collections/server/customer-card";
 import { getCrmNextOperationalCommandCenter } from "@/server/crm-next/read-model";
 
 type CrmNextSearchPageProps = {
@@ -16,5 +17,7 @@ export default async function CrmNextSearchPage({ searchParams }: CrmNextSearchP
   }
 
   const params = await searchParams;
-  return <CrmNextSearchView model={await getCrmNextOperationalCommandCenter(user, { searchQuery: params?.q })} returnAction={params?.returnAction} />;
+  const model = await getCrmNextOperationalCommandCenter(user, { searchQuery: params?.q });
+  const activeAccounts = params?.q?.trim() ? await getActiveCustomerAccountTypes(user, model.customers.map(candidate => candidate.id)).catch(() => ({})) : {};
+  return <CrmNextSearchView model={model} returnAction={params?.returnAction} activeAccounts={activeAccounts} />;
 }

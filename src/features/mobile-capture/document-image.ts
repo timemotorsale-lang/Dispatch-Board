@@ -83,6 +83,24 @@ export function detectDocumentCorners(pixels: Uint8ClampedArray, width: number, 
   return validCorners(corners) ? corners : null;
 }
 
+export function photoReviewHints({ data, width, height }: ImageData) {
+  if (width < 16 || height < 16) return ["Very small image. Retake it if the details are hard to read."];
+  const hints = documentQualityHints(data, width, height);
+  if (hints.length) return ["Photo may be blurry or poorly lit. Retake it if the details are hard to read."];
+  const corners = detectDocumentCorners(data, width, height);
+  if (!corners) return [];
+  if (corners.some(({ horizontal, vertical }) => Math.min(horizontal, vertical, 1 - horizontal, 1 - vertical) < 0.015)) {
+    return ["The subject may touch the frame edge. Check for missing detail and retake if needed."];
+  }
+  const skewed = corners.some((point, index) => {
+    const next = corners[(index + 1) % corners.length];
+    const dx = Math.abs(point.horizontal - next.horizontal) * width;
+    const dy = Math.abs(point.vertical - next.vertical) * height;
+    return (index % 2 === 0 ? dy / dx : dx / dy) > Math.tan(7 * Math.PI / 180);
+  });
+  return skewed ? ["Photo may be crooked. Use Crop and align if the subject looks tilted."] : [];
+}
+
 export function perspectiveMap(corners: DocumentCorners) {
   if (!validCorners(corners)) throw new Error("Keep four corners in order around the document without crossing the edges.");
   const [topLeft, topRight, bottomRight, bottomLeft] = corners;
@@ -102,12 +120,12 @@ export function perspectiveMap(corners: DocumentCorners) {
   };
 }
 
-export function correctDocument(source: ImageData, corners: DocumentCorners, grayscale: boolean) {
+export function correctDocument(source: ImageData, corners: DocumentCorners, grayscale: boolean, maxDimension = 2200) {
   const map = perspectiveMap(corners);
   const distance = (first: Corner, second: Corner) => Math.hypot((first.horizontal - second.horizontal) * source.width, (first.vertical - second.vertical) * source.height);
   const targetWidth = Math.max(distance(corners[0], corners[1]), distance(corners[3], corners[2]));
   const targetHeight = Math.max(distance(corners[0], corners[3]), distance(corners[1], corners[2]));
-  const scale = Math.min(1, 2200 / Math.max(targetWidth, targetHeight));
+  const scale = Math.min(1, maxDimension / Math.max(targetWidth, targetHeight));
   const width = Math.max(2, Math.round(targetWidth * scale)), height = Math.max(2, Math.round(targetHeight * scale));
   const pixels = new Uint8ClampedArray(width * height * 4);
   for (let row = 0; row < height; row++) {

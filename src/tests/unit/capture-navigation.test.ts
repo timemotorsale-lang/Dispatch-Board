@@ -14,8 +14,8 @@ describe("mobile home and capture shortcuts", () => {
     expect(url.searchParams.get("kind")).toBe("ID");
     expect(url.searchParams.get("destination")).toBe("CUSTOMER");
   });
-  it("offers all five tools without a role gate", () => {
-    expect(captureTools.map((tool) => tool.key)).toEqual(["photo", "barcode", "id-front", "id-barcode", "document"]);
+  it("resolves the business-card deep link and keeps existing tool links valid", () => {
+    expect(captureTools.map((tool) => tool.key)).toEqual(["photo", "barcode", "id-front", "id-barcode", "document", "business-card"]);
     for (const tool of captureTools) expect(captureToolFromQuery(tool.key)).toBe(tool);
     expect(captureToolFromQuery("unrecognized")).toBeNull();
   });

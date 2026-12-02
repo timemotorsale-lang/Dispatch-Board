@@ -53,4 +53,11 @@ describe("front-of-ID OCR endpoint", () => {
     expect(body).not.toHaveProperty("text");
     expect(body).not.toHaveProperty("extractedText");
   });
+  it("recovers a missing field from the second layout and marks conflicts without returning either transcript", async () => {
+    dependencies.extract.mockResolvedValue({ text: "ID number: TEST1234", alternateImageText: "ID number: TEST4321\nClass: C", method: "OCR_TEXT" });
+    const result = await (await POST(request())).json();
+    expect(result.fields).toMatchObject({ licenseNumber: "", licenseClass: "C" });
+    expect(result.uncertainFields).toEqual(["licenseNumber"]);
+    expect(result).not.toHaveProperty("alternateImageText");
+  });
 });

@@ -9,7 +9,7 @@ describe("mobile reviewed customer draft", () => {
   });
   it("maps reviewed AAMVA fields without retaining the raw barcode", () => {
     const result = customerFieldsFromBarcode("@\nANSI 636038\nDLDAQTEST123456\nDACSYNTHETIC\nDCSPERSON\nDAJMN\nDBB01021990\nDBA01022030\nDAG123 TEST ST\nDAITEST CITY\nDAK55401\n");
-    expect(result).toEqual({ fullName: "SYNTHETIC PERSON", licenseNumber: "TEST123456", issuingState: "MN", dateOfBirth: "1990-01-02", expirationDate: "2030-01-02", address: "123 TEST ST, TEST CITY, MN, 55401" });
+    expect(result).toEqual({ fullName: "SYNTHETIC PERSON", licenseNumber: "TEST123456", issuingState: "MN", dateOfBirth: "1990-01-02", expirationDate: "2030-01-02", address: "123 TEST ST, TEST CITY, MN, 55401", issueDate: "", licenseClass: "", endorsements: "", restrictions: "", height: "", eyeColor: "", sex: "" });
     expect(JSON.stringify(result)).not.toContain("ANSI");
   });
   it.each(["https://untrusted.example", "DAQ123456\nDACNAME", "@\nANSI " + "X".repeat(20001)])("rejects non-ID or oversized data", (input) => {
