@@ -24,5 +24,5 @@ export default async function CustomerVendorProfilePage({ params, searchParams }
   const action = query.purchaseAction as VendorPurchaseIntent["action"];
   const billId = typeof query.billId === "string" && /^[A-Za-z0-9_-]{1,150}$/.test(query.billId) ? query.billId : undefined;
   const purchaseIntent = vendorPurchaseActions.includes(action) && (action === "receive" || action === "batch" || billId) ? { action, billId } : undefined;
-  return <VendorProfilePage initialReadModel={readModel} purchaseIntent={purchaseIntent} />;
+  return <VendorProfilePage key={[vendorId, purchaseIntent?.action, purchaseIntent?.billId].join(":")} initialReadModel={readModel} purchaseIntent={purchaseIntent} />;
 }

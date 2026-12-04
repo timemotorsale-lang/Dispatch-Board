@@ -1,3 +1,4 @@
+import { isVendorNoteKind, type VendorNoteKind } from "@/lib/vendor-profile-layout";
 import {
   VENDOR_CATEGORY_VALUES,
   VENDOR_STATUS_VALUES,
@@ -26,10 +27,12 @@ export type NormalizedVendorInput = {
   accountReference?: string;
   ownerUserId?: string;
   notes?: string;
+  billingExpandedByDefault?: boolean | null;
 };
 
 export type NormalizedVendorNoteInput = {
   body: string;
+  kind: VendorNoteKind;
 };
 
 export type NormalizedVendorTaskInput = {
@@ -137,7 +140,13 @@ export function normalizeVendorInput(value: unknown): NormalizedVendorInput {
     throw new Error("Vendor payload must be an object.");
   }
 
+  const billing = value.billingExpandedByDefault;
+  if (billing !== undefined && billing !== null && typeof billing !== "boolean") {
+    throw new Error("Default billing view must be automatic, expanded, or collapsed.");
+  }
+
   return {
+    ...(billing !== undefined ? { billingExpandedByDefault: billing } : {}),
     name: normalizeRequiredText(value.name, "Vendor name", 160),
     category: normalizeCategory(value.category),
     status: normalizeStatus(value.status),
@@ -157,9 +166,9 @@ export function normalizeVendorNoteInput(value: unknown): NormalizedVendorNoteIn
     throw new Error("Vendor note payload must be an object.");
   }
 
-  return {
-    body: normalizeRequiredText(value.body, "Update/comment", 2000)
-  };
+  const kind = value.kind === undefined ? "COMMENT" : value.kind;
+  if (!isVendorNoteKind(kind)) throw new Error("Communication type must be a supported option.");
+  return { body: normalizeRequiredText(value.body, "Update/comment", 2000), kind };
 }
 
 function normalizeBoardDate(value: unknown) {

@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, ArrowLeft, ClipboardCheck, Download, ExternalLink, Eye, FileText, LockKeyhole, MessageSquarePlus, PackageCheck, Save, ShieldCheck, Upload, X } from "lucide-react";
+import { Activity, ArrowLeft, ChevronDown, ClipboardCheck, Download, ExternalLink, Eye, FileText, LockKeyhole, MessageSquarePlus, PackageCheck, Save, ShieldCheck, Upload, Wallet, X } from "lucide-react";
 import Link from "next/link";
 import { type FormEvent, useRef, useState } from "react";
 
@@ -11,10 +11,14 @@ import { VendorBatchInvoices } from "./vendor-batch-invoices";
 import { vendorLinkedWorkLabel } from "@/lib/vendor-readable-references";
 import { vendorBatchCloseFields, type BatchCloseDraft, type BatchCloseFields, type BatchReviewedTotals } from "@/lib/vendor-batch-close";
 
+import { vendorBillingInitiallyOpen, vendorNoteLabels, type VendorNoteKind } from "@/lib/vendor-profile-layout";
+import layout from "./vendor-profile-layout.module.css";
+
 import type { VendorProfile, VendorProfileReadModel } from "@/server/vendors/vendor-service";
 
 type VendorEditForm = {
   accountReference: string;
+  billingExpandedByDefault: boolean | null;
   addressSummary: string;
   category: string;
   name: string;
@@ -30,6 +34,7 @@ type VendorEditForm = {
 function formFromVendor(vendor: VendorProfile): VendorEditForm {
   return {
     accountReference: vendor.accountReference ?? "",
+    billingExpandedByDefault: vendor.billingExpandedByDefault,
     addressSummary: vendor.addressSummary ?? "",
     category: vendor.category,
     name: vendor.name,
@@ -122,6 +127,30 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
   const [invoiceIntakeRefresh, setInvoiceIntakeRefresh] = useState(0);
   const [form, setForm] = useState(() => formFromVendor(initialReadModel.vendor));
   const [noteBody, setNoteBody] = useState("");
+  const [noteEditor, setNoteEditor] = useState<"COMMENT" | "COMMUNICATION" | null>(null);
+  const [noteKind, setNoteKind] = useState<VendorNoteKind>("EMAIL");
+  const [showNotes, setShowNotes] = useState(false);
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [showDocuments, setShowDocuments] = useState(false);
+  const [billingOverride, setBillingOverride] = useState<boolean | null>(null);
+  const [billingAttention, setBillingAttention] = useState<boolean | "unavailable" | null>(null);
+  // Keep the document subtree in place while invoice review is open, even if a save creates the first batch.
+  const [billingFirst] = useState(() => vendorBillingInitiallyOpen(initialReadModel.vendor, Boolean(purchaseIntent)));
+  const billingOpen = billingOverride ?? billingFirst;
+  const [workOpen, setWorkOpen] = useState<boolean | null>(null);
+  const workExpanded = workOpen ?? (vendor.billingExpandedByDefault !== false && vendorBillingInitiallyOpen({ ...vendor, billingExpandedByDefault: null }));
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const taskDisclosure = useRef<HTMLDetailsElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const uploadToggle = useRef<HTMLButtonElement>(null);
+  const logCommunicationToggle = useRef<HTMLButtonElement>(null);
+  const addCommentToggle = useRef<HTMLButtonElement>(null);
+  const invoiceReturnToUpload = useRef(false);
+
+  function openFollowUp() {
+    if (taskDisclosure.current) taskDisclosure.current.open = true;
+    taskDisclosure.current?.querySelector("input")?.focus();
+  }
   const [taskForm, setTaskForm] = useState({
     boardDate: todayDate(),
     description: `Follow up with ${initialReadModel.vendor.name}.`,
@@ -149,7 +178,7 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
   });
   const [batchCloseDrafts, setBatchCloseDrafts] = useState<Record<string,BatchCloseDraft>>({});
   const [batchReviewedTotals,setBatchReviewedTotals]=useState<Record<string,BatchReviewedTotals&{revision:number;jobKey:string}>>({});
-  const [notice, setNotice] = useState(`Vendor profile loaded ${formatDateTime(initialReadModel.generatedAt)}.`);
+  const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [activityDrawerOpen, setActivityDrawerOpen] = useState(false);
   const [protectedDrawerOpen, setProtectedDrawerOpen] = useState(false);
@@ -174,6 +203,10 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
       const payload = (await readVendorJson(response)) as { vendor: VendorProfile };
       setVendor(payload.vendor);
       setForm(formFromVendor(payload.vendor));
+      if (payload.vendor.billingExpandedByDefault !== vendor.billingExpandedByDefault) {
+        // The new order takes effect on reopening. The section can change visibility now without moving open tools.
+        setBillingOverride(vendorBillingInitiallyOpen(payload.vendor, Boolean(purchaseIntent)));
+      }
       setNotice(`Vendor saved ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Unable to save vendor.");
@@ -187,13 +220,16 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
     setBusy(true);
     try {
       const response = await fetch(`/api/vendors/${vendor.id}/notes`, {
-        body: JSON.stringify({ body: noteBody }),
+        body: JSON.stringify({ body: noteBody, kind: noteEditor === "COMMENT" ? "COMMENT" : noteKind }),
         headers: { "content-type": "application/json" },
         method: "POST"
       });
-      const payload = await readVendorJson(response) as { note: VendorProfile["vendorNotes"][number] };
-      setVendor({ ...vendor, noteCount: vendor.noteCount + 1, vendorNotes: [payload.note, ...vendor.vendorNotes] });
+      const payload = await readVendorJson(response) as { note: VendorProfile["vendorNotes"][number]; activity: VendorProfile["activities"][number] };
+      setVendor(current => ({ ...current, noteCount: current.noteCount + 1, vendorNotes: [payload.note, ...current.vendorNotes].slice(0, 25), activities: [payload.activity, ...current.activities].slice(0, 25) }));
       setNoteBody("");
+      setNoteEditor(null);
+      const trigger = noteEditor === "COMMENT" ? addCommentToggle : logCommunicationToggle;
+      requestAnimationFrame(() => trigger.current?.focus());
       setNotice(`Update saved ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Unable to save update.");
@@ -240,6 +276,7 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
     }
 
     if (documentForm.documentType === "BILL_STATEMENT") {
+      invoiceReturnToUpload.current = true;
       invoiceIntake.current?.open([documentForm.file]);
       return;
     }
@@ -260,8 +297,9 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
         documents: [payload.document, ...vendor.documents]
       });
       setDocumentForm({ documentType: "GENERAL", file: null, notes: "", title: "" });
-      const fileInput = event.currentTarget.querySelector<HTMLInputElement>('input[type="file"]');
-      if (fileInput) fileInput.value = "";
+      if (fileInput.current) fileInput.current.value = "";
+      setUploadOpen(false);
+      requestAnimationFrame(() => uploadToggle.current?.focus());
       setNotice(`Document uploaded ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Unable to upload document.");
@@ -330,7 +368,7 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
   const storedReviewedTotal=openBatch?batchReviewedTotals[openBatch.id]:undefined;
   const reviewedTotal=storedReviewedTotal?.revision===invoiceRefresh&&storedReviewedTotal.jobKey===[...batchWorkIds].sort().join(",")?storedReviewedTotal:undefined;
   const batchCloseForm=vendorBatchCloseFields(openBatch?{...openBatch,reviewedSubtotalCents:reviewedTotal?.complete?reviewedTotal.subtotalCents:undefined}:null,batchCloseDraft,todayDate());
-  function editBatchInvoice(id:string){void billing.current?.editInvoice(id).catch(error=>setNotice(error instanceof Error?error.message:"Could not open invoice correction."));}
+  function editBatchInvoice(id:string){setBillingOverride(true);void billing.current?.editInvoice(id).catch(error=>setNotice(error instanceof Error?error.message:"Could not open invoice correction."));}
   function updateBatchCloseForm(fields:Partial<BatchCloseFields>,totalSource?:BatchCloseDraft["totalSource"]){
     if(!openBatch)return;const batchId=openBatch.id;
     setBatchCloseDrafts(current=>({...current,[batchId]:{...current[batchId],...fields,...(fields.totalAmount!==undefined?{totalSource:totalSource||"MANUAL"}:{})}}));
@@ -462,66 +500,127 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
     }
   };
 
-  return (
-    <section className="vendor-registry-shell vendor-profile-shell" aria-label={`${vendor.name} vendor profile`}>
-      <header className="vendor-registry-header">
-        <div>
-          <Link className="vendor-inline-back" href="/customers/vendors"><ArrowLeft size={16} /> Vendor Registry</Link>
-          <span className="vendor-registry-kicker">{vendor.vendorNumber} · {vendor.categoryLabel}</span>
-          <h1>{vendor.name}</h1>
-          <p>{vendor.primaryContactName || vendor.primaryEmail || vendor.primaryPhone || "No primary contact saved yet."}</p>
-        </div>
-        <div className="vendor-profile-header-actions">
-          <button aria-expanded={activityDrawerOpen} aria-controls="vendor-activity-drawer" onClick={() => setActivityDrawerOpen(true)} type="button">
-            <Activity size={16} /> Activity <span>{vendor.activities.length}</span>
-          </button>
-          <button aria-expanded={protectedDrawerOpen} aria-controls="vendor-protected-drawer" onClick={() => setProtectedDrawerOpen(true)} type="button">
-            <LockKeyhole size={16} /> Protected <span>{vendor.protectedNoteCount}</span>
-          </button>
-          <span className="vendor-status-pill" data-status={vendor.status}>{vendor.statusLabel}</span>
-        </div>
-      </header>
-
-      <div className="vendor-live-notice" aria-live="polite">{notice}</div>
-
-          <VendorBilling purchaseIntent={purchaseIntent} ref={billing} key={invoiceIntakeRefresh} initialPeriod={invoiceIntakeRefresh ? "ALL" : "THIS_MONTH"} vendorId={vendor.id} documents={vendor.documents} refreshKey={`${JSON.stringify(vendor.workJobs)}:${invoiceRefresh}`} onChanged={()=>{setInvoiceRefresh(current=>current+1);setNotice("Invoice changes saved. Batch invoice totals are refreshing; manually edited closing amounts are retained.");}} />
-      <div className="vendor-profile-layout">
-        <main className="vendor-profile-main">
-          <form className="vendor-profile-editor" onSubmit={saveVendor}>
-            <header><strong>Vendor Details</strong><button disabled={busy || !initialReadModel.permissions.canUpdate} type="submit"><Save size={16} /> Save changes</button></header>
-            <input aria-label="Vendor name" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, name: event.target.value })} value={form.name} />
-            <div className="vendor-two-column">
-              <select aria-label="Vendor category" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, category: event.target.value })} value={form.category}>
-                {initialReadModel.categoryOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+  const relationshipCards = (
+    <div key="relationship" className={layout.cards}>
+          <section className={`vendor-profile-section ${layout.communications}`}>
+            <header className={layout.cardHeader}>
+              <h2>Communications &amp; comments</h2>
+              <div className={layout.actions}>
+                <button ref={logCommunicationToggle} type="button" className={layout.primary} aria-controls="vendor-note-form" aria-expanded={noteEditor === "COMMUNICATION"} onClick={() => setNoteEditor(noteEditor === "COMMUNICATION" ? null : "COMMUNICATION")}><MessageSquarePlus size={16} /> Log communication</button>
+                <button ref={addCommentToggle} type="button" aria-controls="vendor-note-form" aria-expanded={noteEditor === "COMMENT"} onClick={() => setNoteEditor(noteEditor === "COMMENT" ? null : "COMMENT")}>Add comment</button>
+              </div>
+            </header>
+            <div id="vendor-note-form" hidden={!noteEditor}>
+              <form className={`vendor-note-form ${layout.noteComposer}`} onSubmit={addNote}>
+                {noteEditor === "COMMUNICATION" && (
+                  <label>Communication type
+                    <select value={noteKind} onChange={event => setNoteKind(event.target.value as VendorNoteKind)}>
+                      {Object.entries(vendorNoteLabels).filter(([kind]) => kind !== "COMMENT").map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
+                    </select>
+                  </label>
+                )}
+                <label>{noteEditor === "COMMUNICATION" ? "Communication summary (internal only)" : "Internal comment"}
+                  <textarea required maxLength={2000} onChange={event => setNoteBody(event.target.value)} value={noteBody} />
+                </label>
+                <button disabled={busy || !noteBody.trim()} type="submit">{noteEditor === "COMMUNICATION" ? "Save communication" : "Save comment"}</button>
+              </form>
+            </div>
+            <div className="vendor-timeline" id="vendor-communication-list">
+              {vendor.vendorNotes.length ? (showNotes ? vendor.vendorNotes : vendor.vendorNotes.slice(0, 3)).map(note => (
+                <article key={note.id}>
+                  <strong>{vendorNoteLabels[note.kind]}{note.authorUser?.name ? " \u00b7 " + note.authorUser.name : ""}</strong>
+                  <time dateTime={note.createdAt}>{formatDateTime(note.createdAt)}</time>
+                  <p className={showNotes ? undefined : layout.previewText}>{note.body}</p>
+                </article>
+              )) : <p>No communications or comments yet.</p>}
+            </div>
+            <div className={layout.actions}>
+              {vendor.vendorNotes.length > 0 && <button className={layout.textAction} type="button" aria-expanded={showNotes} aria-controls="vendor-communication-list" onClick={() => setShowNotes(!showNotes)}>{showNotes ? "Show activity preview" : "View recent entries"}</button>}
+              <button className={layout.textAction} type="button" aria-expanded={activityDrawerOpen} aria-controls="vendor-activity-drawer" onClick={() => setActivityDrawerOpen(true)}><Activity size={16} /> View activity history</button>
+            </div>
+          </section>
+          <section className="vendor-profile-section vendor-document-card">
+            <header className={layout.cardHeader}>
+              <h2>Documents</h2>
+              <button ref={uploadToggle} aria-controls="vendor-upload-form" aria-expanded={uploadOpen} type="button" onClick={() => setUploadOpen(!uploadOpen)}><Upload size={16} /> Upload file</button>
+            </header>
+            <VendorInvoiceIntake ref={invoiceIntake} vendorId={vendor.id} showActions={uploadOpen} onClosed={() => {
+              if (invoiceReturnToUpload.current || !uploadOpen) requestAnimationFrame(() => uploadToggle.current?.focus());
+              invoiceReturnToUpload.current = false;
+            }} batches={openBatches} defaultBatchId={openBatch?.id||""} onSaved={async batchId => {
+              if (batchId) { setSelectedBatchId(batchId); setWorkOpen(true); }
+              setBillingOverride(true);
+              setInvoiceIntakeRefresh(current => current + 1);
+              setInvoiceRefresh(current => current + 1);
+              const response = await fetch(`/api/vendors/${vendor.id}`, { cache: "no-store" });
+              const payload = await readVendorJson(response) as VendorProfileReadModel;
+              setVendor(payload.vendor);
+              setDocumentForm({ documentType: "GENERAL", file: null, notes: "", title: "" });
+              if (fileInput.current) fileInput.current.value = "";
+              setUploadOpen(false);
+            }} />
+            <div id="vendor-upload-form" hidden={!uploadOpen}>
+            <form className="vendor-document-form" onSubmit={uploadDocument}>
+              <input aria-label="Document title" onChange={(event) => setDocumentForm({ ...documentForm, title: event.target.value })} placeholder="Document title" value={documentForm.title} />
+              <select aria-label="Document type" onChange={(event) => setDocumentForm({ ...documentForm, documentType: event.target.value })} value={documentForm.documentType}>
+                <option value="GENERAL">General</option>
+                <option value="BILL_STATEMENT">Bill / statement</option>
+                <option value="CONTRACT">Contract</option>
+                <option value="ACCOUNT_SETUP">Account setup</option>
+                <option value="INSURANCE">Insurance</option>
+                <option value="W9_TAX">W-9 / tax</option>
+                <option value="PORTAL_SCREENSHOT">Portal screenshot</option>
+                <option value="COMPLIANCE">Compliance</option>
               </select>
-              <select aria-label="Vendor status" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, status: event.target.value })} value={form.status}>
-                {initialReadModel.statusOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-              </select>
+              <label className="vendor-file-picker">
+                <Upload size={16} />
+                <span>{documentForm.file ? documentForm.file.name : "Choose file"}</span>
+                <input ref={fileInput} aria-label="Choose vendor document" onChange={(event) => setDocumentForm({ ...documentForm, file: event.target.files?.[0] ?? null })} type="file" />
+              </label>
+              <textarea aria-label="Document notes" onChange={(event) => setDocumentForm({ ...documentForm, notes: event.target.value })} placeholder="Optional note for this file..." value={documentForm.notes} />
+              <button disabled={busy || !documentForm.file} type="submit"><Upload size={16} /> {documentForm.documentType === "BILL_STATEMENT" ? "Read invoice and fill billing" : "Upload file"}</button>
+            </form>
             </div>
-            <div className="vendor-two-column">
-              <input aria-label="Primary contact" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, primaryContactName: event.target.value })} placeholder="Primary contact" value={form.primaryContactName} />
-              <input aria-label="Account reference" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, accountReference: event.target.value })} placeholder="Account reference" value={form.accountReference} />
+            <div className="vendor-document-list" id="vendor-document-list">
+              {vendor.documents.length ? (showDocuments ? vendor.documents : vendor.documents.slice(0, 3)).map((document) => (
+                <article key={document.id}>
+                  <FileText size={17} />
+                  <span>
+                    <strong>{document.title}</strong>
+                    <small>{document.documentType.replaceAll("_", " ")} · {formatFileSize(document.fileSizeBytes)} · {formatDateTime(document.createdAt)}</small>
+                    {(["application/pdf","image/jpeg","image/png"].includes(document.contentType)||/\.(pdf|png|jpe?g)$/i.test(document.fileName))&&(showDocuments || document.documentType === "BILL_STATEMENT")&&<button type="button" onClick={()=>invoiceIntake.current?.process({id:document.id,fileName:document.fileName})}>Process into batch</button>}
+                  </span>
+                  <span className="vendor-document-actions">
+                    <a aria-label={`View ${document.title}`} href={document.viewHref} target="_blank" rel="noreferrer"><Eye size={16} /></a>
+                    <a aria-label={`Download ${document.title}`} href={document.downloadHref}><Download size={16} /></a>
+                  </span>
+                </article>
+              )) : <p>No vendor documents uploaded yet.</p>}
             </div>
-            <div className="vendor-two-column">
-              <input aria-label="Primary phone" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, primaryPhone: event.target.value })} placeholder="Phone" value={form.primaryPhone} />
-              <input aria-label="Primary email" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, primaryEmail: event.target.value })} placeholder="Email" value={form.primaryEmail} />
-            </div>
-            <select aria-label="Vendor owner" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, ownerUserId: event.target.value })} value={form.ownerUserId}>
-              <option value="">No owner yet</option>
-              {initialReadModel.assignableUsers.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
-            </select>
-            <div className="vendor-website-field">
-              <input aria-label="Website or portal URL" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, websiteOrPortalUrl: event.target.value })} placeholder="Website or portal URL" value={form.websiteOrPortalUrl} />
-              {websiteHref ? (
-                <a href={websiteHref} target="_blank" rel="noreferrer">
-                  <ExternalLink size={16} /> Open website
-                </a>
-              ) : null}
-            </div>
-            <textarea aria-label="Vendor address" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, addressSummary: event.target.value })} placeholder="Vendor address / location notes" value={form.addressSummary} />
-            <textarea aria-label="Vendor internal notes" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, notes: event.target.value })} placeholder="Internal notes, terms, warning, account rules..." value={form.notes} />
-          </form>
-
+            {vendor.documents.length > 0 && (
+              <button className={layout.textAction} type="button" aria-controls="vendor-document-list" aria-expanded={showDocuments} onClick={() => setShowDocuments(!showDocuments)}>{showDocuments ? "Show document preview" : "View documents & actions"}</button>
+            )}
+          </section>
+    </div>
+  );
+  const finance = (
+    <div key="finance" className={layout.workspace}>
+      <section className={layout.disclosure} aria-label="Vendor financial tools">
+        <h2><button type="button" aria-expanded={billingOpen} aria-controls="vendor-billing-panel" onClick={() => setBillingOverride(!billingOpen)}>
+          <Wallet size={18} />
+          <span>Billing &amp; monthly agreements <small>Invoices, payments &amp; agreements</small></span>
+          {!billingOpen && billingAttention && <span className={layout.attention}>{billingAttention === "unavailable" ? "Could not check billing" : "Needs attention"}</span>}
+          <span className={layout.toggleLabel}>{billingOpen ? "Collapse billing" : "Expand billing"}</span>
+          <ChevronDown size={18} />
+        </button></h2>
+        <div id="vendor-billing-panel" hidden={!billingOpen}>
+          <VendorBilling purchaseIntent={invoiceIntakeRefresh ? undefined : purchaseIntent} fromPurchases={Boolean(purchaseIntent)} ref={billing} onAttentionChange={setBillingAttention} onFollowUp={openFollowUp} key={invoiceIntakeRefresh} initialPeriod={invoiceIntakeRefresh ? "ALL" : "THIS_MONTH"} vendorId={vendor.id} documents={vendor.documents} refreshKey={`${JSON.stringify(vendor.workJobs)}:${invoiceRefresh}`} onChanged={()=>{setInvoiceRefresh(current=>current+1);setNotice("Invoice changes saved. Batch invoice totals are refreshing; manually edited closing amounts are retained.");}} />
+        </div>
+      </section>
+      <details className={layout.secondary} open={workExpanded} onToggle={event => {
+        if (event.currentTarget.open !== workExpanded) setWorkOpen(event.currentTarget.open);
+      }}>
+        <summary>Jobs &amp; invoice batches</summary>
           <section className="vendor-profile-section vendor-work-batches">
             <header>
               <div>
@@ -624,76 +723,79 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
               </section>
             </div>
           </section>
+      </details>
+    </div>
+  );
 
-          <section className="vendor-profile-section">
-            <header><strong>Updates & Comments</strong><span>{vendor.noteCount} saved</span></header>
-            <form className="vendor-note-form" onSubmit={addNote}>
-              <textarea aria-label="Add vendor update" onChange={(event) => setNoteBody(event.target.value)} placeholder="Add update/comment..." value={noteBody} />
-              <button disabled={busy} type="submit"><MessageSquarePlus size={16} /> Save update</button>
-            </form>
-            <div className="vendor-timeline">
-              {vendor.vendorNotes.length ? vendor.vendorNotes.map((note) => (
-                <article key={note.id}>
-                  <strong>{note.authorUser?.name ?? "Staff update"}</strong>
-                  <time>{formatDateTime(note.createdAt)}</time>
-                  <p>{note.body}</p>
-                </article>
-              )) : <p>No updates saved yet.</p>}
-            </div>
-          </section>
-        </main>
+  return (
+    <section className="vendor-registry-shell vendor-profile-shell" aria-label={`${vendor.name} vendor profile`}>
+      <header className="vendor-registry-header">
+        <div>
+          <Link className="vendor-inline-back" href="/customers/vendors"><ArrowLeft size={16} /> Vendor Registry</Link>
+          <span className="vendor-registry-kicker">{vendor.vendorNumber} · {vendor.categoryLabel}</span>
+          <h1>{vendor.name}</h1>
+          <p>{vendor.primaryContactName || vendor.primaryEmail || vendor.primaryPhone || "No primary contact saved yet."}</p>
+        </div>
+        <div className="vendor-profile-header-actions">
+          <button aria-expanded={detailsOpen} aria-controls="vendor-details" onClick={() => setDetailsOpen(!detailsOpen)} type="button">Vendor details</button>
+          <button aria-expanded={protectedDrawerOpen} aria-controls="vendor-protected-drawer" onClick={() => setProtectedDrawerOpen(true)} type="button">
+            <LockKeyhole size={16} /> Protected notes <span>{vendor.protectedNoteCount}</span>
+          </button>
+          <span className="vendor-status-pill" data-status={vendor.status}>{vendor.statusLabel}</span>
+        </div>
+      </header>
 
-        <aside className="vendor-profile-rail">
-          <section className="vendor-profile-section vendor-document-card">
-            <header><FileText size={18} /><strong>Documents</strong><span>{vendor.documents.length}</span></header>
-            <VendorInvoiceIntake ref={invoiceIntake} vendorId={vendor.id} batches={openBatches} defaultBatchId={openBatch?.id||""} onSaved={async batchId => {
-              if(batchId)setSelectedBatchId(batchId);
-              setInvoiceIntakeRefresh(current => current + 1);
-              setInvoiceRefresh(current => current + 1);
-              const response = await fetch(`/api/vendors/${vendor.id}`, { cache: "no-store" });
-              const payload = await readVendorJson(response) as VendorProfileReadModel;
-              setVendor(payload.vendor);
-              setDocumentForm({ documentType: "GENERAL", file: null, notes: "", title: "" });
-            }} />
-            <form className="vendor-document-form" onSubmit={uploadDocument}>
-              <input aria-label="Document title" onChange={(event) => setDocumentForm({ ...documentForm, title: event.target.value })} placeholder="Document title" value={documentForm.title} />
-              <select aria-label="Document type" onChange={(event) => setDocumentForm({ ...documentForm, documentType: event.target.value })} value={documentForm.documentType}>
-                <option value="GENERAL">General</option>
-                <option value="BILL_STATEMENT">Bill / statement</option>
-                <option value="CONTRACT">Contract</option>
-                <option value="ACCOUNT_SETUP">Account setup</option>
-                <option value="INSURANCE">Insurance</option>
-                <option value="W9_TAX">W-9 / tax</option>
-                <option value="PORTAL_SCREENSHOT">Portal screenshot</option>
-                <option value="COMPLIANCE">Compliance</option>
+      <div className="vendor-live-notice" aria-live="polite">{notice}</div>
+
+      <div id="vendor-details" hidden={!detailsOpen}>
+          <form className="vendor-profile-editor" onSubmit={saveVendor}>
+            <header><strong>Vendor Details</strong><button disabled={busy || !initialReadModel.permissions.canUpdate} type="submit"><Save size={16} /> Save changes</button></header>
+            <label>Default billing view
+              <select aria-label="Default billing view" disabled={busy || !initialReadModel.permissions.canUpdate} value={form.billingExpandedByDefault == null ? "automatic" : String(form.billingExpandedByDefault)} onChange={event => setForm({ ...form, billingExpandedByDefault: event.target.value === "automatic" ? null : event.target.value === "true" })}>
+                <option value="automatic">Automatic (expanded for repair and batch vendors)</option>
+                <option value="true">Expanded on opening</option>
+                <option value="false">Collapsed on opening</option>
               </select>
-              <label className="vendor-file-picker">
-                <Upload size={16} />
-                <span>{documentForm.file ? documentForm.file.name : "Choose file"}</span>
-                <input aria-label="Choose vendor document" onChange={(event) => setDocumentForm({ ...documentForm, file: event.target.files?.[0] ?? null })} type="file" />
-              </label>
-              <textarea aria-label="Document notes" onChange={(event) => setDocumentForm({ ...documentForm, notes: event.target.value })} placeholder="Optional note for this file..." value={documentForm.notes} />
-              <button disabled={busy || !documentForm.file} type="submit"><Upload size={16} /> {documentForm.documentType === "BILL_STATEMENT" ? "Read invoice and fill billing" : "Upload file"}</button>
-            </form>
-            <div className="vendor-document-list">
-              {vendor.documents.length ? vendor.documents.map((document) => (
-                <article key={document.id}>
-                  <FileText size={17} />
-                  <span>
-                    <strong>{document.title}</strong>
-                    <small>{document.documentType.replaceAll("_", " ")} · {formatFileSize(document.fileSizeBytes)} · {formatDateTime(document.createdAt)}</small>
-                    {(["application/pdf","image/jpeg","image/png"].includes(document.contentType)||/\.(pdf|png|jpe?g)$/i.test(document.fileName))&&<button type="button" onClick={()=>invoiceIntake.current?.process({id:document.id,fileName:document.fileName})}>Process into batch</button>}
-                  </span>
-                  <span className="vendor-document-actions">
-                    <a aria-label={`View ${document.title}`} href={document.viewHref} target="_blank" rel="noreferrer"><Eye size={16} /></a>
-                    <a aria-label={`Download ${document.title}`} href={document.downloadHref}><Download size={16} /></a>
-                  </span>
-                </article>
-              )) : <p>No vendor documents uploaded yet.</p>}
+            </label>
+            <input aria-label="Vendor name" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, name: event.target.value })} value={form.name} />
+            <div className="vendor-two-column">
+              <select aria-label="Vendor category" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, category: event.target.value })} value={form.category}>
+                {initialReadModel.categoryOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+              </select>
+              <select aria-label="Vendor status" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, status: event.target.value })} value={form.status}>
+                {initialReadModel.statusOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+              </select>
             </div>
-          </section>
-
-          <form id="vendor-follow-up" className="vendor-task-card" onSubmit={createTask}>
+            <div className="vendor-two-column">
+              <input aria-label="Primary contact" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, primaryContactName: event.target.value })} placeholder="Primary contact" value={form.primaryContactName} />
+              <input aria-label="Account reference" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, accountReference: event.target.value })} placeholder="Account reference" value={form.accountReference} />
+            </div>
+            <div className="vendor-two-column">
+              <input aria-label="Primary phone" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, primaryPhone: event.target.value })} placeholder="Phone" value={form.primaryPhone} />
+              <input aria-label="Primary email" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, primaryEmail: event.target.value })} placeholder="Email" value={form.primaryEmail} />
+            </div>
+            <select aria-label="Vendor owner" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, ownerUserId: event.target.value })} value={form.ownerUserId}>
+              <option value="">No owner yet</option>
+              {initialReadModel.assignableUsers.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
+            </select>
+            <div className="vendor-website-field">
+              <input aria-label="Website or portal URL" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, websiteOrPortalUrl: event.target.value })} placeholder="Website or portal URL" value={form.websiteOrPortalUrl} />
+              {websiteHref ? (
+                <a href={websiteHref} target="_blank" rel="noreferrer">
+                  <ExternalLink size={16} /> Open website
+                </a>
+              ) : null}
+            </div>
+            <textarea aria-label="Vendor address" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, addressSummary: event.target.value })} placeholder="Vendor address / location notes" value={form.addressSummary} />
+            <textarea aria-label="Vendor internal notes" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, notes: event.target.value })} placeholder="Internal notes, terms, warning, account rules..." value={form.notes} />
+          </form>
+      </div>
+      <div className={layout.workspace}>
+        {billingFirst ? [finance, relationshipCards] : [relationshipCards, finance]}
+        <div className={layout.secondaryGrid}>
+          <details className={layout.secondary} id="vendor-follow-up" ref={taskDisclosure}>
+            <summary>Follow-up task</summary>
+            <form className="vendor-task-card" onSubmit={createTask}>
             <header><ClipboardCheck size={18} /><strong>Create Follow-up Task</strong></header>
             <input aria-label="Task title" onChange={(event) => setTaskForm({ ...taskForm, title: event.target.value })} value={taskForm.title} />
             <div className="vendor-two-column">
@@ -702,10 +804,11 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
             </div>
             <textarea aria-label="Task details" onChange={(event) => setTaskForm({ ...taskForm, description: event.target.value })} value={taskForm.description} />
             <button disabled={busy} type="submit">Create task</button>
-          </form>
+            </form>
+          </details>
 
-          <section className="vendor-profile-section">
-            <header><strong>Linked Work</strong><span>{vendor.linkedRecordCount}</span></header>
+          <details className={layout.secondary}>
+            <summary>Linked work ({vendor.linkedRecordCount})</summary>
             <div className="vendor-timeline">
               {vendor.recordLinks.length ? vendor.recordLinks.map((link) => {const display=vendorLinkedWorkLabel(link,vendor.invoiceBatches);return (
                 <article key={link.id}>
@@ -715,9 +818,8 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
                 </article>
               );}) : <p>No linked work yet.</p>}
             </div>
-          </section>
-
-        </aside>
+          </details>
+        </div>
       </div>
 
       {activityDrawerOpen ? (

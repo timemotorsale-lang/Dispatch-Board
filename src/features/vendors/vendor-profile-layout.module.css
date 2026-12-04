@@ -1,0 +1,89 @@
+.workspace {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.cards,
+.secondaryGrid {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  min-width: 0;
+}
+
+.cards > section { min-width: 0; align-content: start; }
+.cards .cardHeader,
+.actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cards .cardHeader { justify-content: space-between; }
+.cards .cardHeader h2 { font-size: 1.125rem; margin: 0; }
+.cards .cardHeader button { display: inline-flex; align-items: center; gap: 6px; }
+.cards .cardHeader .primary { background: #304fc1; color: white; border-color: #304fc1; }
+.cards [hidden], .workspace [hidden] { display: none; }
+.cards form label { display: grid; gap: 4px; }
+.cards article { overflow-wrap: anywhere; }
+.previewText { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+
+.cards.cards .textAction {
+  border-color: transparent;
+  background: transparent;
+  color: var(--app-link, #304fc1);
+  justify-self: start;
+}
+
+.disclosure,
+.secondary {
+  min-width: 0;
+  border: 1px solid var(--app-border, #cbd5e1);
+  border-radius: 12px;
+  background: var(--app-surface, #fff);
+  color: var(--app-text, #152740);
+}
+
+.disclosure h2 { margin: 0; }
+.disclosure h2 button,
+.secondary summary {
+  background: transparent;
+  color: inherit;
+  border: 0;
+  border-radius: inherit;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+  min-height: 44px;
+  padding: 10px 14px;
+}
+
+.disclosure.disclosure h2 button {
+  background: transparent;
+  color: inherit;
+  border: 0;
+  padding: 10px 14px;
+  justify-content: flex-start;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: start;
+  font-size: 1rem;
+}
+.disclosure h2 button svg { flex: none; }
+.disclosure h2 button[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+.disclosure [id="vendor-billing-panel"]:not([hidden]) { padding: 0 10px; }
+.disclosure :focus-visible, .secondary :focus-visible, .cards :focus-visible { outline: 2px solid var(--app-link, #304fc1); outline-offset: 2px; }
+.toggleLabel { margin-inline-start: auto; color: var(--app-link, #304fc1); font-size: .875rem; }
+.attention { border: 1px solid #d9aa60; background: #fff1d8; color: #6e4300; padding: 2px 6px; border-radius: 6px; font-size: .75rem; }
+.secondary > :not(summary) { margin: 0 10px 10px; }
+
+@media (max-width: 850px) {
+  .cards, .secondaryGrid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 510px) {
+  .toggleLabel { display: none; }
+  .disclosure h2 button svg:last-child { margin-inline-start: auto; }
+}
+
+.communications form.noteComposer { grid-template-columns: minmax(0, 1fr); }
+.communications form.noteComposer button { justify-self: start; }
+.disclosure h2 button small { display: block; color: var(--app-text-muted, #52637b); font-size: .8rem; font-weight: 500; }
+.cards .cardHeader > button, .cards .actions > button:not(.primary):not(.textAction) { background: var(--app-surface, #fff); color: var(--app-link, #304fc1); border-color: var(--app-border, #bccbe1); }
