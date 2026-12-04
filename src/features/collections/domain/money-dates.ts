@@ -105,6 +105,12 @@ export function dateFromFileName(fileName: string): string | null {
   if (iso && validYmd(Number(iso[1]), Number(iso[2]), Number(iso[3]))) return `${iso[1]}-${pad(Number(iso[2]))}-${pad(Number(iso[3]))}`;
   const us = /(\d{1,2})[-_.](\d{1,2})[-_.](\d{4})/.exec(fileName);
   if (us && validYmd(Number(us[3]), Number(us[1]), Number(us[2]))) return `${us[3]}-${pad(Number(us[1]))}-${pad(Number(us[2]))}`;
+  const named = /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(\d{1,2}),?\s+(\d{4})(?!\d)/i.exec(fileName);
+  if (named) {
+    const month = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"].indexOf(named[1].slice(0, 3).toLowerCase()) + 1;
+    const day = Number(named[2]), year = Number(named[3]);
+    if (validYmd(year, month, day)) return named[3] + "-" + pad(month) + "-" + pad(day);
+  }
   return null;
 }
 

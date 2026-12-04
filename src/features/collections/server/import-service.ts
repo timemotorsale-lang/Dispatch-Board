@@ -104,6 +104,18 @@ export type PreviewResult = {
   fileStored: boolean;
 };
 
+async function assertCurrentSnapshot(db: Db, organizationId: string, asOf: Date) {
+  const newer = await db.collectionsImportRun.findFirst({
+    where: { organizationId, status: "COMMITTED", asOfDate: { gt: asOf } },
+    orderBy: { asOfDate: "desc" },
+    select: { asOfDate: true }
+  });
+  if (newer) throw new CollectionsError(
+    "A newer Active Accounts report (" + toYmd(newer.asOfDate) + ") has already been imported. Export the latest report before updating the Collections queue. No accounts were changed.",
+    409
+  );
+}
+
 export async function previewCollectionsImport(
   actor: AuthenticatedUser | null,
   input: { fileName: string; bytes: Uint8Array; asOfDate?: string | null }
@@ -119,23 +131,24 @@ export async function previewCollectionsImport(
   const chosenDate = input.asOfDate ? parseBusinessDate(input.asOfDate) : null;
   if (input.asOfDate && !chosenDate) throw new CollectionsError("Choose a valid 'data as of' date.");
   const asOfDate = chosenDate ?? dateFromFileName(fileName) ?? chicagoToday();
-  const settings = await loadCollectionsSettings(access.organizationId);
-
   let table;
   try {
-    table = await readTable(input.bytes, fileName);
+    table = await readTable(input.bytes, fileName, DEALERCENTER_ACTIVE_ACCOUNTS);
   } catch (error) {
     throw new CollectionsError(error instanceof Error && error.message.startsWith("Upload a") ? error.message : "The file couldn't be read. Export it again from DealerCenter as .xlsx or .csv.");
   }
   const parsed = parseTable(table, DEALERCENTER_ACTIVE_ACCOUNTS);
   const runId = randomUUID();
-  if (parsed.missingColumns.length || (parsed.rows.length === 0 && parsed.errors.length)) {
+  if (!parsed.rows.length) {
+    if (!parsed.errors.length) parsed.errors.push({ rowNumber: null, message: "No account rows were found. Export the complete Active Accounts report, not a blank file or a header-only template." });
     await prisma.collectionsImportRun.create({
       data: { id: runId, organizationId: access.organizationId, fileName, fileHash, uploadedByUserId: access.actor.id, asOfDate: dateOnly(asOfDate), status: "FAILED", finishedAt: new Date(), totalRows: table.rows.length, errorCount: parsed.errors.length, errorDetails: json(parsed.errors), unknownColumns: json(parsed.unknownColumns) }
     });
     return { runId, status: "FAILED", asOfDate, summary: null, errors: parsed.errors, unknownColumns: parsed.unknownColumns, fileStored: false };
   }
 
+  await assertCurrentSnapshot(prisma, access.organizationId, dateOnly(asOfDate));
+  const settings = await loadCollectionsSettings(access.organizationId);
   const records = parsed.rows.map(row => toImportRecord(row, settings.graceDays));
   const [existing, matches] = await Promise.all([loadExisting(prisma, access.organizationId), findMatches(prisma, access.organizationId, records)]);
   const preview = buildPreview({ records, existing, matches, errorCount: parsed.errors.length });
@@ -204,6 +217,7 @@ export async function commitCollectionsImport(actor: AuthenticatedUser | null, r
     if (run.status !== "PREVIEW") throw new CollectionsError(`This import is already ${run.status.toLowerCase()}. Upload the file again to start over.`, 409);
     const duplicate = await tx.collectionsImportRun.findFirst({ where: { organizationId: access.organizationId, fileHash: run.fileHash, status: "COMMITTED" }, select: { id: true } });
     if (duplicate) throw new CollectionsError("This exact file was already imported. Nothing was changed.", 409);
+    await assertCurrentSnapshot(tx, access.organizationId, run.asOfDate);
     const stored = run.previewRows as unknown as StoredPreview;
     const now = new Date();
     const asOf = run.asOfDate;

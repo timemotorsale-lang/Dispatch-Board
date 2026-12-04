@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
+import ExcelJS from "exceljs";
 
 import { dateFromFileName, parseBusinessDate, parseMoneyToCents, parseWholeNumber } from "@/features/collections/domain/money-dates";
 import { bucketFor, deriveAccountStatus } from "@/features/collections/domain/status";
@@ -38,6 +39,9 @@ describe("money and dates", () => {
     expect(parseWholeNumber("3.5")).toBeUndefined();
     expect(dateFromFileName("Active Accounts 11-15-2026.xlsx")).toBe("2026-11-15");
     expect(dateFromFileName("accounts_2026-11-14.csv")).toBe("2026-11-14");
+    expect(dateFromFileName("Active Accounts - Customers December 1, 2026.xlsx")).toBe("2026-12-01");
+    expect(dateFromFileName("Active Accounts Sep. 4 2026.csv")).toBe("2026-09-04");
+    expect(dateFromFileName("Active Accounts February 29, 2026.xlsx")).toBeNull();
     expect(dateFromFileName("accounts.csv")).toBeNull();
   });
 });
@@ -79,6 +83,35 @@ describe("DealerCenter file parsing", () => {
     expect(csv.unknownColumns).toEqual(["SomeFutureColumn"]);
     expect(csv.rows[0].values.externalAccountId).toBe("FAKE-1001");
     expect(csv.rows[0].values.totalBalanceCents).toBe(400000);
+  });
+
+  it("finds real Active Accounts headers below a banner and keeps spreadsheet row numbers", async () => {
+    const profile = DEALERCENTER_ACTIVE_ACCOUNTS;
+    const wb = new ExcelJS.Workbook();
+    const sheet = wb.addWorksheet("Export");
+    sheet.mergeCells("A1:E1");
+    sheet.getCell("A1").value = "Active Accounts";
+    sheet.getRow(4).values = ["AccountId", "BuyerName", "TotalBalanceAmount", "DaysPastDue", "TotalPaymentDueAmount"];
+    sheet.getRow(6).values = ["FAKE-1", "Synthetic", 10, 2, 4];
+    sheet.getRow(8).values = ["FAKE-2", "Synthetic", "bad amount", 3, 4];
+    const table = await readTable(new Uint8Array(await wb.xlsx.writeBuffer()), "accounts.xlsx", profile);
+    const result = parseTable(table, profile);
+    expect(result.rows.map(row => row.rowNumber)).toEqual([6]);
+    expect(result.errors.map(error => error.rowNumber)).toEqual([8]);
+  });
+
+  it("rejects the printed All Customers report without previewing customer rows as account data", async () => {
+    const wb = new ExcelJS.Workbook();
+    const sheet = wb.addWorksheet("Report");
+    sheet.mergeCells("A1:D1");
+    sheet.getCell("A1").value = "All Customers";
+    sheet.getRow(8).values = ["Customer Name", "Phone", "Email", "Created"];
+    sheet.getRow(9).values = ["Synthetic Customer", "555-0100", "example@example.test", "2026-12-01"];
+    const table = await readTable(new Uint8Array(await wb.xlsx.writeBuffer()), "Renamed.xlsx", DEALERCENTER_ACTIVE_ACCOUNTS);
+    const result = parseTable(table, DEALERCENTER_ACTIVE_ACCOUNTS);
+    expect(result.rows).toEqual([]);
+    expect(result.unknownColumns).toEqual([]);
+    expect(result.errors[0].message).toMatch(/All Customers CRM report.*Export Active Accounts/);
   });
 
   it("covers every bucket, a repossessed row and a promise date", async () => {

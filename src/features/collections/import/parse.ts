@@ -10,7 +10,12 @@ import Papa from "papaparse";
 import { parseBusinessDate, parseMoneyToCents, parseWholeNumber } from "../domain/money-dates";
 import type { ImportProfile } from "./profiles";
 
-export type RawTable = { headers: string[]; rows: unknown[][] };
+export type RawTable = {
+  headers: string[];
+  rows: unknown[][];
+  rowNumbers?: number[];
+  sourceReport?: "ALL_CUSTOMERS";
+};
 export type ParsedRow = { rowNumber: number; values: Record<string, string | number | null> };
 export type ParseIssue = { rowNumber: number | null; column?: string; message: string };
 export type ParseResult = {
@@ -37,26 +42,48 @@ function cellValue(value: unknown): unknown {
   return null;
 }
 
-export async function readTable(bytes: Uint8Array, fileName: string): Promise<RawTable> {
+const HEADER_SEARCH_ROWS = 30;
+
+function selectTable(lines: { number: number; cells: unknown[] }[], fileName: string, profile?: ImportProfile): RawTable {
+  const required = profile?.fields.filter(field => field.required) ?? [];
+  const candidates = lines.slice(0, HEADER_SEARCH_ROWS);
+  const index = required.length ? candidates.findIndex(({ cells }) => {
+    const headers = new Set(cells.map(normalizeHeader));
+    return required.every(field => field.columns.some(column => headers.has(normalizeHeader(column))));
+  }) : -1;
+  const [header, ...rows] = lines.slice(Math.max(index, 0));
+  const isCustomerReport = profile?.key === "DEALERCENTER_ACTIVE_ACCOUNTS" && index < 0 && (
+    /\ball[\s_-]+customers\b/i.test(fileName)
+    || candidates.some(({ cells }) => normalizeHeader(cells[0]) === "all customers")
+  );
+  return {
+    headers: (header?.cells ?? []).map(value => String(value ?? "")),
+    rows: rows.map(row => row.cells),
+    rowNumbers: rows.map(row => row.number),
+    ...(isCustomerReport ? { sourceReport: "ALL_CUSTOMERS" as const } : {})
+  };
+}
+
+export async function readTable(bytes: Uint8Array, fileName: string, profile?: ImportProfile): Promise<RawTable> {
   const lower = fileName.toLowerCase();
   if (lower.endsWith(".csv")) {
     const text = new TextDecoder("utf-8").decode(bytes);
-    const parsed = Papa.parse<string[]>(text, { skipEmptyLines: "greedy" });
-    const [headers = [], ...rows] = parsed.data;
-    return { headers: headers.map(String), rows };
+    const parsed = Papa.parse<string[]>(text);
+    const lines = parsed.data.flatMap((cells, index) => cells.some(cell => cell.trim()) ? [{ number: index + 1, cells }] : []);
+    return selectTable(lines, fileName, profile);
   }
   if (lower.endsWith(".xlsx")) {
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load(Buffer.from(bytes) as unknown as ArrayBuffer);
     const sheet = workbook.worksheets[0];
     if (!sheet) return { headers: [], rows: [] };
-    const all: unknown[][] = [];
+    const all: { number: number; cells: unknown[] }[] = [];
     sheet.eachRow({ includeEmpty: false }, row => {
       const values = Array.isArray(row.values) ? row.values.slice(1) : [];
-      all.push(values.map(cellValue));
+      const cells = values.map(cellValue);
+      if (cells.some(cell => cell != null && String(cell).trim())) all.push({ number: row.number, cells });
     });
-    const [headers = [], ...rows] = all;
-    return { headers: headers.map(value => String(value ?? "")), rows };
+    return selectTable(all, fileName, profile);
   }
   throw new Error("Upload a .xlsx or .csv file exported from DealerCenter.");
 }
@@ -80,6 +107,10 @@ export function parseTable(table: RawTable, profile: ImportProfile): ParseResult
     }
     positions.set(field.field, position);
   }
+  if (missingColumns.length && table.sourceReport === "ALL_CUSTOMERS") {
+    errors.push({ rowNumber: null, message: "This is DealerCenter’s All Customers CRM report. It doesn’t contain the account IDs and balance fields required by Collections. Export Active Accounts from DealerCenter and upload that Excel or CSV file instead." });
+    return { rows: [], errors, unknownColumns: [], missingColumns };
+  }
   if (missingColumns.length) {
     errors.push({ rowNumber: null, message: `The file is missing required column(s): ${missingColumns.join(", ")}. Check that this is the ${profile.label.startsWith("DealerCenter") ? profile.label : `DealerCenter "${profile.label}"`} export.` });
     return { rows: [], errors, unknownColumns, missingColumns };
@@ -92,7 +123,7 @@ export function parseTable(table: RawTable, profile: ImportProfile): ParseResult
   const rows: ParsedRow[] = [];
   const seen = new Map<string, number>();
   table.rows.forEach((raw, offset) => {
-    const rowNumber = offset + 2; // header is row 1
+    const rowNumber = table.rowNumbers?.[offset] ?? offset + 2;
     if (raw.every(cell => cell === null || cell === undefined || String(cell).trim() === "")) return;
     const values: Record<string, string | number | null> = {};
     let rowOk = true;

@@ -56,7 +56,10 @@ and address are already filled in.
 
 ## 2. Importing the DealerCenter file (every morning)
 
-1. In DealerCenter, export the **Active Accounts** report (Excel or CSV).
+1. In DealerCenter, export the full **Active Accounts** report (Excel or CSV). **All
+   Customers** is a CRM report, not an account balance export, and cannot update the queue.
+   Check the report's as-of date. The date field overrides the filename date when entered.
+   A report older than the most recent committed import cannot replace the current queue.
 2. In Dispatch Board, open **Collections → Import** and choose the file.
 3. Check the **preview**:
    - **New / Updated / Unchanged:** accounts compared with the last import.
@@ -65,7 +68,7 @@ and address are already filled in.
    - **Missing:** accounts in the last import but not in this one, usually paid off,
      closed or repossessed. They're flagged, never deleted.
    - **Totals:** account count, total balance and bucket counts. Compare these with
-     DealerCenter. Your real file should show 277 accounts and about $1,827,508.
+     DealerCenter. Use the totals for the same report and date.
 4. Press **Confirm import**. The app then, on its own:
    - updates every account's status and bucket;
    - marks promises kept, partly kept or broken;
