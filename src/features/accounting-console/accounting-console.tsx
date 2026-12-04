@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, FormEvent, ReactNode } from "react";
-import { BookOpen, CalendarCheck, ChartNoAxesColumn, ChevronDown, LayoutDashboard, Landmark, Menu, ShoppingCart, CreditCard } from "lucide-react";
+import { BookOpen, CalendarCheck, ChartNoAxesColumn, ChevronDown, LayoutDashboard, Landmark, Menu, ShoppingCart, CreditCard, ArrowDownToLine, ReceiptText, ArrowLeftRight, ArrowRight } from "lucide-react";
 import type { AccountingAccount, AccountingAllocation, AccountingBatch, AccountingRow, AccountingView } from "@/lib/accounting-console/types";
 import { allocationSuggestion, reconciliation, suggestedMatches } from "@/lib/accounting-console/reconcile";
 import { financialInstitutions, type FinancialInstitution } from "@/lib/accounting-console/bank-institutions";
@@ -14,6 +14,7 @@ import styles from "./accounting-console.module.css";
 import { ShadowLedger } from "./shadow-ledger";
 import { Transactions } from "./transactions";
 import { shadowAccounts } from "@/lib/accounting-console/shadow-journal";
+import { latestBankStatements } from "@/lib/accounting-console/bank-account-worklist";
 import { BankAccountWorklist } from "./bank-account-worklist";
 import { closeAccountNext, closeReviewTasks, guidedCloseStatus } from "@/lib/accounting-console/guided-close";
 import { GuidedCloseChecklist } from "./guided-close-checklist";
@@ -365,7 +366,7 @@ export function AccountingConsole({ canReview, canManage }: { canReview: boolean
         <div>
           <div className={styles.heroKicker}>Time Motor Sales · Accounting preview</div>
           <h1>Accounting Console</h1>
-          <p>Bring in statements, reconcile against Wave, and close a verified period.</p>
+          <p>See what’s due, review statement balances, and get back to work.</p>
         </div>
       </div>
       {view && <Button onClick={() => void refresh()} disabled={disabled}>Refresh data</Button>}
@@ -464,7 +465,11 @@ export function AccountingConsole({ canReview, canManage }: { canReview: boolean
           saveLabel={async (id, name, last4) => Boolean(await run({ action: "SET_ACCOUNT_LABEL", accountId: id, name, last4 }, "Account label saved."))}
         /> :
           current === "integrations" ? <Integrations key={`${account?.id}:${target?.from}:${target?.missingSource}`} monthTarget={target} showOpening={showOpening} view={view} account={account} batches={batches} canManage={canManage} canReview={canReview} disabled={disabled} run={run} /> :
-          current === "status" ? <Status view={view} navigate={navigate} /> :
+          current === "status" ? <AccountingOverview view={view} navigate={destination => {
+            setCloseReturn("");
+            if (destination === "integrations") { setGuided(false); setBank(""); setWave(""); }
+            navigate(destination);
+          }} /> :
           current === "transfers" ? <TransferWorkbench view={view} canReview={canReview} disabled={disabled} mutate={async (action, fields, success) => Boolean(await run({ action, ...fields }, success))} /> :
           current === "transactions" ? <Transactions openJournal={id => { navigate("ledger"); setJournalId(id); }}
             openVendor={() => navigate("vendor-journals")} openBank={() => navigate("reconcile")}
@@ -1253,67 +1258,124 @@ function MonthEnd({ view, month: selectedMonth, setMonth, onOpen, onOpening, onS
   </>;
 }
 
-function Status({ view, navigate }: { view: AccountingView; navigate: (tab: Tab) => void }) {
+export function AccountingOverview({ view, navigate }: { view: AccountingView; navigate: (tab: Tab) => void }) {
   const [evidenceKind, setEvidenceKind] = useState("");
   const evidence = view.external.filter(item => !evidenceKind || item.kind === evidenceKind);
   const events = view.events.slice().sort((a, b) => b.at.localeCompare(a.at));
   const testRows = view.rows.filter(row => row.kind === "TEST_FEED").slice().sort((a, b) => b.date.localeCompare(a.date));
 
+  const latestStatements = useMemo(() => latestBankStatements(view.batches), [view.batches]);
+  const accounts = view.accounts.slice().sort((a, b) => a.name.localeCompare(b.name));
+  const vendorTotals = view.vendorBalances?.totals;
+  const overviewActions = [
+    { label: "Record a transaction", icon: ArrowLeftRight, tab: "transactions" },
+    { label: "Review bills", icon: ReceiptText, tab: "bills" },
+    { label: "Import statement", icon: ArrowDownToLine, tab: "integrations" },
+    { label: "Continue month-end", icon: CalendarCheck, tab: "month" },
+  ] as const;
+
   return <>
-    <Panel title="Get to work" description="Open a common task. Nothing in this preview posts to Wave.">
-      <div className={styles.quickActions}>
-        <Button primary onClick={() => navigate("integrations")}>Import statement</Button>
-        <Button onClick={() => navigate("accounts")}>View bank accounts</Button>
-        <Button onClick={() => navigate("transactions")}>Record a transaction</Button>
-        <Button onClick={() => navigate("month")}>Continue close</Button>
+    <section className={styles.overviewStart} aria-label="Quick accounting actions">
+      <h2>Get to work</h2>
+      <div className={styles.overviewActions}>
+        {overviewActions.map(({ label, icon: Icon, tab }) => <button key={tab} type="button"
+          className={styles.overviewAction} onClick={() => navigate(tab)}>
+          <Icon size={19} aria-hidden="true" /> {label}
+        </button>)}
       </div>
-    </Panel>
-    <Panel title="Pilot status" kicker="01 · Monitor" description="This workspace records imported evidence and decisions. Wave remains the accounting system of record.">
-      <dl className={styles.metrics}>
-        <div><dt>Accounts</dt><dd>{view.accounts.length}</dd><small>Configured sources</small></div>
-        <div><dt>Imports</dt><dd>{view.batches.length}</dd><small>Saved evidence batches</small></div>
-        <div><dt>Allocation drafts</dt><dd>{view.allocations.filter(item => item.status === "DRAFT").length}</dd><small>Awaiting review</small></div>
-        <div><dt>Closed periods</dt><dd>{view.closes.filter(item => item.status === "CLOSED").length}</dd><small>Account periods locked</small></div>
-      </dl>
-      <div className={styles.inset}>
-        <h3>Integration boundaries</h3>
-        <p className={styles.hint}>Bank and processor activity are file imports. Wave posting is manual. The sandbox test feed does not contact a provider.</p>
-        <div className={styles.accountList}>
-          {view.accounts.map(item => <div key={item.id} className={styles.listRow}>
-            <strong>{item.name}</strong><span>Test feed</span><Badge tone={item.testFeed === "READY" ? "good" : "neutral"}>{word(item.testFeed)}</Badge>
-          </div>)}
+    </section>
+    <div className={styles.overviewGrid}>
+      <Panel title="Vendor money due" description={view.vendorBalances
+        ? "Vendor invoices and bills due through " + view.vendorBalances.today + "."
+        : "Vendor invoices and bills only."}>
+        {vendorTotals ? <dl className={styles.overviewAmounts}>
+          <div><dt>Bills we owe</dt><dd>{money(vendorTotals.payableDue)}</dd><small>{money(vendorTotals.payable)} total outstanding</small></div>
+          <div><dt>Invoices owed to us</dt><dd>{money(vendorTotals.receivableDue)}</dd><small>{money(vendorTotals.receivable)} total outstanding</small></div>
+        </dl> : <p className={styles.hint} role="status">{view.vendorBalancesUnavailable
+          ? "Vendor balances couldn’t be loaded. Refresh data to retry."
+          : "Vendor totals aren’t available for this view. Open the detail before relying on any amount."}</p>}
+        <div className={styles.overviewLinks}>
+          <Button onClick={() => navigate("vendors")}>View vendor balances</Button>
+          <Button onClick={() => navigate("sales-balances")}>Review customer balances</Button>
         </div>
-        {!!testRows.length && <details className={styles.disclosure}>
-          <summary>Test feed activity · {testRows.length} rows</summary>
-          <div className={styles.tableWrap} tabIndex={0} role="region" aria-label="Test feed activity">
-            <table><thead><tr><th scope="col">Date</th><th scope="col">Account and description</th><th scope="col">Source ID</th><th scope="col">Amount</th><th scope="col">Status</th></tr></thead><tbody>
-              {testRows.slice(0, 100).map(row => <tr key={row.id}><td>{row.date}</td><td>{view.accounts.find(account => account.id === row.accountId)?.name} · {row.description || "—"}</td><td>{row.sourceKey || "—"}</td><td className={styles.amount}>{money(row.cents)}</td><td><Badge>{word(row.status)}</Badge></td></tr>)}
-            </tbody></table>
+      </Panel>
+      <Panel title="Bank & card statements" description="Latest imported closing balances, not live bank balances.">
+        {accounts.length ? <ul className={styles.overviewAccounts}>
+          {accounts.slice(0, 4).map(account => {
+            const statement = latestStatements.get(account.id);
+            const kind = account.kind === "CARD" ? "Credit card" : account.kind === "CASH" ? "Cash" : "Bank";
+            return <li key={account.id}>
+              <div><strong>{account.name}</strong><small>{kind}{account.last4 && " · ending " + account.last4}</small></div>
+              <div><strong>{statement?.endingCents != null ? money(statement.endingCents) : "Balance unavailable"}</strong>
+                <small>{statement ? "Statement ending " + statement.to : "No statement imported"}</small></div>
+            </li>;
+          })}
+        </ul> : <p className={styles.hint}>No accounts set up yet.</p>}
+        <div className={styles.overviewLinks}>
+          <Button onClick={() => navigate("accounts")}>{accounts.length > 4 ? "View all " + accounts.length + " accounts" : "View bank & card accounts"}</Button>
+        </div>
+      </Panel>
+      <Panel title="Financial reports" description="Dispatch Board previews reflect reviewed shadow journals. Use Wave for official financial statements and cash flow.">
+        <div className={styles.overviewLinks}>
+          <Button onClick={() => navigate("profit")}>Preview profit & loss</Button>
+          <Button onClick={() => navigate("position")}>Preview balance sheet</Button>
+          <Button onClick={() => navigate("trial")}>Open trial balance</Button>
+        </div>
+      </Panel>
+      <Panel title="Review & close" description="Follow up on unfinished allocations and account sign-offs.">
+        <dl className={styles.overviewAmounts}>
+          <div><dt>Allocation drafts</dt><dd>{view.allocations.filter(item => item.status === "DRAFT").length}</dd></div>
+          <div><dt>Account periods signed off</dt><dd>{view.closes.filter(item => item.status === "CLOSED").length}</dd></div>
+        </dl>
+        <div className={styles.overviewLinks}>
+          <Button onClick={() => navigate("allocations")}>Review allocations</Button>
+          <Button onClick={() => navigate("month")}>Open close checklist <ArrowRight size={15} aria-hidden="true" /></Button>
+        </div>
+      </Panel>
+    </div>
+    <details className={styles.overviewDetails}>
+      <summary>Evidence, imports &amp; activity</summary>
+      <Panel title="Import status" description={view.batches.length + " saved evidence batches. Nothing here posts to Wave."}>
+        <div className={styles.inset}>
+          <h3>Integration boundaries</h3>
+          <p className={styles.hint}>Bank and processor activity are file imports. Wave posting is manual. The sandbox test feed does not contact a provider.</p>
+          <div className={styles.accountList}>
+            {view.accounts.map(item => <div key={item.id} className={styles.listRow}>
+              <strong>{item.name}</strong><span>Test feed</span><Badge tone={item.testFeed === "READY" ? "good" : "neutral"}>{word(item.testFeed)}</Badge>
+            </div>)}
           </div>
-          {testRows.length > 100 && <p className={styles.hint}>Showing the 100 most recent rows.</p>}
-        </details>}
-      </div>
-    </Panel>
-    <Panel title="Operational references" kicker="02 · Evidence" description="Recent sales and vendor records provide context only. Their amounts do not count toward bank or Wave balances.">
-      {view.externalUnavailable ? <Empty>Operational references could not be loaded. Refresh to try again.</Empty> :
-        view.external.length ? <>
-          <label className={styles.filter}>Reference type<select value={evidenceKind} onChange={event => setEvidenceKind(event.target.value)}>
-            <option value="">All types</option>
-            {[...new Set(view.external.map(item => item.kind))].map(kind => <option key={kind} value={kind}>{word(kind)}</option>)}
-          </select></label>
-          <div className={styles.records}>{evidence.map(item => <article className={styles.rowHead} key={item.id}>
-            <div><h3>{item.href?.startsWith("/") && !item.href.startsWith("//") && !item.href.includes("\\") ? <a href={item.href}>{item.label}</a> : item.label}</h3>
-              <p>{item.date} · {word(item.kind)} · {item.reference}{item.pathway ? ` · ${item.pathway}` : ""}</p>
+          {!!testRows.length && <details className={styles.disclosure}>
+            <summary>Test feed activity · {testRows.length} rows</summary>
+            <div className={styles.tableWrap} tabIndex={0} role="region" aria-label="Test feed activity">
+              <table><thead><tr><th scope="col">Date</th><th scope="col">Account and description</th><th scope="col">Source ID</th><th scope="col">Amount</th><th scope="col">Status</th></tr></thead><tbody>
+                {testRows.slice(0, 100).map(row => <tr key={row.id}><td>{row.date}</td><td>{view.accounts.find(account => account.id === row.accountId)?.name} · {row.description || "—"}</td><td>{row.sourceKey || "—"}</td><td className={styles.amount}>{money(row.cents)}</td><td><Badge>{word(row.status)}</Badge></td></tr>)}
+              </tbody></table>
             </div>
-            {item.cents !== null && <b className={styles.amount}>{money(item.cents)}</b>}
-          </article>)}</div>
-        </> : <Empty>No operational references were returned for this workspace.</Empty>}
-    </Panel>
-    <Panel title="Activity log" kicker="03 · Audit" description={`Workspace revision ${view.revision}`}>
-      {events.length ? <div className={styles.records}>{events.slice(0, 100).map(event => <article className={styles.rowHead} key={event.id}>
-        <div><h3 className={styles.actionTitle}>{word(event.action)}</h3><p>{event.detail}</p></div><span className={styles.hint}>{timestamp(event.at)} · {event.actor}</span>
-      </article>)}</div> : <Empty>No activity recorded yet.</Empty>}
-      {events.length > 100 && <p className={styles.hint}>Showing the last 100 events.</p>}
-    </Panel>
+            {testRows.length > 100 && <p className={styles.hint}>Showing the 100 most recent rows.</p>}
+          </details>}
+        </div>
+      </Panel>
+      <Panel title="Operational references" kicker="02 · Evidence" description="Recent sales and vendor records provide context only. Their amounts do not count toward bank or Wave balances.">
+        {view.externalUnavailable ? <Empty>Operational references could not be loaded. Refresh to try again.</Empty> :
+          view.external.length ? <>
+            <label className={styles.filter}>Reference type<select value={evidenceKind} onChange={event => setEvidenceKind(event.target.value)}>
+              <option value="">All types</option>
+              {[...new Set(view.external.map(item => item.kind))].map(kind => <option key={kind} value={kind}>{word(kind)}</option>)}
+            </select></label>
+            <div className={styles.records}>{evidence.map(item => <article className={styles.rowHead} key={item.id}>
+              <div><h3>{item.href?.startsWith("/") && !item.href.startsWith("//") && !item.href.includes("\\") ? <a href={item.href}>{item.label}</a> : item.label}</h3>
+                <p>{item.date} · {word(item.kind)} · {item.reference}{item.pathway ? ` · ${item.pathway}` : ""}</p>
+              </div>
+              {item.cents !== null && <b className={styles.amount}>{money(item.cents)}</b>}
+            </article>)}</div>
+          </> : <Empty>No operational references were returned for this workspace.</Empty>}
+      </Panel>
+      <Panel title="Activity log" kicker="03 · Audit" description={`Workspace revision ${view.revision}`}>
+        {events.length ? <div className={styles.records}>{events.slice(0, 100).map(event => <article className={styles.rowHead} key={event.id}>
+          <div><h3 className={styles.actionTitle}>{word(event.action)}</h3><p>{event.detail}</p></div><span className={styles.hint}>{timestamp(event.at)} · {event.actor}</span>
+        </article>)}</div> : <Empty>No activity recorded yet.</Empty>}
+        {events.length > 100 && <p className={styles.hint}>Showing the last 100 events.</p>}
+      </Panel>
+    </details>
   </>;
 }

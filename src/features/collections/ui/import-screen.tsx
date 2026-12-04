@@ -91,7 +91,7 @@ export function ImportScreen({ initialRuns }: { initialRuns: ImportRunSummary[] 
 
       <section className={styles.panel} aria-labelledby="upload-heading">
         <h2 id="upload-heading">1. Upload today&apos;s DealerCenter file</h2>
-        <p className={styles.muted}>Use the DealerCenter &quot;Active Accounts&quot; export (.xlsx or .csv). Nothing is saved until you check the preview and press Confirm.</p>
+        <p className={styles.muted}>Export <strong>Active Accounts</strong> from DealerCenter as Excel or CSV. The <strong>All Customers</strong> report cannot update balances. Accounts change only after you review and confirm the import.</p>
         <form className={styles.form} onSubmit={upload}>
           <label>
             DealerCenter file
@@ -114,12 +114,13 @@ export function ImportScreen({ initialRuns }: { initialRuns: ImportRunSummary[] 
           <p className={styles.muted}>Data as of {formatDay(preview.asOfDate)}. {preview.status === "FAILED" ? "This file can't be imported." : "Compare the account count and total balance with DealerCenter before confirming."}</p>
           {preview.errors.length ? (
             <div className={styles.warning} role="alert">
-              <strong>{preview.errors.length} problem(s) found.</strong> Rows with problems are skipped.
+              <strong>{preview.status === "FAILED" ? "Import blocked." : preview.errors.length + " row issue(s) found."}</strong>{" "}
+              {preview.status === "FAILED" ? "No accounts were changed." : "Rows with problems are skipped."}
               <ul>{preview.errors.slice(0, 20).map((issue, i) => <li key={i}>{issue.message}</li>)}</ul>
               {preview.errors.length > 20 ? <p>…and {preview.errors.length - 20} more.</p> : null}
             </div>
           ) : null}
-          {preview.unknownColumns.length ? <p className={styles.muted}>Extra columns ignored: {preview.unknownColumns.join(", ")}.</p> : null}
+          {preview.status !== "FAILED" && preview.unknownColumns.length ? <p className={styles.muted}>Extra columns ignored: {preview.unknownColumns.join(", ")}.</p> : null}
           {preview.summary ? (
             <>
               <div className={styles.tiles}>

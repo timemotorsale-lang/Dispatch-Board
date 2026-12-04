@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bankAccountWorklist, validWorklistMonth } from "@/lib/accounting-console/bank-account-worklist";
+import { bankAccountWorklist, latestBankStatements, validWorklistMonth } from "@/lib/accounting-console/bank-account-worklist";
 import { emptyAccountingState, type AccountingBatch, type AccountingState } from "@/lib/accounting-console/types";
 
 const stamp = "2026-02-01T10:00:00Z";
@@ -22,6 +22,20 @@ describe("bank account worklist", () => {
     expect(byId.b).toMatchObject({ action: "Import statement", latest: { to: "2026-01-31" }, item: { from: "2025-12-01" } });
     expect(byId.c).toMatchObject({ action: "View opening month", status: "Not open for this month" });
     expect(validWorklistMonth("")).toBe("2025-12");
+  });
+
+  it("uses statement end date first and import time second, ignoring Wave and processor files", () => {
+    const state = emptyAccountingState();
+    batch(state, "a", "BANK", "2025-12-01", "2025-12-31").at = "2026-04-01T00:00:00Z";
+    const newerPeriod = batch(state, "a", "BANK", "2026-01-01", "2026-01-31");
+    state.batches.push({ ...newerPeriod, id: "correction", at: "2026-02-02T00:00:00Z", endingCents: null });
+    batch(state, "a", "WAVE", "2026-02-01", "2026-02-28");
+    const zero = batch(state, "b", "BANK", "2026-01-01", "2026-01-31");
+    state.batches.push({ ...zero, id: "processor", kind: "PROCESSOR", to: "2026-02-28" });
+    const latest = latestBankStatements(state.batches);
+    expect(latest.get("a")).toMatchObject({ id: "correction", endingCents: null });
+    expect(latest.get("b")).toMatchObject({ id: zero.id, endingCents: 0 });
+    expect(latest.get("missing")).toBeUndefined();
   });
 
   it("does not advertise signed off when December opening evidence is missing", () => {
