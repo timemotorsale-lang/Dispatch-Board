@@ -2,15 +2,20 @@ import { historicalReview, historicalStart } from "./historical-close";
 import { closeMonthRange, monthlyCloseQueue } from "./month-close";
 import type { AccountingBatch, AccountingState } from "./types";
 
-export function bankAccountWorklist(state: AccountingState, month: string, currentMonth: string) {
-  const queue = new Map(monthlyCloseQueue(state, month).map(item => [item.account.id, item]));
-  const historical = historicalReview(state, historicalStart, currentMonth).find(item => item.month === month);
+export function latestBankStatements(batches: AccountingState["batches"]) {
   const latest = new Map<string, AccountingBatch>();
-  for (const batch of state.batches) {
+  for (const batch of batches) {
     if (batch.kind !== "BANK") continue;
     const previous = latest.get(batch.accountId);
     if (!previous || batch.to > previous.to || (batch.to === previous.to && batch.at > previous.at)) latest.set(batch.accountId, batch);
   }
+  return latest;
+}
+
+export function bankAccountWorklist(state: AccountingState, month: string, currentMonth: string) {
+  const queue = new Map(monthlyCloseQueue(state, month).map(item => [item.account.id, item]));
+  const historical = historicalReview(state, historicalStart, currentMonth).find(item => item.month === month);
+  const latest = latestBankStatements(state.batches);
   return state.accounts.slice().sort((a, b) => a.name.localeCompare(b.name)).map(account => {
     const item = queue.get(account.id);
     const source = latest.get(account.id);

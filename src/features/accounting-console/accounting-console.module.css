@@ -416,3 +416,65 @@ html:has(.console) {
 .assistantReview summary { cursor: pointer; font-weight: 650; }
 .assistantReview ol { padding-inline-start: 1.5rem; }
 .assistantReview ol li { margin-block: 0.45rem; }
+
+
+.overviewStart, .overviewDetails { display: grid; gap: 10px; min-width: 0; }
+.overviewStart h2 { font-size: 1.12rem; font-weight: 740; }
+.overviewActions, .overviewGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+}
+.overviewAction {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 9px;
+  min-height: 48px;
+  padding: 9px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 720;
+  text-align: start;
+  cursor: pointer;
+}
+.overviewAction svg { flex: none; color: var(--brand-strong); }
+.overviewAction:first-child { background: var(--brand-soft); }
+.overviewAction:hover { background: var(--brand-soft); border-color: var(--brand); }
+.overviewGrid > section { align-content: start; min-width: 0; }
+.overviewLinks { display: flex; flex-wrap: wrap; gap: 8px; }
+.overviewLinks button { min-height: 44px; }
+.overviewAmounts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); gap: 8px; }
+.overviewAmounts div {
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-soft);
+}
+.overviewAmounts dt, .overviewAmounts small, .overviewAccounts small { color: var(--muted-readable, var(--muted)); }
+.overviewAmounts dd { font-size: clamp(1.08rem, 1.7vw, 1.4rem); font-weight: 750; font-variant-numeric: tabular-nums; }
+.overviewAccounts { padding: 0; margin: 0; list-style: none; }
+.overviewAccounts li {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 7px 0;
+  border-block-start: 1px solid var(--line);
+}
+.overviewAccounts strong, .overviewAccounts small { display: block; }
+.overviewDetails { padding: 8px 0; }
+.overviewDetails summary { width: fit-content; cursor: pointer; font-weight: 720; }
+.overviewDetails > section { margin-block-start: 10px; }
+@container (min-width: 380px) {
+  .overviewActions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (min-width: 700px) {
+  .overviewGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .overviewActions { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
