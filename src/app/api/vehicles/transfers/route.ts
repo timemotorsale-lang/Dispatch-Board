@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/server/auth/current-user";
-import { applyInventoryImport, exportInventory, previewInventoryImport } from "@/server/inventory-transfer/service";
+import { applyInventoryImport, exportInventory, previewInventoryImport, readInventoryWorkbook } from "@/server/inventory-transfer/service";
 
 export async function POST(request: Request) {
   try {
@@ -10,6 +10,7 @@ export async function POST(request: Request) {
     const input = JSON.parse(body);
     const user = await getCurrentUser();
     const headers = { "Cache-Control": "no-store" };
+    if (input.action === "read-workbook") return NextResponse.json(await readInventoryWorkbook(user, input), { headers });
     if (input.action === "preview-import") return NextResponse.json(await previewInventoryImport(user, input), { headers });
     if (input.action === "apply-import") return NextResponse.json(await applyInventoryImport(user, input), { headers });
     if (input.action === "preview-export") return NextResponse.json(await exportInventory(user, input), { headers });

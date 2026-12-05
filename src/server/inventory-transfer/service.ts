@@ -9,7 +9,8 @@ import { assertVehicleCapability, type VehicleCapability } from "@/server/enterp
 import { evaluateVehicleOperationsFeature } from "@/server/enterprise-command/service";
 import { normalizeVehicleIdentity } from "@/server/vehicle-registry/domain";
 import { createRegistryVehicle } from "@/server/vehicle-registry/service";
-import { EXPORT_FIELDS, inventoryCsv, mapInventoryCsv, type ImportPreview, type Mapping, type TransferRow } from "@/lib/inventory-transfer";
+import { decodeInventoryImportBytes, inspectInventoryWorkbook } from "./inventory-workbook";
+import { EXPORT_FIELDS, IMPORT_FIELDS, inventoryCsv, prepareInventorySpreadsheet, INVENTORY_DELIMITERS, type InventoryDelimiter, type ImportPreview, type SavedImportPreview, type Mapping, type TransferRow } from "@/lib/inventory-transfer";
 
 const organizationId = INITIAL_ORGANIZATION.id;
 const foundation = createEnterpriseCommandRepository();
@@ -25,9 +26,12 @@ async function authorize(actor: AuthenticatedUser | null, capability: VehicleCap
   if (!locationId || !await prisma.location.findFirst({ where: { id: locationId, organizationId }, select: { id: true } })) throw new Error("Select a valid location.");
   return user;
 }
+async function importDecision(user: AuthenticatedUser, locationId: string) {
+  return evaluateVehicleOperationsFeature(await foundation.listFeatureFlags(organizationId), "VEHICLE_REGISTRY", user.id, locationId);
+}
 async function authorizeImport(actor: AuthenticatedUser | null, locationId: string) {
   const user = await authorize(actor, "VEHICLE_IDENTITY_CREATE", locationId);
-  const decision = evaluateVehicleOperationsFeature(await foundation.listFeatureFlags(organizationId), "VEHICLE_REGISTRY", user.id, locationId);
+  const decision = await importDecision(user, locationId);
   if (!decision.executable) throw new Error(`Vehicle registry imports are not enabled (${decision.reason}).`);
   return user;
 }
@@ -43,30 +47,47 @@ async function duplicate(values: Record<string, string>) {
   ] }, select: { id: true, vehicleNumber: true } });
 }
 
+export async function readInventoryWorkbook(actor: AuthenticatedUser | null, value: unknown) {
+  const input = object(value);
+  await authorize(actor, "VEHICLE_IDENTITY_CREATE", typeof input.locationId === "string" ? input.locationId : "");
+  return inspectInventoryWorkbook(input.workbook, input.sheetId);
+}
+
 export async function previewInventoryImport(actor: AuthenticatedUser | null, value: unknown): Promise<ImportPreview> {
   const input = object(value);
   const locationId = typeof input.locationId === "string" ? input.locationId : "";
-  const user = await authorizeImport(actor, locationId);
-  if (typeof input.csv !== "string") throw new Error("Choose a CSV file.");
+  const user = await authorize(actor, "VEHICLE_IDENTITY_CREATE", locationId);
+  const decision = await importDecision(user, locationId);
+  if (!decision.executable && typeof input.csv === "string") throw new Error(`Vehicle registry imports are not enabled (${decision.reason}).`);
+  const text = typeof input.csv === "string" ? input.csv :
+    typeof input.spreadsheet === "string" ? new TextDecoder("utf-8", { fatal: true }).decode(decodeInventoryImportBytes(input.spreadsheet, "Spreadsheet")) : undefined;
+  if (text === undefined) throw new Error("Choose a spreadsheet file.");
+  if (input.delimiter !== undefined && !INVENTORY_DELIMITERS.includes(input.delimiter as InventoryDelimiter)) throw new Error("Choose a supported column separator.");
   const mapping = object(input.mapping) as Mapping;
-  const mapped = mapInventoryCsv(input.csv, mapping);
+  const mapped = prepareInventorySpreadsheet(text, mapping, input.delimiter as InventoryDelimiter | undefined);
+  const malformed = typeof input.csv === "string" ? mapped.find(row => row.issue) : undefined;
+  if (malformed) throw new Error(`Row ${malformed.row}: ${malformed.issue}`);
   const batchId = randomUUID();
   const seen = new Set<string>();
   const rows: TransferRow[] = [];
-  for (const [index, source] of mapped.entries()) {
-    const values = { ...source, vehicleNumber: source.vehicleNumber || `IMP-${batchId.slice(0, 8)}-${index + 1}`, locationId, vehicleId: randomUUID() };
+  for (const { row, values: source, issue } of mapped) {
+    const values = { ...source, vehicleNumber: source.vehicleNumber || `IMP-${batchId.slice(0, 8)}-${row}`, locationId, vehicleId: randomUUID() };
     try {
-      const normalized = normalizeVehicleIdentity({ ...values, reason: "Inventory CSV import", idempotencyKey: `${batchId}:${index + 1}` });
+      if (issue) throw new Error(issue);
+      const longField = IMPORT_FIELDS.find(([key]) => source[key]?.length > 500);
+      if (longField) throw new Error(longField[1] + " must be 500 characters or fewer.");
+      const normalized = normalizeVehicleIdentity({ ...values, reason: "Inventory spreadsheet import", idempotencyKey: `${batchId}:${row}` });
       const keys = [`NUMBER:${normalized.vehicleNumber}`, ...(normalized.vin ? [`VIN:${normalized.vin}`] : []), ...(normalized.stockNumberNormalized ? [`STOCK:${normalized.stockNumberNormalized}`] : [])];
       const repeated = keys.some(key => seen.has(key));
       keys.forEach(key => seen.add(key));
       const existing = await duplicate(values);
-      rows.push({ row: index + 2, vehicle: normalized.vin || normalized.vehicleNumber, values,
+      rows.push({ row, vehicle: normalized.vin || normalized.vehicleNumber, values,
         status: repeated || existing ? "DUPLICATE" : "READY", message: repeated ? "Repeated vehicle in this file." : existing ? `Already recorded as ${existing.vehicleNumber}.` : "Ready to create vehicle record." });
     } catch (error) {
-      rows.push({ row: index + 2, vehicle: source.vin || source.vehicleNumber || "Unknown vehicle", status: "INVALID", message: error instanceof Error ? error.message : "Invalid vehicle row." });
+      rows.push({ row, vehicle: source.vin?.slice(0, 120) || source.vehicleNumber?.slice(0, 120) || "Unknown vehicle", status: "INVALID", message: error instanceof Error ? error.message : "Invalid vehicle row." });
     }
   }
+  if (!decision.executable) return { batchId: null, pausedReason: decision.reason, rows };
   const preview = { batchId, expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(), rows };
   await audit(user, locationId, batchId, "INVENTORY_IMPORT_PREVIEW", preview);
   return preview;
@@ -79,7 +100,7 @@ export async function applyInventoryImport(actor: AuthenticatedUser | null, valu
   const saved = await prisma.enterpriseAuditEvent.findFirst({ where: { organizationId, actorUserId: user.id, subjectType: "INVENTORY_TRANSFER", subjectId: input.batchId, eventType: "INVENTORY_IMPORT_PREVIEW" } });
   if (!saved?.locationId) throw new Error("Import preview was not found for this staff account.");
   await authorizeImport(user, saved.locationId);
-  const preview = saved.metadata as unknown as ImportPreview;
+  const preview = saved.metadata as unknown as SavedImportPreview;
   if (Date.parse(preview.expiresAt) <= Date.now()) throw new Error("Preview expired. Preview the file again before importing.");
   const rows: TransferRow[] = [];
   for (const row of preview.rows) {
