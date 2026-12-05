@@ -1,3 +1,4 @@
+import { reconVendorQcFail, reconVendorReviewCreated } from "@/server/shop-completion/domain";
 import { assertDiagnosticAuthorization, requiresDiagnosticAuthorization } from "@/server/repair-order/diagnostic-authorization";
 import type { DocumentCustomerDetails } from "@/lib/service-document-review";
 import { hashEnterpriseCommand } from "@/server/enterprise-command/domain";
@@ -12,8 +13,9 @@ import { EnterpriseCommandConflictError } from "@/server/enterprise-command/doma
 import type { EnterpriseCommandCommitInput } from "@/server/enterprise-command/repository";
 import type { EstimateLine } from "./domain";
 import { diagnosisRequestStatus, type DiagnosisRequest } from "@/lib/repair-diagnosis-request";
-import { latestDiagnosisRequest } from "./diagnosis-request";
+import { diagnosisDropoffSource, diagnosisReturnSource, latestDiagnosisRequest, readReconDiagnosisRouting, RECORD_DIAGNOSIS_FINDINGS, routingCommand } from "./diagnosis-request";
 import type { normalizeDiagnosisWork } from "./diagnosis-request";
+import { recordedReconPath, reconRouteChangeBlocker } from "@/lib/recon-repair-paths";
 type Tx=Prisma.TransactionClient;
 function json(value:unknown):Prisma.InputJsonValue{return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;}
 async function execute(database:PrismaClient,input:EnterpriseCommandCommitInput,mutate:(tx:Tx,version:number)=>Promise<{result:unknown;previous?:unknown}>){return database.$transaction(async tx=>{const existing=await tx.enterpriseCommandLedger.findUnique({where:{organizationId_domain_commandType_idempotencyKey:{organizationId:input.organizationId,domain:input.domain,commandType:input.commandType,idempotencyKey:input.idempotencyKey}}});if(existing){if(existing.requestHash!==input.requestHash)throw new EnterpriseCommandConflictError("Idempotency key was already used with a different request.","IDEMPOTENCY_KEY_REUSED");return{duplicate:true,result:existing.resultSnapshot,version:existing.resultingVersion??input.expectedVersion};}const key={organizationId_domain_subjectType_subjectId:{organizationId:input.organizationId,domain:input.domain,subjectType:input.subjectType,subjectId:input.subjectId}};const aggregate=await tx.enterpriseAggregateVersion.findUnique({where:key});const currentVersion=aggregate?.version??0;let baselineVersion=currentVersion;if(currentVersion!==input.expectedVersion){const repairOrder=await tx.repairOrder.findFirst({where:{id:input.subjectId,organizationId:input.organizationId,closedAt:null},select:{version:true}});const ledgerBehindRepairOrder=repairOrder&&currentVersion<input.expectedVersion&&repairOrder.version===input.expectedVersion;if(!ledgerBehindRepairOrder)throw new EnterpriseCommandConflictError(`Expected version ${input.expectedVersion}, but current version is ${currentVersion}.`,"VERSION_CONFLICT");baselineVersion=input.expectedVersion;}const version=baselineVersion+1,mutation=await mutate(tx,version);if(aggregate)await tx.enterpriseAggregateVersion.update({where:{id:aggregate.id},data:{version,locationId:input.locationId}});else await tx.enterpriseAggregateVersion.create({data:{organizationId:input.organizationId,locationId:input.locationId,domain:input.domain,subjectType:input.subjectType,subjectId:input.subjectId,version}});const snapshot=json(mutation.result),command=await tx.enterpriseCommandLedger.create({data:{organizationId:input.organizationId,locationId:input.locationId,actorUserId:input.actorUserId,domain:input.domain,subjectType:input.subjectType,subjectId:input.subjectId,commandType:input.commandType,status:"SUCCEEDED",idempotencyKey:input.idempotencyKey,requestHash:input.requestHash,correlationId:input.correlationId,expectedVersion:input.expectedVersion,resultingVersion:version,resultSnapshot:snapshot,completedAt:new Date()}}),eventType=`${input.commandType}_COMPLETED`,event=await tx.enterpriseDomainEvent.create({data:{organizationId:input.organizationId,locationId:input.locationId,commandId:command.id,domain:input.domain,aggregateType:input.subjectType,aggregateId:input.subjectId,aggregateVersion:version,eventType,payload:json({...input.payload,reason:input.reason,result:mutation.result})}});await tx.enterpriseAuditEvent.create({data:{organizationId:input.organizationId,locationId:input.locationId,actorUserId:input.actorUserId,commandId:command.id,domain:input.domain,subjectType:input.subjectType,subjectId:input.subjectId,eventType,reason:input.reason,priorValue:mutation.previous==null?undefined:json(mutation.previous),newValue:snapshot,metadata:json({requestHash:input.requestHash}),correlationId:input.correlationId}});await tx.enterpriseOutboxMessage.create({data:{organizationId:input.organizationId,locationId:input.locationId,domainEventId:event.id,topic:"vehicle-operations.shop",messageKey:input.subjectId,payload:json({aggregateId:input.subjectId,aggregateVersion:version,correlationId:input.correlationId,eventId:event.id,eventType})}});return{duplicate:false,result:mutation.result,version};},{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});}
@@ -24,20 +26,34 @@ const diagnosisTechnician = {
   isActive: true,
   userRoles: { some: { role: { name: { in: ["Mechanic", "Technician", "Vehicle Operations Lead"] } } } },
 } satisfies Prisma.UserWhereInput;
-async function diagnosisWorkOrder(tx: Tx, command: EnterpriseCommandCommitInput) {
+async function diagnosisWorkOrder(tx: Tx, command: EnterpriseCommandCommitInput, allowSavedFindings = false, returnFromReview = false) {
   const where = { organizationId: command.organizationId, repairOrderId: command.subjectId };
   const order = await tx.repairOrder.findFirstOrThrow({
     where: { organizationId: command.organizationId, id: command.subjectId, closedAt: null },
     include: { serviceVisit: { select: { concernSummary: true } } },
   });
-  if (order.stage !== "DIAGNOSIS" || order.operatingState === "BLOCKED") {
+  if ((order.stage !== "DIAGNOSIS" && !(returnFromReview && order.stage === "AUTHORIZATION")) || order.operatingState === "BLOCKED") {
     throw new Error("Resolve the current repair-order prerequisite before saving diagnosis work.");
   }
-  if (await tx.repairDiagnosisVersion.count({ where })) throw new Error("Findings already exist. Reopen the repair order to review the saved work.");
+  if (!allowSavedFindings && await tx.repairDiagnosisVersion.count({ where })) throw new Error("Findings already exist. Reopen the repair order to review the saved work.");
   if (await tx.repairVendorWork.count({ where: { ...where, status: { in: [...activeVendorStatuses] } } })) {
     throw new Error("Continue the existing outside vendor workflow on this order.");
   }
   return order;
+}
+
+async function currentVehicleCustody(tx: Tx, organizationId: string, vehicleId: string) {
+  return tx.vehicleCustodyEvent.findFirst({
+    where: { organizationId, vehicleId }, orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }],
+    select: { custodianType: true, custodianId: true, sourceCode: true, sourceReference: true, positionLabel: true },
+  });
+}
+
+async function assertVendorDiagnosticCustody(tx: Tx, command: EnterpriseCommandCommitInput, vehicleId: string, vendorId: string) {
+  const custody = await currentVehicleCustody(tx, command.organizationId, vehicleId);
+  if (custody?.sourceCode !== diagnosisDropoffSource || custody.sourceReference !== command.subjectId || custody.custodianId !== vendorId) {
+    throw new Error("The latest custody record does not show this RO at the diagnosing vendor. Review vehicle custody first.");
+  }
 }
 
 function diagnosisEvidenceFilter(organizationId: string, vehicleId: string, repairOrderId: string) {
@@ -58,6 +74,13 @@ async function advance(tx:Tx,command:EnterpriseCommandCommitInput,version:number
     include:{serviceVisit:{select:{sourceSnapshot:true,concernSummary:true}}}
   });
   await assertDiagnosticAuthorization(tx, previous);
+  const routingUpdate = [RECORD_DIAGNOSIS_FINDINGS, routingCommand.dropoff, routingCommand.return, routingCommand["vendor-repair"]].includes(command.commandType);
+  if (previous.origin === "INVENTORY_RECON" && !routingUpdate && ["DIAGNOSIS", "ESTIMATE", "AUTHORIZATION", "READY_FOR_REPAIR", "REPAIR"].includes(previous.stage)) {
+    const custody = await currentVehicleCustody(tx, command.organizationId, previous.vehicleId);
+    if (custody?.sourceCode === diagnosisDropoffSource && custody.sourceReference === previous.id) {
+      throw new Error("Record the return from outside diagnosis before resuming in-house planning, or continue with vendor repair review.");
+    }
+  }
   if (stage === "ESTIMATE" && previous.origin === "CUSTOMER_REPAIR" && requiresDiagnosticAuthorization(previous.serviceVisit.sourceSnapshot)) {
     const evidence = { organizationId: command.organizationId, repairOrderId: previous.id };
     const [inspection, findings] = await Promise.all([
@@ -75,11 +98,113 @@ async function advance(tx:Tx,command:EnterpriseCommandCommitInput,version:number
     });
     if (!inspection) throw new Error("Save the customer vehicle inspection before recording diagnosis or repair scope.");
   }
-  const regressionAllowed=stage==="ESTIMATE"||(stage==="AUTHORIZATION"&&previous.stage==="READY_FOR_REPAIR");if(!(previous.stage in stageRank)||(stageRank[stage]<stageRank[previous.stage as keyof typeof stageRank]&&!regressionAllowed))throw new Error("Repair-order planning stage cannot move backward through this command.");const operatingState=input.operatingState??"ACTIVE",stateReason=operatingState==="ACTIVE"?null:input.stateReason??"Planning prerequisites require resolution.";const ro=await tx.repairOrder.update({where:{id:previous.id},data:{stage,stageStartedAt:previous.stage===stage?previous.stageStartedAt:new Date(),operatingState,stateReason,nextAction:input.nextAction,version}});await tx.repairOrderStateEvent.create({data:{organizationId:command.organizationId,repairOrderId:ro.id,version,fromStage:previous.stage,toStage:ro.stage,fromOperatingState:previous.operatingState,toOperatingState:ro.operatingState,ownerUserId:ro.ownerUserId,locationId:ro.locationId,targetAt:ro.targetAt,nextAction:ro.nextAction,reason:command.reason,actorUserId:command.actorUserId,correlationId:command.correlationId}});return{previous,ro};}
+  const reconFollowUp = stage === "DIAGNOSIS" && previous.origin === "INVENTORY_RECON" && previous.stage === "QUALITY_CONTROL"
+    && ["RECORD_DIRECT_REPAIR_SCOPE", "RECORD_DIAGNOSIS_VERSION"].includes(command.commandType)
+    && await tx.repairVendorWork.findFirst({
+      where: { organizationId: command.organizationId, repairOrderId: previous.id, status: "QC_REQUIRED", returnedAt: { not: null },
+        events: { some: { reason: reconVendorQcFail } } },
+      select: { id: true },
+    });
+  const regressionAllowed=stage==="ESTIMATE"||(stage==="AUTHORIZATION"&&previous.stage==="READY_FOR_REPAIR")||Boolean(reconFollowUp);if(!(previous.stage in stageRank)||(stageRank[stage]<stageRank[previous.stage as keyof typeof stageRank]&&!regressionAllowed))throw new Error("Repair-order planning stage cannot move backward through this command.");const operatingState=input.operatingState??"ACTIVE",stateReason=operatingState==="ACTIVE"?null:input.stateReason??"Planning prerequisites require resolution.";const ro=await tx.repairOrder.update({where:{id:previous.id},data:{stage,stageStartedAt:previous.stage===stage?previous.stageStartedAt:new Date(),operatingState,stateReason,nextAction:input.nextAction,version}});await tx.repairOrderStateEvent.create({data:{organizationId:command.organizationId,repairOrderId:ro.id,version,fromStage:previous.stage,toStage:ro.stage,fromOperatingState:previous.operatingState,toOperatingState:ro.operatingState,ownerUserId:ro.ownerUserId,locationId:ro.locationId,targetAt:ro.targetAt,nextAction:ro.nextAction,reason:command.reason,actorUserId:command.actorUserId,correlationId:command.correlationId}});return{previous,ro};}
 const planningInclude={releaseAuthorization:{select:{id:true,authorizedAt:true}},vehicle:{select:{id:true,vehicleNumber:true,vin:true,year:true,make:true,model:true,color:true,version:true,custodyEvents:{orderBy:{occurredAt:"desc" as const},take:1,select:{custodianType:true,eventType:true,occurredAt:true,positionLabel:true,location:{select:{name:true}}}}}},customer:{select:{displayName:true,phoneNumber:true,email:true}},inventoryUnit:{select:{id:true,locationId:true,inventoryNumber:true,lifecycleStage:true,operatingState:true,targetAt:true,nextAction:true,stateReason:true,version:true,ownerUser:{select:{id:true,name:true}},costEntries:{orderBy:{observedAt:"desc" as const},take:100,select:{amountCents:true,category:true,currency:true,recoveredAt:true,status:true}},acquisitionAppraisals:{orderBy:{version:"desc" as const},take:1,select:{estimatedReconCents:true,estimatedRetailCents:true}},acquisitionCase:{select:{appraisalSnapshot:true,recommendationSnapshot:true}}}},shopReconLifecycle:{select:{id:true,stage:true,operatingState:true,targetAt:true,nextAction:true,blockerCodes:true,ownerUserId:true,zoneCode:true,version:true}},ownerUser:{select:{id:true,name:true}},location:{select:{id:true,name:true,timezone:true}},serviceVisit:true,stateEvents:{orderBy:{occurredAt:"asc" as const},take:100,include:{actorUser:{select:{id:true,name:true}},ownerUser:{select:{id:true,name:true}},location:{select:{id:true,name:true}}}},advisorUpdates:{orderBy:{version:"desc" as const},take:40,include:{authorUser:{select:{id:true,name:true}}}},vendorWorks:{orderBy:{updatedAt:"desc" as const},include:{vendor:true,events:{orderBy:{occurredAt:"desc" as const},take:30,include:{actorUser:{select:{id:true,name:true}}}}}},inspectionVersions:{orderBy:{version:"desc" as const}},diagnosisVersions:{orderBy:{version:"desc" as const},include:{technicianUser:{select:{id:true,name:true}}}},estimateVersions:{orderBy:{version:"desc" as const},include:{authorizations:{orderBy:[{createdAt:"desc" as const},{id:"desc" as const}]}}},repairJobs:{orderBy:{createdAt:"asc" as const},include:{partCustodyEvents:{select:{partId:true,type:true,quantity:true}},partDemands:{include:{part:{select:{partNumber:true,description:true}}}}}},partDemands:{include:{part:{select:{id:true,partNumber:true,description:true}}}}};
 export function createShopPlanningRepository(database:PrismaClient=prisma){return{
   diagnosisRequest(organizationId: string, repairOrderId: string) {
     return latestDiagnosisRequest(database, organizationId, repairOrderId);
+  },
+  reconDiagnosisRouting(organizationId: string, repairOrderId: string, vehicleId: string) {
+    return readReconDiagnosisRouting(database, organizationId, repairOrderId, vehicleId);
+  },
+  recordReconRouting(command: EnterpriseCommandCommitInput, data: Exclude<ReturnType<typeof normalizeDiagnosisWork>, { kind: "request" | "findings" }>, assignedTechnicianOnly: boolean, now: Date) {
+    return execute(database, command, async (tx, version) => {
+      if (data.kind === "change-route") {
+        if (assignedTechnicianOnly) throw new Error("Vehicle capability required: change recon route.");
+        const order = await tx.repairOrder.findFirstOrThrow({ where: { organizationId: command.organizationId, id: command.subjectId } });
+        if (order.version !== command.expectedVersion) throw new EnterpriseCommandConflictError("The repair order changed. Reload before changing the route.", "VERSION_CONFLICT");
+        const where = { organizationId: command.organizationId, repairOrderId: order.id };
+        const [findings, vendorCount, custody, routing] = await Promise.all([
+          tx.repairDiagnosisVersion.findFirst({ where, orderBy: { version: "desc" }, select: { cause: true } }),
+          tx.repairVendorWork.count({ where: { ...where, status: { in: [...activeVendorStatuses] } } }),
+          currentVehicleCustody(tx, command.organizationId, order.vehicleId),
+          readReconDiagnosisRouting(tx, command.organizationId, order.id, order.vehicleId),
+        ]);
+        const blocker = reconRouteChangeBlocker({
+          inventoryRecon: order.origin === "INVENTORY_RECON", closed: Boolean(order.closedAt),
+          blocked: order.operatingState === "BLOCKED", hasFindings: Boolean(findings), activeVendor: vendorCount > 0,
+          offsite: custody?.custodianType === "VENDOR" || routing.custody === "AT_VENDOR",
+        });
+        if (blocker) throw new Error(blocker);
+        const from = routing.plannedPath ?? recordedReconPath(findings?.cause);
+        if (from === data.path) throw new Error("Choose a different recon route.");
+        // The route event and version are the only changes to this order.
+        await tx.repairOrder.update({ where: { id: order.id }, data: { version } });
+        return { previous: { path: from }, result: { from, to: data.path, note: data.note } };
+      }
+      const order = await diagnosisWorkOrder(tx, command, data.kind === "return" || data.kind === "vendor-repair", data.kind === "return");
+      if (order.origin !== "INVENTORY_RECON") throw new Error("This routing action is for inventory recon only.");
+      const routing = await readReconDiagnosisRouting(tx, command.organizationId, order.id, order.vehicleId);
+      const request = routing.request;
+      if (data.kind === "inconclusive") {
+        if (request?.route !== "IN_HOUSE") throw new Error("Save an in-house diagnosis request first.");
+        if (assignedTechnicianOnly && request.assigneeId !== command.actorUserId) throw new Error("Vehicle capability required: only the assigned technician or authorized advisor can record this outcome.");
+        if (routing.inconclusive) throw new Error("This diagnostic attempt is already recorded as inconclusive.");
+        await advance(tx, command, version, "DIAGNOSIS", { nextAction: "Choose another diagnostic route", operatingState: "WAITING", stateReason: "In-house diagnosis was inconclusive." });
+        return { previous: request, result: { assigneeName: request.assigneeName } };
+      }
+      if (!request || request.route !== "OUTSIDE_VENDOR") throw new Error("Save an outside diagnosis request before recording a vendor handoff.");
+      let sentFrom: string | undefined;
+      if (data.kind === "dropoff") {
+        if (routing.custody === "AT_VENDOR") throw new Error("The diagnostic drop-off is already recorded.");
+        const activeVendor = await tx.repairVendor.findFirst({ where: { id: request.assigneeId, organizationId: command.organizationId, status: "ACTIVE" }, select: { id: true } });
+        if (!activeVendor) throw new Error("Choose an active vendor before confirming drop-off.");
+        const custody = await currentVehicleCustody(tx, command.organizationId, order.vehicleId);
+        if (custody?.custodianType === "VENDOR") throw new Error("An outside custody record is already active. Resolve it before recording another drop-off.");
+        sentFrom = custody?.positionLabel || (custody?.custodianType === "DEALERSHIP" ? "Dealership" : "Dispatch origin not recorded");
+      } else {
+        if (routing.custody !== "AT_VENDOR") throw new Error("Record the diagnostic drop-off first.");
+        await assertVendorDiagnosticCustody(tx, command, order.vehicleId, request.assigneeId);
+      }
+      const where = { organizationId: command.organizationId, repairOrderId: order.id };
+      if (data.kind === "vendor-repair") {
+        const diagnosis = await tx.repairDiagnosisVersion.findFirst({ where, orderBy: { version: "desc" }, select: { id: true } });
+        if (!diagnosis) throw new Error("Save the vendor findings before requesting repair approval.");
+        if (await tx.repairJob.count({ where: { ...where, status: { not: "CANCELLED" } } })) {
+          throw new Error("Resolve existing technician jobs before starting outside repair on this order.");
+        }
+        const activeVendor = await tx.repairVendor.findFirst({ where: { id: request.assigneeId, organizationId: command.organizationId, status: "ACTIVE" }, select: { name: true } });
+        if (!activeVendor || !routing.sentAt) throw new Error("An active diagnosing vendor and confirmed drop-off are required.");
+        const status = data.estimateAmountCents === null ? "ESTIMATE_NEEDED" : "APPROVAL_NEEDED";
+        const nextAction = status === "ESTIMATE_NEEDED" ? "Obtain the outside repair estimate" : "Review the outside repair estimate and record approval";
+        const vendorWork = await tx.repairVendorWork.create({ data: {
+          ...where, vendorId: request.assigneeId, vendorName: activeVendor.name, workType: "MECHANICAL",
+          scope: data.scope, status, approvalStatus: "PENDING", estimateAmountCents: data.estimateAmountCents,
+          sentAt: routing.sentAt, sentFrom: routing.sentFrom ?? "Dispatch origin not recorded", currentLocation: activeVendor.name, keysCustodian: activeVendor.name,
+          lastUpdateSummary: "Vehicle remained at the diagnosing vendor. Outside repair is not yet authorized.",
+          nextAction, createdByUserId: command.actorUserId,
+        } });
+        await tx.repairVendorWorkEvent.create({ data: {
+          organizationId: command.organizationId, vendorWorkId: vendorWork.id, version: 1, toStatus: status, approvalStatus: "PENDING",
+          summary: vendorWork.lastUpdateSummary, customerVisibleSummary: "The repair estimate is under review.",
+          estimateAmountCents: data.estimateAmountCents, evidence: [], occurredAt: now, actorUserId: command.actorUserId, reason: reconVendorReviewCreated,
+        } });
+        await advance(tx, command, version, "AUTHORIZATION", { nextAction, operatingState: "WAITING", stateReason: "Outside repair approval is pending." });
+        return { previous: request, result: { vendorName: activeVendor.name, vendorWorkId: vendorWork.id, status } };
+      }
+      const returning = data.kind === "return";
+      const hasFindings = returning && Boolean(await tx.repairDiagnosisVersion.count({ where }));
+      const custody = await tx.vehicleCustodyEvent.create({ data: {
+        organizationId: command.organizationId, vehicleId: order.vehicleId, locationId: returning ? order.locationId : null,
+        eventType: "TRANSPORT_DELIVERY", custodianType: returning ? "DEALERSHIP" : "VENDOR", custodianId: returning ? null : request.assigneeId,
+        positionLabel: returning ? "Returned from outside diagnosis" : request.assigneeName, occurredAt: now,
+        sourceCode: returning ? diagnosisReturnSource : diagnosisDropoffSource, sourceReference: order.id,
+        reason: data.note || command.reason, recordedByUserId: command.actorUserId,
+      } });
+      await advance(tx, command, version, order.stage === "AUTHORIZATION" ? "ESTIMATE" : "DIAGNOSIS", {
+        nextAction: hasFindings ? "Build estimate from saved findings" : "Record vendor diagnosis findings",
+        operatingState: hasFindings ? "ACTIVE" : "WAITING",
+        stateReason: hasFindings ? null : returning ? "Vehicle returned. Vendor findings are still needed." : `Vehicle at ${request.assigneeName} for diagnosis only.`,
+      });
+      return { previous: request, result: { vendorName: request.assigneeName, custodyEventId: custody.id, sentFrom } };
+    });
   },
   async diagnosisOptions(organizationId: string, repairOrderId: string, vehicleId: string, evidenceAllowed: boolean, requestAllowed: boolean) {
     const [technicians, vendors, links] = await Promise.all([
@@ -97,6 +222,10 @@ export function createShopPlanningRepository(database:PrismaClient=prisma){retur
     return execute(database, command, async (tx, version) => {
       const order = await diagnosisWorkOrder(tx, command);
       const previous = await latestDiagnosisRequest(tx, command.organizationId, order.id);
+      if (order.origin === "INVENTORY_RECON") {
+        const routing = await readReconDiagnosisRouting(tx, command.organizationId, order.id, order.vehicleId);
+        if (routing.custody === "AT_VENDOR") throw new Error("Record the vehicle return before changing the diagnosing vendor.");
+      }
       await validateDiagnosisEvidence(tx, command, order.vehicleId, data.evidenceId);
       const assignee = data.route === "IN_HOUSE"
         ? await tx.user.findFirst({ where: { ...diagnosisTechnician, id: data.assigneeId }, select: { name: true } })
@@ -119,6 +248,11 @@ export function createShopPlanningRepository(database:PrismaClient=prisma){retur
       if (assignedTechnicianOnly && (request.route !== "IN_HOUSE" || request.assigneeId !== command.actorUserId)) {
         throw new Error("Vehicle capability required: findings are limited to the assigned technician or authorized advisor.");
       }
+      const routing = order.origin === "INVENTORY_RECON" ? await readReconDiagnosisRouting(tx, command.organizationId, order.id, order.vehicleId) : null;
+      if (routing && request.route === "OUTSIDE_VENDOR" && routing.custody === "NONE") throw new Error("Confirm the vehicle drop-off before recording vendor findings.");
+      const atVendor = routing?.custody === "AT_VENDOR";
+      if (routing?.inconclusive) throw new Error("Save a new diagnostic request before recording final findings for a new attempt.");
+      if (atVendor) await assertVendorDiagnosticCustody(tx, command, order.vehicleId, request.assigneeId);
       await validateDiagnosisEvidence(tx, command, order.vehicleId, data.evidenceId);
       const diagnosis = await tx.repairDiagnosisVersion.create({ data: {
         organizationId: command.organizationId, repairOrderId: order.id, version: 1,
@@ -132,7 +266,9 @@ export function createShopPlanningRepository(database:PrismaClient=prisma){retur
         technicianUserId: request.route === "IN_HOUSE" ? request.assigneeId : command.actorUserId,
         diagnosedAt: new Date(),
       } });
-      await advance(tx, command, version, "DIAGNOSIS", { nextAction: "Build estimate from saved findings" });
+      await advance(tx, command, version, "DIAGNOSIS", atVendor
+        ? { nextAction: "Record return or request vendor repair approval", operatingState: "WAITING", stateReason: "Vendor findings saved. Vehicle is still at the diagnosing vendor." }
+        : { nextAction: "Build estimate from saved findings" });
       return { previous: request, result: { id: diagnosis.id, diagnosisVersion: diagnosis.version, repairOrderVersion: version } };
     });
   },

@@ -1,3 +1,4 @@
+import { diagnosisDropoffSource } from "@/server/shop-planning/diagnosis-request";
 import { acceptRepairHandoff, RepairHandoffError, type HandoffClaim } from "./task-handoff-record";
 import { reconcileRepairOrderOwnerTaskInTransaction } from "./task-bridge";
 import { closeOutstandingRepairWork, RepairOrderCloseBlockedError } from "./close-outstanding-work";
@@ -329,6 +330,18 @@ export function createRepairOrderRepository(database: PrismaClient = prisma) { r
     return execute(database, command, async (tx, version) => {
       const previous = await tx.repairOrder.findFirstOrThrow({ where: { id: command.subjectId, organizationId: command.organizationId, closedAt: null }, include: { repairJobs: { select: { id: true, jobNumber: true, status: true } }, shopReconLifecycle: true, vendorWorks: { where: { status: { notIn: ["COMPLETED", "CANCELLED"] } }, select: { vendorName: true, status: true } } } });
       if (await tx.serviceInvoice.findFirst({ where: { organizationId: command.organizationId, repairOrderId: previous.id, status: "POSTED" }, select: { id: true } })) throw new RepairOrderCloseBlockedError("This RO has an issued invoice. Use invoice closeout to retain its payment and handoff records.", { label: "Open invoice closeout", href: `/vehicles/repair-workbench?repairOrderId=${encodeURIComponent(previous.id)}&step=handoff` }, "INVOICE_CLOSEOUT_REQUIRED");
+      if (previous.origin === "INVENTORY_RECON" && ["DIAGNOSIS", "AUTHORIZATION"].includes(previous.stage)) {
+        const custody = await tx.vehicleCustodyEvent.findFirst({
+          where: { organizationId: command.organizationId, vehicleId: previous.vehicleId },
+          orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }],
+          select: { sourceCode: true, sourceReference: true },
+        });
+        if (custody?.sourceCode === diagnosisDropoffSource && custody.sourceReference === previous.id) {
+          throw new RepairOrderCloseBlockedError("The vehicle is still with the diagnosing vendor. Record its physical return before closing the order.", {
+            label: "Open Repair Workbench", href: `/vehicles/repair-workbench?repairOrderId=${encodeURIComponent(previous.id)}`,
+          }, "VENDOR_CLOSEOUT_REQUIRED");
+        }
+      }
       if (previous.vendorWorks.length) throw new RepairOrderCloseBlockedError(`Outside-vendor work is still open: ${previous.vendorWorks.map(work => work.vendorName || work.status).join(", ")}. Review its return and cost records before closing.`, { label: "Review outside-vendor work", href: `/vehicles/repair-workbench?repairOrderId=${encodeURIComponent(previous.id)}&fullDetails=1#vendor-repair-progress` }, "VENDOR_CLOSEOUT_REQUIRED");
       const work = await closeOutstandingRepairWork(tx, { organizationId: command.organizationId, repairOrderId: previous.id, actorUserId: data.actorUserId, reason: data.reason, correlationId: command.correlationId, occurredAt: data.occurredAt });
       const ro = await tx.repairOrder.update({ where: { id: previous.id }, data: { closedAt: data.occurredAt, stage: "CANCELLED", operatingState: "CLOSED", stageStartedAt: data.occurredAt, stateReason: data.reason, nextAction: "Repair order closed; no further work planned.", version } });

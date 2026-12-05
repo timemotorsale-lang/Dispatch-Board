@@ -16,8 +16,8 @@ import { normalizeEnterpriseCommand, hashEnterpriseCommand } from "@/server/ente
 import { createEnterpriseCommandRepository,type EnterpriseCommandRepository } from "@/server/enterprise-command/repository";
 import { evaluateVehicleOperationsFeature } from "@/server/enterprise-command/service";
 import { assertVehicleCapability, evaluateVehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
-import type { DiagnosisRequest } from "@/lib/repair-diagnosis-request";
-import { normalizeDiagnosisWork, RECORD_DIAGNOSIS_FINDINGS, SAVE_DIAGNOSIS_REQUEST } from "./diagnosis-request";
+import type { DiagnosisRequest, DiagnosisWorkAction } from "@/lib/repair-diagnosis-request";
+import { normalizeDiagnosisWork, RECORD_DIAGNOSIS_FINDINGS, routingCommand, SAVE_DIAGNOSIS_REQUEST } from "./diagnosis-request";
 import { assertAuthenticatedUser } from "@/server/policies/access";
 import { normalizeAuthorization,normalizeDiagnosis,normalizeDirectRepairScope,normalizeEstimate,normalizeInspection,normalizeJob } from "./domain";
 import { createShopPlanningRepository,type ShopPlanningRepository } from "./repository";
@@ -55,6 +55,11 @@ async function diagnosisAccess(user: AuthenticatedUser, locationId: string, cont
   };
 }
 
+export async function canChangeReconRoute(user: AuthenticatedUser, locationId: string, input: Dependencies = {}) {
+  const access = await diagnosisAccess(user, locationId, deps(input));
+  return access.read && access.enabled && access.manage;
+}
+
 export async function repairJobCreationRestriction(user: AuthenticatedUser, locationId: string, input: Dependencies = {}) {
   try {
     await authorize(user, true, locationId, deps(input));
@@ -70,37 +75,59 @@ export async function getDiagnosisWorkbench(user: AuthenticatedUser, order: NonN
   const context = deps(input);
   const [access, request] = await Promise.all([
     diagnosisAccess(user, order.locationId, context),
-    context.repository.diagnosisRequest(context.organizationId, order.id),
+    order.origin === "INVENTORY_RECON"
+      ? context.repository.reconDiagnosisRouting(context.organizationId, order.id, order.vehicle.id)
+      : context.repository.diagnosisRequest(context.organizationId, order.id),
   ]);
+  const routing = request && "history" in request ? request : null;
+  const currentRequest = request && "history" in request ? request.request : request;
   const editable = access.read && access.enabled && order.operatingState !== "BLOCKED" && order.stage === "DIAGNOSIS";
-  const canRequest = editable && access.manage;
-  const canRecord = editable && Boolean(request && (access.manage || isAssignedDiagnostician(user, request, access.technician)));
+  const canRequest = editable && access.manage && routing?.custody !== "AT_VENDOR";
+  const canRecord = editable && Boolean(currentRequest && (access.manage || isAssignedDiagnostician(user, currentRequest, access.technician))) && !(routing?.custody === "NONE" && currentRequest?.route === "OUTSIDE_VENDOR");
   const options = await context.repository.diagnosisOptions(context.organizationId, order.id, order.vehicle.id, access.viewEvidence, canRequest);
-  return { ...options, request, canRequest, canRecord, canUpload: access.uploadEvidence && access.viewEvidence,
+  return { ...options, request: currentRequest, routing, canManageRouting: (editable || (access.read && access.enabled && order.operatingState !== "BLOCKED" && order.stage === "AUTHORIZATION" && routing?.custody === "AT_VENDOR")) && access.manage, canRecordInconclusive: editable && (access.manage || isAssignedDiagnostician(user, currentRequest, access.technician)), canRequest, canRecord, canUpload: access.uploadEvidence && access.viewEvidence,
     blocker: !access.enabled ? "Shop Operations updates are disabled for this location." : order.operatingState === "BLOCKED" ? order.stateReason ?? "Resolve the repair-order blocker before continuing." : null };
+}
+
+export async function getReconFollowUpVendors(user: AuthenticatedUser, order: { id: string; vehicle: { id: string }; locationId: string }, input: Dependencies = {}) {
+  const context = deps(input);
+  await authorize(user, true, order.locationId, context);
+  const { vendors } = await context.repository.diagnosisOptions(context.organizationId, order.id, order.vehicle.id, false, true);
+  return vendors;
 }
 
 function isAssignedDiagnostician(user: AuthenticatedUser, request: DiagnosisRequest | null, canRecordEvidence: boolean) {
   return canRecordEvidence && request?.route === "IN_HOUSE" && request.assigneeId === user.id;
 }
 
-export async function saveRepairDiagnosisWork(actor: AuthenticatedUser | null, repairOrderId: string, action: "request" | "findings", value: unknown, input: Dependencies = {}) {
+export async function saveRepairDiagnosisWork(actor: AuthenticatedUser | null, repairOrderId: string, action: DiagnosisWorkAction, value: unknown, input: Dependencies = {}) {
   const context = deps(input);
   const user = assertAuthenticatedUser(actor);
   const data = normalizeDiagnosisWork(action, value);
   const order = await context.repository.get(context.organizationId, repairOrderId);
   if (!order) throw new Error("Repair order was not found.");
   const access = await diagnosisAccess(user, order.locationId, context);
-  if (!access.read || (!access.manage && (action !== "findings" || !access.technician))) {
+  if (!access.read || (!access.manage && (!(action === "findings" || action === "inconclusive") || !access.technician))) {
     throw new Error("Vehicle capability required: diagnosis work for this location.");
   }
   if (!access.enabled) throw new Error("Shop Operations updates are disabled for this location.");
   if (data.evidenceId && !access.viewEvidence) throw new Error("Vehicle capability required: vehicle evidence.");
   const { expectedVersion, idempotencyKey, ...details } = data;
-  const entry = command({ actorUserId: user.id, commandType: data.kind === "request" ? SAVE_DIAGNOSIS_REQUEST : RECORD_DIAGNOSIS_FINDINGS,
+  const entry = command({ actorUserId: user.id, commandType: data.kind === "request" ? SAVE_DIAGNOSIS_REQUEST : data.kind === "findings" ? RECORD_DIAGNOSIS_FINDINGS : routingCommand[data.kind],
     expectedVersion, idempotencyKey, locationId: order.locationId, organizationId: context.organizationId, subjectId: order.id,
-    payload: payload(details), reason: data.kind === "request" ? "Save diagnosis instructions and responsible party." : "Record findings from the requested diagnosis." });
-  return data.kind === "request" ? context.repository.saveDiagnosisRequest(entry, data) : context.repository.recordDiagnosisFindings(entry, data, !access.manage);
+    payload: payload(details), reason: {
+      request: "Save diagnosis instructions and responsible party.",
+      findings: "Record findings from the requested diagnosis.",
+      inconclusive: "Record an inconclusive diagnostic attempt.",
+      dropoff: "Confirm physical delivery for outside diagnosis.",
+      return: "Confirm physical return from outside diagnosis.",
+      "vendor-repair": "Start repair approval review at the diagnosing vendor without recording another trip.",
+      "change-route": data.kind === "change-route" ? data.note : "",
+    }[data.kind] });
+  if (data.kind === "request") return context.repository.saveDiagnosisRequest(entry, data);
+  if (data.kind === "findings") return context.repository.recordDiagnosisFindings(entry, data, !access.manage);
+  if (order.origin !== "INVENTORY_RECON") throw new Error("This routing action is for inventory recon only.");
+  return context.repository.recordReconRouting(entry, data, !access.manage, context.now());
 }
 export async function recordVehicleInspection(actor:AuthenticatedUser|null,repairOrderId:string,value:unknown,input:Dependencies={}){const context=deps(input),data=normalizeInspection(value),{ro,user}=await mutationContext(actor,repairOrderId,context);return context.repository.inspection(command({actorUserId:user.id,commandType:"RECORD_DVI_VERSION",expectedVersion:ro.version,idempotencyKey:data.idempotencyKey,locationId:ro.locationId,organizationId:context.organizationId,payload:payload(data),reason:data.reason,subjectId:ro.id}),{...data,authorUserId:user.id});}
 export async function recordRepairDiagnosis(actor:AuthenticatedUser|null,repairOrderId:string,value:unknown,input:Dependencies={}){const context=deps(input),data=normalizeDiagnosis(value),{ro,user}=await mutationContext(actor,repairOrderId,context);return context.repository.diagnosis(command({actorUserId:user.id,commandType:"RECORD_DIAGNOSIS_VERSION",expectedVersion:ro.version,idempotencyKey:data.idempotencyKey,locationId:ro.locationId,organizationId:context.organizationId,payload:payload(data),reason:data.reason,subjectId:ro.id}),data);}
@@ -109,6 +136,7 @@ export async function presentRepairEstimate(actor:AuthenticatedUser|null,repairO
   const context=deps(input),data=normalizeEstimate(value,context.now()),{ro,user}=await mutationContext(actor,repairOrderId,context);
   const reviewValue=(value as Record<string,unknown>).manualLaborReview;
   const staffQuote=(value as Record<string,unknown>).estimateWorkflow==="STAFF_QUOTE";
+  const workbenchEstimate=(value as Record<string,unknown>).estimateWorkflow==="WORKBENCH_ESTIMATE";
   const collisionValue=(value as Record<string,unknown>).collisionReview;
   const collision=collisionValue === undefined ? null : normalizeBodyDraft(collisionValue);
   if(!collision&&Array.isArray(data.optionGroups)&&data.optionGroups.some(group=>group&&typeof group==="object"&&"type" in group&&group.type==="AUTOBODY_PROVENANCE"))throw new Error("Collision provenance requires a validated collision review.");
@@ -123,10 +151,13 @@ export async function presentRepairEstimate(actor:AuthenticatedUser|null,repairO
     data.assumptions=[data.assumptions,`Collision scope reviewed by ${user.name}. Source: ${collision.release}; estimator-entered manual allowances, not OEM verified. Applicable technical methods and fitment remain subject to recorded references.`].filter(Boolean).join("\n");
   }
   if (staffQuote || (value as Record<string,unknown>).chargesPolicy === SERVICE_CHARGES_POLICY) validateShopSupplies(data.lineItems);
-  if(!staffQuote && (reviewValue!==undefined || data.lineItems.some(line=>line.type==="LABOR"))){
+  const hasLabor = data.lineItems.some(line=>line.type==="LABOR");
+  if(!staffQuote && (reviewValue!==undefined || (hasLabor && (!workbenchEstimate || collision)))){
     const review=validateManualReview(reviewValue);
     if(!manualReviewComplete(review,estimateReviewScope(ro.vehicle.id,data.lineItems)))throw new Error("Manual labor review is incomplete or the vehicle/work changed. Review again before presenting.");
     data.assumptions=[data.assumptions,`Manual review (not OEM verified). Engine: ${review.engine}. Configuration: ${review.configuration}. Source: ${review.source}. Limitations: ${review.limitations || "None stated"}. Presenter: ${user.name} (${user.id}). Recorded: ${data.presentedAt.toISOString()}.`].filter(Boolean).join("\n");
+  } else if(workbenchEstimate && hasLabor) {
+    data.assumptions=[data.assumptions,`Workbench labor estimate (not OEM verified). Presenter: ${user.name} (${user.id}). Recorded: ${data.presentedAt.toISOString()}.`].filter(Boolean).join("\n");
   }
   const catalog = flattenLaborOperationTaxonomy();
   const selectedCatalog = data.lineItems.filter(line=>line.type==="LABOR").flatMap(line=>{

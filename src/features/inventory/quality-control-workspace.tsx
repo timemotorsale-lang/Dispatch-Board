@@ -50,6 +50,7 @@ type Job = {
   authorizationId?: string;
   authorizedLineKey?: string;
   jobNumber: string;
+  createdAt?: string;
   description: string;
   plannedCorrection: string;
   status: string;
@@ -73,6 +74,14 @@ type Job = {
 type VendorWork = {
   id: string;
   approvalStatus: string;
+  estimateAmountCents?: number | null;
+  approvedAmountCents?: number | null;
+  supplementalAmountCents?: number | null;
+  directFromSource?: boolean;
+  keysCustodian?: string | null;
+  nextFollowUpAt?: string | null;
+  version?: number;
+  events?: { id: string; version: number; reason: string; occurredAt: string; internalNotes?: string | null }[];
   currentLocation: string | null;
   expectedReturnAt: string | null;
   lastUpdateSummary: string;
@@ -296,6 +305,7 @@ export function QualityControlWorkspace({ initial, initialRepairOrderId, returnL
     reworkRoute: "TECHNICIAN",
     reworkInstructions: ""
   });
+  const [correctionSelection, setCorrectionSelection] = useState<{ orderId: string; target: string; verification: string }>();
   const [release, setRelease] = useState({ keysVerified: false, releaseEvidence: "", openExceptions: "" });
   const [importedDraft, setImportedDraft] = useState<{ jobId: string; checks: { category: string; code: string; label: string; result: "PASS" | "FAIL"; evidence: string[] }[] } | null>(null);
   const [checkResults, setCheckResults] = useState<Record<string, "PASS" | "FAIL" | "NOT_APPLICABLE">>({});
@@ -344,9 +354,45 @@ export function QualityControlWorkspace({ initial, initialRepairOrderId, returnL
   const frontlineVendorScope = frontlineExceptions.length
     ? frontlineExceptions.join("\n")
     : `Final Frontline QC follow-up for ${order ? vehicleName(order) : "vehicle"}.`;
-  const showVendorReturnQc = Boolean(order && vendorQcWork && !order.releaseAuthorization && (!job || order.stage === "QUALITY_CONTROL"));
+  const reconVendorReview = vendorQcWork?.events?.some(event => ["RECON_VENDOR_REVIEW_CREATED", "RECON_VENDOR_FOLLOW_UP_CREATED", "RECON_VENDOR_QC_PASS", "RECON_VENDOR_QC_FAIL"].includes(event.reason)) ?? false;
+  const vendorReconFailed = vendorQcWork?.events?.some(event => event.reason === "RECON_VENDOR_QC_FAIL") ?? false;
+  const vendorFailure = order?.origin === "INVENTORY_RECON"
+    ? order.vendorWorks.flatMap(work => work.events ?? []).filter(event => event.reason === "RECON_VENDOR_QC_FAIL")
+      .sort((a, b) => new Date(a.occurredAt).getTime() - new Date(b.occurredAt).getTime())[0]
+    : undefined;
+  const passedCorrectiveVendors = vendorFailure ? (order?.vendorWorks ?? []).filter(work => work.status === "COMPLETED" &&
+    work.events?.some(event => event.reason === "RECON_VENDOR_FOLLOW_UP_CREATED" && event.internalNotes?.startsWith(`Corrective work for vendor QC exception ${vendorFailure.id}.`)) &&
+    work.events.some(event => event.reason === "RECON_VENDOR_QC_PASS" && event.version === work.version)) : [];
+  const passedCorrectiveJobs = vendorFailure ? activeJobs.filter(item => item.createdAt && new Date(item.createdAt) >= new Date(vendorFailure.occurredAt)
+    && item.status === "QC_PASSED" && item.qualityInspections[0]?.disposition === "PASSED") : [];
+  const selectedCorrection = correctionSelection && order?.id === correctionSelection.orderId ? correctionSelection : undefined;
+  const reconCorrection = vendorFailure && selectedCorrection?.target && selectedCorrection.verification.trim() ? {
+    failureEventId: vendorFailure.id,
+    ...(selectedCorrection.target.startsWith("vendor:") ? { correctiveVendorWorkId: selectedCorrection.target.slice(7) } : { correctionJobId: selectedCorrection.target.slice(4) }),
+    verification: selectedCorrection.verification.trim(),
+  } : undefined;
+  const correctionFields = vendorFailure && order ? <fieldset className={finalQcStyles.form}>
+    <legend>Resolve the vendor QC exception</legend>
+    <p>{vendorFailure.internalNotes || "Identify and verify the unfinished work from the vendor return."}</p>
+    <label>Verified corrective work<select value={selectedCorrection?.target ?? ""} onChange={event => setCorrectionSelection({
+      orderId: order.id, target: event.target.value, verification: selectedCorrection?.verification ?? "",
+    })}>
+      <option value="">Choose the completed corrective work</option>
+      {passedCorrectiveJobs.map(item => <option key={item.id} value={`job:${item.id}`}>{item.jobNumber} · {item.description}</option>)}
+      {passedCorrectiveVendors.map(work => <option key={work.id} value={`vendor:${work.id}`}>{work.vendorName} · {work.scope}</option>)}
+    </select></label>
+    <label>How did you verify that this corrected the missing work?
+      <textarea rows={2} maxLength={1000} value={selectedCorrection?.verification ?? ""} onChange={event => setCorrectionSelection({
+        orderId: order.id, target: selectedCorrection?.target ?? "", verification: event.target.value,
+      })} />
+    </label>
+  </fieldset> : null;
+  const showVendorReturnQc = Boolean(order && vendorQcWork && !order.releaseAuthorization && (!vendorReconFailed || (!job && !passedCorrectiveVendors.length)) && (!job || order.stage === "QUALITY_CONTROL"));
   const hasUnreleasedLabor = pendingApprovedLabor(order?.estimateVersions?.[0], activeJobs).length > 0;
   const showCustomerClearance = Boolean(reviewOrderId && order?.origin === "CUSTOMER_REPAIR" && allPassed && !showVendorReturnQc && !order.releaseAuthorization);
+  const showReconVendorClearance = Boolean(order?.origin === "INVENTORY_RECON" && !order.releaseAuthorization && !activeJobs.length &&
+    (vendorFailure ? passedCorrectiveVendors.length > 0 : order.vendorWorks.some(work =>
+      work.status === "COMPLETED" && work.version !== undefined && work.events?.some(event => event.version === work.version && event.reason === "RECON_VENDOR_QC_PASS"))));
   const showFrontlineQc = Boolean(order && order.origin !== "CUSTOMER_REPAIR" && job && !showVendorReturnQc && !order.releaseAuthorization && allPassed);
 
   useEffect(() => {
@@ -471,8 +517,8 @@ export function QualityControlWorkspace({ initial, initialRepairOrderId, returnL
   async function recordVendorQc(result: "PASS" | "FAIL") {
     if (!order || !vendorQcWork) return;
     const note = vendorQcNote.trim();
-    if (result === "FAIL" && note.trim().length === 0) {
-      setErrorNotice("Briefly describe what the vendor did not complete so the follow-up repair can be created.");
+    if ((result === "FAIL" || reconVendorReview) && !note) {
+      setErrorNotice(result === "FAIL" ? "Describe what the vendor completed, if anything, and what still needs work." : "Describe how you verified the repair and the original concern.");
       return;
     }
     const passed = result === "PASS";
@@ -486,13 +532,21 @@ export function QualityControlWorkspace({ initial, initialRepairOrderId, returnL
           action: "UPDATE",
           vendorWorkId: vendorQcWork.id,
           approvalStatus: vendorQcWork.approvalStatus,
+          estimateAmountCents: vendorQcWork.estimateAmountCents,
+          approvedAmountCents: vendorQcWork.approvedAmountCents,
+          supplementalAmountCents: vendorQcWork.supplementalAmountCents,
+          directFromSource: vendorQcWork.directFromSource,
+          keysCustodian: vendorQcWork.keysCustodian,
+          expectedReturnAt: vendorQcWork.expectedReturnAt,
+          nextFollowUpAt: vendorQcWork.nextFollowUpAt,
           currentLocation: order.location.name,
           customerVisibleSummary: passed
             ? `The returned outside-vendor repair from ${vendorQcWork.vendorName} passed dealership QC.`
             : `The returned outside-vendor repair from ${vendorQcWork.vendorName} needs follow-up correction before handoff.`,
           evidence: [note || "Dealership QC passed the returned outside-vendor repair."],
           idempotencyKey: crypto.randomUUID(),
-          internalNotes: passed ? null : `Incomplete vendor scope: ${note}`,
+          internalNotes: passed ? note : `Incomplete vendor scope: ${note}`,
+          qcOutcome: status === "COMPLETED" && passed ? "PASS" : !passed ? "FAIL" : undefined,
           lastUpdateSummary: summary,
           nextAction,
           occurredAt: new Date().toISOString(),
@@ -642,7 +696,12 @@ export function QualityControlWorkspace({ initial, initialRepairOrderId, returnL
       const note = frontlineNotes[item.code]?.trim();
       return `${section.title} — ${item.label}: PASS${note ? ` — ${note}` : ""}`;
     }));
+    if (vendorFailure && !reconCorrection) {
+      setErrorNotice("Link the verified corrective work to the vendor QC exception before release.");
+      return;
+    }
     const saved = await submit(`/api/repair-orders/${order.id}/release-authorization`, {
+      reconCorrection,
       keysVerified: frontlineResults.KEYS_DOCUMENTS === "PASS",
       releaseEvidence: evidence,
       openExceptions: [],
@@ -743,20 +802,20 @@ export function QualityControlWorkspace({ initial, initialRepairOrderId, returnL
           <div className="vendor-qc-facts">
             <article><span>Vendor</span><strong>{vendorQcWork.vendorName}</strong><small>{vendorQcWork.currentLocation ?? order.location.name}</small></article>
             <article><span>Approved scope</span><strong>{vendorQcWork.scope || order.serviceVisit.concernSummary || "Vendor scope not recorded"}</strong><small>{vendorQcWork.lastUpdateSummary}</small></article>
-            <article><span>Next action</span><strong>{vendorQcWork.nextAction}</strong><small>Returned: {dateTime(vendorQcWork.expectedReturnAt)}</small></article>
+            <article><span>Next action</span><strong>{vendorQcWork.nextAction}</strong><small>Expected return: {dateTime(vendorQcWork.expectedReturnAt)}</small></article>
           </div>
-          <label className="qc-quick-note"><span>QC note <small>(required when failing vendor work)</small></span><textarea placeholder="Example: Simba did not replace the outer door handle or upper/lower steering column covers." value={vendorQcNote} onChange={(event) => setVendorQcNote(event.target.value)} /></label>
+          <label className="qc-quick-note"><span>QC note <small>({reconVendorReview ? "required" : "required when failing vendor work"})</small></span><textarea placeholder="Example: Simba did not replace the outer door handle or upper/lower steering column covers." value={vendorQcNote} onChange={(event) => setVendorQcNote(event.target.value)} /></label>
           <footer>
             <Link className="qc-quick-link" href={vendorFollowUpHref(order)}>Create follow-up repair scope</Link>
             <button className="qc-quick-fail" disabled={busy} onClick={() => void recordVendorQc("FAIL")} type="button">Fail vendor repair</button>
-            <button className="qc-quick-pass" disabled={busy} onClick={() => void recordVendorQc("PASS")} type="button">Pass vendor repair</button>
+            <button className="qc-quick-pass" disabled={busy || vendorReconFailed} onClick={() => void recordVendorQc("PASS")} type="button">Pass vendor repair</button>
           </footer>
           <button className="qc-advanced-toggle" onClick={() => setShowAdvanced((value) => !value)} type="button">{showAdvanced ? "Hide detailed QC tools" : "Show queue and detailed QC tools"}</button>
         </section>
       ) : null}
 
       {reviewOrderId && !order && <p>This repair order is unavailable for QC.</p>}
-      {reviewOrderId && order && !activeJobs.length && !showVendorReturnQc && !order.releaseAuthorization && <Link className="pill" href={workbenchHref(order)}>Open Repair Workbench</Link>}
+      {reviewOrderId && order && !activeJobs.length && !showVendorReturnQc && !showReconVendorClearance && !order.releaseAuthorization && <Link className="pill" href={workbenchHref(order)}>Open Repair Workbench</Link>}
 
       {reviewOrderId && order && activeJobs.length > 1 && !showCustomerClearance && !showFrontlineQc && !order.releaseAuthorization && <section className={finalQcStyles.jobPicker} aria-label="Repair job inspections">
         <h2>Repair job inspections</h2>
@@ -803,6 +862,35 @@ export function QualityControlWorkspace({ initial, initialRepairOrderId, returnL
 
       {order?.origin === "CUSTOMER_REPAIR" && order.customer && !showVendorReturnQc && (order.releaseAuthorization || allPassed && !hasUnreleasedLabor) &&
         <CourtesyVehicleCheck key={order.id} repairOrderId={order.id} mode="inspection" />}
+      {showReconVendorClearance && order && (
+        <section className="qc-quick" aria-label="Vendor repair handoff clearance">
+          <header><h2>Clear returned vendor repair for inventory handoff</h2></header>
+          <p>Dealership QC passed. Verify keys and record the final condition. This does not mark the vehicle Frontline Ready.</p>
+          <form className={finalQcStyles.form} onSubmit={event => {
+            event.preventDefault();
+            if (!release.keysVerified || !release.releaseEvidence.trim()) {
+              setErrorNotice("Verify the keys and record the final vehicle condition.");
+              return;
+            }
+            if (vendorFailure && !reconCorrection) {
+              setErrorNotice("Link the verified corrective work to the vendor QC exception before release.");
+              return;
+            }
+            void submit(`/api/repair-orders/${order.id}/release-authorization`, {
+              authorizedAt: new Date().toISOString(), keysVerified: true, openExceptions: [], reconCorrection,
+              releaseEvidence: [release.releaseEvidence.trim()], reason: "Clear returned recon vehicle after dealership vendor-repair QC.",
+            }, "Vendor repair cleared for inventory handoff.");
+          }}>
+            <label><input type="checkbox" checked={release.keysVerified} onChange={event => setRelease(previous => ({ ...previous, keysVerified: event.target.checked }))} /> Vehicle keys verified</label>
+            <label className={finalQcStyles.field}>Final vehicle condition
+              <input value={release.releaseEvidence} onChange={event => setRelease(previous => ({ ...previous, releaseEvidence: event.target.value }))} />
+            </label>
+            {correctionFields}
+            <button className="qc-quick-pass" type="submit" disabled={busy}>Clear for inventory handoff</button>
+          </form>
+        </section>
+      )}
+
       {showCustomerClearance && order && (
         <section className="qc-quick" aria-label="Handoff clearance">
           <header><h2>Clear for handoff</h2></header>
@@ -903,6 +991,7 @@ export function QualityControlWorkspace({ initial, initialRepairOrderId, returnL
             <article><Gauge /><strong>{frontlineRemaining}</strong><span>Remaining</span></article>
           </div>
 
+          {correctionFields}
           <div className="frontline-checklist-columns">
             {frontlineQcSections.map((section, sectionIndex) => (
               <section className="frontline-checklist-section" key={section.title}>

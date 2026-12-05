@@ -7,10 +7,10 @@ import styles from "./repair-diagnosis-work.module.css";
 
 type Party = { id: string; name: string };
 
-export function RepairDiagnosisWork({ repairOrderId, vehicleId, version, concern, request, technicians, vendors, evidence, canRequest, canRecord, canUpload, blocker, initiallyVendor }: {
+export function RepairDiagnosisWork({ repairOrderId, vehicleId, version, concern, request, technicians, vendors, evidence, canRequest, canRecord, canUpload, blocker, initiallyVendor, inHouseInconclusive = false }: {
   repairOrderId: string; vehicleId: string; version: number; concern: string; request: DiagnosisRequest | null;
   technicians: Party[]; vendors: Party[]; evidence: { id: string; fileName: string }[];
-  canRequest: boolean; canRecord: boolean; canUpload: boolean; blocker: string | null; initiallyVendor?: boolean;
+  canRequest: boolean; canRecord: boolean; canUpload: boolean; blocker: string | null; initiallyVendor?: boolean; inHouseInconclusive?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [route, setRoute] = useState<DiagnosisRequest["route"]>(request?.route ?? (initiallyVendor ? "OUTSIDE_VENDOR" : "IN_HOUSE"));
@@ -24,11 +24,11 @@ export function RepairDiagnosisWork({ repairOrderId, vehicleId, version, concern
   const mode = request && !editing ? "findings" : "request";
   const editable = mode === "request" ? canRequest : canRecord;
   const parties = route === "IN_HOUSE" ? technicians : vendors;
-  const readyToSave = editable && (mode === "findings" || parties.length > 0);
+  const readyToSave = editable && !(mode === "findings" && inHouseInconclusive) && (mode === "findings" || parties.length > 0);
 
   function switchEdit(value: boolean) {
     setEditing(value);
-    setRoute(request?.route ?? "IN_HOUSE");
+    setRoute(inHouseInconclusive && value ? "OUTSIDE_VENDOR" : request?.route ?? "IN_HOUSE");
     setEvidenceId(value ? request?.evidenceId ?? "" : "");
     setFile(undefined);
     setNotice("");
@@ -102,11 +102,12 @@ export function RepairDiagnosisWork({ repairOrderId, vehicleId, version, concern
         {request.evidenceId && options.some(item => item.id === request.evidenceId) &&
           <a href={`/api/vehicle-evidence/${encodeURIComponent(request.evidenceId)}/content`}>Open request attachment</a>}
       </div>
-      {canRequest && <button className="button button-secondary" type="button" onClick={() => switchEdit(true)}>Edit request</button>}
+      {canRequest && <button className="button button-secondary" type="button" onClick={() => switchEdit(true)}>{inHouseInconclusive ? "Choose new diagnostic route" : "Edit request"}</button>}
     </div>}
     {blocker && <p role="status">{blocker}</p>}
+    {inHouseInconclusive && !editing && <p role="status">This attempt was inconclusive. Choose a new diagnostic route when ready.</p>}
     {!editable && !blocker && <p role="status">{request ? "The assigned technician or an authorized advisor can record findings." : "An authorized advisor or manager can save the diagnosis request."}</p>}
-    {editable && <form key={mode} id={diagnosisFormId} onSubmit={save}>
+    {editable && !(mode === "findings" && inHouseInconclusive) && <form key={mode} id={diagnosisFormId} onSubmit={save}>
       <h3>{mode === "request" ? "Request diagnosis" : "Record findings"}</h3>
       {mode === "request" ? <>
         <p className={styles.concern}><strong>Reported concern</strong> {concern}</p>
@@ -145,7 +146,7 @@ export function RepairDiagnosisWork({ repairOrderId, vehicleId, version, concern
       <div className={styles.actions}>
         {editing && <button className="button button-secondary" type="button" onClick={() => switchEdit(false)} disabled={busy}>Cancel edit</button>}
         <button className="button button-primary" type="submit" disabled={busy || !readyToSave}>
-          {busy ? "Working…" : mode === "findings" ? "Save findings" : route === "OUTSIDE_VENDOR" ? "Save vendor handoff" : "Save diagnosis request"}
+          {busy ? "Working…" : mode === "findings" ? "Save findings" : route === "OUTSIDE_VENDOR" ? "Save vendor diagnosis request" : "Save diagnosis request"}
         </button>
       </div>
     </form>}

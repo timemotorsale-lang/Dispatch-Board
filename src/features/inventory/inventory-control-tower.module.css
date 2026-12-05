@@ -1,0 +1,660 @@
+/* Keep the queue readable at its actual width, including beside the command rail. */
+.exceptionList {
+  --queue-line: #dfe6ef;
+  --queue-ink: #152943;
+  --queue-muted: #50647d;
+  --queue-accent: #184eaa;
+  --queue-hover: #f3f7ff;
+  --queue-selected: #ebf2ff;
+  container: tower-queue / inline-size;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+:global(html[data-app-theme="dark"]) .exceptionList {
+  --queue-line: #283a51;
+  --queue-ink: #eef4fb;
+  --queue-muted: #bfcee0;
+  --queue-accent: #9dbbff;
+  --queue-hover: #16263b;
+  --queue-selected: #1a304c;
+}
+
+.exceptionList > li + li {
+  border-top: 1px solid var(--queue-line);
+}
+
+.exceptionRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "vehicle open" "action action" "facts facts";
+  align-items: start;
+  gap: 7px 12px;
+  padding: 10px 12px;
+  color: var(--queue-ink);
+  font-size: 0.875rem;
+  line-height: 1.35;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+.exceptionRow:hover {
+  background: var(--queue-hover);
+}
+
+.exceptionRow[aria-current="true"] {
+  box-shadow: inset 3px 0 var(--queue-accent);
+  background: var(--queue-selected);
+}
+
+.exceptionRow:focus-visible {
+  outline: 2px solid var(--queue-accent);
+  outline-offset: -3px;
+}
+
+.vehicleIdentity {
+  grid-area: vehicle;
+}
+
+.vehicleIdentity > strong {
+  display: block;
+  color: var(--queue-accent);
+  font-size: 0.9375rem;
+}
+
+.vehicleIdentity > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 3px;
+}
+
+.vehicleIdentity small,
+.facts dt,
+.action p > span {
+  color: var(--queue-muted);
+  font-size: 0.8125rem;
+}
+
+.priority {
+  border: 1px solid var(--queue-line);
+  border-radius: 5px;
+  padding: 0 5px;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.priority[data-priority="High"] {
+  color: #874307;
+  border-color: #e8bd83;
+  background: #fff6e6;
+}
+
+.priority[data-priority="Critical"] {
+  color: #a2222c;
+  border-color: #efb2b7;
+  background: #fff0f1;
+}
+
+:global(html[data-app-theme="dark"]) .exceptionList .priority[data-priority="High"] {
+  color: #ffdc9d !important;
+  border-color: #8b5b23;
+  background: #372719;
+}
+
+:global(html[data-app-theme="dark"]) .exceptionList .priority[data-priority="Critical"] {
+  color: #ffbdc2 !important;
+  border-color: #a74752;
+  background: #3c202a;
+}
+
+.action {
+  grid-area: action;
+}
+
+.action p {
+  margin: 0;
+}
+
+.action strong + p {
+  margin-top: 2px;
+}
+
+.action p > span {
+  font-weight: 700;
+  margin-inline-end: 4px;
+}
+
+.facts {
+  grid-area: facts;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+}
+
+.facts > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 5px;
+  min-width: 0;
+}
+
+.facts dd,
+.lifecycleFacts dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.rowToggle {
+  grid-area: open;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--queue-accent);
+  font-size: 0.75rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.openIcon {
+  flex: none;
+}
+
+.exceptionRow[aria-expanded="true"] .openIcon {
+  transform: rotate(90deg);
+}
+
+@container tower-queue (min-width: 33rem) {
+  .exceptionRow {
+    grid-template-columns: minmax(9rem, 1fr) minmax(0, 1.8fr) auto;
+    grid-template-areas: "vehicle action open" "facts facts .";
+    column-gap: 16px;
+  }
+}
+
+@container tower-queue (min-width: 58rem) {
+  .exceptionRow {
+    grid-template-columns: minmax(10rem, 1fr) minmax(0, 1.55fr) minmax(0, 1.1fr) auto;
+    grid-template-areas: "vehicle action facts open";
+    align-items: center;
+  }
+}
+
+.panelTitle {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.3;
+}
+
+.panelNote {
+  margin: 0;
+  padding: 8px 12px;
+  color: #50647d;
+  font-size: 0.875rem;
+}
+
+.capacityPanel > header {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+/* The main column can be narrow even on a desktop beside the command rail. */
+.insightPanel {
+  container: tower-insight / inline-size;
+}
+
+.insightGrid {
+  display: grid;
+  gap: 12px;
+  padding: 10px 12px;
+  font-size: 0.875rem;
+  line-height: 1.4;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+.insightGrid > div {
+  min-width: 0;
+}
+
+@container tower-insight (min-width: 43rem) {
+  .insightGrid {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    column-gap: 20px;
+  }
+
+  .insightGrid > div + div {
+    padding-inline-start: 20px;
+    border-inline-start: 1px solid var(--ix-line);
+  }
+}
+
+.insightTitle {
+  margin: 0 0 4px;
+  font-size: 0.875rem;
+  line-height: inherit;
+}
+
+.agingTable {
+  width: 100%;
+  border-collapse: collapse;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.agingTable :is(th, td) {
+  padding: 4px 6px;
+  vertical-align: top;
+  text-align: end;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+.agingTable th:first-child {
+  padding-inline-start: 0;
+  text-align: start;
+}
+
+.agingTable td {
+  white-space: nowrap;
+}
+
+.agingTable tbody tr,
+.stageAging > li + li {
+  border-top: 1px solid var(--ix-line);
+}
+
+.insightNotes {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+}
+
+.insightNotes p {
+  margin: 0;
+}
+
+.insightLink {
+  display: inline-block;
+  margin-top: 4px;
+  font-weight: 700;
+}
+
+.rollupFacts,
+.stageAging {
+  margin: 0;
+}
+
+.rollupFacts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+
+.rollupFacts dd {
+  margin: 0;
+  font-weight: 700;
+}
+
+.stageAging {
+  list-style: none;
+  padding: 0;
+}
+
+.stageAging li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 8px;
+  padding-block: 4px;
+}
+
+:global(html[data-app-theme="dark"]) .insightGrid {
+  --ix-line: #283a51;
+}
+
+.pageHeader,
+.workspace,
+.footer {
+  --tower-line: #d5dfeb;
+  --tower-panel: #fff;
+  --tower-subtle: #f7faff;
+  --tower-muted: #50647d;
+  --tower-link: #184eaa;
+  min-width: 0;
+  word-break: normal;
+}
+
+:global(html[data-app-theme="dark"]) :is(.pageHeader, .workspace, .footer) {
+  --tower-line: #283a51;
+  --tower-panel: #101d2e;
+  --tower-subtle: #13243a;
+  --tower-muted: #bfcee0;
+  --tower-link: #9dbbff;
+}
+
+.pageHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px 20px;
+  padding: 14px clamp(10px, 2vw, 24px) 12px;
+}
+
+.pageHeader h1 {
+  margin: 2px 0 4px;
+  font-size: clamp(1.125rem, 1.8vw, 1.5rem);
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+}
+
+.pageHeader p,
+.queueHeader p {
+  margin: 0;
+  color: var(--tower-muted);
+  font-size: 0.8125rem;
+}
+
+.eyebrow {
+  color: var(--tower-muted);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.headerActions,
+.vehicleActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.headerActions a,
+.vehicleActions a {
+  min-height: 34px;
+  padding: 6px 11px;
+  font-size: 0.8125rem;
+}
+
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 0 clamp(10px, 2vw, 24px) 12px;
+}
+
+.overview,
+.depthPanel {
+  border: 1px solid var(--tower-line);
+  border-radius: 8px;
+  background: var(--tower-panel);
+}
+
+.overview dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: 1px;
+  margin: 0;
+  border-radius: inherit;
+  background: var(--tower-line);
+  overflow: hidden;
+}
+
+.overview dl > div {
+  min-width: 0;
+  padding: 7px 11px;
+  background: var(--tower-panel);
+}
+
+.overview dt,
+.lifecycleFacts dt,
+.depthPanel > summary > span,
+.queueCount {
+  color: var(--tower-muted);
+  font-size: 0.8125rem;
+}
+
+.overview dd,
+.lifecycleFacts dd {
+  margin: 0;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.overview dd {
+  font-size: 1rem;
+}
+
+.queueHeader {
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.queueHeader h2 {
+  margin-bottom: 2px;
+}
+
+.depthPanel > summary,
+.vehicleDepth > summary {
+  cursor: pointer;
+  padding: 9px 11px;
+  font-size: 0.875rem;
+}
+
+.depthPanel > summary > span {
+  display: inline-block;
+  margin-inline-start: 10px;
+}
+
+.depthContent {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 0 9px 9px;
+}
+
+.reportingMetrics:global(.ict-exact-kpis) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+}
+
+.reportingHealth:global(.ict-exact-health) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+}
+
+.toolLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 0 11px 11px;
+}
+
+.toolLinks a,
+.detachedVehicle a {
+  color: var(--tower-link);
+  font-size: 0.8125rem;
+  font-weight: 650;
+}
+
+.vehicleDetails {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-block-start: 1px solid var(--tower-line);
+  background: var(--tower-subtle);
+}
+
+.detachedVehicle {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+
+.lifecycleFacts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: 6px 12px;
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.vehicleDepth {
+  border-top: 1px solid var(--tower-line);
+}
+
+.vehicleDepth > summary {
+  padding-inline: 0;
+  color: var(--tower-link);
+  font-weight: 650;
+}
+
+.vehicleDepth :global(.vehicle-card.expanded) {
+  position: static;
+  max-height: none;
+  overflow: visible;
+  border: 1px solid var(--tower-line);
+  border-radius: 6px;
+}
+
+.vehicleDepth :global(.vehicle-card.expanded) > footer {
+  position: static;
+}
+
+.footer {
+  padding: 0 clamp(10px, 2vw, 24px) 12px;
+  color: var(--tower-muted);
+  font-size: 0.75rem;
+}
+
+.headerActions a:global(.ict-exact-primary-action),
+.vehicleActions a:global(.ict-exact-primary-action) {
+  color: #fff;
+}
+
+.flowMap {
+  min-width: 0;
+  padding: 0 11px 10px;
+}
+
+.mapHelp {
+  margin: 0;
+  padding-block: 3px;
+  color: var(--tower-muted);
+  font-size: 0.8125rem;
+}
+
+.mapLane {
+  padding-block: 8px;
+  border-top: 1px solid var(--tower-line);
+}
+
+.mapLane > header,
+.mapLaneName,
+.queueScope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.mapLaneName {
+  gap: 5px;
+}
+
+.mapLane h3,
+.mapLane p {
+  margin: 0;
+  font-size: 0.8125rem;
+}
+
+.mapLane p {
+  color: var(--tower-muted);
+}
+
+.workspaceLink,
+.queueScope a {
+  color: var(--tower-link);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  text-decoration: underline !important;
+  text-underline-offset: 2px;
+}
+
+.workspaceLink {
+  margin-inline-start: auto;
+}
+
+.mapTrack {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  list-style: none;
+  margin: 0;
+  padding: 6px 2px 4px;
+  overflow-x: auto;
+}
+
+.mapTrack > li {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.mapTrack > li > svg {
+  color: var(--tower-muted);
+}
+
+.mapTile {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  align-self: stretch;
+  padding: 5px 7px;
+  border: 1px solid var(--tower-line);
+  border-radius: 6px;
+  color: var(--tower-muted);
+  background: var(--tower-subtle);
+  font-size: 0.8125rem;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+a.mapTile {
+  min-width: 56px;
+  color: var(--tower-link);
+}
+
+a.mapTile:hover > span,
+a.mapTile:focus-visible > span {
+  text-decoration: underline;
+}
+
+.mapTile[aria-current="true"] {
+  border-color: var(--tower-link);
+  box-shadow: inset 0 -2px var(--tower-link);
+}
+
+.mapTile[data-attention="true"] {
+  border-color: #bc812c;
+}
+
+.needsAttention {
+  color: #854c0d;
+}
+
+:global(html[data-app-theme="dark"]) .mapTile .needsAttention {
+  color: #ffdc9d !important;
+}
+
+@media (max-width: 560px) {
+  .workspaceLink {
+    margin-inline-start: 0;
+  }
+}

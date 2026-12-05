@@ -48,7 +48,21 @@ export function normalizeQualityInspection(value:unknown){if(!value||typeof valu
     templateVersion
   };
 }
-export function normalizeReleaseAuthorization(value:unknown){if(!value||typeof value!=="object"||Array.isArray(value))throw new Error("Release authorization request must be an object.");const raw=value as Record<string,unknown>,openExceptions=strings(raw.openExceptions??[],"Open exceptions");if(openExceptions.length)throw new Error("Vehicle release is blocked while open exceptions remain.");if(raw.keysVerified!==true)throw new Error("Vehicle keys must be verified before release authorization.");return{authorizedAt:date(raw.authorizedAt,"Authorization time"),idempotencyKey:required(raw.idempotencyKey,"Idempotency key",200),keysVerified:true as const,openExceptions,reason:required(raw.reason,"Business reason",500),releaseEvidence:strings(raw.releaseEvidence??[],"Release evidence",false)};}
+export type ReconCorrectionEvidence = {
+  failureEventId: string; correctionJobId?: string; correctiveVendorWorkId?: string; verification: string;
+};
+
+function normalizeReconCorrection(value: unknown): ReconCorrectionEvidence | undefined {
+  if (value == null) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Select the corrective work for the failed vendor return.");
+  const raw = value as Record<string, unknown>;
+  const failureEventId = required(raw.failureEventId, "Vendor QC failure", 120);
+  const correctionJobId = typeof raw.correctionJobId === "string" && raw.correctionJobId.trim() ? required(raw.correctionJobId, "Corrective job", 120) : undefined;
+  const correctiveVendorWorkId = typeof raw.correctiveVendorWorkId === "string" && raw.correctiveVendorWorkId.trim() ? required(raw.correctiveVendorWorkId, "Corrective vendor work", 120) : undefined;
+  if (Boolean(correctionJobId) === Boolean(correctiveVendorWorkId)) throw new Error("Choose one verified corrective job or vendor repair.");
+  return { failureEventId, correctionJobId, correctiveVendorWorkId, verification: required(raw.verification, "How the remaining work was verified", 1000) };
+}
+export function normalizeReleaseAuthorization(value:unknown){if(!value||typeof value!=="object"||Array.isArray(value))throw new Error("Release authorization request must be an object.");const raw=value as Record<string,unknown>,openExceptions=strings(raw.openExceptions??[],"Open exceptions");if(openExceptions.length)throw new Error("Vehicle release is blocked while open exceptions remain.");if(raw.keysVerified!==true)throw new Error("Vehicle keys must be verified before release authorization.");return{reconCorrection:normalizeReconCorrection(raw.reconCorrection),authorizedAt:date(raw.authorizedAt,"Authorization time"),idempotencyKey:required(raw.idempotencyKey,"Idempotency key",200),keysVerified:true as const,openExceptions,reason:required(raw.reason,"Business reason",500),releaseEvidence:strings(raw.releaseEvidence??[],"Release evidence",false)};}
 export function evaluateInspection(input:{checks:QualityCheck[];completionEvidence:string[];heavyRepair:boolean;peerVerificationPassed:boolean;roadTestOutcome:"NOT_REQUIRED"|"PASSED"|"FAILED";roadTestRequired:boolean}){const failedChecks=input.checks.filter(item=>item.result==="FAIL"),completionChecks=input.checks.filter(item=>item.category==="COMPLETION"&&item.result!=="NOT_APPLICABLE"),completionChecksPassed=completionChecks.length>0&&completionChecks.every(item=>item.result==="PASS"),safetyChecks=input.checks.filter(item=>item.category==="SAFETY"&&item.result!=="NOT_APPLICABLE"),safetyChecksPassed=safetyChecks.length>0&&safetyChecks.every(item=>item.result==="PASS"),base=evaluateQualityRelease({completionEvidencePresent:input.completionEvidence.length>0,heavyRepair:input.heavyRepair,peerVerificationPassed:input.peerVerificationPassed,roadTestPassed:input.roadTestOutcome==="PASSED",roadTestRequired:input.roadTestRequired,safetyChecksPassed}),failureReasonCodes=[...base.reasonCodes.filter(code=>code!=="SHOP_QC_RELEASE_GATES_PASSED"),...(!completionChecksPassed?["SHOP_QC_COMPLETION_CHECK_REQUIRED"]:[]),...failedChecks.map(item=>`SHOP_QC_CHECK_FAILED_${item.code}`)];return{allowed:base.allowed&&completionChecksPassed&&failedChecks.length===0,failureReasonCodes:[...new Set(failureReasonCodes)],peerVerificationRequired:input.heavyRepair,safetyChecksPassed};}
 
 export function validateFinalRepairChecklist(
