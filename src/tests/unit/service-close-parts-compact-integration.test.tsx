@@ -139,6 +139,30 @@ describe("compact parts parent integration", () => {
     const compact = nodes(tree).find(node => node.type === CompactPartsEntry)!;
     expect(compact.props.stockLocations).toEqual([{ id: "bin-1", label: "Receiving bin" }]);
   });
+  it("sends Record bought parts to the shared entry without any purchase write", () => {
+    mocks.states.set(1, true);
+    mocks.states.set(3, true);
+    mocks.states.set(10, "order");
+    const tree = ServiceClosePartsWorkspace({ initial: model });
+    const section = nodes(tree).find(node => node.props["aria-label"] === "Record or receive purchased parts")!;
+    const button = nodes(section).find(node => node.type === "button" && Array.isArray(node.props.children) && node.props.children.includes("Record bought parts"))!;
+    expect(button.props.type).toBe("button");
+    expect(button.props.disabled).toBe(false);
+    (button.props.onClick as () => void)();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+  it("lets staff edit a rejected supplier when only a saved demand was looked up", async () => {
+    mocks.run.mockImplementation(async (_input, _model, options) => {
+      const progress = { ...options.progress, steps: { demand: { path: "", body: {}, result: { id: "saved-need", reused: true } } } };
+      await options.onProgress(progress);
+      return { status: "BLOCKED", progress, message: "This requisition already has a selected supplier.", nextAction: "Choose that saved supplier." };
+    });
+    const compact = nodes(ServiceClosePartsWorkspace({ initial: model })).find(node => node.type === CompactPartsEntry)!;
+    const result = await (compact.props.onSave as (value: CompactPartsEntryInput) => Promise<unknown>)(entry);
+    expect(result).toMatchObject({ status: "error", retryable: false });
+    expect(storage.getItem(compactEntryStorageKey(entry))).toBeNull();
+  });
   it.each(["RETRY", "AWAITING_APPROVAL"])("restores frozen input and progress after %s instead of creating another request", async status => {
     mocks.run.mockImplementation(async (input, _model, options) => {
       const progress = { ...options.progress, steps: { purchase: { path: "/api/service-close-parts", body: { idempotencyKey: "original-key" } } } };
