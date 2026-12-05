@@ -15,6 +15,7 @@ export type TransferRow = { row: number; status: "READY" | "INVALID" | "DUPLICAT
 export type SavedImportPreview = { batchId: string; expiresAt: string; rows: TransferRow[] };
 export type ImportPreview = SavedImportPreview | { batchId: null; pausedReason: string; rows: TransferRow[] };
 export const MAX_IMPORT_ROWS = 500;
+export const MAX_INVENTORY_ACTIVATION_ROWS = 25;
 export const MAX_CSV_BYTES = 2 * 1024 * 1024;
 export const MAX_INVENTORY_SOURCE_COLUMNS = 512;
 export const INVENTORY_DELIMITERS = [",", "\t", ";", "|"] as const;

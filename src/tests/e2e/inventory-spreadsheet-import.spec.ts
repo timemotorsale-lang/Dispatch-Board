@@ -105,7 +105,56 @@ test("a wide workbook loads, previews and safely imports a new vehicle", async (
     const duplicate = await request.post(endpoint, { data: {
       action: "preview-import", locationId: location.id, csv, mapping: { vin: "Vehicle VIN", stockNumber: "Stock #" }
     } });
-    expect((await duplicate.json()).rows[0]).toMatchObject({ status: "DUPLICATE" });
+    const duplicateBatch = await duplicate.json();
+    expect(duplicateBatch.rows[0]).toMatchObject({ status: "DUPLICATE" });
+    const duplicateApply = await request.post(endpoint, { data: { action: "apply-import", batchId: duplicateBatch.batchId } });
+    expect(duplicateApply.ok(), await duplicateApply.text()).toBe(true);
+
+    const batchPath = "/vehicles/import-export?mode=import&batch=" + duplicateBatch.batchId;
+    const savedView = await request.get(batchPath);
+    expect(savedView.ok()).toBe(true);
+    expect(await savedView.text()).toContain("Matched to an existing record by VIN.");
+    const history = await request.get("/vehicles/import-export?mode=import&history=1");
+    expect(await history.text()).toContain(duplicateBatch.batchId);
+    expect(await db.inventoryUnit.count({ where: { organizationId, vehicleId: saved[0].id } })).toBe(0);
+
+    const retailFlag = await db.vehicleOperationsFeatureFlag.findFirst({ where: { organizationId, locationId: null, code: "RETAIL_INVENTORY" } });
+    if (retailFlag) await db.vehicleOperationsFeatureFlag.update({ where: { id: retailFlag.id }, data: { mode: "OFF" } });
+    const activation = { action: "activate-imported-inventory", batchId: duplicateBatch.batchId, confirmed: true,
+      rows: [{ row: 2, financialAcquiredAt: new Date(Date.now() - 86400000).toISOString() }] };
+    try {
+      const paused = await request.post(endpoint, { data: activation });
+      expect(paused.status(), await paused.text()).toBe(400);
+      expect(await db.inventoryUnit.count({ where: { organizationId, vehicleId: saved[0].id } })).toBe(0);
+      const enabled = await request.patch("/api/settings/vehicle-operations", { data: {
+        code: "RETAIL_INVENTORY", expectedVersion: retailFlag?.version ?? 0, locationId: null, mode: "GENERAL",
+        rolloutPercent: 100, reason: "Verify isolated import batch inventory activation",
+      } });
+      expect(enabled.ok(), await enabled.text()).toBe(true);
+
+      const unconfirmed = await request.post(endpoint, { data: { ...activation, confirmed: false } });
+      expect(unconfirmed.status()).toBe(400);
+      const forged = await request.post(endpoint, { data: { ...activation, rows: [...activation.rows, { ...activation.rows[0], row: 999 }] } });
+      expect(forged.status()).toBe(400);
+      expect(await db.inventoryUnit.count({ where: { organizationId, vehicleId: saved[0].id } })).toBe(0);
+
+      const activate = () => request.post(endpoint, { data: activation });
+      const activated = await activate();
+      expect(activated.ok(), await activated.text()).toBe(true);
+      expect((await activated.json()).results).toEqual([expect.objectContaining({ row: 2, added: true })]);
+      expect((await (await activate()).json()).results).toEqual([expect.objectContaining({ row: 2, added: false })]);
+      const units = await db.inventoryUnit.findMany({ where: { organizationId, vehicleId: saved[0].id }, include: { costEntries: true } });
+      expect(units).toHaveLength(1);
+      expect(units[0]).toMatchObject({ locationId: location.id, operatingState: "ACTIVE", lifecycleStage: "PURCHASED_OR_TRADE_IN", costEntries: [] });
+      expect(units[0].financialAcquiredAt.toISOString()).toBe(activation.rows[0].financialAcquiredAt);
+      const reopened = await request.get(batchPath);
+      expect(await reopened.text()).toContain("Already in inventory. No changes needed.");
+      const listed = await request.get("/api/inventory-units", { params: { query: vin } });
+      expect((await listed.json()).items).toContainEqual(expect.objectContaining({ id: units[0].id }));
+    } finally {
+      const current = await db.vehicleOperationsFeatureFlag.findFirst({ where: { organizationId, code: "RETAIL_INVENTORY", locationId: null } });
+      if (current) await db.vehicleOperationsFeatureFlag.update({ where: { id: current.id }, data: { mode: retailFlag?.mode ?? "OFF", rolloutPercent: retailFlag?.rolloutPercent ?? 0 } });
+    }
   } finally {
     // The database is a dedicated, disposable test fixture. Preserve the evidence for inspection.
     await db.$disconnect();

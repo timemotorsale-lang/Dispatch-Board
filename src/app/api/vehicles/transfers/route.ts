@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { activateImportedInventory } from "@/server/inventory-transfer/import-batches";
 import { getCurrentUser } from "@/server/auth/current-user";
 import { applyInventoryImport, exportInventory, previewInventoryImport, readInventoryWorkbook } from "@/server/inventory-transfer/service";
 
@@ -12,6 +13,7 @@ export async function POST(request: Request) {
     const headers = { "Cache-Control": "no-store" };
     if (input.action === "read-workbook") return NextResponse.json(await readInventoryWorkbook(user, input), { headers });
     if (input.action === "preview-import") return NextResponse.json(await previewInventoryImport(user, input), { headers });
+    if (input.action === "activate-imported-inventory") return NextResponse.json(await activateImportedInventory(user, input), { headers });
     if (input.action === "apply-import") return NextResponse.json(await applyInventoryImport(user, input), { headers });
     if (input.action === "preview-export") return NextResponse.json(await exportInventory(user, input), { headers });
     if (input.action === "export") {

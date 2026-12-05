@@ -6,7 +6,10 @@ it("opens the requested import or export workspace directly", () => {
   for (const mode of ["import", "export"] as const) {
     const markup = renderToStaticMarkup(<InventoryTransferWorkspace initialMode={mode} locations={[{ id: "lot", code: "TMS", name: "Lot" }]} />);
     expect(markup).toContain(mode === "import" ? "Choose spreadsheet" : "Download CSV");
-    if (mode === "import") expect(markup).toContain(".csv,.tsv,.xlsx");
+    if (mode === "import") {
+      expect(markup).toContain(".csv,.tsv,.xlsx");
+      expect(markup).toContain("Spreadsheet import history");
+    }
     expect(markup).not.toContain(mode === "import" ? "Download CSV" : "Choose spreadsheet");
   }
 });
