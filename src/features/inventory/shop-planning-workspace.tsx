@@ -250,7 +250,7 @@ const inspectionClearanceSeed: ClearanceItem[] = [
   { detail: "Extra customer concern, cosmetic note, or optional shop observation.", key: "OPTIONAL_NOTE", label: "Optional note", proof: "", required: false, result: "NOT_APPLICABLE", status: "OPTIONAL" },
 ];
 
-export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = false, followUpVendors = [], defaultLaborRate = 125, canOverrideLaborRate = false, reviewOrderId, focusStep, repairOnly = false, guidedPath, compactStage = false, estimateNextHref }: { estimateNextHref?: string; initial: Model; followUpVendors?: { id: string; name: string }[]; reviewOrderId?: string; focusStep?: number; repairOnly?: boolean; returnTo?: string; vendorFollowUp?: boolean; defaultLaborRate?: number; canOverrideLaborRate?: boolean; guidedPath?: RepairPath; compactStage?: boolean }) {
+export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = false, followUpVendors = [], defaultLaborRate = 125, canOverrideLaborRate = false, reviewOrderId, focusStep, repairOnly = false, guidedPath, reconPlan, compactStage = false, estimateNextHref }: { estimateNextHref?: string; initial: Model; followUpVendors?: { id: string; name: string }[]; reviewOrderId?: string; focusStep?: number; repairOnly?: boolean; returnTo?: string; vendorFollowUp?: boolean; defaultLaborRate?: number; canOverrideLaborRate?: boolean; guidedPath?: RepairPath; reconPlan?: RepairPath; compactStage?: boolean }) {
   const router = useRouter();
   const [model, setModel] = useState(initial);
   const [selectedId, setSelectedId] = useState(initial.repairOrders[0]?.id ?? "");
@@ -264,7 +264,9 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
   const firstExistingKeys = new Set((first?.repairJobs ?? []).map((item) => item.authorizedLineKey));
   const firstAuthorizedLaborLines = (firstEstimate?.lineItems ?? []).filter((line) => line.type === "LABOR" && Boolean(firstAccepted?.authorizedLineKeys.includes(line.key)));
   const firstReleaseLine = firstAuthorizedLaborLines.find((line) => !firstExistingKeys.has(line.key)) ?? firstAuthorizedLaborLines[0];
-  const [repairPath, setRepairPath] = useState<RepairPath>(guidedPath ?? (vendorFollowUp && activeVendorWork(first) ? "DIRECT_BODY" : defaultRepairPath(first)));
+  const [repairPath, setRepairPath] = useState<RepairPath>(guidedPath ?? (activeVendorWork(first)
+    ? vendorFollowUp ? "DIRECT_BODY" : defaultRepairPath(first)
+    : reconPlan ?? defaultRepairPath(first)));
   const [inspection, setInspection] = useState({ templateCode: "GENERAL_DVI", templateVersion: 1, startedAt: defaultTime ? local(defaultTime) : "", completedAt: defaultTime ? local(defaultTime) : "", summary: "", itemKey: "GENERAL_CONDITION", itemLabel: "General condition", itemResult: "PASS", measurement: "", itemNotes: "", evidence: "" });
   const [clearanceItems, setClearanceItems] = useState<ClearanceItem[]>(() => inspectionClearanceSeed.map((item) => reviewOrderId && item.key === "GENERAL_CONDITION" ? { ...item, status: "NOT_CHECKED", proof: "" } : { ...item }));
   const [activeClearanceKey, setActiveClearanceKey] = useState("INSPECTION_PROOF");
@@ -1317,7 +1319,7 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
             </form>
           </WorkflowStep>}
 
-          {(!focusStep || (focusStep === 2 && !repairOnly)) && <WorkflowStep editing={editingStep === 2} editDisabled={busy || (editingStep !== null && editingStep !== 2)} onEdit={() => beginDraftEdit(2)} onCancel={cancelEditing} complete={stageTwoComplete} icon={vendorPath ? <Building2 /> : <Stethoscope />} number={2} open={Boolean(focusStep) || currentStep === 1 || staffNext?.step === 2} showEditControls={false} subtitle="Choose the path, confirm the scope, and move on. Open details only when the case needs extra explanation." title={stageTwoTitle}>
+          {(!focusStep || (focusStep === 2 && !repairOnly)) && <WorkflowStep editing={editingStep === 2} editDisabled={busy || (editingStep !== null && editingStep !== 2)} onEdit={() => beginDraftEdit(2)} onCancel={cancelEditing} complete={stageTwoComplete} icon={vendorPath ? <Building2 /> : <Stethoscope />} number={2} open={Boolean(focusStep || reconPlan) || currentStep === 1 || staffNext?.step === 2} showEditControls={false} subtitle="Choose the path, confirm the scope, and move on. Open details only when the case needs extra explanation." title={stageTwoTitle}>
             {!guidedPath && <div className={styles.pathPicker} role="group" aria-label="Repair path">
               <button aria-pressed={!directPath && !vendorPath} className={!directPath && !vendorPath ? styles.pathActive : ""} onClick={() => chooseRepairPath("DIAGNOSTIC")} type="button">Mechanical Repair</button>
               <button aria-pressed={directPath} className={directPath ? styles.pathActive : ""} onClick={() => chooseRepairPath("DIRECT_BODY")} type="button">Bodywork repair</button>

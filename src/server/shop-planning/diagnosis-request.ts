@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { findReconRepairPath } from "@/lib/recon-repair-paths";
 import { reconRoutingActions, type DiagnosisRequest, type DiagnosisWorkAction, type ReconDiagnosisRouting, type ReconRoutingAction } from "@/lib/repair-diagnosis-request";
 
 export const SAVE_DIAGNOSIS_REQUEST = "SAVE_DIAGNOSIS_REQUEST";
@@ -9,6 +10,7 @@ export const routingCommand = {
   dropoff: "RECORD_RECON_DIAGNOSIS_DROPOFF",
   return: "RECORD_RECON_DIAGNOSIS_RETURN",
   "vendor-repair": "START_RECON_VENDOR_REPAIR_REVIEW",
+  "change-route": "CHANGE_RECON_ROUTE",
 } satisfies Record<ReconRoutingAction, string>;
 
 export const diagnosisDropoffSource = "RECON_DIAGNOSIS_DROPOFF";
@@ -38,10 +40,10 @@ export async function readReconDiagnosisRouting(
 ): Promise<ReconDiagnosisRouting> {
   const kinds = [
     ["request", SAVE_DIAGNOSIS_REQUEST], ["findings", RECORD_DIAGNOSIS_FINDINGS],
-    ...reconRoutingActions.map((action) => [action, routingCommand[action]] as const),
+    ...reconRoutingActions.filter(action => action !== "change-route").map((action) => [action, routingCommand[action]] as const),
   ] as const;
   const kindByEvent = new Map(kinds.map(([kind, command]) => [`${command}_COMPLETED`, kind]));
-  const [request, custody, events] = await Promise.all([
+  const [request, custody, events, routeChanges] = await Promise.all([
     latestDiagnosisRequest(db, organizationId, repairOrderId),
     db.vehicleCustodyEvent.findFirst({
       where: { organizationId, vehicleId, sourceReference: repairOrderId, sourceCode: { in: [diagnosisDropoffSource, diagnosisReturnSource] } },
@@ -52,7 +54,13 @@ export async function readReconDiagnosisRouting(
       where: { organizationId, domain: "SHOP_OPERATIONS", aggregateType: "REPAIR_ORDER", aggregateId: repairOrderId, eventType: { in: [...kindByEvent.keys()] } },
       orderBy: { aggregateVersion: "desc" },
       take: 40,
-      select: { eventType: true, payload: true, createdAt: true },
+      select: { eventType: true, payload: true, createdAt: true, aggregateVersion: true },
+    }),
+    db.enterpriseDomainEvent.findMany({
+      where: { organizationId, domain: "SHOP_OPERATIONS", aggregateType: "REPAIR_ORDER", aggregateId: repairOrderId, eventType: `${routingCommand["change-route"]}_COMPLETED` },
+      orderBy: { aggregateVersion: "desc" },
+      take: 40,
+      select: { payload: true, createdAt: true, aggregateVersion: true },
     }),
   ]);
   const history = events.flatMap((entry) => {
@@ -71,18 +79,29 @@ export async function readReconDiagnosisRouting(
       "vendor-repair": "Vendor repair sent for review",
     };
     const note = kind === "findings" ? data.recommendation : data.note;
-    return [{ kind, label: labels[kind], detail: [saved?.assigneeName ?? vendor, typeof note === "string" ? note : undefined].filter(Boolean).join(" · ") || undefined, at: entry.createdAt.toISOString() }];
+    return [{ kind, label: labels[kind], detail: [saved?.assigneeName ?? vendor, typeof note === "string" ? note : undefined].filter(Boolean).join(" · ") || undefined, at: entry.createdAt.toISOString(), version: entry.aggregateVersion }];
   });
   const latestHandoff = history.find((item) => item.kind === "request" || item.kind === "dropoff" || item.kind === "return");
   const dropoffResult = object(object(events.find((event) => event.eventType === `${routingCommand.dropoff}_COMPLETED`)?.payload).result);
   const custodyState = latestHandoff?.kind === "dropoff" && custody?.sourceCode === diagnosisDropoffSource ? "AT_VENDOR"
     : latestHandoff?.kind === "return" && custody?.sourceCode === diagnosisReturnSource ? "RETURNED" : "NONE";
+  const changes = routeChanges.flatMap(entry => {
+    const { result } = object(entry.payload);
+    const { from, to, note } = object(result);
+    const previous = findReconRepairPath(typeof from === "string" ? from : undefined);
+    const next = findReconRepairPath(typeof to === "string" ? to : undefined);
+    return previous && next && typeof note === "string" ? [{
+      kind: "change-route" as const, path: next.value, label: `${previous.label} → ${next.label}`,
+      detail: note, at: entry.createdAt.toISOString(), version: entry.aggregateVersion,
+    }] : [];
+  });
   return {
+    plannedPath: changes[0]?.path,
     request, custody: custodyState, custodyVendorId: custody?.custodianId,
     sentAt: custodyState === "AT_VENDOR" ? custody?.occurredAt : undefined,
     sentFrom: custodyState === "AT_VENDOR" && typeof dropoffResult.sentFrom === "string" ? dropoffResult.sentFrom : undefined,
     inconclusive: history.find((item) => item.kind === "inconclusive" || item.kind === "request" || item.kind === "findings")?.kind === "inconclusive",
-    history,
+    history: [...history, ...changes].sort((a, b) => b.version - a.version),
   };
 }
 
@@ -113,6 +132,11 @@ export function normalizeDiagnosisWork(action: DiagnosisWorkAction, value: unkno
   }
   if (action === "inconclusive") return { ...base, kind: action, note: text(raw.note, "What was checked or ruled out?", 1000) };
   if (action === "dropoff" || action === "return") return { ...base, kind: action, note: text(raw.note, "Handoff note", 500, true) };
+  if (action === "change-route") {
+    const next = findReconRepairPath(typeof raw.path === "string" ? raw.path : undefined);
+    if (!next) throw new Error("Choose a valid recon route.");
+    return { ...base, kind: action, path: next.value, note: text(raw.note, "Reason for changing the route", 500) };
+  }
   if (action === "vendor-repair") {
     const rawEstimate = text(raw.estimate, "Vendor estimate", 16, true);
     if (rawEstimate && !/^\d{1,8}(?:\.\d{1,2})?$/.test(rawEstimate)) throw new Error("Enter the vendor estimate as a dollar amount.");

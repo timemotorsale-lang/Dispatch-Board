@@ -15,6 +15,7 @@ import type { EstimateLine } from "./domain";
 import { diagnosisRequestStatus, type DiagnosisRequest } from "@/lib/repair-diagnosis-request";
 import { diagnosisDropoffSource, diagnosisReturnSource, latestDiagnosisRequest, readReconDiagnosisRouting, RECORD_DIAGNOSIS_FINDINGS, routingCommand } from "./diagnosis-request";
 import type { normalizeDiagnosisWork } from "./diagnosis-request";
+import { recordedReconPath, reconRouteChangeBlocker } from "@/lib/recon-repair-paths";
 type Tx=Prisma.TransactionClient;
 function json(value:unknown):Prisma.InputJsonValue{return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;}
 async function execute(database:PrismaClient,input:EnterpriseCommandCommitInput,mutate:(tx:Tx,version:number)=>Promise<{result:unknown;previous?:unknown}>){return database.$transaction(async tx=>{const existing=await tx.enterpriseCommandLedger.findUnique({where:{organizationId_domain_commandType_idempotencyKey:{organizationId:input.organizationId,domain:input.domain,commandType:input.commandType,idempotencyKey:input.idempotencyKey}}});if(existing){if(existing.requestHash!==input.requestHash)throw new EnterpriseCommandConflictError("Idempotency key was already used with a different request.","IDEMPOTENCY_KEY_REUSED");return{duplicate:true,result:existing.resultSnapshot,version:existing.resultingVersion??input.expectedVersion};}const key={organizationId_domain_subjectType_subjectId:{organizationId:input.organizationId,domain:input.domain,subjectType:input.subjectType,subjectId:input.subjectId}};const aggregate=await tx.enterpriseAggregateVersion.findUnique({where:key});const currentVersion=aggregate?.version??0;let baselineVersion=currentVersion;if(currentVersion!==input.expectedVersion){const repairOrder=await tx.repairOrder.findFirst({where:{id:input.subjectId,organizationId:input.organizationId,closedAt:null},select:{version:true}});const ledgerBehindRepairOrder=repairOrder&&currentVersion<input.expectedVersion&&repairOrder.version===input.expectedVersion;if(!ledgerBehindRepairOrder)throw new EnterpriseCommandConflictError(`Expected version ${input.expectedVersion}, but current version is ${currentVersion}.`,"VERSION_CONFLICT");baselineVersion=input.expectedVersion;}const version=baselineVersion+1,mutation=await mutate(tx,version);if(aggregate)await tx.enterpriseAggregateVersion.update({where:{id:aggregate.id},data:{version,locationId:input.locationId}});else await tx.enterpriseAggregateVersion.create({data:{organizationId:input.organizationId,locationId:input.locationId,domain:input.domain,subjectType:input.subjectType,subjectId:input.subjectId,version}});const snapshot=json(mutation.result),command=await tx.enterpriseCommandLedger.create({data:{organizationId:input.organizationId,locationId:input.locationId,actorUserId:input.actorUserId,domain:input.domain,subjectType:input.subjectType,subjectId:input.subjectId,commandType:input.commandType,status:"SUCCEEDED",idempotencyKey:input.idempotencyKey,requestHash:input.requestHash,correlationId:input.correlationId,expectedVersion:input.expectedVersion,resultingVersion:version,resultSnapshot:snapshot,completedAt:new Date()}}),eventType=`${input.commandType}_COMPLETED`,event=await tx.enterpriseDomainEvent.create({data:{organizationId:input.organizationId,locationId:input.locationId,commandId:command.id,domain:input.domain,aggregateType:input.subjectType,aggregateId:input.subjectId,aggregateVersion:version,eventType,payload:json({...input.payload,reason:input.reason,result:mutation.result})}});await tx.enterpriseAuditEvent.create({data:{organizationId:input.organizationId,locationId:input.locationId,actorUserId:input.actorUserId,commandId:command.id,domain:input.domain,subjectType:input.subjectType,subjectId:input.subjectId,eventType,reason:input.reason,priorValue:mutation.previous==null?undefined:json(mutation.previous),newValue:snapshot,metadata:json({requestHash:input.requestHash}),correlationId:input.correlationId}});await tx.enterpriseOutboxMessage.create({data:{organizationId:input.organizationId,locationId:input.locationId,domainEventId:event.id,topic:"vehicle-operations.shop",messageKey:input.subjectId,payload:json({aggregateId:input.subjectId,aggregateVersion:version,correlationId:input.correlationId,eventId:event.id,eventType})}});return{duplicate:false,result:mutation.result,version};},{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});}
@@ -115,6 +116,29 @@ export function createShopPlanningRepository(database:PrismaClient=prisma){retur
   },
   recordReconRouting(command: EnterpriseCommandCommitInput, data: Exclude<ReturnType<typeof normalizeDiagnosisWork>, { kind: "request" | "findings" }>, assignedTechnicianOnly: boolean, now: Date) {
     return execute(database, command, async (tx, version) => {
+      if (data.kind === "change-route") {
+        if (assignedTechnicianOnly) throw new Error("Vehicle capability required: change recon route.");
+        const order = await tx.repairOrder.findFirstOrThrow({ where: { organizationId: command.organizationId, id: command.subjectId } });
+        if (order.version !== command.expectedVersion) throw new EnterpriseCommandConflictError("The repair order changed. Reload before changing the route.", "VERSION_CONFLICT");
+        const where = { organizationId: command.organizationId, repairOrderId: order.id };
+        const [findings, vendorCount, custody, routing] = await Promise.all([
+          tx.repairDiagnosisVersion.findFirst({ where, orderBy: { version: "desc" }, select: { cause: true } }),
+          tx.repairVendorWork.count({ where: { ...where, status: { in: [...activeVendorStatuses] } } }),
+          currentVehicleCustody(tx, command.organizationId, order.vehicleId),
+          readReconDiagnosisRouting(tx, command.organizationId, order.id, order.vehicleId),
+        ]);
+        const blocker = reconRouteChangeBlocker({
+          inventoryRecon: order.origin === "INVENTORY_RECON", closed: Boolean(order.closedAt),
+          blocked: order.operatingState === "BLOCKED", hasFindings: Boolean(findings), activeVendor: vendorCount > 0,
+          offsite: custody?.custodianType === "VENDOR" || routing.custody === "AT_VENDOR",
+        });
+        if (blocker) throw new Error(blocker);
+        const from = routing.plannedPath ?? recordedReconPath(findings?.cause);
+        if (from === data.path) throw new Error("Choose a different recon route.");
+        // The route event and version are the only changes to this order.
+        await tx.repairOrder.update({ where: { id: order.id }, data: { version } });
+        return { previous: { path: from }, result: { from, to: data.path, note: data.note } };
+      }
       const order = await diagnosisWorkOrder(tx, command, data.kind === "return" || data.kind === "vendor-repair", data.kind === "return");
       if (order.origin !== "INVENTORY_RECON") throw new Error("This routing action is for inventory recon only.");
       const routing = await readReconDiagnosisRouting(tx, command.organizationId, order.id, order.vehicleId);

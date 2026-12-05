@@ -88,6 +88,11 @@ describe("Shop Planning diagnostic release workspace", () => {
     expect(markup).toContain("Create/open repair job");
     expect(markup).toContain("Body / collision labor");
     expect(markup).toContain("Teardown / supplement check");
+    const outsidePlan = renderToStaticMarkup(<ShopPlanningWorkspace initial={{ repairOrders: [order], users: [] }} reconPlan="VENDOR" />);
+    expect(outsidePlan).toMatch(/id="repair-planning-step-2" open=""/);
+    expect(outsidePlan).toContain("Deploy vendor workflow");
+    expect(outsidePlan).toContain("Stage 1-5 clearance checklist");
+    expect(outsidePlan).toContain("Bodywork repair");
   });
 
   it("shows when an approved line already has a repair job instead of encouraging a duplicate create", () => {

@@ -35,6 +35,23 @@ it("keeps vendor routing under the existing Recon path badge and leaves the Work
   expect(overview).not.toContain("Confirm return to dealership");
 });
 
+it("adds an explicit route change under the same badge without replacing the current repair action", () => {
+  const stepStatus = Object.fromEntries(repairWorkflowSteps.map(step => [step, "Not recorded"])) as Record<RepairWorkflowStep, string>;
+  const html = renderToStaticMarkup(<RepairWorkflowFrame repairOrderId="ro-42" vehicleId="v-42" vehicle="Honda" number="RO-42" stock="42" location="Shop" owner="Advisor" concern="Low power" inventoryRecon current="parts" selected="parts" closed={false} stepStatus={stepStatus} repairPath="Bodywork"
+    nextAction={{ label: "Create technician work order" }}
+    workRouting={<ReconWorkRouting orderId="ro-42" version={3} canUpdate routeChange={{ current: "BODYWORK" }}
+      history={[{ kind: "change-route", label: "Mechanical Repair → Bodywork", detail: "Panel damage confirmed", at: "2026-12-05T15:00:00Z" }]}
+      links={[{ label: "Open current repair step", href: "#repair-workflow-action" }, { label: "Open bodywork planning", href: "/vehicles/shop-planning?repairOrderId=ro-42&reconPlan=BODYWORK" }]}
+      choices={[{ action: "change-route", label: "Change route" }]} />}><p>Parts and release</p></RepairWorkflowFrame>);
+  const [header, overview] = html.split("</header>", 2);
+  expect(header).toContain("<strong>Recon path</strong><small>Bodywork</small>");
+  expect(header).toContain(">Change route</button>");
+  expect(header).toContain("Open current repair step");
+  expect(header).toContain("Open bodywork planning");
+  expect(header).toContain("Panel damage confirmed");
+  expect(overview).toContain("Create technician work order");
+});
+
 it("uses the same order and current step in Rapid Shop Repair and keeps real tools reachable", () => {
   const status = Object.fromEntries(repairWorkflowSteps.map(step => [step, "Not recorded"])) as Record<RepairWorkflowStep, string>;
   const html = renderToStaticMarkup(<RepairWorkflowFrame shopView rapid canViewAttachments canViewParts repairOrderId="ro-42" vehicleId="v-42" vehicle="Honda" vin="SYNTHETICVIN" number="RO-42" stock="42" location="Shop" owner="Advisor" concern="" inventoryRecon current="diagnosis" selected="diagnosis" closed={false} stepStatus={status}><p>Exact diagnosis tool</p></RepairWorkflowFrame>);

@@ -55,6 +55,11 @@ async function diagnosisAccess(user: AuthenticatedUser, locationId: string, cont
   };
 }
 
+export async function canChangeReconRoute(user: AuthenticatedUser, locationId: string, input: Dependencies = {}) {
+  const access = await diagnosisAccess(user, locationId, deps(input));
+  return access.read && access.enabled && access.manage;
+}
+
 export async function repairJobCreationRestriction(user: AuthenticatedUser, locationId: string, input: Dependencies = {}) {
   try {
     await authorize(user, true, locationId, deps(input));
@@ -117,6 +122,7 @@ export async function saveRepairDiagnosisWork(actor: AuthenticatedUser | null, r
       dropoff: "Confirm physical delivery for outside diagnosis.",
       return: "Confirm physical return from outside diagnosis.",
       "vendor-repair": "Start repair approval review at the diagnosing vendor without recording another trip.",
+      "change-route": data.kind === "change-route" ? data.note : "",
     }[data.kind] });
   if (data.kind === "request") return context.repository.saveDiagnosisRequest(entry, data);
   if (data.kind === "findings") return context.repository.recordDiagnosisFindings(entry, data, !access.manage);

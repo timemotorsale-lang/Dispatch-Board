@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import type { AuthenticatedUser } from "@/server/auth/store";
-import { getDiagnosisWorkbench, type getShopPlanningDetail, getShopPlanningWorkspace, repairJobCreationRestriction } from "@/server/shop-planning/service";
+import { canChangeReconRoute, getDiagnosisWorkbench, type getShopPlanningDetail, getShopPlanningWorkspace, repairJobCreationRestriction } from "@/server/shop-planning/service";
 import { CourtesyVehicleCheck } from "@/features/inventory/courtesy-vehicle-check";
 import { CustomerRepairAuthorization } from "@/features/inventory/customer-repair-authorization";
 import { repairLaborGuideHref } from "@/lib/repair-resume";
@@ -36,7 +36,7 @@ import { ApprovedTechnicianWork } from "./approved-technician-work";
 import { allocateApprovedJobParts, catalogJobRequirements, unmatchedApprovedJobDemands } from "@/lib/catalog-job-readiness";
 import { waitingJobPartsReady } from "@/lib/repair-job-parts-readiness";
 import { isCustomerOwnedForInventoryLifecycle } from "@/server/vehicle-registry/inventory-lifecycle-ownership";
-import { findReconRepairPath } from "@/lib/recon-repair-paths";
+import { findReconRepairPath, recordedReconPath, reconRouteChangeBlocker } from "@/lib/recon-repair-paths";
 import { getRepairOrderAttachments } from "@/server/vehicle-360/service";
 import { RepairOrderAttachments } from "./repair-order-attachments";
 import { createEnterpriseCommandRepository } from "@/server/enterprise-command/repository";
@@ -267,11 +267,33 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
       repairPath = "Outside repair passed dealership QC";
     }
   }
+  const plannedRoute = routing?.plannedPath;
+  const routeChange = inventoryRecon && !closed && findings && await canChangeReconRoute(user, order.locationId)
+    ? {
+        current: plannedRoute ?? recordedReconPath(findings.cause),
+        blocker: reconRouteChangeBlocker({
+          inventoryRecon, closed, hasFindings: true, blocked: order.operatingState === "BLOCKED",
+          activeVendor: Boolean(activeVendor), offsite: custody?.custodianType === "VENDOR" || routing?.custody === "AT_VENDOR",
+        }) ?? undefined,
+      }
+    : undefined;
+  if (routeChange && !routeChange.blocker) routingChoices.push({ action: "change-route", label: "Change route" });
+  if (!routingLinks.length) routingLinks.push({ href: repairReviewHref(order.id, current, context) + "#repair-workflow-action", label: "Open current repair step" });
+  if (!closed && plannedRoute && !activeVendor && custody?.custodianType !== "VENDOR" && routing?.custody !== "AT_VENDOR") {
+    repairPath = findReconRepairPath(plannedRoute)?.label ?? repairPath;
+    if (order.operatingState !== "BLOCKED") {
+      const planning = `/vehicles/shop-planning?${new URLSearchParams({ repairOrderId: order.id, returnTo: home, reconPlan: plannedRoute })}#repair-planning-step-2`;
+      routingLinks.push(plannedRoute === "DETAIL_PREP" ? { href: shopReconHref, label: "Open detail / prep planning" }
+        : plannedRoute === "INSPECTION_ONLY" ? { href: `${repairReviewHref(order.id, "inspection", context)}#repair-workflow-action`, label: "Review inspection" }
+        : { href: planning, label: `Open ${plannedRoute === "BODYWORK" ? "bodywork" : plannedRoute === "OUTSIDE_VENDOR" ? "vendor" : "mechanical"} planning` });
+    }
+  }
   const workRouting = inventoryRecon && (routing?.history.length || activeVendor || (!canChoosePath && repairPath))
     ? <ReconWorkRouting orderId={order.id} version={order.version} vendor={diagnosingVendor}
         timeZone={order.location.timezone} choices={routingChoices} canUpdate={!closed && routingChoices.length > 0} history={routing?.history ?? []}
         suggestedScope={findings?.proposedCorrection ?? undefined} finding={diagnosingVendor ? findings?.recommendation : undefined}
-        links={routingLinks.length ? routingLinks : [{ href: repairReviewHref(order.id, current, context) + "#repair-workflow-action", label: "Open current repair step" }]} />
+        routeChange={routeChange}
+        links={routingLinks} />
     : undefined;
   const diagnosticHref = repairReviewHref(order.id, "authorization", context);
   if (diagnosticPending) {

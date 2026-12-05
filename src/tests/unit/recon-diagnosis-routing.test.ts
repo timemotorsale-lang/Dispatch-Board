@@ -34,7 +34,9 @@ function fixture() {
     },
     enterpriseDomainEvent: {
       findFirst: vi.fn(({ where }) => [...events].reverse().find(event => event.eventType === where.eventType)),
-      findMany: vi.fn(() => [...events].reverse()),
+      findMany: vi.fn(({ where, take }) => [...events].reverse().filter(event =>
+        typeof where.eventType === "string" ? event.eventType === where.eventType : where.eventType.in.includes(event.eventType),
+      ).slice(0, take)),
       create: vi.fn(({ data }) => { events.push({ ...data, createdAt: now }); return { id: "evt-test" }; }),
     },
     enterpriseAuditEvent: { create: vi.fn() },
@@ -86,10 +88,55 @@ function fixture() {
   async function read() {
     return (await import("@/server/shop-planning/diagnosis-request")).readReconDiagnosisRouting(tx as never, ids.organizationId, ids.repairOrderId, order.vehicleId);
   }
-  return { repository, order, tx, custody, findings, outsideRequest, saveFindings, milestone, input, read };
+  function changeRoute(path: "BODYWORK" | "MECHANICAL" | "OUTSIDE_VENDOR", command = input(routingCommand["change-route"])) {
+    return repository.recordReconRouting(command, {
+      kind: "change-route", path, note: "New damage requires body and paint work.",
+      expectedVersion: command.expectedVersion, idempotencyKey: command.idempotencyKey,
+    }, false, now);
+  }
+  return { repository, order, tx, custody, findings, outsideRequest, saveFindings, milestone, input, read, changeRoute };
 }
 
 describe("recon diagnosis and outside repair routing", () => {
+  it("persists a diagnosis-to-bodywork plan and keeps the order, stage, findings and audit intact", async () => {
+    const f = fixture();
+    await expect(f.changeRoute("BODYWORK")).rejects.toThrow("until findings are saved");
+    await f.saveFindings();
+    const before = { ...f.order };
+    const findings = [...f.findings];
+    const command = f.input(routingCommand["change-route"]);
+    await f.changeRoute("BODYWORK", command);
+    await expect(f.changeRoute("BODYWORK", command)).resolves.toMatchObject({ duplicate: true });
+    expect(f.order).toEqual({ ...before, version: before.version + 1 });
+    expect(f.findings).toEqual(findings);
+    expect(f.custody).toEqual([]);
+    expect(f.tx.repairVendorWork.create).not.toHaveBeenCalled();
+    expect(f.tx.enterpriseAuditEvent.create).toHaveBeenLastCalledWith({ data: expect.objectContaining({ actorUserId: "manager-test", priorValue: { path: "MECHANICAL" }, newValue: { from: "MECHANICAL", to: "BODYWORK", note: "New damage requires body and paint work." } }) });
+    await expect(f.changeRoute("BODYWORK")).rejects.toThrow("different recon route");
+    await f.changeRoute("OUTSIDE_VENDOR");
+    const routing = await f.read();
+    expect(routing.plannedPath).toBe("OUTSIDE_VENDOR");
+    expect(routing.history.map(item => item.label)).toEqual(["Bodywork → Outside vendor", "Mechanical Repair → Bodywork", "Diagnosis findings saved", "In-house diagnosis requested"]);
+  });
+
+  it("keeps the existing vendor return path available and rejects stale or blocked changes", async () => {
+    const f = fixture();
+    await f.outsideRequest();
+    await f.milestone("dropoff");
+    await f.saveFindings();
+    const stale = f.input(routingCommand["change-route"]);
+    await expect(f.changeRoute("BODYWORK")).rejects.toThrow("physical return");
+    await f.milestone("return");
+    await expect(f.changeRoute("BODYWORK", stale)).rejects.toThrow(/version/i);
+    f.tx.repairVendorWork.count.mockReturnValueOnce(1);
+    await expect(f.changeRoute("BODYWORK")).rejects.toThrow("existing vendor workflow");
+    f.order.operatingState = "BLOCKED";
+    await expect(f.changeRoute("BODYWORK")).rejects.toThrow("repair-order blocker");
+    f.order.operatingState = "ACTIVE";
+    await f.changeRoute("BODYWORK");
+    expect((await f.read()).custody).toBe("RETURNED");
+    expect(f.custody.map(item => item.custodianType)).toEqual(["VENDOR", "DEALERSHIP"]);
+  });
   it("records rerouting, physical drop-off, findings and return on the same RO without moving to QC", async () => {
     const f = fixture();
     await f.milestone("inconclusive");
@@ -143,11 +190,18 @@ describe("recon diagnosis and outside repair routing", () => {
     };
     await expect(saveRepairDiagnosisWork(actor, ids.repairOrderId, "dropoff", { expectedVersion: 4, idempotencyKey: "dropoff" }, deps)).rejects.toThrow("Vehicle capability required");
     await expect(saveRepairDiagnosisWork(actor, ids.repairOrderId, "vendor-repair", { expectedVersion: 4, idempotencyKey: "review", scope: "Replace injectors" }, deps)).rejects.toThrow("Vehicle capability required");
+    await expect(saveRepairDiagnosisWork(actor, ids.repairOrderId, "change-route", { expectedVersion: 4, idempotencyKey: "route", path: "BODYWORK", note: "New scope" }, deps)).rejects.toThrow("Vehicle capability required");
     expect(recordReconRouting).not.toHaveBeenCalled();
   });
 
   it("rejects malformed proposed estimates instead of converting them silently", () => {
     expect(() => normalizeDiagnosisWork("vendor-repair", { expectedVersion: 2, idempotencyKey: "review", scope: "Injectors", estimate: "2e6" })).toThrow("dollar amount");
     expect(normalizeDiagnosisWork("vendor-repair", { expectedVersion: 2, idempotencyKey: "review", scope: "Injectors", estimate: "420.53" })).toMatchObject({ estimateAmountCents: 42053 });
+  });
+
+  it("requires a supported recon route and a reason", () => {
+    const base = { expectedVersion: 3, idempotencyKey: "route" };
+    expect(() => normalizeDiagnosisWork("change-route", { ...base, path: "UNKNOWN", note: "New scope" })).toThrow("valid recon route");
+    expect(() => normalizeDiagnosisWork("change-route", { ...base, path: "BODYWORK", note: "   " })).toThrow("Reason for changing the route is required");
   });
 });
