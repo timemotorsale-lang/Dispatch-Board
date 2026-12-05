@@ -3,10 +3,9 @@
 import { ArrowLeft, BadgeCheck, Building2, CarFront, Check, ChevronRight, ClipboardCheck, FileCheck2, Gauge, LockKeyhole, PackageCheck, ShieldCheck, Stethoscope, Truck, Wrench } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { FormEvent, ReactNode, useEffect, useId, useRef, useState } from "react";
+import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 import { buildReconBudgetSummary, formatMoneyCents } from "@/lib/recon-budget";
 import { copyEstimateForRevision, type RevisableEstimate } from "@/lib/estimate-revision";
-import { emptyManualLaborReview, estimateReviewScope, manualReviewComplete } from "@/lib/estimate-review";
 import { estimateControlsScope, initialEstimatePricing, type EstimateControls } from "@/lib/labor-guide-controls";
 import { flattenLaborOperationTaxonomy } from "@/server/diagnostics/labor-operation-taxonomy";
 import { laborOperationForLineKey } from "@/lib/labor-catalog-selection";
@@ -279,9 +278,6 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
   const defaultExpiresAt = defaultTime ? daysAfter(defaultTime, 7) : "";
   const [estimate, setEstimate] = useState<EstimateDraft>(createEstimateDraft(defaultPresentedAt, defaultExpiresAt));
   const [estimateLines, setEstimateLines] = useState<Line[]>([]);
-  const [manualLaborReview, setManualLaborReview] = useState({ ...emptyManualLaborReview });
-  const laborReviewDetails = useRef<HTMLDetailsElement>(null);
-  const laborReviewId = useId();
   const estimateLineDetails = useRef<HTMLDetailsElement>(null);
   const estimateSavedPanel = useRef<HTMLDivElement>(null);
   const [savedEstimateId, setSavedEstimateId] = useState<string | null>(null);
@@ -317,9 +313,6 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
   const reviewLines = estimateLines.length ? estimateLines : pendingLine ? [pendingLine] : [];
   const draftSubtotal = reviewLines.reduce((total, line) => total + line.unitPriceCents * line.quantity, 0);
   const estimateTotal = draftSubtotal + estimate.taxCents - estimate.discountCents;
-  const hasLaborReview = reviewLines.some(line => line.type === "LABOR");
-  const reviewScope = selected ? estimateReviewScope(selected.vehicle.id, reviewLines) : "";
-  const laborReviewed = hasLaborReview && manualReviewComplete(manualLaborReview, reviewScope);
   const latestDiagnosis = selected?.diagnosisVersions[0];
   const latestDecision = latestEstimate?.authorizations[0];
   const accepted = latestEstimate && latestDecision && ["ACCEPTED", "PARTIAL"].includes(latestDecision.disposition) ? { ...latestDecision, estimate: latestEstimate } : undefined;
@@ -821,14 +814,8 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
       setNotice(`Review the labor link for ${partWithoutLabor.description}. Choose a current labor line or clear the link before presenting.`);
       return;
     }
-    if (!correctedLines && selected && lineItems.some(line => line.type === "LABOR") &&
-        !manualReviewComplete(manualLaborReview, estimateReviewScope(selected.vehicle.id, lineItems))) {
-      setNotice("Before presenting, enter the engine, configuration and labor source, then confirm the review for these lines.");
-      focusEstimateDetails(laborReviewDetails.current);
-      return;
-    }
     const usesCatalog = lineItems.some(line => laborOperationForLineKey(line.key, flattenLaborOperationTaxonomy()));
-    const saved = await submit("PRESENT_ESTIMATE", { lineItems, ...(lineItems.some(line => line.type === "LABOR") ? { manualLaborReview } : {}), ...(usesCatalog ? { estimateControls } : {}), taxCents: estimate.taxCents, discountCents: estimate.discountCents, taxBoundary: estimate.taxBoundary, presentationChannel: estimate.presentationChannel, presentedAt: estimate.presentedAt, expiresAt: estimate.expiresAt, ...(revisionSource ? { assumptions: revisionNotes, optionGroups: revisionOptions } : {}) }, revisionSource ? `Revise estimate v${revisionSource.version} (${revisionSource.id}): ${revisionReason.trim()}` : vendorPath ? "Present an immutable estimate version from the approved outside-vendor scope." : "Present an immutable estimate version from diagnostic evidence.");
+    const saved = await submit("PRESENT_ESTIMATE", { lineItems, estimateWorkflow: "WORKBENCH_ESTIMATE", ...(usesCatalog ? { estimateControls } : {}), taxCents: estimate.taxCents, discountCents: estimate.discountCents, taxBoundary: estimate.taxBoundary, presentationChannel: estimate.presentationChannel, presentedAt: estimate.presentedAt, expiresAt: estimate.expiresAt, ...(revisionSource ? { assumptions: revisionNotes, optionGroups: revisionOptions } : {}) }, revisionSource ? `Revise estimate v${revisionSource.version} (${revisionSource.id}): ${revisionReason.trim()}` : vendorPath ? "Present an immutable estimate version from the approved outside-vendor scope." : "Present an immutable estimate version from diagnostic evidence.");
     if (saved) {
       setEstimateLines([]);
       resetEstimateDraft("LINE-1");
@@ -1507,15 +1494,8 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
                 <p>{displayNotice}</p>
                 {directPath && displayNotice.includes("Save the bodywork repair scope first") ? <button className={styles.inlineNavAction} onClick={() => navigateToInternalTarget("#repair-planning-step-2")} type="button">Open bodywork scope<ChevronRight /></button> : null}
               </div> : null}
-              {hasLaborReview && <details ref={laborReviewDetails} id={laborReviewId}><summary>{laborReviewed ? "Labor review complete" : "Labor review details"}</summary>
-                {([ ["engine", "Engine / powertrain"], ["configuration", "Configuration / relevant options"], ["source", "Labor-hour and applicability source"], ["limitations", "Limitations / assumptions"] ] as const).map(([key, label]) => <Field key={key} label={label}><input maxLength={2000} value={manualLaborReview[key]} onChange={event => setManualLaborReview({ ...manualLaborReview, [key]: event.target.value, scope: "" })} /></Field>)}
-                <label><input type="checkbox" checked={Boolean(reviewScope && manualLaborReview.scope === reviewScope)} onChange={event => setManualLaborReview({ ...manualLaborReview, scope: event.target.checked ? reviewScope : "" })} />I reviewed this vehicle and exact work. This is not OEM verification.</label>
-              </details>}
               {estimateLines.some(line => laborOperationForLineKey(line.key, flattenLaborOperationTaxonomy())) && <EstimateControlsPanel controls={estimateControls} scope={estimateControlsScope(selected.vehicle.id, estimateLines, estimateControls)} labor={estimateLines.flatMap(line => { const operation = laborOperationForLineKey(line.key, flattenLaborOperationTaxonomy()); return operation ? [operation] : []; })} parts={estimateLines.filter(line => line.type === "PART").map(line => ({ key: line.key, label: line.description }))} onChange={setEstimateControls} canOverrideLaborRate={canOverrideLaborRate} shopLaborRate={defaultLaborRate} />}
-              {hasLaborReview && !laborReviewed ? <footer className={styles.submit}>
-                <span>Review labor for this vehicle before presenting the estimate.</span>
-                <button type="button" disabled={busy} aria-controls={laborReviewId} onClick={() => focusEstimateDetails(laborReviewDetails.current)}>Complete labor review</button>
-              </footer> : <Submit busy={busy} disabled={Boolean(savedEstimateId && !reviewLines.length)}>{revisionSource ? "Save revised estimate version" : "Present estimate version"}</Submit>}
+              <Submit busy={busy} disabled={Boolean(savedEstimateId && !reviewLines.length)}>{revisionSource ? "Save revised estimate version" : "Present estimate version"}</Submit>
               {focusStep === 3 && estimateNextHref && !estimateLines.length && !estimate.description.trim() && !estimate.plannedCorrection.trim() && (savedEstimateId || latestEstimate?.id) && <div ref={estimateSavedPanel} tabIndex={-1}>
                 <EstimateWorkflowNextStep repairOrderId={selected.id} estimateId={savedEstimateId ?? latestEstimate!.id} nextHref={estimateNextHref} reviewWorkflow />
               </div>}

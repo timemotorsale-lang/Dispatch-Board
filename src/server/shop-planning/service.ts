@@ -136,6 +136,7 @@ export async function presentRepairEstimate(actor:AuthenticatedUser|null,repairO
   const context=deps(input),data=normalizeEstimate(value,context.now()),{ro,user}=await mutationContext(actor,repairOrderId,context);
   const reviewValue=(value as Record<string,unknown>).manualLaborReview;
   const staffQuote=(value as Record<string,unknown>).estimateWorkflow==="STAFF_QUOTE";
+  const workbenchEstimate=(value as Record<string,unknown>).estimateWorkflow==="WORKBENCH_ESTIMATE";
   const collisionValue=(value as Record<string,unknown>).collisionReview;
   const collision=collisionValue === undefined ? null : normalizeBodyDraft(collisionValue);
   if(!collision&&Array.isArray(data.optionGroups)&&data.optionGroups.some(group=>group&&typeof group==="object"&&"type" in group&&group.type==="AUTOBODY_PROVENANCE"))throw new Error("Collision provenance requires a validated collision review.");
@@ -150,10 +151,13 @@ export async function presentRepairEstimate(actor:AuthenticatedUser|null,repairO
     data.assumptions=[data.assumptions,`Collision scope reviewed by ${user.name}. Source: ${collision.release}; estimator-entered manual allowances, not OEM verified. Applicable technical methods and fitment remain subject to recorded references.`].filter(Boolean).join("\n");
   }
   if (staffQuote || (value as Record<string,unknown>).chargesPolicy === SERVICE_CHARGES_POLICY) validateShopSupplies(data.lineItems);
-  if(!staffQuote && (reviewValue!==undefined || data.lineItems.some(line=>line.type==="LABOR"))){
+  const hasLabor = data.lineItems.some(line=>line.type==="LABOR");
+  if(!staffQuote && (reviewValue!==undefined || (hasLabor && (!workbenchEstimate || collision)))){
     const review=validateManualReview(reviewValue);
     if(!manualReviewComplete(review,estimateReviewScope(ro.vehicle.id,data.lineItems)))throw new Error("Manual labor review is incomplete or the vehicle/work changed. Review again before presenting.");
     data.assumptions=[data.assumptions,`Manual review (not OEM verified). Engine: ${review.engine}. Configuration: ${review.configuration}. Source: ${review.source}. Limitations: ${review.limitations || "None stated"}. Presenter: ${user.name} (${user.id}). Recorded: ${data.presentedAt.toISOString()}.`].filter(Boolean).join("\n");
+  } else if(workbenchEstimate && hasLabor) {
+    data.assumptions=[data.assumptions,`Workbench labor estimate (not OEM verified). Presenter: ${user.name} (${user.id}). Recorded: ${data.presentedAt.toISOString()}.`].filter(Boolean).join("\n");
   }
   const catalog = flattenLaborOperationTaxonomy();
   const selectedCatalog = data.lineItems.filter(line=>line.type==="LABOR").flatMap(line=>{

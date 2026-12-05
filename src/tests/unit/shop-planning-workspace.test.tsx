@@ -35,6 +35,9 @@ describe("Shop Planning diagnostic release workspace", () => {
     expect(markup).toContain("What should be done?");
     expect(markup).toContain("Pricing and estimate terms");
     expect(markup).toContain("Unit price ($)");
+    expect(markup).toContain("Present estimate version");
+    expect(markup).not.toContain("Complete labor review");
+    expect(markup).not.toContain("Labor-hour and applicability source");
     expect(markup).toContain('<option value="PART">Part</option>');
     expect(markup).toContain("Open full Labor Guide");
     expect(markup).toContain("Evidence ledger");
