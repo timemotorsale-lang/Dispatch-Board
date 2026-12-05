@@ -29,6 +29,20 @@ const stageLabels: Record<InventoryLifecycleStage, string> = {
 function daysBetween(now: Date, then: Date) { return Math.max(0, Math.floor((now.getTime() - then.getTime()) / 86_400_000)); }
 function average(values: number[]) { return values.length ? Math.round((values.reduce((sum, value) => sum + value, 0) / values.length) * 10) / 10 : null; }
 
+type StageNavigationUnit = Pick<InventoryControlTowerSourceUnit, "lifecycleStage" | "operatingState" | "stageStartedAt" | "targetAt">;
+
+export function summarizeControlTowerStageNavigation(units: StageNavigationUnit[], now: Date) {
+  return inventoryLifecycleStages.map((stage) => {
+    const population = units.filter((unit) => unit.lifecycleStage === stage);
+    return {
+      stage,
+      count: population.length,
+      attention: population.some((unit) => unit.operatingState === "BLOCKED" || (unit.targetAt < now && unit.operatingState !== "CLOSED")),
+      averageStageAgeDays: average(population.map((unit) => daysBetween(now, unit.stageStartedAt))),
+    };
+  });
+}
+
 export function buildInventoryControlTowerProjection(units: InventoryControlTowerSourceUnit[], now: Date, filters: { stage?: InventoryLifecycleStage; locationId?: string; inventoryUnitId?: string } = {}) {
   const items = units.map((unit) => ({
     ...unit,
@@ -49,7 +63,8 @@ export function buildInventoryControlTowerProjection(units: InventoryControlTowe
     const population = items.filter((item) => item.ageDays >= band.minimum && item.ageDays <= band.maximum);
     return { key: band.key, label: band.label, count: population.length, exposureCents: population.reduce((sum, item) => sum + item.exposureCents, 0) };
   });
-  const priorityWork = [...items].sort((left, right) => Number(right.operatingState === "BLOCKED") - Number(left.operatingState === "BLOCKED") || Number(right.overdue) - Number(left.overdue) || left.targetAt.getTime() - right.targetAt.getTime()).slice(0, 10).map((item) => ({ id: item.id, inventoryNumber: item.inventoryNumber, vehicle: [item.vehicle.year, item.vehicle.make, item.vehicle.model].filter(Boolean).join(" ") || item.vehicle.vehicleNumber, stage: item.lifecycleStage, stageLabel: stageLabels[item.lifecycleStage], operatingState: item.operatingState, owner: item.ownerUser.name, location: item.location.name, nextAction: item.nextAction, blocker: item.stateReason, overdue: item.overdue, targetAt: item.targetAt, ageDays: item.ageDays, exposureCents: item.exposureCents }));
+  const sortedWork = [...items].sort((left, right) => Number(right.operatingState === "BLOCKED") - Number(left.operatingState === "BLOCKED") || Number(right.overdue) - Number(left.overdue) || left.targetAt.getTime() - right.targetAt.getTime()).slice(0, filters.stage ? undefined : 10).map((item) => ({ id: item.id, inventoryNumber: item.inventoryNumber, vehicle: [item.vehicle.year, item.vehicle.make, item.vehicle.model].filter(Boolean).join(" ") || item.vehicle.vehicleNumber, stage: item.lifecycleStage, stageLabel: stageLabels[item.lifecycleStage], operatingState: item.operatingState, owner: item.ownerUser.name, location: item.location.name, nextAction: item.nextAction, blocker: item.stateReason, overdue: item.overdue, targetAt: item.targetAt, ageDays: item.ageDays, exposureCents: item.exposureCents }));
+  const priorityWork = sortedWork.slice(0, 10);
   const selectedAsset = items.find((item) => item.id === filters.inventoryUnitId) ?? (priorityWork.length ? items.find((item) => item.id === priorityWork[0]?.id) ?? null : null);
   const excludedCurrencyEntries = units.flatMap((unit) => unit.costEntries).filter((cost) => cost.status !== "VOID" && cost.currency !== "USD").length;
   const partialReasons = excludedCurrencyEntries ? [`${excludedCurrencyEntries} non-USD cost entries excluded; no approved conversion source is active.`] : [];
@@ -58,6 +73,8 @@ export function buildInventoryControlTowerProjection(units: InventoryControlTowe
     filters: { stage: filters.stage ?? null, locationId: filters.locationId ?? null, inventoryUnitId: filters.inventoryUnitId ?? null },
     totals: { units: items.length, overdue: items.filter((item) => item.overdue).length, blocked: items.filter((item) => item.operatingState === "BLOCKED").length, waiting: items.filter((item) => item.operatingState === "WAITING").length, unowned: items.filter((item) => !item.ownerUser.id).length, exposureCents: items.reduce((sum, item) => sum + item.exposureCents, 0) },
     byStage, byLocation, agingBands, priorityWork, selectedAsset, items,
+    stageWork: filters.stage ? sortedWork : null,
+    navigationStages: summarizeControlTowerStageNavigation(units, now),
     dependentSources: { shopRecon: { status: "UNAVAILABLE" as const, reason: "R3 has no reconciled RepairOrder dependency projection." }, parts: { status: "UNAVAILABLE" as const, reason: "R3 has no reconciled parts-demand dependency projection." }, reviewsApprovals: { status: "UNAVAILABLE" as const, reason: "R3 has no exact-version review and approval projection." }, recommendations: { status: "UNAVAILABLE" as const, reason: "No governed disposition recommendation model is active in R3." } }
   };
 }
@@ -75,8 +92,16 @@ export async function getInventoryControlTowerProjection(actor: AuthenticatedUse
   const locationId = typeof query.locationId === "string" && query.locationId.trim() ? query.locationId : undefined;
   const inventoryUnitId = typeof query.inventoryUnitId === "string" && query.inventoryUnitId.trim() ? query.inventoryUnitId : undefined;
   if (locationId) assertVehicleCapability({ actor: context.user, capability: "INVENTORY_UNIT_VIEW" as VehicleCapability, grants: context.grants, locationId, now: context.now() });
-  const units = await prisma.inventoryUnit.findMany({ where: { organizationId: context.organizationId, closedAt: null, ...(stage ? { lifecycleStage: stage } : {}), ...(locationId ? { locationId } : {}) }, select: { id: true, inventoryNumber: true, lifecycleStage: true, operatingState: true, targetAt: true, stageStartedAt: true, financialAcquiredAt: true, nextAction: true, stateReason: true, locationId: true, location: { select: { code: true, name: true } }, vehicle: { select: { id: true, vehicleNumber: true, stockNumber: true, year: true, make: true, model: true, vin: true } }, ownerUser: { select: { id: true, name: true } }, costEntries: { select: { amountCents: true, currency: true, status: true, category: true, confidence: true } } }, orderBy: [{ targetAt: "asc" }, { inventoryNumber: "asc" }] });
-  const base = buildInventoryControlTowerProjection(units as InventoryControlTowerSourceUnit[], context.now(), { stage, locationId, inventoryUnitId }), unitIds = units.map((unit) => unit.id), selectedId = base.selectedAsset?.id ?? null, manager = isManager(context.user);
+  const scope = { organizationId: context.organizationId, closedAt: null, ...(locationId ? { locationId } : {}) };
+  const [units, mapUnits] = await Promise.all([
+    prisma.inventoryUnit.findMany({ where: { ...scope, ...(stage ? { lifecycleStage: stage } : {}) }, select: { id: true, inventoryNumber: true, lifecycleStage: true, operatingState: true, targetAt: true, stageStartedAt: true, financialAcquiredAt: true, nextAction: true, stateReason: true, locationId: true, location: { select: { code: true, name: true } }, vehicle: { select: { id: true, vehicleNumber: true, stockNumber: true, year: true, make: true, model: true, vin: true } }, ownerUser: { select: { id: true, name: true } }, costEntries: { select: { amountCents: true, currency: true, status: true, category: true, confidence: true } } }, orderBy: [{ targetAt: "asc" }, { inventoryNumber: "asc" }] }),
+    stage ? prisma.inventoryUnit.findMany({
+      where: { ...scope, lifecycleStage: { not: stage } },
+      select: { lifecycleStage: true, operatingState: true, stageStartedAt: true, targetAt: true },
+    }) : Promise.resolve([]),
+  ]);
+  const now = context.now();
+  const base = buildInventoryControlTowerProjection(units as InventoryControlTowerSourceUnit[], now, { stage, locationId, inventoryUnitId }), unitIds = units.map((unit) => unit.id), selectedId = base.selectedAsset?.id ?? null, manager = isManager(context.user);
   const [events, repairOrders, excludedCustomerRepairs, frontline, retail, dispositions, checkpoints, conflicts, deadLetters, tasks, audits, commands] = await Promise.all([
     unitIds.length ? prisma.inventoryUnitStateEvent.findMany({ where: { organizationId: context.organizationId, inventoryUnitId: { in: unitIds } }, select: { inventoryUnitId: true, fromStage: true, toStage: true, occurredAt: true }, orderBy: { occurredAt: "asc" } }) : Promise.resolve([]),
     unitIds.length ? prisma.repairOrder.findMany({ where: { organizationId: context.organizationId, inventoryUnitId: { in: unitIds } }, select: { id: true, inventoryUnitId: true, origin: true, operatingState: true, stage: true, partDemands: { select: { quantityRequired: true, quantityReserved: true, status: true, requiredAt: true, requisitions: { select: { selectedOffer: { select: { estimatedArrivalAt: true } } } } } }, repairJobs: { select: { status: true } } } }) : Promise.resolve([]),
@@ -102,7 +127,7 @@ export async function getInventoryControlTowerProjection(actor: AuthenticatedUse
   const selectedRepairOrders = selectedId ? repairOrders.filter((order) => order.inventoryUnitId === selectedId) : [], selectedDecisions = selectedId ? decisionItems.filter((item) => item.inventoryUnitId === selectedId) : [];
   const selectedContext = selectedId ? { inventoryUnitId: selectedId, repairOrders: selectedRepairOrders, parts: { openDemands: selectedRepairOrders.flatMap((order) => order.partDemands).filter((item) => ["OPEN", "PARTIALLY_RESERVED"].includes(item.status)).length, unreservedUnits: selectedRepairOrders.flatMap((order) => order.partDemands).reduce((sum, item) => sum + Math.max(0, item.quantityRequired - item.quantityReserved), 0) }, tasks, decisions: selectedDecisions, auditEvents: audits, commands, validCommands: ["Open Inventory Unit", ...(selectedRepairOrders.length ? ["Open Shop & Recon", "Open Parts Operations"] : []), ...(selectedDecisions.length ? ["Open Reviews & Approvals"] : [])], fieldRestrictions: ["VIN and evidence access remain capability-filtered.", manager ? "Manager audit and command history is visible." : "Decision payloads, audit history, and command history require manager authority.", "This projection cannot execute generic lifecycle transitions."] } : null;
   const connectedReasons = [...base.partialReasons, ...(health.status === "ATTENTION" ? ["Lifecycle health has open conflicts, dead letters, or lagging projections."] : [])];
-  return { ...base, contractVersion: "r3.2", projectionVersion: "inventory-lifecycle-connected-v1", freshness: connectedReasons.length ? "PARTIAL" as const : "COMPLETE" as const, dataQualityGrade: connectedReasons.length ? "B" as const : "A" as const, partialReasons: connectedReasons, stageFlow, crossLane, decisions, capital, selectedContext, health, dependentSources: { shopRecon: { status: "CONNECTED" as const, reason: `${crossLane.activeOrders} active inventory-recon RepairOrders.` }, parts: { status: "CONNECTED" as const, reason: `${crossLane.waitingPartDemands} unresolved Parts demands.` }, reviewsApprovals: { status: "CONNECTED" as const, reason: `${decisions.approvals} governed approvals in scope.` }, recommendations: { status: "CONNECTED" as const, reason: `${decisions.recommendations} governed disposition recommendations in scope.` } } };
+  return { ...base, navigationStages: stage ? summarizeControlTowerStageNavigation([...units, ...mapUnits], now) : base.navigationStages, contractVersion: "r3.2", projectionVersion: "inventory-lifecycle-connected-v1", freshness: connectedReasons.length ? "PARTIAL" as const : "COMPLETE" as const, dataQualityGrade: connectedReasons.length ? "B" as const : "A" as const, partialReasons: connectedReasons, stageFlow, crossLane, decisions, capital, selectedContext, health, dependentSources: { shopRecon: { status: "CONNECTED" as const, reason: `${crossLane.activeOrders} active inventory-recon RepairOrders.` }, parts: { status: "CONNECTED" as const, reason: `${crossLane.waitingPartDemands} unresolved Parts demands.` }, reviewsApprovals: { status: "CONNECTED" as const, reason: `${decisions.approvals} governed approvals in scope.` }, recommendations: { status: "CONNECTED" as const, reason: `${decisions.recommendations} governed disposition recommendations in scope.` } } };
 }
 
 export type InventoryControlTowerProjection = Awaited<ReturnType<typeof getInventoryControlTowerProjection>>;
