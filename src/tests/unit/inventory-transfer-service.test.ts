@@ -11,7 +11,7 @@ vi.mock("@/server/db/client", () => ({ prisma: {
 vi.mock("@/server/enterprise-command/repository", () => ({ createEnterpriseCommandRepository: () => ({ listCapabilityGrants: mocks.grants, listFeatureFlags: mocks.flags }) }));
 vi.mock("@/server/enterprise-command/service", () => ({ evaluateVehicleOperationsFeature: mocks.rollout }));
 vi.mock("@/server/vehicle-registry/service", () => ({ createRegistryVehicle: mocks.create }));
-import { applyInventoryImport, exportInventory, previewInventoryImport } from "@/server/inventory-transfer/service";
+import { applyInventoryImport, exportInventory, previewInventoryImport, readInventoryWorkbook } from "@/server/inventory-transfer/service";
 
 const user: AuthenticatedUser = { id: "staff", name: "Staff", email: "staff@example.test", isActive: true, roles: ["Staff"], duties: { all: ["Import inventory records", "Export inventory data"], direct: [], roleDefaults: [] } };
 const input = { locationId: "lot", csv: "VIN,Stock\n1HGCM82633A004352,00123", mapping: { vin: "VIN", stockNumber: "Stock" } };
@@ -35,6 +35,42 @@ describe("inventory transfer authorization and execution", () => {
     await expect(previewInventoryImport({ ...user, duties: { all: [], direct: [], roleDefaults: [] } }, input)).rejects.toThrow("capability required");
     expect(mocks.vehicle).not.toHaveBeenCalled();
   });
+  it("denies workbook inspection before interpreting workbook bytes", async () => {
+    await expect(readInventoryWorkbook(null, { locationId: "lot", workbook: "not base64" })).rejects.toThrow("Authentication required");
+    mocks.grants.mockResolvedValue([{ capability: "VEHICLE_IDENTITY_CREATE", effect: "DENY", locationId: "lot", validFrom: new Date(0), validTo: null }]);
+    await expect(readInventoryWorkbook(user, { locationId: "lot", workbook: "not base64" })).rejects.toThrow("EXPLICIT_DENY");
+    expect(mocks.auditCreate).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it("previews good rows even when a different mapped row contains an oversized value", async () => {
+    const result = await previewInventoryImport(user, {
+      locationId: "lot", csv: "VIN,Make,Unused\n1HGCM82633A004352,Honda," + "z".repeat(801) + "\n1M8GDM9AXKP042788," + "x".repeat(501) + ",",
+      mapping: { vin: "VIN", make: "Make" }
+    });
+    expect(result.rows.map(row => row.status)).toEqual(["READY", "INVALID"]);
+    expect(result.rows[0].values).not.toHaveProperty("Unused");
+    expect(result.rows[1].message).toContain("Make must be 500");
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it("allows read-only spreadsheet review during a rollout pause without saving an applicable batch", async () => {
+    mocks.rollout.mockReturnValue({ executable: false, reason: "MASTER_DISABLED" });
+    const { csv, ...request } = input;
+    const spreadsheet = Buffer.from(csv + "\nshort-row", "utf8").toString("base64");
+    const result = await previewInventoryImport(user, { ...request, spreadsheet });
+    expect(result).toMatchObject({ batchId: null, pausedReason: "MASTER_DISABLED", rows: [
+      { status: "READY" }, { status: "INVALID", row: 3, vehicle: "Unknown vehicle" },
+    ] });
+    expect(mocks.auditCreate).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+    await expect(applyInventoryImport(user, { batchId: result.batchId })).rejects.toThrow("Preview the file");
+  });
+  it("still rejects malformed legacy CSV requests before saving an import batch", async () => {
+    await expect(previewInventoryImport(user, { ...input, csv: input.csv + "\nshort-row" })).rejects.toThrow("Row 3");
+    expect(mocks.auditCreate).not.toHaveBeenCalled();
+  });
+
   it("honors location denials and master shutdown before preview or import", async () => {
     mocks.grants.mockResolvedValue([{ capability: "VEHICLE_IDENTITY_CREATE", effect: "DENY", locationId: "lot", validFrom: new Date(0), validTo: null }]);
     await expect(previewInventoryImport(user, input)).rejects.toThrow("EXPLICIT_DENY");

@@ -14,7 +14,7 @@ test("compact vendor billing routes drafts to the correct balance", async ({ pag
     const vendor = await db.vendor.create({ data: { organizationId: "org-time-motor-sales", vendorNumber: tag, name: "Synthetic balance cards vendor", normalizedName: tag, category: "TIRE_VENDOR" } });
     await page.context().route("**/api/coo-workbook/rhythm*", route => route.fulfill({ status: 503, json: {} }));
     expect((await page.request.post("/api/auth/login", { data: { email: "morgan.manager@local.test", password: "dispatch123!" } })).ok()).toBe(true);
-    const path = `/customers/vendors/${vendor.id}`;
+    const path = `/customers/vendors/${vendor.id}/billing`;
     await page.goto(path);
     const panel = page.getByRole("region", { name: "Vendor billing and agreements" });
     const receivable = panel.getByRole("region", { name: "They owe us", exact: true });
@@ -93,7 +93,7 @@ test("a vendor repair payment and company loan principal remain separately recor
     const work = await db.vendorWorkJob.create({ data: { organizationId, vendorId: vendor.id, jobNumber: tag, vehicleReference: "Synthetic Toyota", workType: "Repair", serviceDate: new Date("2026-07-02"), amount: 600 } });
     await page.context().route("**/api/coo-workbook/rhythm*", route => route.fulfill({ status: 503, json: {} }));
     expect((await page.request.post("/api/auth/login", { data: { email: "morgan.manager@local.test", password: "dispatch123!" } })).ok()).toBe(true);
-    const url = `/api/vendors/${vendor.id}/billing`, path = `/customers/vendors/${vendor.id}`;
+    const url = `/api/vendors/${vendor.id}/billing`, path = `/customers/vendors/${vendor.id}/billing`;
     const command = async (action: string, data: Record<string, unknown>) => {
       const response = await page.request.post(url, { data: { ...data, action, commandKey: randomUUID() } });
       expect(response.ok(), await response.text()).toBe(true);

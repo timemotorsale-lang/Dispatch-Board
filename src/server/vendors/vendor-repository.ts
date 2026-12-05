@@ -1,3 +1,4 @@
+import type { VendorNoteKind } from "@/lib/vendor-profile-layout";
 import { randomUUID } from "node:crypto";
 
 import { Prisma } from "@prisma/client";
@@ -48,12 +49,14 @@ export type VendorListRecord = {
 };
 
 export type VendorProfileRecord = VendorListRecord & {
+  billingExpandedByDefault: boolean | null;
   addressSummary: string | null;
   websiteOrPortalUrl: string | null;
   notes: string | null;
   vendorNotes: Array<{
     id: string;
     body: string;
+    kind: VendorNoteKind;
     authorUser: VendorUserRecord | null;
     createdAt: Date;
   }>;
@@ -115,11 +118,13 @@ type VendorRow = {
   updatedByUserId: string | null;
   updatedByUserName: string | null;
   updatedByUserEmail: string | null;
+  billingExpandedByDefault: boolean | null;
   noteCount: bigint;
   linkedRecordCount: bigint;
 };
 
 type VendorNoteRow = {
+  kind: VendorNoteKind;
   id: string;
   body: string;
   createdAt: Date;
@@ -128,7 +133,7 @@ type VendorNoteRow = {
   authorUserEmail: string | null;
 };
 
-type VendorProtectedNoteRow = VendorNoteRow;
+type VendorProtectedNoteRow = Omit<VendorNoteRow, "kind">;
 
 type VendorActivityRow = {
   id: string;
@@ -251,6 +256,7 @@ function baseVendorSelect(whereSql: Prisma.Sql) {
       v."websiteOrPortalUrl",
       v."accountReference",
       v."notes",
+      v."billingExpandedByDefault",
       v."createdAt",
       v."updatedAt",
       owner."id" AS "ownerUserId",
@@ -307,6 +313,7 @@ async function getVendorProfile(organizationId: string, vendorIdInput: string) {
     prisma.$queryRaw<VendorNoteRow[]>(Prisma.sql`
       SELECT
         note."id",
+        note."kind",
         note."body",
         note."createdAt",
         author."id" AS "authorUserId",
@@ -424,6 +431,7 @@ async function getVendorProfile(organizationId: string, vendorIdInput: string) {
       uploadedByUser: userFromParts(document.uploadedByUserId, document.uploadedByUserName, document.uploadedByUserEmail)
     })),
     notes: row.notes,
+    billingExpandedByDefault: row.billingExpandedByDefault,
     invoiceBatches,
     protectedNoteCount: await prisma.$queryRaw<Array<{ count: bigint }>>(Prisma.sql`
       SELECT COUNT(*) AS count FROM "VendorProtectedNote"
@@ -433,6 +441,7 @@ async function getVendorProfile(organizationId: string, vendorIdInput: string) {
     vendorNotes: notes.map((note) => ({
       authorUser: userFromParts(note.authorUserId, note.authorUserName, note.authorUserEmail),
       body: note.body,
+      kind: note.kind,
       createdAt: note.createdAt,
       id: note.id
     })),
@@ -481,12 +490,12 @@ export function createVendorRepository() {
         INSERT INTO "Vendor" (
           "id", "organizationId", "vendorNumber", "name", "normalizedName", "category", "status",
           "primaryContactName", "primaryPhone", "primaryEmail", "addressSummary", "websiteOrPortalUrl",
-          "accountReference", "ownerUserId", "notes", "createdByUserId", "updatedByUserId", "updatedAt"
+          "accountReference", "ownerUserId", "notes", "billingExpandedByDefault", "createdByUserId", "updatedByUserId", "updatedAt"
         )
         VALUES (
           ${id}, ${organizationId}, ${vendorNumber}, ${input.name}, ${normalizeVendorName(input.name)}, ${input.category}::"VendorCategory", ${input.status}::"VendorStatus",
           ${input.primaryContactName ?? null}, ${input.primaryPhone ?? null}, ${input.primaryEmail ?? null}, ${input.addressSummary ?? null}, ${input.websiteOrPortalUrl ?? null},
-          ${input.accountReference ?? null}, ${input.ownerUserId ?? null}, ${input.notes ?? null}, ${actorUserId}, ${actorUserId}, CURRENT_TIMESTAMP
+          ${input.accountReference ?? null}, ${input.ownerUserId ?? null}, ${input.notes ?? null}, ${input.billingExpandedByDefault ?? null}, ${actorUserId}, ${actorUserId}, CURRENT_TIMESTAMP
         )
       `);
       const vendor = await getVendorProfile(organizationId, id);
@@ -509,6 +518,7 @@ export function createVendorRepository() {
           "accountReference" = ${input.accountReference ?? null},
           "ownerUserId" = ${input.ownerUserId ?? null},
           "notes" = ${input.notes ?? null},
+          ${input.billingExpandedByDefault === undefined ? Prisma.empty : Prisma.sql`"billingExpandedByDefault" = ${input.billingExpandedByDefault},`}
           "updatedByUserId" = ${actorUserId},
           "updatedAt" = CURRENT_TIMESTAMP
         WHERE "organizationId" = ${organizationId} AND "id" = ${vendorIdInput}
@@ -517,33 +527,18 @@ export function createVendorRepository() {
       if (!vendor) throw new Error("Vendor not found.");
       return vendor;
     },
-    async addNote(organizationId: string, vendorIdInput: string, authorUserId: string, body: string) {
-      const id = vendorId();
-      await prisma.$executeRaw(Prisma.sql`
-        INSERT INTO "VendorNote" ("id", "organizationId", "vendorId", "authorUserId", "body", "updatedAt")
-        VALUES (${id}, ${organizationId}, ${vendorIdInput}, ${authorUserId}, ${body}, CURRENT_TIMESTAMP)
-      `);
-      const rows = await prisma.$queryRaw<VendorNoteRow[]>(Prisma.sql`
-        SELECT
-          note."id",
-          note."body",
-          note."createdAt",
-          author."id" AS "authorUserId",
-          author."name" AS "authorUserName",
-          author."email" AS "authorUserEmail"
-        FROM "VendorNote" note
-        LEFT JOIN "User" author ON author."id" = note."authorUserId"
-        WHERE note."id" = ${id}
-        LIMIT 1
-      `);
-      const note = rows[0];
-      if (!note) throw new Error("Vendor note could not be loaded.");
-      return {
-        authorUser: userFromParts(note.authorUserId, note.authorUserName, note.authorUserEmail),
-        body: note.body,
-        createdAt: note.createdAt,
-        id: note.id
-      };
+    async addNote(organizationId: string, vendorIdInput: string, authorUserId: string, body: string, kind: VendorNoteKind, message: string) {
+      return prisma.$transaction(async db => {
+        const note = await db.vendorNote.create({
+          data: { id: vendorId(), organizationId, vendorId: vendorIdInput, authorUserId, body, kind },
+          include: { authorUser: { select: { id: true, name: true, email: true } } }
+        });
+        const activity = await db.vendorActivity.create({
+          data: { id: vendorId(), organizationId, vendorId: vendorIdInput, actorUserId: authorUserId,
+            type: "NOTE_ADDED", message, metadata: { noteId: note.id, kind } }
+        });
+        return { note, activity };
+      });
     },
     async listProtectedNotes(organizationId: string, vendorIdInput: string) {
       const rows = await prisma.$queryRaw<VendorProtectedNoteRow[]>(Prisma.sql`

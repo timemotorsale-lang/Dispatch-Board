@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { acquisitionGaps, purchaseBillAction } from "@/lib/accounting-console/purchases";
+import { acquisitionGaps, purchaseBillAction, vendorPurchaseHref } from "@/lib/accounting-console/purchases";
 import { normalizeBillingLines } from "@/lib/vendor-billing";
 
 describe("purchases", () => {
+  it("links directly to the vendor billing workspace without losing the intended bill action", () => {
+    expect(vendorPurchaseHref("vendor-1", "review", "bill-2")).toBe("/customers/vendors/vendor-1/billing?purchaseAction=review&billId=bill-2#vendor-billing");
+    expect(vendorPurchaseHref("vendor-1", "receive")).toBe("/customers/vendors/vendor-1/billing?purchaseAction=receive#vendor-billing");
+  });
   it("keeps legacy lines compatible and validates the new purchase classification", () => {
     const line = { description: "Transport", amount: "250", workJobId: "job-123" };
     expect(normalizeBillingLines([line])).toEqual([{ description: "Transport", amountCents: 25000, workJobId: "job-123" }]);

@@ -1,3 +1,4 @@
+import { vendorNoteLabels, type VendorNoteKind } from "@/lib/vendor-profile-layout";
 import { TaskTemplatePriority, WorkflowArea } from "@prisma/client";
 
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
@@ -60,6 +61,7 @@ export type VendorListItem = {
 };
 
 export type VendorProfile = VendorListItem & {
+  billingExpandedByDefault: boolean | null;
   addressSummary: string | null;
   websiteOrPortalUrl: string | null;
   notes: string | null;
@@ -69,6 +71,7 @@ export type VendorProfile = VendorListItem & {
   vendorNotes: Array<{
     id: string;
     body: string;
+    kind: VendorNoteKind;
     authorUser: VendorUserSummary | null;
     createdAt: string;
   }>;
@@ -229,6 +232,7 @@ function toProfile(vendor: NonNullable<Awaited<ReturnType<VendorRepository["getV
   return {
     ...toListItem({ ...vendor, _count: { vendorNotes: vendor.vendorNotes.length, recordLinks: vendor.recordLinks.length } }),
     addressSummary: vendor.addressSummary,
+    billingExpandedByDefault: vendor.billingExpandedByDefault,
     websiteOrPortalUrl: vendor.websiteOrPortalUrl,
     notes: vendor.notes,
     protectedNoteCount: vendor.protectedNoteCount,
@@ -240,6 +244,7 @@ function toProfile(vendor: NonNullable<Awaited<ReturnType<VendorRepository["getV
       id: note.id,
       authorUser: toUserSummary(note.authorUser),
       body: note.body,
+      kind: note.kind,
       createdAt: toVendorLocalTimestamp(note.createdAt)
     })),
     activities: vendor.activities.map((activity) => ({
@@ -451,21 +456,24 @@ export async function addVendorNote(user: AuthenticatedUser | null, vendorId: st
   const organizationId = INITIAL_ORGANIZATION.id;
   const vendor = await repository.getVendor(organizationId, vendorId);
   if (!vendor) throw errorForMissingVendor();
-  const note = await repository.addNote(organizationId, vendorId, user.id, input.body);
-  await repository.addActivity({
-    actorUserId: user.id,
-    message: `Update added by ${user.name}`,
-    metadata: { noteId: note.id },
-    organizationId,
-    type: "NOTE_ADDED",
-    vendorId
-  });
+  const { note, activity } = await repository.addNote(
+    organizationId, vendorId, user.id, input.body, input.kind,
+    vendorNoteLabels[input.kind] + " added by " + user.name
+  );
   return {
     note: {
       id: note.id,
       authorUser: toUserSummary(note.authorUser),
       body: note.body,
+      kind: input.kind,
       createdAt: toVendorLocalTimestamp(note.createdAt)
+    },
+    activity: {
+      id: activity.id,
+      actorUser: toUserSummary(note.authorUser),
+      message: activity.message,
+      type: activity.type,
+      createdAt: toVendorLocalTimestamp(activity.createdAt)
     }
   };
 }
