@@ -28,7 +28,8 @@ test("closes repair batches with or without an invoice number without recording 
       const job = await db.vendorWorkJob.create({ data: { ...jobData, jobNumber: batchNumber + "-LIVE", status: "BATCHED" } });
       const cancelled = await db.vendorWorkJob.create({ data: { ...jobData, jobNumber: batchNumber + "-CANCELLED", status: "CANCELLED" } });
 
-      await page.goto(`/customers/vendors/${vendorId}`);
+      await page.goto(`/customers/vendors/${vendorId}/billing`);
+      await page.getByText("Jobs & invoice batches", { exact: true }).first().click();
       await page.getByLabel("Active vendor work batch").selectOption(batch.id);
       await page.getByLabel("Invoice number", { exact: true }).fill(invoiceNumber);
       const response = page.waitForResponse(res => res.url().endsWith(`/invoice-batches/${batch.id}/close`) && res.request().method() === "POST");

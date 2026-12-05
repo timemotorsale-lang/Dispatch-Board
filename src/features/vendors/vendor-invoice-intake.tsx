@@ -12,7 +12,7 @@ type Entry = { id: string; file: File; saved: boolean; skipped?:boolean; result?
 type Result = { scan: InvoiceScan; jobs: InvoiceJob[]; duplicates: Array<{number:string;status:string}>; vendor:{name:string} };
 type PacketAnalysis={pages:InvoicePage[];groups:Array<{pages:number[]}>;jobs:InvoiceJob[];vendor:{name:string};documents:Array<{number:string;status:string;direction:string}>};
 export type VendorInvoiceIntakeHandle={open:(files:File[])=>void;process:(document:{id:string;fileName:string})=>void};
-export function VendorInvoiceIntake({vendorId, ref, onSaved, batches=[], defaultBatchId=""}: {vendorId:string;ref?:Ref<VendorInvoiceIntakeHandle>;onSaved:(batchId?:string)=>Promise<void>;batches?:Array<{id:string;batchNumber:string;title:string}>;defaultBatchId?:string}) {
+export function VendorInvoiceIntake({vendorId, ref, onSaved, onClosed, showActions = true, batches=[], defaultBatchId=""}: {vendorId:string;ref?:Ref<VendorInvoiceIntakeHandle>;onSaved:(batchId?:string)=>Promise<void>;onClosed?:()=>void;showActions?:boolean;batches?:Array<{id:string;batchNumber:string;title:string}>;defaultBatchId?:string}) {
   const [queue,setQueue]=useState<Entry[]>([]),[active,setActive]=useState(0),[scanner,setScanner]=useState(false),[open,setOpen]=useState(false);
   const [result,setResult]=useState<Result|null>(null),[review,setReview]=useState<Review|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState(""),[confirmed,setConfirmed]=useState(false);
   const dialog=useRef<HTMLDialogElement>(null),key=useRef(crypto.randomUUID()),locked=useRef(false);
@@ -49,7 +49,7 @@ export function VendorInvoiceIntake({vendorId, ref, onSaved, batches=[], default
     const next=checked&&!scan.dueDate&&scan.issueDate?{...scan,dueDate:scan.issueDate,dueDateSource:"REVIEW_POLICY" as const}:!checked&&scan.dueDateSource==="REVIEW_POLICY"?{...scan,dueDate:"",dueDateSource:undefined}:scan;
     return {...item,result:{...item.result,scan:next}};
   }));}
-  function close(){if(busy)return;if(queue.some(e=>!e.saved)&&!window.confirm("Discard the remaining invoice reviews? Saved drafts will remain."))return;setOpen(false);setQueue([]);setReview(null);setResult(null);setAnalysis(null);setBatchSource(null);}
+  function close(){if(busy)return;if(queue.some(e=>!e.saved)&&!window.confirm("Discard the remaining invoice reviews? Saved drafts will remain."))return;setOpen(false);setQueue([]);setReview(null);setResult(null);setAnalysis(null);setBatchSource(null);onClosed?.();}
   async function readPacket(){if(!batchSource||busy)return;setBusy(true);setError("");setAnalysis(null);try{const response=await fetch(endpoint.replace("invoice-scan","invoice-batch"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({documentId:batchSource.id,batchId:targetBatch})}),data=await response.json();if(!response.ok)throw new Error(data.error);setAnalysis(data);setRanges(formatInvoiceRanges(data.groups.map((g:{pages:number[]})=>g.pages)));}catch(e){setError(e instanceof Error?e.message:"Could not read this packet.");}finally{setBusy(false);}}
   async function buildEntries(data:PacketAnalysis,documentId:string,batchId:string,groups:number[][],dateTerms:boolean){
     const response=await fetch(`/api/vendors/${encodeURIComponent(vendorId)}/documents/${encodeURIComponent(documentId)}`,{cache:"no-store"});if(!response.ok)throw new Error("Could not open the original uploaded invoice.");
@@ -92,9 +92,11 @@ export function VendorInvoiceIntake({vendorId, ref, onSaved, batches=[], default
     }catch(e){setError(e instanceof Error?e.message:"Could not save. Retry this same invoice.");}finally{setBusy(false);locked.current=false;}
   }
   const field=(name:"number"|"title"|"issueDate"|"dueDate"|"total"|"tax"|"unmatchedReason",label:string,type="text",required=true)=><label>{label}<input required={required} type={type} value={review?.[name]||""} onChange={e=>edit({[name]:e.target.value})}/></label>;
-  return <div className={styles.intake}>
+  return <div className={showActions ? styles.intake : undefined}>
+    {showActions && <>
     <p>Read invoices into this vendor’s billing account. Review suggested fields and work matches before saving.</p>
     <div className={styles.actions}><button type="button" disabled={open} onClick={()=>setScanner(true)}>Scan invoice</button><label className={styles.picker}>Upload invoices<input aria-label="Upload invoices for automatic entry" type="file" accept="application/pdf,image/jpeg,image/png" multiple disabled={open} onChange={e=>{choose(Array.from(e.target.files||[]));e.target.value="";}}/></label></div>
+    </>}
     {!open&&error&&<p role="alert">{error}</p>}
     {scanner&&<DocumentScanner initialPaperSize="LETTER" onClose={()=>setScanner(false)} onComplete={file=>{setScanner(false);choose([file]);}}/>}
     {open&&<dialog ref={dialog} className={styles.dialog} aria-label="Review scanned vendor invoices" onCancel={e=>{e.preventDefault();close();}}>

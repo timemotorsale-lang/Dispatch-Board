@@ -3448,6 +3448,7 @@ model Vendor {
   accountReference    String?
   ownerUserId         String?
   notes               String?
+  billingExpandedByDefault Boolean?
   archivedAt          DateTime?
   archivedByUserId    String?
   createdByUserId     String?
@@ -3482,6 +3483,7 @@ model VendorNote {
   vendorId       String
   authorUserId   String?
   body           String
+  kind           String       @default("COMMENT")
   visibility     String       @default("INTERNAL")
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
