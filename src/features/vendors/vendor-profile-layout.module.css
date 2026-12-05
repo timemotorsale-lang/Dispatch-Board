@@ -1,89 +1,153 @@
-.workspace {
-  display: grid;
-  gap: 14px;
-  min-width: 0;
+.recordHeader,
+.recordActions,
+.recordNav,
+.overview > header,
+.metadata,
+.actions,
+.cards .cardHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
-.cards,
-.secondaryGrid {
-  display: grid;
-  gap: 14px;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  min-width: 0;
+.recordHeader {
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px 18px;
+  padding: 0 0 14px;
 }
 
+.identity { min-width: 0; }
+.recordHeader h1 {
+  margin: 5px 0 6px;
+  color: var(--app-text, #152740);
+  font-size: clamp(1.35rem, 2.4vw, 1.9rem);
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.metadata { gap: 4px 12px; color: var(--app-text-muted, #52637b); font-size: .875rem; }
+.metadata > :global(.vendor-status-pill) { min-height: 0; padding: 2px 8px; font-size: .8rem; }
+
+.registryLink,
+.returnLink,
+.billingLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--app-link, #304fc1);
+  font-weight: 650;
+  text-decoration: none;
+}
+.registryLink { min-height: 32px; font-size: .875rem; }
+.returnLink, .billingLink { min-height: 42px; padding: 0 13px; border-radius: 8px; }
+.billingLink { background: #304fc1; color: #fff; }
+.returnLink { border: 1px solid var(--app-border, #bccbe1); }
+.registryLink:hover, .returnLink:hover { text-decoration: underline; }
+.billingLink:hover { background: #263fa5; }
+
+.recordNav {
+  gap: 0 14px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--app-border, #cbd5e1);
+}
+.recordNav a, .recordNav span {
+  display: inline-flex;
+  align-items: center;
+  min-height: 41px;
+  padding: 0 6px;
+  border-bottom: 2px solid transparent;
+  color: var(--app-text-muted, #52637b);
+  font-size: .9rem;
+  font-weight: 650;
+  text-decoration: none;
+}
+.recordNav a:hover { color: var(--app-link, #304fc1); }
+.recordNav [aria-current="page"] { color: var(--app-link, #304fc1); border-bottom-color: currentColor; }
+
+.workspace, .cards, .secondaryGrid {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+.secondaryGrid { margin-top: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .cards > section { min-width: 0; align-content: start; }
-.cards .cardHeader,
-.actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .cards .cardHeader { justify-content: space-between; }
-.cards .cardHeader h2 { font-size: 1.125rem; margin: 0; }
+.cards .cardHeader h2, .overview h2 { font-size: 1.125rem; margin: 0; }
 .cards .cardHeader button { display: inline-flex; align-items: center; gap: 6px; }
 .cards .cardHeader .primary { background: #304fc1; color: white; border-color: #304fc1; }
 .cards [hidden], .workspace [hidden] { display: none; }
 .cards form label { display: grid; gap: 4px; }
 .cards article { overflow-wrap: anywhere; }
-.previewText { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.noteText { white-space: pre-wrap; }
+.previewText { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; overflow-wrap: anywhere; }
+.notice:empty { margin: 0; }
 
+.overview, .secondary {
+  min-width: 0;
+  border: 1px solid var(--app-border, #cbd5e1);
+  border-radius: 10px;
+  background: var(--app-surface, #fff);
+  color: var(--app-text, #152740);
+}
+.overview > header { justify-content: space-between; padding: 12px 14px; }
+.overview a, .intakeNotice a { color: var(--app-link, #304fc1); font-weight: 650; }
+.overview ul { margin: 0; padding: 0; list-style: none; }
+.overview li {
+  display: grid;
+  grid-template-columns: minmax(7rem, .4fr) minmax(0, 1fr) auto;
+  gap: 6px 12px;
+  align-items: center;
+  padding: 9px 14px;
+  border-top: 1px solid var(--app-border, #e2e8f0);
+  font-size: .875rem;
+}
+.overview li > span:first-child { font-weight: 650; }
+.overview time, .overview > p { color: var(--app-text-muted, #52637b); }
+.overview > p { margin: 0; padding: 0 14px 13px; }
+.intakeNotice { margin: 0; }
+.recordActions { justify-content: flex-end; }
+.recordHeader .recordActions button.protectedAction {
+  background: transparent;
+  border: 1px solid var(--app-border, #bccbe1);
+  color: var(--app-link, #304fc1);
+  min-height: 42px;
+  padding: 0 12px;
+  font-size: .9rem;
+  font-weight: 650;
+}
+.recordHeader .recordActions button.protectedAction:hover {
+  background: var(--app-surface, #fff);
+}
+
+.secondary summary {
+  color: inherit;
+  font-weight: 650;
+  cursor: pointer;
+  min-height: 44px;
+  padding: 10px 14px;
+}
+.secondary > :not(summary) { margin: 0 10px 10px; }
+.recordHeader :focus-visible, .recordNav :focus-visible, .overview :focus-visible,
+.secondary :focus-visible, .cards :focus-visible { outline: 2px solid var(--app-link, #304fc1); outline-offset: 2px; }
 .cards.cards .textAction {
   border-color: transparent;
   background: transparent;
   color: var(--app-link, #304fc1);
   justify-self: start;
 }
-
-.disclosure,
-.secondary {
-  min-width: 0;
-  border: 1px solid var(--app-border, #cbd5e1);
-  border-radius: 12px;
-  background: var(--app-surface, #fff);
-  color: var(--app-text, #152740);
-}
-
-.disclosure h2 { margin: 0; }
-.disclosure h2 button,
-.secondary summary {
-  background: transparent;
-  color: inherit;
-  border: 0;
-  border-radius: inherit;
-  font: inherit;
-  font-weight: 650;
-  cursor: pointer;
-  min-height: 44px;
-  padding: 10px 14px;
-}
-
-.disclosure.disclosure h2 button {
-  background: transparent;
-  color: inherit;
-  border: 0;
-  padding: 10px 14px;
-  justify-content: flex-start;
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  text-align: start;
-  font-size: 1rem;
-}
-.disclosure h2 button svg { flex: none; }
-.disclosure h2 button[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
-.disclosure [id="vendor-billing-panel"]:not([hidden]) { padding: 0 10px; }
-.disclosure :focus-visible, .secondary :focus-visible, .cards :focus-visible { outline: 2px solid var(--app-link, #304fc1); outline-offset: 2px; }
-.toggleLabel { margin-inline-start: auto; color: var(--app-link, #304fc1); font-size: .875rem; }
-.attention { border: 1px solid #d9aa60; background: #fff1d8; color: #6e4300; padding: 2px 6px; border-radius: 6px; font-size: .75rem; }
-.secondary > :not(summary) { margin: 0 10px 10px; }
-
-@media (max-width: 850px) {
-  .cards, .secondaryGrid { grid-template-columns: minmax(0, 1fr); }
-}
-@media (max-width: 510px) {
-  .toggleLabel { display: none; }
-  .disclosure h2 button svg:last-child { margin-inline-start: auto; }
-}
-
 .communications form.noteComposer { grid-template-columns: minmax(0, 1fr); }
 .communications form.noteComposer button { justify-self: start; }
-.disclosure h2 button small { display: block; color: var(--app-text-muted, #52637b); font-size: .8rem; font-weight: 500; }
-.cards .cardHeader > button, .cards .actions > button:not(.primary):not(.textAction) { background: var(--app-surface, #fff); color: var(--app-link, #304fc1); border-color: var(--app-border, #bccbe1); }
+.cards .cardHeader > button, .cards .actions > button:not(.primary):not(.textAction) {
+  background: var(--app-surface, #fff);
+  color: var(--app-link, #304fc1);
+  border-color: var(--app-border, #bccbe1);
+}
+
+@media (max-width: 650px) {
+  .secondaryGrid { grid-template-columns: minmax(0, 1fr); }
+  .overview li { grid-template-columns: minmax(0, 1fr) auto; }
+  .overview .previewText { grid-column: 1 / -1; grid-row: 2; }
+  .recordNav { column-gap: 6px; }
+}

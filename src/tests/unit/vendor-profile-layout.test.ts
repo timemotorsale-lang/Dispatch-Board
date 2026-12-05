@@ -1,22 +1,16 @@
 import { describe, expect, it } from "vitest";
 
-import { vendorBillingInitiallyOpen, vendorBillingNeedsAttention } from "@/lib/vendor-profile-layout";
+import { isVendorSection, vendorBillingNeedsAttention, vendorSectionHref } from "@/lib/vendor-profile-layout";
 import { normalizeVendorInput, normalizeVendorNoteInput } from "@/server/vendors/vendor-validation";
 
-const vendor = { category: "SOFTWARE_TECHNOLOGY", billingExpandedByDefault: null, workJobs: [], invoiceBatches: [] };
-
 describe("vendor profile layout", () => {
-  it("starts relationship-first for ordinary vendors and billing-first for repair or batch vendors", () => {
-    expect(vendorBillingInitiallyOpen(vendor)).toBe(false);
-    expect(vendorBillingInitiallyOpen({ ...vendor, category: "GLASS_VENDOR" })).toBe(true);
-    expect(vendorBillingInitiallyOpen({ ...vendor, invoiceBatches: ["old batch"] })).toBe(true);
-  });
-
-  it("honors a saved setting but opens billing for accounting links", () => {
-    expect(vendorBillingInitiallyOpen({ ...vendor, billingExpandedByDefault: true })).toBe(true);
-    const collapsed = { ...vendor, category: "GLASS_VENDOR", billingExpandedByDefault: false };
-    expect(vendorBillingInitiallyOpen(collapsed)).toBe(false);
-    expect(vendorBillingInitiallyOpen(collapsed, true)).toBe(true);
+  it("separates overview from dedicated vendor workspaces", () => {
+    expect(vendorSectionHref("vendor-1")).toBe("/customers/vendors/vendor-1");
+    expect(vendorSectionHref("vendor-1", "billing")).toBe("/customers/vendors/vendor-1/billing");
+    expect(vendorSectionHref("vendor-1", "documents")).toBe("/customers/vendors/vendor-1/documents");
+    expect(vendorSectionHref("vendor A/B", "activity")).toBe("/customers/vendors/vendor%20A%2FB/activity");
+    expect(isVendorSection("details")).toBe(true);
+    expect(isVendorSection("other")).toBe(false);
   });
 
   it("distinguishes an automatic reset from an older caller omitting the setting", () => {

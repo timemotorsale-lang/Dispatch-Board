@@ -29,17 +29,20 @@ test("shows the right landing page, preserves billing links, and saves vendor re
     expect((await page.request.post("/api/auth/login", { data: { email: "morgan.manager@local.test", password: "dispatch123!" } })).ok()).toBe(true);
     await page.goto(path);
     await expect(page.getByRole("heading", { name: prepaid.name })).toBeVisible();
-    const billing = page.getByRole("button", { name: /^Billing & monthly agreements/ });
-    await expect(billing).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByRole("region", { name: "Vendor billing and agreements" })).toBeHidden();
+    const billing = page.getByRole("link", { name: "Billing", exact: true });
+    await expect(page.getByRole("heading", { name: "Recent activity" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Vendor billing and agreements" })).toHaveCount(0);
+    await expect(page.getByText("Jobs & invoice batches", { exact: true })).toHaveCount(0);
 
     await billing.focus();
     await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(path + "/billing");
     await expect(page.getByLabel("New vendor billing action")).toBeVisible();
     await page.getByRole("link", { name: "Set follow-up task" }).click();
     await expect(page.getByLabel("Task title")).toBeFocused();
-    await billing.click();
-    await expect(billing).toHaveAttribute("aria-expanded", "false");
+    await page.getByRole("link", { name: "Back to overview" }).click();
+    await expect(page).toHaveURL(path);
+    await page.getByRole("navigation", { name: "Vendor pages" }).getByRole("link", { name: "Activity" }).click();
 
     await page.getByRole("button", { name: "Log communication" }).click();
     await page.getByLabel("Communication type").selectOption("PHONE");
@@ -53,6 +56,7 @@ test("shows the right landing page, preserves billing links, and saves vendor re
     await expect(page.getByText("Check the next renewal.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Add comment" })).toBeFocused();
 
+    await page.getByRole("link", { name: "Documents", exact: true }).click();
     await page.getByRole("button", { name: "Upload file", exact: true }).click();
     const pdf = await PDFDocument.create();
     pdf.addPage().drawText("Synthetic service agreement");
@@ -62,46 +66,44 @@ test("shows the right landing page, preserves billing links, and saves vendor re
     await expect(page.getByRole("link", { name: "View sample-agreement.pdf" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Upload file" })).toBeFocused();
     await page.reload();
+    const download = await page.getByRole("link", { name: "Download sample-agreement.pdf" }).getAttribute("href");
+    expect((await page.request.get(download!)).ok()).toBe(true);
+    await page.getByRole("navigation", { name: "Vendor pages" }).getByRole("link", { name: "Activity" }).click();
     await expect(page.getByText("Confirmed the device activation date.")).toBeVisible();
     await expect(page.getByText("Check the next renewal.")).toBeVisible();
     await expect(page.getByText("Historical vendor comment")).toBeVisible();
-    const download = await page.getByRole("link", { name: "Download sample-agreement.pdf" }).getAttribute("href");
-    expect((await page.request.get(download!)).ok()).toBe(true);
     expect(await db.vendorNote.findMany({ where: { vendorId: prepaid.id }, select: { kind: true } })).toEqual(expect.arrayContaining([{ kind: "PHONE" }, { kind: "COMMENT" }]));
 
-    await page.getByRole("button", { name: "Vendor details" }).click();
-    await page.getByLabel("Default billing view").selectOption("true");
-    await page.getByRole("button", { name: "Save changes" }).click();
-    await expect(billing).toHaveAttribute("aria-expanded", "true");
-    await page.reload();
-    await expect(billing).toHaveAttribute("aria-expanded", "true");
-    expect((await db.vendor.findUniqueOrThrow({ where: { id: prepaid.id } })).billingExpandedByDefault).toBe(true);
-
     await page.goto("/customers/vendors/" + repair.id);
-    await expect(billing).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByRole("heading", { name: "Recent activity" })).toBeVisible();
+    await expect(page.getByLabel("Active vendor work batch")).toHaveCount(0);
+    await billing.click();
+    await expect(page.getByLabel("Active vendor work batch")).toBeHidden();
+    await page.getByText("Jobs & invoice batches", { exact: true }).first().click();
     await expect(page.getByLabel("Active vendor work batch")).toBeVisible();
-    await page.getByRole("button", { name: "Vendor details" }).click();
-    await page.getByLabel("Default billing view").selectOption("false");
-    await page.getByRole("button", { name: "Save changes" }).click();
-    await expect(billing).toHaveAttribute("aria-expanded", "false");
-    await page.reload();
-    await expect(billing).toHaveAttribute("aria-expanded", "false");
 
     await page.goto("/customers/vendors/" + repair.id + "?purchaseAction=receive");
     await expect(page.getByRole("dialog", { name: "Receive vendor bill" })).toBeVisible();
     await page.getByRole("dialog", { name: "Receive vendor bill" }).getByRole("button", { name: "Close", exact: true }).click();
-    await expect(billing).toHaveAttribute("aria-expanded", "true");
-
-    await page.getByRole("button", { name: /Protected notes/ }).click();
+    await expect(page).toHaveURL(/\/billing\?purchaseAction=receive/);
+    await page.getByRole("link", { name: "Back to overview" }).click();
+    const protectedNotes = page.getByRole("button", { name: "Protected notes" });
+    await expect(protectedNotes).toBeVisible();
+    await protectedNotes.click();
     await expect(page.getByLabel("Protected access code")).toBeVisible();
     const denied = await page.request.post(protectedPath, { data: { accessCode: "incorrect-test-password" } });
     expect(denied.ok()).toBe(false);
     expect(await denied.json()).not.toHaveProperty("notes");
     await page.getByRole("button", { name: "Close protected drawer" }).click();
+    await expect(protectedNotes).toBeFocused();
+    await protectedNotes.click();
+    await expect(page.getByLabel("Protected access code")).toBeVisible();
+    await page.getByRole("button", { name: "Close protected drawer" }).click();
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/customers/vendors/" + repair.id);
-    await expect(page.getByRole("heading", { name: "Communications & comments" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Upload file" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Recent activity" })).toBeVisible();
+    await expect(billing).toBeVisible();
+    await expect(page.getByRole("link", { name: "Documents", exact: true })).toBeVisible();
     expect(await page.locator(".vendor-profile-shell").evaluate(el => el.scrollWidth <= el.clientWidth + 2)).toBe(true);
   } finally {
     await db.vendor.deleteMany({ where: { id: { in: ids }, organizationId } });
@@ -152,12 +154,30 @@ test("vendor profile server paths persist communications, documents and layout w
       expect(response.status()).toBe(200);
       return await response.text();
     };
-    const billingHidden = /<div id="vendor-billing-panel" hidden=""/;
+    const billingPanel = /<section id="vendor-billing"/;
     const initial = await getProfileHtml(prepaid.id);
-    expect(initial).toMatch(billingHidden);
-    expect(initial.indexOf("Communications &amp; comments")).toBeLessThan(initial.indexOf('id="vendor-billing-panel"'));
-    expect(await getProfileHtml(repair.id)).not.toMatch(billingHidden);
-    expect(await getProfileHtml(prepaid.id, "?purchaseAction=receive")).not.toMatch(billingHidden);
+    const repairOverview = await getProfileHtml(repair.id);
+    for (const html of [initial, repairOverview]) {
+      expect(html).toContain("Recent activity");
+      expect(html).not.toMatch(billingPanel);
+      expect(html).not.toContain("Active vendor work batch");
+    }
+    expect(initial).toContain('/customers/vendors/' + prepaid.id + '/billing"');
+    expect(await getProfileHtml(prepaid.id, "/activity")).toContain("Communications &amp; comments");
+    expect(await getProfileHtml(prepaid.id, "/documents")).toContain("vendor-document-list");
+    expect(await getProfileHtml(prepaid.id, "/details")).toContain("Vendor Details");
+    expect(await getProfileHtml(repair.id, "/billing")).toMatch(billingPanel);
+    const oldBillingLink = await request.get("/customers/vendors/" + prepaid.id + "?purchaseAction=receive", { maxRedirects: 0 });
+    const billingDestination = "/customers/vendors/" + prepaid.id + "/billing?purchaseAction=receive";
+    if (oldBillingLink.status() === 307) {
+      expect(oldBillingLink.headers().location).toContain(billingDestination);
+    } else {
+      // App Router can emit a browser redirect after the layout has started streaming.
+      expect(oldBillingLink.status()).toBe(200);
+      const redirectTag = (await oldBillingLink.text()).match(/<meta[^>]*http-equiv="refresh"[^>]*>/i)?.[0];
+      expect(redirectTag).toContain(billingDestination);
+    }
+    expect(await getProfileHtml(prepaid.id, "/billing?purchaseAction=receive")).toMatch(billingPanel);
     const manager = await db.user.findUniqueOrThrow({ where: { email: "morgan.manager@local.test" } });
     const draft = await db.vendorBillingDocument.create({ data: {
       organizationId, vendorId: prepaid.id, direction: "PAYABLE", number: tag, normalizedNumber: tag,
@@ -165,13 +185,13 @@ test("vendor profile server paths persist communications, documents and layout w
       amountCents: 1200, sourceReference: "Synthetic test fixture", createdById: manager.id
     } });
     expect(await (await request.get(api + "/billing")).json()).toMatchObject({ summary: { draftCount: 1, payableCents: 0 } });
-    expect(await getProfileHtml(prepaid.id, "?purchaseAction=review&billId=" + draft.id)).not.toMatch(billingHidden);
+    expect(await getProfileHtml(prepaid.id, "/billing?purchaseAction=review&billId=" + draft.id)).toMatch(billingPanel);
 
     expect((await request.patch(api, { data: patch(true) })).status()).toBe(200);
     expect((await reloaded()).vendor.billingExpandedByDefault).toBe(true);
-    expect(await getProfileHtml(prepaid.id)).not.toMatch(billingHidden);
+    expect(await getProfileHtml(prepaid.id)).not.toMatch(billingPanel);
     expect((await request.patch(api, { data: patch(null) })).status()).toBe(200);
-    expect(await getProfileHtml(prepaid.id)).toMatch(billingHidden);
+    expect(await getProfileHtml(prepaid.id)).not.toMatch(billingPanel);
 
     const pdf = await PDFDocument.create();
     pdf.addPage().drawText("Synthetic agreement");

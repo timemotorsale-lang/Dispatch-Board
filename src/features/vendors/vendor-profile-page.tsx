@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, ArrowLeft, ChevronDown, ClipboardCheck, Download, ExternalLink, Eye, FileText, LockKeyhole, MessageSquarePlus, PackageCheck, Save, ShieldCheck, Upload, Wallet, X } from "lucide-react";
+import { Activity, ArrowLeft, ClipboardCheck, Download, ExternalLink, Eye, FileText, LockKeyhole, MessageSquarePlus, PackageCheck, Save, ShieldCheck, Upload, Wallet, X } from "lucide-react";
 import Link from "next/link";
 import { type FormEvent, useRef, useState } from "react";
 
@@ -11,14 +11,13 @@ import { VendorBatchInvoices } from "./vendor-batch-invoices";
 import { vendorLinkedWorkLabel } from "@/lib/vendor-readable-references";
 import { vendorBatchCloseFields, type BatchCloseDraft, type BatchCloseFields, type BatchReviewedTotals } from "@/lib/vendor-batch-close";
 
-import { vendorBillingInitiallyOpen, vendorNoteLabels, type VendorNoteKind } from "@/lib/vendor-profile-layout";
+import { vendorNoteLabels, vendorSectionHref, type VendorNoteKind, type VendorSection } from "@/lib/vendor-profile-layout";
 import layout from "./vendor-profile-layout.module.css";
 
 import type { VendorProfile, VendorProfileReadModel } from "@/server/vendors/vendor-service";
 
 type VendorEditForm = {
   accountReference: string;
-  billingExpandedByDefault: boolean | null;
   addressSummary: string;
   category: string;
   name: string;
@@ -34,7 +33,6 @@ type VendorEditForm = {
 function formFromVendor(vendor: VendorProfile): VendorEditForm {
   return {
     accountReference: vendor.accountReference ?? "",
-    billingExpandedByDefault: vendor.billingExpandedByDefault,
     addressSummary: vendor.addressSummary ?? "",
     category: vendor.category,
     name: vendor.name,
@@ -119,27 +117,23 @@ function editFormFromJob(job: VendorProfile["workJobs"][number]): VendorJobEditF
   };
 }
 
-export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initialReadModel: VendorProfileReadModel; purchaseIntent?: VendorPurchaseIntent }) {
+export function VendorProfilePage({ initialReadModel, section, purchaseIntent, initialBatchId, fromInvoiceIntake = false }: {
+  initialReadModel: VendorProfileReadModel;
+  section: VendorSection;
+  purchaseIntent?: VendorPurchaseIntent;
+  initialBatchId?: string;
+  fromInvoiceIntake?: boolean;
+}) {
   const [vendor, setVendor] = useState(initialReadModel.vendor);
   const invoiceIntake = useRef<VendorInvoiceIntakeHandle>(null);
   const billing=useRef<VendorBillingHandle>(null);
   const [invoiceRefresh, setInvoiceRefresh] = useState(0);
-  const [invoiceIntakeRefresh, setInvoiceIntakeRefresh] = useState(0);
+  const [intakeResultHref, setIntakeResultHref] = useState<string | null>(null);
   const [form, setForm] = useState(() => formFromVendor(initialReadModel.vendor));
   const [noteBody, setNoteBody] = useState("");
   const [noteEditor, setNoteEditor] = useState<"COMMENT" | "COMMUNICATION" | null>(null);
   const [noteKind, setNoteKind] = useState<VendorNoteKind>("EMAIL");
-  const [showNotes, setShowNotes] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
-  const [showDocuments, setShowDocuments] = useState(false);
-  const [billingOverride, setBillingOverride] = useState<boolean | null>(null);
-  const [billingAttention, setBillingAttention] = useState<boolean | "unavailable" | null>(null);
-  // Keep the document subtree in place while invoice review is open, even if a save creates the first batch.
-  const [billingFirst] = useState(() => vendorBillingInitiallyOpen(initialReadModel.vendor, Boolean(purchaseIntent)));
-  const billingOpen = billingOverride ?? billingFirst;
-  const [workOpen, setWorkOpen] = useState<boolean | null>(null);
-  const workExpanded = workOpen ?? (vendor.billingExpandedByDefault !== false && vendorBillingInitiallyOpen({ ...vendor, billingExpandedByDefault: null }));
-  const [detailsOpen, setDetailsOpen] = useState(false);
   const taskDisclosure = useRef<HTMLDetailsElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const uploadToggle = useRef<HTMLButtonElement>(null);
@@ -181,6 +175,7 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [activityDrawerOpen, setActivityDrawerOpen] = useState(false);
+  const protectedNotesTrigger = useRef<HTMLButtonElement>(null);
   const [protectedDrawerOpen, setProtectedDrawerOpen] = useState(false);
   const [protectedAccessCode, setProtectedAccessCode] = useState("");
   const [protectedUnlocked, setProtectedUnlocked] = useState(false);
@@ -203,10 +198,6 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
       const payload = (await readVendorJson(response)) as { vendor: VendorProfile };
       setVendor(payload.vendor);
       setForm(formFromVendor(payload.vendor));
-      if (payload.vendor.billingExpandedByDefault !== vendor.billingExpandedByDefault) {
-        // The new order takes effect on reopening. The section can change visibility now without moving open tools.
-        setBillingOverride(vendorBillingInitiallyOpen(payload.vendor, Boolean(purchaseIntent)));
-      }
       setNotice(`Vendor saved ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Unable to save vendor.");
@@ -357,10 +348,11 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
     setProtectedAccessCode("");
     setProtectedNoteBody("");
     setProtectedNotes([]);
+    requestAnimationFrame(() => protectedNotesTrigger.current?.focus());
   };
 
   const websiteHref = normalizeWebsiteHref(form.websiteOrPortalUrl);
-  const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
+  const [selectedBatchId, setSelectedBatchId] = useState<string | null>(initialBatchId ?? null);
   const openBatches = vendor.invoiceBatches.filter(batch => batch.status === "OPEN");
   const openBatch = selectedBatchId === "__NONE__" ? null : openBatches.find(batch => batch.id === selectedBatchId) ?? openBatches[0] ?? null;
   const batchCloseDraft=openBatch?batchCloseDrafts[openBatch.id]:undefined;
@@ -368,7 +360,7 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
   const storedReviewedTotal=openBatch?batchReviewedTotals[openBatch.id]:undefined;
   const reviewedTotal=storedReviewedTotal?.revision===invoiceRefresh&&storedReviewedTotal.jobKey===[...batchWorkIds].sort().join(",")?storedReviewedTotal:undefined;
   const batchCloseForm=vendorBatchCloseFields(openBatch?{...openBatch,reviewedSubtotalCents:reviewedTotal?.complete?reviewedTotal.subtotalCents:undefined}:null,batchCloseDraft,todayDate());
-  function editBatchInvoice(id:string){setBillingOverride(true);void billing.current?.editInvoice(id).catch(error=>setNotice(error instanceof Error?error.message:"Could not open invoice correction."));}
+  function editBatchInvoice(id:string){void billing.current?.editInvoice(id).catch(error=>setNotice(error instanceof Error?error.message:"Could not open invoice correction."));}
   function updateBatchCloseForm(fields:Partial<BatchCloseFields>,totalSource?:BatchCloseDraft["totalSource"]){
     if(!openBatch)return;const batchId=openBatch.id;
     setBatchCloseDrafts(current=>({...current,[batchId]:{...current[batchId],...fields,...(fields.totalAmount!==undefined?{totalSource:totalSource||"MANUAL"}:{})}}));
@@ -500,8 +492,8 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
     }
   };
 
-  const relationshipCards = (
-    <div key="relationship" className={layout.cards}>
+  const activity = (
+    <div className={layout.cards}>
           <section className={`vendor-profile-section ${layout.communications}`}>
             <header className={layout.cardHeader}>
               <h2>Communications &amp; comments</h2>
@@ -526,19 +518,22 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
               </form>
             </div>
             <div className="vendor-timeline" id="vendor-communication-list">
-              {vendor.vendorNotes.length ? (showNotes ? vendor.vendorNotes : vendor.vendorNotes.slice(0, 3)).map(note => (
+              {vendor.vendorNotes.length ? vendor.vendorNotes.map(note => (
                 <article key={note.id}>
                   <strong>{vendorNoteLabels[note.kind]}{note.authorUser?.name ? " \u00b7 " + note.authorUser.name : ""}</strong>
                   <time dateTime={note.createdAt}>{formatDateTime(note.createdAt)}</time>
-                  <p className={showNotes ? undefined : layout.previewText}>{note.body}</p>
+                  <p className={layout.noteText}>{note.body}</p>
                 </article>
               )) : <p>No communications or comments yet.</p>}
             </div>
             <div className={layout.actions}>
-              {vendor.vendorNotes.length > 0 && <button className={layout.textAction} type="button" aria-expanded={showNotes} aria-controls="vendor-communication-list" onClick={() => setShowNotes(!showNotes)}>{showNotes ? "Show activity preview" : "View recent entries"}</button>}
               <button className={layout.textAction} type="button" aria-expanded={activityDrawerOpen} aria-controls="vendor-activity-drawer" onClick={() => setActivityDrawerOpen(true)}><Activity size={16} /> View activity history</button>
             </div>
           </section>
+    </div>
+  );
+  const documents = (
+    <div className={layout.cards}>
           <section className="vendor-profile-section vendor-document-card">
             <header className={layout.cardHeader}>
               <h2>Documents</h2>
@@ -548,10 +543,12 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
               if (invoiceReturnToUpload.current || !uploadOpen) requestAnimationFrame(() => uploadToggle.current?.focus());
               invoiceReturnToUpload.current = false;
             }} batches={openBatches} defaultBatchId={openBatch?.id||""} onSaved={async batchId => {
-              if (batchId) { setSelectedBatchId(batchId); setWorkOpen(true); }
-              setBillingOverride(true);
-              setInvoiceIntakeRefresh(current => current + 1);
-              setInvoiceRefresh(current => current + 1);
+              const params = new URLSearchParams({ source: "invoice" });
+              if (batchId) {
+                setSelectedBatchId(batchId);
+                params.set("batchId", batchId);
+              }
+              setIntakeResultHref(vendorSectionHref(vendor.id, "billing") + "?" + params);
               const response = await fetch(`/api/vendors/${vendor.id}`, { cache: "no-store" });
               const payload = await readVendorJson(response) as VendorProfileReadModel;
               setVendor(payload.vendor);
@@ -559,6 +556,7 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
               if (fileInput.current) fileInput.current.value = "";
               setUploadOpen(false);
             }} />
+            {intakeResultHref && <p className={layout.intakeNotice}>Invoice draft saved. <Link href={intakeResultHref}>Open billing to review</Link></p>}
             <div id="vendor-upload-form" hidden={!uploadOpen}>
             <form className="vendor-document-form" onSubmit={uploadDocument}>
               <input aria-label="Document title" onChange={(event) => setDocumentForm({ ...documentForm, title: event.target.value })} placeholder="Document title" value={documentForm.title} />
@@ -582,13 +580,13 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
             </form>
             </div>
             <div className="vendor-document-list" id="vendor-document-list">
-              {vendor.documents.length ? (showDocuments ? vendor.documents : vendor.documents.slice(0, 3)).map((document) => (
+              {vendor.documents.length ? vendor.documents.map((document) => (
                 <article key={document.id}>
                   <FileText size={17} />
                   <span>
                     <strong>{document.title}</strong>
                     <small>{document.documentType.replaceAll("_", " ")} · {formatFileSize(document.fileSizeBytes)} · {formatDateTime(document.createdAt)}</small>
-                    {(["application/pdf","image/jpeg","image/png"].includes(document.contentType)||/\.(pdf|png|jpe?g)$/i.test(document.fileName))&&(showDocuments || document.documentType === "BILL_STATEMENT")&&<button type="button" onClick={()=>invoiceIntake.current?.process({id:document.id,fileName:document.fileName})}>Process into batch</button>}
+                    {(["application/pdf","image/jpeg","image/png"].includes(document.contentType)||/\.(pdf|png|jpe?g)$/i.test(document.fileName))&&<button type="button" onClick={()=>invoiceIntake.current?.process({id:document.id,fileName:document.fileName})}>Process into batch</button>}
                   </span>
                   <span className="vendor-document-actions">
                     <a aria-label={`View ${document.title}`} href={document.viewHref} target="_blank" rel="noreferrer"><Eye size={16} /></a>
@@ -597,29 +595,25 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
                 </article>
               )) : <p>No vendor documents uploaded yet.</p>}
             </div>
-            {vendor.documents.length > 0 && (
-              <button className={layout.textAction} type="button" aria-controls="vendor-document-list" aria-expanded={showDocuments} onClick={() => setShowDocuments(!showDocuments)}>{showDocuments ? "Show document preview" : "View documents & actions"}</button>
-            )}
           </section>
     </div>
   );
   const finance = (
     <div key="finance" className={layout.workspace}>
-      <section className={layout.disclosure} aria-label="Vendor financial tools">
-        <h2><button type="button" aria-expanded={billingOpen} aria-controls="vendor-billing-panel" onClick={() => setBillingOverride(!billingOpen)}>
-          <Wallet size={18} />
-          <span>Billing &amp; monthly agreements <small>Invoices, payments &amp; agreements</small></span>
-          {!billingOpen && billingAttention && <span className={layout.attention}>{billingAttention === "unavailable" ? "Could not check billing" : "Needs attention"}</span>}
-          <span className={layout.toggleLabel}>{billingOpen ? "Collapse billing" : "Expand billing"}</span>
-          <ChevronDown size={18} />
-        </button></h2>
-        <div id="vendor-billing-panel" hidden={!billingOpen}>
-          <VendorBilling purchaseIntent={invoiceIntakeRefresh ? undefined : purchaseIntent} fromPurchases={Boolean(purchaseIntent)} ref={billing} onAttentionChange={setBillingAttention} onFollowUp={openFollowUp} key={invoiceIntakeRefresh} initialPeriod={invoiceIntakeRefresh ? "ALL" : "THIS_MONTH"} vendorId={vendor.id} documents={vendor.documents} refreshKey={`${JSON.stringify(vendor.workJobs)}:${invoiceRefresh}`} onChanged={()=>{setInvoiceRefresh(current=>current+1);setNotice("Invoice changes saved. Batch invoice totals are refreshing; manually edited closing amounts are retained.");}} />
-        </div>
-      </section>
-      <details className={layout.secondary} open={workExpanded} onToggle={event => {
-        if (event.currentTarget.open !== workExpanded) setWorkOpen(event.currentTarget.open);
-      }}>
+      <VendorBilling
+        purchaseIntent={purchaseIntent}
+        ref={billing}
+        onFollowUp={openFollowUp}
+        initialPeriod={fromInvoiceIntake ? "ALL" : "THIS_MONTH"}
+        vendorId={vendor.id}
+        documents={vendor.documents}
+        refreshKey={JSON.stringify(vendor.workJobs) + ":" + invoiceRefresh}
+        onChanged={() => {
+          setInvoiceRefresh(current => current + 1);
+          setNotice("Invoice changes saved. Batch invoice totals are refreshing; manually edited closing amounts are retained.");
+        }}
+      />
+      <details className={layout.secondary} open={initialBatchId ? true : undefined}>
         <summary>Jobs &amp; invoice batches</summary>
           <section className="vendor-profile-section vendor-work-batches">
             <header>
@@ -729,34 +723,78 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
 
   return (
     <section className="vendor-registry-shell vendor-profile-shell" aria-label={`${vendor.name} vendor profile`}>
-      <header className="vendor-registry-header">
-        <div>
-          <Link className="vendor-inline-back" href="/customers/vendors"><ArrowLeft size={16} /> Vendor Registry</Link>
-          <span className="vendor-registry-kicker">{vendor.vendorNumber} · {vendor.categoryLabel}</span>
+      <header className={layout.recordHeader}>
+        <div className={layout.identity}>
+          <Link className={layout.registryLink} href="/customers/vendors"><ArrowLeft size={15} /> Vendor registry</Link>
           <h1>{vendor.name}</h1>
-          <p>{vendor.primaryContactName || vendor.primaryEmail || vendor.primaryPhone || "No primary contact saved yet."}</p>
+          <div className={layout.metadata}>
+            <span>{vendor.vendorNumber}</span>
+            <span>{vendor.categoryLabel}</span>
+            <span className="vendor-status-pill" data-status={vendor.status}>{vendor.statusLabel}</span>
+          </div>
         </div>
-        <div className="vendor-profile-header-actions">
-          <button aria-expanded={detailsOpen} aria-controls="vendor-details" onClick={() => setDetailsOpen(!detailsOpen)} type="button">Vendor details</button>
-          <button aria-expanded={protectedDrawerOpen} aria-controls="vendor-protected-drawer" onClick={() => setProtectedDrawerOpen(true)} type="button">
-            <LockKeyhole size={16} /> Protected notes <span>{vendor.protectedNoteCount}</span>
+        <div className={layout.recordActions}>
+          <button
+            ref={protectedNotesTrigger}
+            className={layout.protectedAction}
+            type="button"
+            aria-haspopup="dialog"
+            aria-expanded={protectedDrawerOpen}
+            aria-controls={protectedDrawerOpen ? "vendor-protected-drawer" : undefined}
+            onClick={() => setProtectedDrawerOpen(true)}
+          >
+            <LockKeyhole size={16} aria-hidden="true" /> Protected notes
           </button>
-          <span className="vendor-status-pill" data-status={vendor.status}>{vendor.statusLabel}</span>
+          {section === "billing" ? (
+            <Link className={layout.returnLink} href={vendorSectionHref(vendor.id)}><ArrowLeft size={16} /> Back to overview</Link>
+          ) : (
+            <Link className={layout.billingLink} href={vendorSectionHref(vendor.id, "billing")}><Wallet size={17} /> Billing</Link>
+          )}
         </div>
       </header>
 
-      <div className="vendor-live-notice" aria-live="polite">{notice}</div>
+      <nav className={layout.recordNav} aria-label="Vendor pages">
+        {([
+          ["overview", "Overview"],
+          ["activity", "Activity"],
+          ["documents", "Documents"],
+          ["details", "Details"]
+        ] as const).map(([key, label]) => (
+          <Link key={key} href={vendorSectionHref(vendor.id, key)} aria-current={section === key ? "page" : undefined}>{label}</Link>
+        ))}
+        {section === "billing" && <span aria-current="page">Billing</span>}
+      </nav>
 
-      <div id="vendor-details" hidden={!detailsOpen}>
+      <div className={"vendor-live-notice " + layout.notice} aria-live="polite">{notice}</div>
+
+      {section === "overview" && (
+        <section className={layout.overview} aria-labelledby="vendor-recent-activity">
+          <header>
+            <h2 id="vendor-recent-activity">Recent activity</h2>
+            <Link href={vendorSectionHref(vendor.id, "activity")}>View activity</Link>
+          </header>
+          {vendor.vendorNotes.length ? (
+            <ul>
+              {vendor.vendorNotes.slice(0, 3).map(note => (
+                <li key={note.id}>
+                  <span>{vendorNoteLabels[note.kind]}</span>
+                  <span className={layout.previewText}>{note.body}</span>
+                  <time dateTime={note.createdAt}>{formatDateTime(note.createdAt)}</time>
+                </li>
+              ))}
+            </ul>
+          ) : <p>No communications or comments yet.</p>}
+        </section>
+      )}
+
+      {section === "activity" && activity}
+      {section === "documents" && documents}
+      {section === "billing" && finance}
+
+      {section === "details" && (
+      <section className={layout.workspace} id="vendor-details">
           <form className="vendor-profile-editor" onSubmit={saveVendor}>
             <header><strong>Vendor Details</strong><button disabled={busy || !initialReadModel.permissions.canUpdate} type="submit"><Save size={16} /> Save changes</button></header>
-            <label>Default billing view
-              <select aria-label="Default billing view" disabled={busy || !initialReadModel.permissions.canUpdate} value={form.billingExpandedByDefault == null ? "automatic" : String(form.billingExpandedByDefault)} onChange={event => setForm({ ...form, billingExpandedByDefault: event.target.value === "automatic" ? null : event.target.value === "true" })}>
-                <option value="automatic">Automatic (expanded for repair and batch vendors)</option>
-                <option value="true">Expanded on opening</option>
-                <option value="false">Collapsed on opening</option>
-              </select>
-            </label>
             <input aria-label="Vendor name" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, name: event.target.value })} value={form.name} />
             <div className="vendor-two-column">
               <select aria-label="Vendor category" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, category: event.target.value })} value={form.category}>
@@ -789,9 +827,9 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
             <textarea aria-label="Vendor address" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, addressSummary: event.target.value })} placeholder="Vendor address / location notes" value={form.addressSummary} />
             <textarea aria-label="Vendor internal notes" disabled={!initialReadModel.permissions.canUpdate} onChange={(event) => setForm({ ...form, notes: event.target.value })} placeholder="Internal notes, terms, warning, account rules..." value={form.notes} />
           </form>
-      </div>
-      <div className={layout.workspace}>
-        {billingFirst ? [finance, relationshipCards] : [relationshipCards, finance]}
+      </section>
+      )}
+      {(section === "details" || section === "billing") && (
         <div className={layout.secondaryGrid}>
           <details className={layout.secondary} id="vendor-follow-up" ref={taskDisclosure}>
             <summary>Follow-up task</summary>
@@ -807,7 +845,7 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
             </form>
           </details>
 
-          <details className={layout.secondary}>
+          {section === "details" && <details className={layout.secondary}>
             <summary>Linked work ({vendor.linkedRecordCount})</summary>
             <div className="vendor-timeline">
               {vendor.recordLinks.length ? vendor.recordLinks.map((link) => {const display=vendorLinkedWorkLabel(link,vendor.invoiceBatches);return (
@@ -818,9 +856,9 @@ export function VendorProfilePage({ initialReadModel, purchaseIntent }: { initia
                 </article>
               );}) : <p>No linked work yet.</p>}
             </div>
-          </details>
+          </details>}
         </div>
-      </div>
+      )}
 
       {activityDrawerOpen ? (
         <div className="vendor-activity-drawer-backdrop" role="presentation" onClick={() => setActivityDrawerOpen(false)}>

@@ -1,3 +1,4 @@
+import { vendorSectionHref } from "@/lib/vendor-profile-layout";
 import { vendorOffsetCodes } from "./vendor-postings";
 
 export const purchaseCategories = {
@@ -22,7 +23,7 @@ export type VendorPurchaseIntent = { action: typeof vendorPurchaseActions[number
 export function vendorPurchaseHref(vendorId: string, action: VendorPurchaseIntent["action"], billId?: string) {
   const params = new URLSearchParams({ purchaseAction: action });
   if (billId) params.set("billId", billId);
-  return "/customers/vendors/" + encodeURIComponent(vendorId) + "?" + params + "#vendor-billing";
+  return vendorSectionHref(vendorId, "billing") + "?" + params + "#vendor-billing";
 }
 export type PurchaseBill = {
   id: string; vendorId: string; vendor: string; vendorArchived: boolean; number: string; title: string; issue: string; due: string;

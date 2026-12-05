@@ -12,19 +12,6 @@ export function isVendorNoteKind(value: unknown): value is VendorNoteKind {
   return typeof value === "string" && Object.hasOwn(vendorNoteLabels, value);
 }
 
-const repairCategories = new Set(["BODY_PAINT_VENDOR", "GLASS_VENDOR", "RECON_REPAIR_VENDOR", "TIRE_VENDOR"]);
-
-export function vendorBillingInitiallyOpen(vendor: {
-  billingExpandedByDefault: boolean | null;
-  category: string;
-  workJobs: readonly unknown[];
-  invoiceBatches: readonly unknown[];
-}, hasPurchaseIntent = false) {
-  if (hasPurchaseIntent) return true;
-  return vendor.billingExpandedByDefault ??
-    (repairCategories.has(vendor.category) || vendor.workJobs.length > 0 || vendor.invoiceBatches.length > 0);
-}
-
 export function vendorBillingNeedsAttention(summary: {
   payableDueCents: number;
   receivableDueCents: number;
@@ -33,4 +20,16 @@ export function vendorBillingNeedsAttention(summary: {
 }, missingRecurringCount: number) {
   return summary.payableDueCents > 0 || summary.receivableDueCents > 0 ||
     summary.draftCount > 0 || summary.disputedCount > 0 || missingRecurringCount > 0;
+}
+
+export const vendorSections = ["overview", "activity", "documents", "details", "billing"] as const;
+export type VendorSection = typeof vendorSections[number];
+
+export function isVendorSection(value: string): value is VendorSection {
+  return (vendorSections as readonly string[]).includes(value);
+}
+
+export function vendorSectionHref(vendorId: string, section: VendorSection = "overview") {
+  const base = "/customers/vendors/" + encodeURIComponent(vendorId);
+  return section === "overview" ? base : base + "/" + section;
 }
