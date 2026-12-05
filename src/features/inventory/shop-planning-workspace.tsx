@@ -3,10 +3,9 @@
 import { ArrowLeft, BadgeCheck, Building2, CarFront, Check, ChevronRight, ClipboardCheck, FileCheck2, Gauge, LockKeyhole, PackageCheck, ShieldCheck, Stethoscope, Truck, Wrench } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { FormEvent, ReactNode, useEffect, useId, useRef, useState } from "react";
+import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 import { buildReconBudgetSummary, formatMoneyCents } from "@/lib/recon-budget";
 import { copyEstimateForRevision, type RevisableEstimate } from "@/lib/estimate-revision";
-import { emptyManualLaborReview, estimateReviewScope, manualReviewComplete } from "@/lib/estimate-review";
 import { estimateControlsScope, initialEstimatePricing, type EstimateControls } from "@/lib/labor-guide-controls";
 import { flattenLaborOperationTaxonomy } from "@/server/diagnostics/labor-operation-taxonomy";
 import { laborOperationForLineKey } from "@/lib/labor-catalog-selection";
@@ -250,7 +249,7 @@ const inspectionClearanceSeed: ClearanceItem[] = [
   { detail: "Extra customer concern, cosmetic note, or optional shop observation.", key: "OPTIONAL_NOTE", label: "Optional note", proof: "", required: false, result: "NOT_APPLICABLE", status: "OPTIONAL" },
 ];
 
-export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = false, defaultLaborRate = 125, canOverrideLaborRate = false, reviewOrderId, focusStep, repairOnly = false, guidedPath, compactStage = false, estimateNextHref }: { estimateNextHref?: string; initial: Model; reviewOrderId?: string; focusStep?: number; repairOnly?: boolean; returnTo?: string; vendorFollowUp?: boolean; defaultLaborRate?: number; canOverrideLaborRate?: boolean; guidedPath?: RepairPath; compactStage?: boolean }) {
+export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = false, followUpVendors = [], defaultLaborRate = 125, canOverrideLaborRate = false, reviewOrderId, focusStep, repairOnly = false, guidedPath, reconPlan, compactStage = false, estimateNextHref }: { estimateNextHref?: string; initial: Model; followUpVendors?: { id: string; name: string }[]; reviewOrderId?: string; focusStep?: number; repairOnly?: boolean; returnTo?: string; vendorFollowUp?: boolean; defaultLaborRate?: number; canOverrideLaborRate?: boolean; guidedPath?: RepairPath; reconPlan?: RepairPath; compactStage?: boolean }) {
   const router = useRouter();
   const [model, setModel] = useState(initial);
   const [selectedId, setSelectedId] = useState(initial.repairOrders[0]?.id ?? "");
@@ -264,21 +263,21 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
   const firstExistingKeys = new Set((first?.repairJobs ?? []).map((item) => item.authorizedLineKey));
   const firstAuthorizedLaborLines = (firstEstimate?.lineItems ?? []).filter((line) => line.type === "LABOR" && Boolean(firstAccepted?.authorizedLineKeys.includes(line.key)));
   const firstReleaseLine = firstAuthorizedLaborLines.find((line) => !firstExistingKeys.has(line.key)) ?? firstAuthorizedLaborLines[0];
-  const [repairPath, setRepairPath] = useState<RepairPath>(guidedPath ?? (vendorFollowUp && activeVendorWork(first) ? "DIRECT_BODY" : defaultRepairPath(first)));
+  const [repairPath, setRepairPath] = useState<RepairPath>(guidedPath ?? (activeVendorWork(first)
+    ? vendorFollowUp ? "DIRECT_BODY" : defaultRepairPath(first)
+    : reconPlan ?? defaultRepairPath(first)));
   const [inspection, setInspection] = useState({ templateCode: "GENERAL_DVI", templateVersion: 1, startedAt: defaultTime ? local(defaultTime) : "", completedAt: defaultTime ? local(defaultTime) : "", summary: "", itemKey: "GENERAL_CONDITION", itemLabel: "General condition", itemResult: "PASS", measurement: "", itemNotes: "", evidence: "" });
   const [clearanceItems, setClearanceItems] = useState<ClearanceItem[]>(() => inspectionClearanceSeed.map((item) => reviewOrderId && item.key === "GENERAL_CONDITION" ? { ...item, status: "NOT_CHECKED", proof: "" } : { ...item }));
   const [activeClearanceKey, setActiveClearanceKey] = useState("INSPECTION_PROOF");
   const [diagnosis, setDiagnosis] = useState({ concern: first?.serviceVisit.concernSummary ?? "", symptoms: "", testName: "", testResult: "", evidence: "", cause: "", uncertainty: "MEDIUM", recommendation: "", proposedCorrection: "", technicianUserId: initial.users[0]?.id ?? "", diagnosedAt: defaultTime ? local(defaultTime) : "" });
   const [directScope, setDirectScope] = useState({ concern: first?.serviceVisit.concernSummary ?? "", diagnosedAt: defaultTime ? local(defaultTime) : "", evidence: "", ...bodyworkRepairDefaults(first?.serviceVisit.concernSummary), scopeType: "BODYWORK", technicianUserId: initial.users[0]?.id ?? "", uncertainty: "LOW", whyNoDiagnosis: "Visible body or collision damage can move directly to scope, estimate, parts, and repair without troubleshooting diagnostics." });
   const [vendorWork, setVendorWork] = useState({ approvalStatus: "NEEDS_DOCUMENTATION", customerVisibleSummary: "", directFromSource: false, evidence: "", expectedReturnAt: "", internalNotes: "", lastUpdateSummary: "Outside vendor route created from repair planning.", nextAction: "Confirm vendor received the vehicle, estimate or scope, parts needs, and expected return.", nextFollowUpAt: "", scope: first?.serviceVisit.concernSummary ?? "", sentAt: defaultTime ? local(defaultTime) : "", sentFrom: "Dealership", status: "AT_VENDOR", transportMethod: "Internal transport", vendorName: "", workType: "BODY_SHOP" });
+  const [correctiveVendor, setCorrectiveVendor] = useState({ vendorId: "", scope: "", estimate: "", approved: "", delivered: false });
   const [vendorProgress, setVendorProgress] = useState(seedVendorProgress(activeVendorWork(first), first));
   const defaultPresentedAt = defaultTime ? local(defaultTime) : "";
   const defaultExpiresAt = defaultTime ? daysAfter(defaultTime, 7) : "";
   const [estimate, setEstimate] = useState<EstimateDraft>(createEstimateDraft(defaultPresentedAt, defaultExpiresAt));
   const [estimateLines, setEstimateLines] = useState<Line[]>([]);
-  const [manualLaborReview, setManualLaborReview] = useState({ ...emptyManualLaborReview });
-  const laborReviewDetails = useRef<HTMLDetailsElement>(null);
-  const laborReviewId = useId();
   const estimateLineDetails = useRef<HTMLDetailsElement>(null);
   const estimateSavedPanel = useRef<HTMLDivElement>(null);
   const [savedEstimateId, setSavedEstimateId] = useState<string | null>(null);
@@ -314,9 +313,6 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
   const reviewLines = estimateLines.length ? estimateLines : pendingLine ? [pendingLine] : [];
   const draftSubtotal = reviewLines.reduce((total, line) => total + line.unitPriceCents * line.quantity, 0);
   const estimateTotal = draftSubtotal + estimate.taxCents - estimate.discountCents;
-  const hasLaborReview = reviewLines.some(line => line.type === "LABOR");
-  const reviewScope = selected ? estimateReviewScope(selected.vehicle.id, reviewLines) : "";
-  const laborReviewed = hasLaborReview && manualReviewComplete(manualLaborReview, reviewScope);
   const latestDiagnosis = selected?.diagnosisVersions[0];
   const latestDecision = latestEstimate?.authorizations[0];
   const accepted = latestEstimate && latestDecision && ["ACCEPTED", "PARTIAL"].includes(latestDecision.disposition) ? { ...latestDecision, estimate: latestEstimate } : undefined;
@@ -818,14 +814,8 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
       setNotice(`Review the labor link for ${partWithoutLabor.description}. Choose a current labor line or clear the link before presenting.`);
       return;
     }
-    if (!correctedLines && selected && lineItems.some(line => line.type === "LABOR") &&
-        !manualReviewComplete(manualLaborReview, estimateReviewScope(selected.vehicle.id, lineItems))) {
-      setNotice("Before presenting, enter the engine, configuration and labor source, then confirm the review for these lines.");
-      focusEstimateDetails(laborReviewDetails.current);
-      return;
-    }
     const usesCatalog = lineItems.some(line => laborOperationForLineKey(line.key, flattenLaborOperationTaxonomy()));
-    const saved = await submit("PRESENT_ESTIMATE", { lineItems, ...(lineItems.some(line => line.type === "LABOR") ? { manualLaborReview } : {}), ...(usesCatalog ? { estimateControls } : {}), taxCents: estimate.taxCents, discountCents: estimate.discountCents, taxBoundary: estimate.taxBoundary, presentationChannel: estimate.presentationChannel, presentedAt: estimate.presentedAt, expiresAt: estimate.expiresAt, ...(revisionSource ? { assumptions: revisionNotes, optionGroups: revisionOptions } : {}) }, revisionSource ? `Revise estimate v${revisionSource.version} (${revisionSource.id}): ${revisionReason.trim()}` : vendorPath ? "Present an immutable estimate version from the approved outside-vendor scope." : "Present an immutable estimate version from diagnostic evidence.");
+    const saved = await submit("PRESENT_ESTIMATE", { lineItems, estimateWorkflow: "WORKBENCH_ESTIMATE", ...(usesCatalog ? { estimateControls } : {}), taxCents: estimate.taxCents, discountCents: estimate.discountCents, taxBoundary: estimate.taxBoundary, presentationChannel: estimate.presentationChannel, presentedAt: estimate.presentedAt, expiresAt: estimate.expiresAt, ...(revisionSource ? { assumptions: revisionNotes, optionGroups: revisionOptions } : {}) }, revisionSource ? `Revise estimate v${revisionSource.version} (${revisionSource.id}): ${revisionReason.trim()}` : vendorPath ? "Present an immutable estimate version from the approved outside-vendor scope." : "Present an immutable estimate version from diagnostic evidence.");
     if (saved) {
       setEstimateLines([]);
       resetEstimateDraft("LINE-1");
@@ -1027,6 +1017,39 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
       if (reviewOrderId) notifyRepairReviewSaved(reviewOrderId);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Outside vendor workflow could not be deployed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitCorrectiveVendor(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const vendor = followUpVendors.find(item => item.id === correctiveVendor.vendorId);
+    if (!selected || !vendor || busy || !correctiveVendor.delivered) return;
+    const estimateAmountCents = Math.round(Number(correctiveVendor.estimate) * 100);
+    const approvedAmountCents = Math.round(Number(correctiveVendor.approved) * 100);
+    const occurredAt = new Date().toISOString();
+    setBusy(true);
+    setNotice("");
+    try {
+      const result = await request(`/api/repair-orders/${selected.id}/vendor-work`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "CREATE", vendorId: vendor.id, vendorName: vendor.name, workType: "MECHANICAL",
+          scope: correctiveVendor.scope, estimateAmountCents, approvedAmountCents, approvalStatus: "APPROVED",
+          status: "AT_VENDOR", currentLocation: vendor.name, sentFrom: "Dealership", sentAt: occurredAt, occurredAt,
+          keysCustodian: vendor.name, idempotencyKey: crypto.randomUUID(),
+          lastUpdateSummary: "Approved corrective scope is at the vendor. Physical delivery confirmed.",
+          nextAction: "Track the remaining vendor repair and confirm physical return.",
+          reason: "Record approved corrective work and confirmed delivery for the failed vendor scope.",
+        }),
+      }) as { duplicate?: boolean };
+      setNotice(result.duplicate ? "An outside handoff is already active. Review the saved work before creating another." : "Corrective vendor work recorded on this repair order.");
+      setCorrectiveVendor({ vendorId: "", scope: "", estimate: "", approved: "", delivered: false });
+      await refresh();
+      setRepairPath("VENDOR");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not record the corrective vendor repair.");
     } finally {
       setBusy(false);
     }
@@ -1283,7 +1306,7 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
             </form>
           </WorkflowStep>}
 
-          {(!focusStep || (focusStep === 2 && !repairOnly)) && <WorkflowStep editing={editingStep === 2} editDisabled={busy || (editingStep !== null && editingStep !== 2)} onEdit={() => beginDraftEdit(2)} onCancel={cancelEditing} complete={stageTwoComplete} icon={vendorPath ? <Building2 /> : <Stethoscope />} number={2} open={Boolean(focusStep) || currentStep === 1 || staffNext?.step === 2} showEditControls={false} subtitle="Choose the path, confirm the scope, and move on. Open details only when the case needs extra explanation." title={stageTwoTitle}>
+          {(!focusStep || (focusStep === 2 && !repairOnly)) && <WorkflowStep editing={editingStep === 2} editDisabled={busy || (editingStep !== null && editingStep !== 2)} onEdit={() => beginDraftEdit(2)} onCancel={cancelEditing} complete={stageTwoComplete} icon={vendorPath ? <Building2 /> : <Stethoscope />} number={2} open={Boolean(focusStep || reconPlan) || currentStep === 1 || staffNext?.step === 2} showEditControls={false} subtitle="Choose the path, confirm the scope, and move on. Open details only when the case needs extra explanation." title={stageTwoTitle}>
             {!guidedPath && <div className={styles.pathPicker} role="group" aria-label="Repair path">
               <button aria-pressed={!directPath && !vendorPath} className={!directPath && !vendorPath ? styles.pathActive : ""} onClick={() => chooseRepairPath("DIAGNOSTIC")} type="button">Mechanical Repair</button>
               <button aria-pressed={directPath} className={directPath ? styles.pathActive : ""} onClick={() => chooseRepairPath("DIRECT_BODY")} type="button">Bodywork repair</button>
@@ -1292,6 +1315,22 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
             <div className={styles.concern}><span>Carried forward from intake</span><p>{selected.serviceVisit.concernSummary}</p></div>
             {vendorNeedsInternalCompletion ? (
               <div className={styles.simpleCard}>
+                {vendorFollowUp && <details className={styles.advancedDetails}>
+                  <summary>Send remaining work to an outside vendor</summary>
+                  {followUpVendors.length ? <form onSubmit={submitCorrectiveVendor}>
+                    <p>Use this only after the corrective quote is approved and the vehicle is physically with the selected vendor.</p>
+                    <FormGrid>
+                      <Field label="Registered vendor"><select required value={correctiveVendor.vendorId} onChange={event => setCorrectiveVendor(value => ({ ...value, vendorId: event.target.value }))}>
+                        <option value="">Choose vendor</option>{followUpVendors.map(vendor => <option key={vendor.id} value={vendor.id}>{vendor.name}</option>)}
+                      </select></Field>
+                      <Field label="Remaining approved scope" wide><textarea required maxLength={2000} value={correctiveVendor.scope} onChange={event => setCorrectiveVendor(value => ({ ...value, scope: event.target.value }))} /></Field>
+                      <Field label="Vendor estimate ($)"><input type="number" min="0" max="21474836.47" step="0.01" required value={correctiveVendor.estimate} onChange={event => setCorrectiveVendor(value => ({ ...value, estimate: event.target.value }))} /></Field>
+                      <Field label="Approved amount ($)"><input type="number" min="0" max="21474836.47" step="0.01" required value={correctiveVendor.approved} onChange={event => setCorrectiveVendor(value => ({ ...value, approved: event.target.value }))} /></Field>
+                    </FormGrid>
+                    <label className={styles.check}><input type="checkbox" required checked={correctiveVendor.delivered} onChange={event => setCorrectiveVendor(value => ({ ...value, delivered: event.target.checked }))} />Confirmed vehicle physically at the selected vendor</label>
+                    <Submit busy={busy}>Record approved corrective vendor work</Submit>
+                  </form> : <p>An authorized advisor and an active registered vendor are required.</p>}
+                </details>}
                 <span className={styles.simpleEyebrow}>Same-RO completion work</span>
                 <h3>Create the internal follow-up job here, not a separate unrelated RO</h3>
                 <p>Dealership QC failed the outside-vendor return. Keep {selected.repairOrderNumber} as the parent record, choose the internal path that fits the missing work, then create the estimate and repair job for the unfinished items.</p>
@@ -1455,15 +1494,8 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
                 <p>{displayNotice}</p>
                 {directPath && displayNotice.includes("Save the bodywork repair scope first") ? <button className={styles.inlineNavAction} onClick={() => navigateToInternalTarget("#repair-planning-step-2")} type="button">Open bodywork scope<ChevronRight /></button> : null}
               </div> : null}
-              {hasLaborReview && <details ref={laborReviewDetails} id={laborReviewId}><summary>{laborReviewed ? "Labor review complete" : "Labor review details"}</summary>
-                {([ ["engine", "Engine / powertrain"], ["configuration", "Configuration / relevant options"], ["source", "Labor-hour and applicability source"], ["limitations", "Limitations / assumptions"] ] as const).map(([key, label]) => <Field key={key} label={label}><input maxLength={2000} value={manualLaborReview[key]} onChange={event => setManualLaborReview({ ...manualLaborReview, [key]: event.target.value, scope: "" })} /></Field>)}
-                <label><input type="checkbox" checked={Boolean(reviewScope && manualLaborReview.scope === reviewScope)} onChange={event => setManualLaborReview({ ...manualLaborReview, scope: event.target.checked ? reviewScope : "" })} />I reviewed this vehicle and exact work. This is not OEM verification.</label>
-              </details>}
               {estimateLines.some(line => laborOperationForLineKey(line.key, flattenLaborOperationTaxonomy())) && <EstimateControlsPanel controls={estimateControls} scope={estimateControlsScope(selected.vehicle.id, estimateLines, estimateControls)} labor={estimateLines.flatMap(line => { const operation = laborOperationForLineKey(line.key, flattenLaborOperationTaxonomy()); return operation ? [operation] : []; })} parts={estimateLines.filter(line => line.type === "PART").map(line => ({ key: line.key, label: line.description }))} onChange={setEstimateControls} canOverrideLaborRate={canOverrideLaborRate} shopLaborRate={defaultLaborRate} />}
-              {hasLaborReview && !laborReviewed ? <footer className={styles.submit}>
-                <span>Review labor for this vehicle before presenting the estimate.</span>
-                <button type="button" disabled={busy} aria-controls={laborReviewId} onClick={() => focusEstimateDetails(laborReviewDetails.current)}>Complete labor review</button>
-              </footer> : <Submit busy={busy} disabled={Boolean(savedEstimateId && !reviewLines.length)}>{revisionSource ? "Save revised estimate version" : "Present estimate version"}</Submit>}
+              <Submit busy={busy} disabled={Boolean(savedEstimateId && !reviewLines.length)}>{revisionSource ? "Save revised estimate version" : "Present estimate version"}</Submit>
               {focusStep === 3 && estimateNextHref && !estimateLines.length && !estimate.description.trim() && !estimate.plannedCorrection.trim() && (savedEstimateId || latestEstimate?.id) && <div ref={estimateSavedPanel} tabIndex={-1}>
                 <EstimateWorkflowNextStep repairOrderId={selected.id} estimateId={savedEstimateId ?? latestEstimate!.id} nextHref={estimateNextHref} reviewWorkflow />
               </div>}

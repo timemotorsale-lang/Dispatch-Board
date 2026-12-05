@@ -1,3 +1,5 @@
+import { reconVendorQcFail, reconVendorQcPass, reconVendorReviewCreated, reconVendorFollowUpCreated } from "@/server/shop-completion/domain";
+import { routingCommand } from "@/server/shop-planning/diagnosis-request";
 import { FINAL_REPAIR_QC_TEMPLATE } from "@/lib/final-repair-qc";
 import { pendingApprovedLabor } from "@/lib/repair-workflow-review";
 import { serviceInvoiceCandidate } from "@/server/service-close-parts/invoice-candidate";
@@ -6,7 +8,72 @@ import { prisma } from "@/server/db/client";
 import { executeAggregateMutation,toJson } from "@/server/enterprise-command/aggregate-mutation";
 import type { EnterpriseCommandCommitInput } from "@/server/enterprise-command/repository";
 import { determineShopHandoff } from "@/server/inventory/shop-operations";
-import { evaluateInspection, validateFinalRepairChecklist, type normalizeQualityInspection } from "./domain";
+import { evaluateInspection, validateFinalRepairChecklist, type normalizeQualityInspection, type ReconCorrectionEvidence } from "./domain";
+
+async function reconVendorReleaseEvidence(tx: Prisma.TransactionClient, organizationId: string, order: {
+  id: string; origin: string; vehicleId: string;
+  repairJobs: { id: string; createdAt: Date; status: string; qualityInspections: { id: string; inspectedAt: Date; disposition: string }[] }[];
+}, correction?: ReconCorrectionEvidence) {
+  if (order.origin !== "INVENTORY_RECON") return [];
+  const conversion = await tx.enterpriseDomainEvent.findFirst({
+    where: { organizationId, domain: "SHOP_OPERATIONS", aggregateType: "REPAIR_ORDER", aggregateId: order.id, eventType: `${routingCommand["vendor-repair"]}_COMPLETED` },
+    orderBy: { aggregateVersion: "desc" },
+    select: { payload: true },
+  });
+  if (!conversion) return [];
+  const vendorWorkId = (conversion.payload as { result?: { vendorWorkId?: string } } | null)?.result?.vendorWorkId;
+  if (!vendorWorkId) throw new Error("The outside repair source record is missing. Ask a manager to review the recon history.");
+  const work = await tx.repairVendorWork.findFirst({
+    where: { organizationId, repairOrderId: order.id, id: vendorWorkId },
+    select: { id: true, status: true, version: true, returnedAt: true, approvalStatus: true, approvedAmountCents: true },
+  });
+  const custody = await tx.vehicleCustodyEvent.findFirst({
+    where: { organizationId, vehicleId: order.vehicleId },
+    orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }],
+    select: { custodianType: true },
+  });
+  if (custody?.custodianType !== "DEALERSHIP") throw new Error("Confirm the vehicle is back at the dealership before clearing it for handoff.");
+  if (work?.status === "CANCELLED") return [];
+  if (!work?.returnedAt || work.approvalStatus !== "APPROVED" || work.approvedAmountCents === null) {
+    throw new Error("The approved outside repair must physically return before handoff.");
+  }
+  const qc = await tx.repairVendorWorkEvent.findFirst({
+    where: { organizationId, vendorWorkId: work.id, reason: { in: [reconVendorQcPass, reconVendorQcFail] } },
+    orderBy: { version: "desc" },
+    select: { id: true, version: true, reason: true, occurredAt: true },
+  });
+  if (qc?.reason === reconVendorQcPass && work.status === "COMPLETED" && qc.version === work.version) return [`Vendor return QC: ${qc.id}`];
+  if (qc?.reason === reconVendorQcFail) {
+    const anotherOpenLeg = await tx.repairVendorWork.findFirst({
+      where: { organizationId, repairOrderId: order.id, id: { not: work.id }, status: { notIn: ["COMPLETED", "CANCELLED"] } },
+      select: { id: true },
+    });
+    if (anotherOpenLeg) throw new Error("Resolve the other open vendor repair or QC exception before release.");
+    if (correction?.failureEventId !== qc.id) throw new Error("Link the remaining work to the current vendor QC exception and document how it passed.");
+    if (correction.correctionJobId) {
+      const job = order.repairJobs.find(item => item.id === correction.correctionJobId);
+      const inspection = job?.qualityInspections[0];
+      if (!job || job.createdAt < qc.occurredAt || job.status !== "QC_PASSED" || !inspection || inspection.disposition !== "PASSED" || inspection.inspectedAt < qc.occurredAt) {
+        throw new Error("Select a corrective job on this RO with a passing inspection after the vendor QC failure.");
+      }
+      return [`Vendor QC exception ${qc.id} resolved by inspection ${inspection.id}: ${correction.verification}`];
+    }
+    const corrective = await tx.repairVendorWork.findFirst({
+      where: { id: correction.correctiveVendorWorkId, organizationId, repairOrderId: order.id, status: "COMPLETED", approvalStatus: "APPROVED",
+        approvedAmountCents: { not: null }, returnedAt: { gte: qc.occurredAt },
+        events: { some: { reason: reconVendorFollowUpCreated, internalNotes: { startsWith: `Corrective work for vendor QC exception ${qc.id}.` } } },
+      },
+      select: { id: true, version: true },
+    });
+    const recheck = corrective ? await tx.repairVendorWorkEvent.findFirst({
+      where: { organizationId, vendorWorkId: corrective.id, version: corrective.version, reason: reconVendorQcPass, occurredAt: { gte: qc.occurredAt } },
+      select: { id: true },
+    }) : null;
+    if (!recheck) throw new Error("Select the linked follow-up vendor repair that was returned and passed dealership QC.");
+    return [`Vendor QC exception ${qc.id} resolved by vendor QC ${recheck.id}: ${correction.verification}`];
+  }
+  throw new Error("Pass the returned vendor repair at dealership QC before clearing it for handoff.");
+}
 
 const latestEstimateForQc = {
   orderBy: { version: "desc" },
@@ -58,7 +125,7 @@ export function createQualityControlRepository(database:PrismaClient=prisma){ret
           serviceVisit:{select:{concernSummary:true,promisedAt:true}},
           releaseAuthorization:true,
           estimateVersions: repairOrderId === undefined ? false : latestEstimateForQc,
-          vendorWorks:{orderBy:{updatedAt:"desc"},take:5,select:{id:true,approvalStatus:true,currentLocation:true,expectedReturnAt:true,lastUpdateSummary:true,nextAction:true,scope:true,sentFrom:true,status:true,transportMethod:true,vendorName:true}},
+          vendorWorks:{orderBy:{updatedAt:"desc"},take:5,select:{id:true,approvalStatus:true,estimateAmountCents:true,approvedAmountCents:true,supplementalAmountCents:true,directFromSource:true,keysCustodian:true,nextFollowUpAt:true,currentLocation:true,expectedReturnAt:true,lastUpdateSummary:true,nextAction:true,scope:true,sentFrom:true,status:true,transportMethod:true,vendorName:true,version:true,events:{where:{reason:{in:[reconVendorQcPass,reconVendorQcFail,reconVendorReviewCreated]}},take:4,orderBy:{version:"desc"},select:{id:true,version:true,reason:true,occurredAt:true,internalNotes:true}}}},
           repairJobs:{where:{status:{not:"CANCELLED"}},orderBy:{createdAt:"asc"},include:{procedureVersion:true,comebackCases:{orderBy:{reportedAt:"desc"},take:3,select:{id:true,status:true,reasonCategory:true,reportedConcern:true}},partDemands:{include:{part:{select:{partNumber:true,description:true}}}},dispatches:{orderBy:{createdAt:"desc"},take:5,include:{technicianUser:{select:{id:true,name:true}}}},laborClocks:true,qualityInspections:{orderBy:{version:"desc"},include:{inspectorUser:{select:{id:true,name:true}},peerVerifierUser:{select:{id:true,name:true}}}}}}
         }
       }),
@@ -104,11 +171,11 @@ export function createQualityControlRepository(database:PrismaClient=prisma){ret
     }
     return{previous:job,result:{disposition:inspection.disposition,failureReasonCodes:decision.failureReasonCodes,id:inspection.id,jobId:job.id,jobStatus:decision.allowed?"QC_PASSED":"READY_FOR_REPAIR",version:inspection.version,...recommendation}};
   });},
-  release(command:EnterpriseCommandCommitInput,data:{authorizedAt:Date;authorizedByUserId:string;keysVerified:true;openExceptions:string[];reason:string;releaseEvidence:string[]}){return executeAggregateMutation(database,command,"vehicle-operations.shop",async(tx,version)=>{const order=await tx.repairOrder.findFirst({where:{id:command.subjectId,organizationId:command.organizationId,closedAt:null},include:{estimateVersions:latestEstimateForQc,repairJobs:{where:{status:{not:"CANCELLED"}},include:{qualityInspections:{orderBy:{version:"desc"},take:1},laborClocks:true}},releaseAuthorization:true}});if(!order)throw new Error("Repair order was not found.");if(order.releaseAuthorization)throw new Error("Repair order already has a release authorization.");
+  release(command:EnterpriseCommandCommitInput,data:{authorizedAt:Date;authorizedByUserId:string;keysVerified:true;openExceptions:string[];reason:string;releaseEvidence:string[];reconCorrection?:ReconCorrectionEvidence}){return executeAggregateMutation(database,command,"vehicle-operations.shop",async(tx,version)=>{const order=await tx.repairOrder.findFirst({where:{id:command.subjectId,organizationId:command.organizationId,closedAt:null},include:{estimateVersions:latestEstimateForQc,repairJobs:{where:{status:{not:"CANCELLED"}},include:{qualityInspections:{orderBy:{version:"desc"},take:1},laborClocks:true}},releaseAuthorization:true}});if(!order)throw new Error("Repair order was not found.");if(order.releaseAuthorization)throw new Error("Repair order already has a release authorization.");
     if (pendingApprovedLabor(order.estimateVersions?.[0], order.repairJobs).length) {
       throw new Error("Create technician work orders for the remaining approved labor before clearing this repair order for handoff.");
     }
-    let vendorEvidence:string[]=[];let vendorReturnReviewIds:string[]=[];const collisionGroups=order.estimateVersions?.[0]?.optionGroups as unknown as {type?:string}[]|undefined;const hasVendor=Array.isArray(collisionGroups)&&collisionGroups.some(group=>group?.type==="AUTOBODY_PROVENANCE")&&(order.estimateVersions?.[0]?.lineItems as unknown as {key:string;type:string}[]|undefined)?.some(line=>line.type==="FEE"&&/^bf-.+-vendor$/.test(line.key));if(!order.repairJobs.length||hasVendor){const candidate=await serviceInvoiceCandidate(tx,command.organizationId,order.id);if(candidate.mismatchCodes.length||!candidate.vendorReturns.length)throw new Error("Release requires completed repair jobs or exact-version accepted vendor work without billing mismatches.");vendorReturnReviewIds=candidate.vendorReturns.map(item=>item.id);vendorEvidence=candidate.vendorReturns.map(item=>`Vendor return review: ${item.id}`);}const unpassed=order.repairJobs.filter(job=>job.status !== "QC_PASSED" || job.qualityInspections[0]?.disposition !== "PASSED" ||
+    let vendorEvidence = await reconVendorReleaseEvidence(tx, command.organizationId, order, data.reconCorrection); let vendorReturnReviewIds: string[] = [];const collisionGroups=order.estimateVersions?.[0]?.optionGroups as unknown as {type?:string}[]|undefined;const hasVendor=Array.isArray(collisionGroups)&&collisionGroups.some(group=>group?.type==="AUTOBODY_PROVENANCE")&&(order.estimateVersions?.[0]?.lineItems as unknown as {key:string;type:string}[]|undefined)?.some(line=>line.type==="FEE"&&/^bf-.+-vendor$/.test(line.key));if((!order.repairJobs.length&&!vendorEvidence.length)||hasVendor){const candidate=await serviceInvoiceCandidate(tx,command.organizationId,order.id);if(candidate.mismatchCodes.length||!candidate.vendorReturns.length)throw new Error("Release requires completed repair jobs or exact-version accepted vendor work without billing mismatches.");vendorReturnReviewIds=candidate.vendorReturns.map(item=>item.id);vendorEvidence=[...vendorEvidence,...candidate.vendorReturns.map(item=>`Vendor return review: ${item.id}`)];}const unpassed=order.repairJobs.filter(job=>job.status !== "QC_PASSED" || job.qualityInspections[0]?.disposition !== "PASSED" ||
       !job.qualityInspections[0].safetyChecksPassed ||
       (job.qualityInspections[0].peerVerificationRequired && !job.qualityInspections[0].peerVerificationPassed) ||
       (job.qualityInspections[0].roadTestRequired && job.qualityInspections[0].roadTestOutcome !== "PASSED") ||

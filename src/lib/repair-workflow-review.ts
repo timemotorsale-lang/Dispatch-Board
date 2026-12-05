@@ -65,6 +65,7 @@ export function currentRepairWorkflowStep(order: {
     if (!["APPROVED", "NOT_REQUIRED"].includes(vendor.approvalStatus)) return "authorization";
     return "repair";
   }
+  if (order.stage === "ADVISOR_REVIEW" && order.vendorWorks?.some(work => work.status === "COMPLETED")) return "qc";
   if (["ACCEPTED", "PARTIAL"].includes(order.estimateVersions[0]?.authorizations[0]?.disposition ?? "")) return "parts";
   if (order.estimateVersions.length) return "authorization";
   if (order.diagnosisVersions.length) return "estimate";

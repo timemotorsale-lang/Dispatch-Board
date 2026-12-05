@@ -12,7 +12,7 @@ export type CompactPartsEntryInput = {
 export type CompactPartsEntryModel = {
   repairOrders: { id: string; locationId: string; closedAt?: string | null }[];
   demands?: { id: string; repairOrderId: string; repairJobId?: string | null; partId: string; quantityRequired: number; quantityReserved: number; status: string }[];
-  requisitions?: { id: string; demandId: string; status: string }[];
+  requisitions?: { id: string; demandId: string; status: string; selectedOfferId?: string | null; selectedVendorId?: string }[];
   catalog: { id: string; partNumber: string; description?: string; status?: string }[];
   vendors: { id: string; name: string; status?: string }[];
   stockLocations: { id: string; locationId: string; name?: string; status?: string; isActive?: boolean; type?: string }[];
@@ -104,7 +104,7 @@ export async function runCompactPartsEntry(input: CompactPartsEntryInput, model:
     if (!saved.result) {
       await options.onProgress(copy(progress)); // Durable pending request before sending.
       const body = copy(saved.body);
-      if (["part", "vendor", "offer"].includes(name)) body.repairOrderId = input.repairOrderId;
+      if (["part", "vendor", "offer", "stockLocation"].includes(name)) body.repairOrderId = input.repairOrderId;
       const response = await (options.request ?? request)(saved.path, body);
       saved.result = copy(response.result);
       await options.onProgress(copy(progress));
@@ -196,11 +196,11 @@ export async function runCompactPartsEntry(input: CompactPartsEntryInput, model:
       const purchases = model.purchaseOrders.filter(po => po.repairOrderId === input.repairOrderId && po.locationId === input.locationId && po.status !== "CANCELLED" && po.lines.some(line => line.partId === part.id));
       const needs = (model.demands ?? []).filter(demand => demand.repairOrderId === input.repairOrderId && demand.partId === part.id);
       const requisition = model.requisitions?.find(req => needs.some(demand => demand.id === req.demandId) && !["CANCELLED", "CLOSED"].includes(req.status));
-      if (purchases.length || requisition) {
+      if (purchases.length || (requisition && !input.demandId)) {
         ids.partId = part.id; ids.existingPurchaseOrderIds = purchases.map(po => po.id);
         if (purchases.length === 1) ids.purchaseOrderId = purchases[0].id;
         if (requisition) ids.requisitionId = requisition.id;
-        return finish("BLOCKED", "Procurement already exists for this saved part.", purchases.length ? "Choose an existing purchase order and receive its remaining quantity." : "Continue the existing requisition.");
+        return finish("BLOCKED", "Procurement already exists for this saved part.", purchases.length ? "Choose an existing purchase order and receive its remaining quantity." : "Choose Purchase needed part and select the exact saved need.");
       }
     }
     if (part) await options.onProgress(copy(progress));
@@ -221,11 +221,26 @@ export async function runCompactPartsEntry(input: CompactPartsEntryInput, model:
       if (!existing || !eligible(existing) || input.quantity !== existing.quantityRequired - existing.quantityReserved) return finish("BLOCKED", "Purchase quantity must match the remaining quantity of this saved need.", "Refresh the saved need and use its exact remaining quantity.");
       if (input.mode === "PURCHASED") {
         if (!model.requisitions) return finish("BLOCKED", "Purchase history is needed before converting this saved need.", "Refresh procurement records and resume this entry.");
-        const conflict = model.requisitions.some(item => item.demandId === existing.id && !["CANCELLED", "CLOSED"].includes(item.status));
+        const requisitions = model.requisitions.filter(item => item.demandId === existing.id && !["CANCELLED", "CLOSED"].includes(item.status));
         const purchase = model.purchaseOrders.find(po => po.repairOrderId === input.repairOrderId && po.status !== "CANCELLED" && po.lines.some(line => line.partId === ids.partId));
-        if (conflict || purchase) {
-          if (purchase) ids.purchaseOrderId = purchase.id;
-          return finish("BLOCKED", "This saved need already has procurement in progress.", purchase ? "Select this existing purchase order to receive its remaining parts." : "Finish the existing requisition before creating another purchase.");
+        if (purchase) {
+          ids.purchaseOrderId = purchase.id;
+          return finish("BLOCKED", "This saved need already has a purchase order.", "Select this existing purchase order to receive its remaining parts.");
+        }
+        if (requisitions.length) {
+          const [requisition] = requisitions;
+          if (!input.demandId || requisitions.length !== 1 || !["SOURCING", "SELECTED"].includes(requisition.status)) {
+            return finish("BLOCKED", "This saved need already has procurement in progress.", "Select the exact saved part need or review its requisitions before continuing.");
+          }
+          if (requisition.status === "SELECTED" && (!requisition.selectedOfferId || !input.vendorId || input.vendorId !== requisition.selectedVendorId)) {
+            return finish("BLOCKED", "This requisition already has a selected supplier.", "Choose that saved supplier to continue this requisition.");
+          }
+          progress.steps.requisition = { path: "", body: {}, result: { id: requisition.id, reused: true } };
+          if (requisition.status === "SELECTED") {
+            progress.steps.offer = { path: "", body: {}, result: { id: requisition.selectedOfferId } };
+            progress.steps.selection = { path: "", body: {}, result: { id: requisition.id } };
+          }
+          await options.onProgress(copy(progress));
         }
       }
     }
@@ -235,7 +250,19 @@ export async function runCompactPartsEntry(input: CompactPartsEntryInput, model:
     ids.vendorId = vendor?.id ?? id(await command("vendor", "CREATE_VENDOR", { name: input.vendorName, code: `ENTRY-${progress.submissionId}`, defaultReturnTerms: "Not recorded; verify with vendor", defaultWarranty: "Not recorded; verify with vendor", paymentTerms: "Not recorded; verify with vendor" }));
     ids.offerId = id(await command("offer", "CREATE_VENDOR_OFFER", { vendorId: ids.vendorId, partId: ids.partId, vendorPartNumber: part?.partNumber ?? (input.partNumber?.trim().toUpperCase() || generateCompactPartNumber(progress.submissionId)), availableQuantity: input.quantity, unitCostCents: input.unitPriceCents, effectiveFrom: input.purchasedAt, returnTerms: "Not recorded; verify with vendor", warrantyTerms: "Not recorded; verify with vendor" }));
     ids.requisitionId = id(await command("requisition", "CREATE_REQUISITION", { demandId: ids.demandId, quantity: input.quantity, requiredAt: input.purchasedAt }));
-    await command("selection", "SELECT_REQUISITION_OFFER", { subjectId: ids.requisitionId, offerId: ids.offerId });
+    try {
+      await command("selection", "SELECT_REQUISITION_OFFER", { subjectId: ids.requisitionId, offerId: ids.offerId });
+    } catch (error) {
+      // This is the server's explicit rejection before any selection write.
+      // Preserve all confirmed records. Do not discard uncertain network requests.
+      if (!(error instanceof Error) || error.message !== "This parts requisition has already advanced. Refresh the parts board before continuing.") throw error;
+      delete progress.steps.selection;
+      const existing = model.purchaseOrders.filter(order => order.repairOrderId === input.repairOrderId &&
+        order.locationId === input.locationId && order.status !== "CANCELLED" && order.lines.some(line => line.partId === ids.partId));
+      ids.existingPurchaseOrderIds = existing.map(order => order.id);
+      if (existing.length === 1) ids.purchaseOrderId = existing[0].id;
+      return finish("BLOCKED", "The saved requisition changed before the purchase could be recorded.", "Review the saved requisition or receive its existing purchase order. No new purchase was recorded.");
+    }
     const po = await command("purchase", "CREATE_PURCHASE_ORDER", { locationId: input.locationId, vendorId: ids.vendorId, requisitionId: ids.requisitionId, purchaseOrderNumber: `ENTRY-${progress.submissionId}`, lines: [{ partId: ids.partId, quantity: input.quantity, unitCostCents: input.unitPriceCents }], reason: `${input.note} Staff-reported purchase time: ${input.purchasedAt}.` });
     ids.purchaseOrderId = id(po);
     const current = model.purchaseOrders.find(order => order.id === ids.purchaseOrderId);

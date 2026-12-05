@@ -4,7 +4,7 @@ import { requireCurrentUser } from "@/server/auth/current-user";
 import { isTechnicianOnlyUser } from "@/server/auth/navigation";
 import { getInventoryControlTowerProjection } from "@/server/inventory-control-tower/service";
 
-type PageProps = { searchParams?: Promise<{ stage?: string; locationId?: string; inventoryUnitId?: string; returnTo?: string }> };
+type PageProps = { searchParams?: Promise<{ stage?: string; locationId?: string; inventoryUnitId?: string; returnTo?: string; focus?: string }> };
 
 function permittedReturnPath(value?: string) {
   if (!value) return "/vehicles/inventory";
@@ -17,5 +17,5 @@ export default async function InventoryControlTowerPage({ searchParams }: PagePr
   const user = await requireCurrentUser();
   if (isTechnicianOnlyUser(user)) redirect("/my-tasks");
   const projection = await getInventoryControlTowerProjection(user, query);
-  return <InventoryControlTower projection={JSON.parse(JSON.stringify(projection))} backHref={permittedReturnPath(query.returnTo)} />;
+  return <InventoryControlTower projection={JSON.parse(JSON.stringify(projection))} backHref={permittedReturnPath(query.returnTo)} showAging={query.focus === "AGING"} />;
 }

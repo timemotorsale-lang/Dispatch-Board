@@ -50,6 +50,7 @@ type Props = {
   inventoryStage?: string;
   customerOwned?: boolean;
   repairPath?: string;
+  workRouting?: ReactNode;
   canChoosePath?: boolean;
   chosenPath?: ReconRepairPath;
   shopView?: boolean;
@@ -69,7 +70,7 @@ type Props = {
 export function RepairWorkflowFrame({
   repairOrderId, vehicleId, number, vehicle, vin, stock, location, owner, concern, inventoryRecon,
   current, selected, closed, returnTo, returnLabel, auxiliary, activeTool, canCompose, canViewAttachments, canViewParts, rapid, repairJobId, repairAction,
-  inventoryStage, customerOwned, repairPath, canChoosePath, chosenPath, shopView, advisorRepairTab, stageOpen = true, custody, target, vendorAmount, nextAction, inlineNextAction, suppressFooterAction, recordedWork, stepStatus, children,
+  inventoryStage, customerOwned, repairPath, workRouting, canChoosePath, chosenPath, shopView, advisorRepairTab, stageOpen = true, custody, target, vendorAmount, nextAction, inlineNextAction, suppressFooterAction, recordedWork, stepStatus, children,
 }: Props) {
   const router = useRouter();
   const dirty = useRef(false);
@@ -81,7 +82,7 @@ export function RepairWorkflowFrame({
   const [liveRepairTask, setLiveRepairTask] = useState<RepairTaskNavigation | null>(null);
   const [pathPending, startPathTransition] = useTransition();
   const pathPanel = useRef<HTMLElement>(null);
-  const pathToggle = useRef<HTMLButtonElement>(null);
+  const pathInvoker = useRef<HTMLButtonElement>(null);
   const mayLeave = () => !hasUnsavedChanges() || window.confirm("Leave this task without saving your entered changes?");
   const context = { returnTo, returnLabel, reconPath: chosenPath };
   const workflow = rapid ? "rapid" as const : shopView ? "shop" as const : undefined;
@@ -100,6 +101,13 @@ export function RepairWorkflowFrame({
   const toolHref = (tool: string) => repairReviewHref(repairOrderId, undefined, { ...context, tool });
   const actionHref = nextAction?.href ?? (auxiliary || selected !== current ? `${currentHref}#repair-workflow-action` : "#repair-workflow-action");
   const actionLabel = nextAction?.label ?? repairWorkflowLabels[current];
+  const actionControl = actionHref === "#recon-path-options"
+    ? <button className={styles.primaryAction} type="button" aria-controls="recon-path-options" aria-expanded={pathOpen} onClick={event => {
+        pathInvoker.current = event.currentTarget;
+        if (pathOpen) pathPanel.current?.focus();
+        else setPathOpen(true);
+      }}>{actionLabel}</button>
+    : <Link className={styles.primaryAction} href={actionHref}>{actionLabel}</Link>;
   const activeToolLabel = activeTool === "attachments" ? "Documents & photos" : activeTool === "partsOperations" ? "Parts Operations" : recordTools.find(([tool]) => tool === activeTool)?.[1];
   const stageToolHref = (tool: string) => repairReviewHref(repairOrderId, stageOpen ? selected : undefined, { ...context, tool, workflow, ...taskContext });
   const rapidHref = repairReviewHref(repairOrderId, undefined, { ...context, workflow: "rapid" });
@@ -109,7 +117,9 @@ export function RepairWorkflowFrame({
   ].filter(item => item.allowed);
   const shortcutLinks = () => shortcuts.map(({ tool, label }) =>
     <Link key={tool} aria-current={activeTool === tool ? "page" : undefined} href={stageToolHref(tool)}>{label}</Link>);
-  const pathLabel = findReconRepairPath(chosenPath)?.label ?? repairPath;
+  const hasPathPanel = canChoosePath || Boolean(workRouting);
+  const pathCaption = inventoryRecon ? "Recon path" : "Repair path";
+  const pathLabel = canChoosePath ? findReconRepairPath(chosenPath)?.label ?? repairPath : repairPath;
   const guidedDiagnosis = current === "diagnosis" && Boolean(chosenPath);
   const actionContext = guidedDiagnosis ? pathLabel : [repairWorkflowLabels[current], pathLabel].filter(Boolean).join(" · ");
   const taskLabel = guidedDiagnosis && selected === "diagnosis" ? pathLabel : repairWorkflowLabels[selected];
@@ -121,6 +131,41 @@ export function RepairWorkflowFrame({
     url.searchParams.set("reconPath", path);
     startPathTransition(() => router.replace(`${url.pathname}${url.search}`, { scroll: false }));
   }
+
+  function closePath() {
+    setPathOpen(false);
+    pathInvoker.current?.focus();
+  }
+
+  const pathButton = <button aria-controls="recon-path-options" aria-expanded={pathOpen} className={styles.pathToggle}
+    type="button" onClick={event => {
+      pathInvoker.current = event.currentTarget;
+      setPathOpen(open => !open);
+    }}>
+    <strong>{workRouting ? pathCaption : `${chosenPath ? "Change" : "Choose"} ${pathType} path`}</strong>
+    {pathLabel && <small>{pathLabel}</small>}
+  </button>;
+
+  const pathOptions = hasPathPanel && <section className={workRouting ? `${styles.pathPanel} ${styles.routingPopover}` : styles.pathPanel}
+    id="recon-path-options" aria-busy={pathPending} aria-labelledby="recon-path-title" hidden={!pathOpen} ref={pathPanel} tabIndex={-1}
+    onKeyDown={event => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      closePath();
+    }}>
+    <div className={workRouting ? styles.routingHeading : undefined}>
+      <h2 id="recon-path-title">{workRouting ? `${pathCaption} actions` : `Choose ${pathType} path`}</h2>
+      {workRouting && <button type="button" onClick={closePath}>Close</button>}
+    </div>
+    {workRouting}
+    {canChoosePath && <div className={styles.pathOptions}>
+      {reconRepairPathOptions.map(option => <button key={option.value} type="button" disabled={pathPending}
+        aria-pressed={chosenPath === option.value} onClick={() => choosePath(option.value)}>
+        <strong>{option.label}</strong>
+        <span>{option.detail}</span>
+      </button>)}
+    </div>}
+  </section>;
 
   useEffect(() => {
     if (pathOpen) pathPanel.current?.focus();
@@ -157,18 +202,16 @@ export function RepairWorkflowFrame({
       event.stopPropagation();
     }
   }}>
-    <header className={canChoosePath || pathLabel ? `${styles.header} ${styles.headerWithPath}` : styles.header}>
+    <header className={hasPathPanel || pathLabel ? `${styles.header} ${styles.headerWithPath}` : styles.header}>
       <div>
         <Link href={shopView ? workbenchHref : returnTo ?? queueHref}>← {shopView ? "Return to Repair Workbench" : returnTo ? returnLabel ?? "Back to source" : "All Repair Orders"}</Link>
         <h1>{rapid ? "Rapid Shop Repair" : shopView ? "Repair stages" : "Repair Workbench"}</h1>
         <strong>{vehicle} · {number}</strong>
         <p>{inventoryRecon ? "Inventory recon" : "Customer repair"} · {stock} · VIN {vin || "not recorded"}</p>
       </div>
-      {canChoosePath ? <button aria-controls="recon-path-options" aria-expanded={pathOpen} className={styles.pathToggle}
-        ref={pathToggle} type="button" onClick={() => setPathOpen(open => !open)}>
-        <strong>{chosenPath ? "Change" : "Choose"} {pathType} path</strong>
-        {chosenPath && <small>{pathLabel}</small>}
-      </button> : pathLabel && <div className={styles.pathToggle}><strong>{inventoryRecon ? "Recon path" : "Repair path"}</strong><small>{pathLabel}</small></div>}
+      {workRouting ? <div className={styles.routingAnchor}>{pathButton}{pathOptions}</div>
+        : canChoosePath ? pathButton
+        : pathLabel && <div className={styles.pathToggle}><strong>{pathCaption}</strong><small>{pathLabel}</small></div>}
       <details className={styles.toolsMenu} ref={menu} onKeyDown={event => {
         if (event.key === "Escape" && menu.current?.open) {
           menu.current.open = false;
@@ -206,22 +249,7 @@ export function RepairWorkflowFrame({
       </details>
     </header>
 
-    {canChoosePath && <section className={styles.pathPanel} id="recon-path-options" aria-busy={pathPending}
-      aria-labelledby="recon-path-title" hidden={!pathOpen} ref={pathPanel} tabIndex={-1}
-      onKeyDown={event => {
-        if (event.key !== "Escape") return;
-        setPathOpen(false);
-        pathToggle.current?.focus();
-      }}>
-      <h2 id="recon-path-title">Choose {pathType} path</h2>
-      <div className={styles.pathOptions}>
-        {reconRepairPathOptions.map(option => <button key={option.value} type="button" disabled={pathPending}
-          aria-pressed={chosenPath === option.value} onClick={() => choosePath(option.value)}>
-          <strong>{option.label}</strong>
-          <span>{option.detail}</span>
-        </button>)}
-      </div>
-    </section>}
+    {!workRouting && pathOptions}
 
     {concern && <p className={styles.concern}><strong>Concern</strong> {concern}</p>}
     <nav className={styles.recordTools} aria-label="Repair task shortcuts">
@@ -240,7 +268,7 @@ export function RepairWorkflowFrame({
           <h2>{actionLabel}</h2>
           {nextAction?.detail && <p>{nextAction.detail}</p>}
         </div>
-        {!inlineNextAction && <Link className={styles.primaryAction} href={actionHref}>{actionLabel}</Link>}
+        {!inlineNextAction && actionControl}
       </section>}
     </div>
 
@@ -287,7 +315,7 @@ export function RepairWorkflowFrame({
       {returnTo && <Link href={returnTo}>{returnLabel ?? "Source workspace"}</Link>}
       {canCompose && <Link href={toolHref("advisor")}>Advisor tools</Link>}
       <Link href={queueHref}>All Repair Orders</Link>
-      {!shopView && !suppressFooterAction && <Link className={styles.primaryAction} href={actionHref}>{actionLabel}</Link>}
+      {!shopView && !suppressFooterAction && actionControl}
     </footer>
   </section></RepairTaskNavigationContext.Provider>;
 }

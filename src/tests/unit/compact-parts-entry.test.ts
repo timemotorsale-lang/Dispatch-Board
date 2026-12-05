@@ -19,8 +19,16 @@ describe("compact parts orchestration", () => {
     const blocked = await runCompactPartsEntry(value, issued, first);
     expect(blocked).toMatchObject({ status: "RETRY", purchaseOrderId: "saved-po" });
     expect(first.request.mock.calls.map(([path]) => path)).toEqual(["/api/parts/locations"]);
+    // Older saved entries did not carry the repair-order ID on the bin request.
+    expect(blocked.progress.steps.stockLocation.body).not.toHaveProperty("repairOrderId");
+    const retryNew = harness();
+    const retryNewResult = await runCompactPartsEntry(value, { ...issued, stockLocations: [] }, { ...retryNew, progress: blocked.progress });
+    expect(retryNewResult).toMatchObject({ status: "COMPLETE", purchaseOrderId: "saved-po", receiptId: "exact-receipt" });
+    expect(retryNew.request).toHaveBeenNthCalledWith(1, "/api/parts/locations", expect.objectContaining({ repairOrderId: "ro", name: "New shelf", idempotencyKey: first.request.mock.calls[0][1].idempotencyKey }));
+    expect(retryNew.request).toHaveBeenNthCalledWith(2, "/api/service-close-parts", expect.objectContaining({ action: "RECEIVE_PURCHASE_ORDER", subjectId: "saved-po" }));
     expect(replaceBlockedReceivingBin(blocked.progress, "Connection lost", "bin", issued)).toBeNull();
     expect(replaceBlockedReceivingBin(blocked.progress, blocked.message, "other-bin", issued)).toBeNull();
+    expect(replaceBlockedReceivingBin(blocked.progress, blocked.message, "bin", { ...issued, stockLocations: [{ id: "bin", locationId: "store", isActive: false }] })).toBeNull();
     const resumed = replaceBlockedReceivingBin(blocked.progress, blocked.message, "bin", issued)!;
     expect(resumed.submissionId).toBe(blocked.progress.submissionId);
     const retry = harness();
@@ -71,9 +79,39 @@ describe("compact parts orchestration", () => {
     expect(h.request.mock.calls.find(([, body]) => body.action === "CREATE_REQUISITION")?.[1]).toMatchObject({ demandId: "needed", quantity: 2 });
   });
   it.each(["quantity", "requisition", "purchase"])("refuses conflicting saved-need conversion: %s", async conflict => {
-    const h = harness(); const context: CompactPartsEntryModel = { ...model, demands: [{ id: "needed", repairOrderId: "ro", partId: "part", quantityRequired: conflict === "quantity" ? 3 : 2, quantityReserved: 0, status: "OPEN" }], requisitions: conflict === "requisition" ? [{ id: "req", demandId: "needed", status: "SOURCING" }] : [], purchaseOrders: conflict === "purchase" ? [{ id: "po", repairOrderId: "ro", locationId: "store", status: "DRAFT", lines: [{ partId: "part", quantity: 2, unitCostCents: 1 }] }] : [] };
+    const h = harness(); const context: CompactPartsEntryModel = { ...model, demands: [{ id: "needed", repairOrderId: "ro", partId: "part", quantityRequired: conflict === "quantity" ? 3 : 2, quantityReserved: 0, status: "OPEN" }], requisitions: conflict === "requisition" ? [{ id: "req", demandId: "needed", status: "SELECTED", selectedOfferId: "old-offer", selectedVendorId: "other-vendor" }] : [], purchaseOrders: conflict === "purchase" ? [{ id: "po", repairOrderId: "ro", locationId: "store", status: "DRAFT", lines: [{ partId: "part", quantity: 2, unitCostCents: 1 }] }] : [] };
     expect((await runCompactPartsEntry({ ...input, partId: "part", demandId: "needed" }, context, h)).status).toBe("BLOCKED");
     expect(h.request).not.toHaveBeenCalled();
+  });
+  it.each(["SOURCING", "SELECTED"])("resumes an exact saved need and %s requisition without starting another purchase chain", async status => {
+    const context: CompactPartsEntryModel = { ...model, demands: [{ id: "needed", repairOrderId: "ro", partId: "part", quantityRequired: 2, quantityReserved: 0, status: "OPEN" }],
+      requisitions: [{ id: "req", demandId: "needed", status, selectedOfferId: "saved-offer", selectedVendorId: "vendor" }] };
+    const value = { ...input, partId: "part", demandId: "needed", received: false };
+    const first = harness();
+    await expect(runCompactPartsEntry({ ...value, demandId: undefined }, context, first)).resolves.toMatchObject({ status: "BLOCKED" });
+    expect(first.request).not.toHaveBeenCalled();
+    const h = harness();
+    await expect(runCompactPartsEntry(value, context, h)).resolves.toMatchObject({ status: "COMPLETE", requisitionId: "req", purchaseOrderId: "exact-po" });
+    expect(h.request.mock.calls.map(([, body]) => body.action)).toEqual(status === "SOURCING" ? ["CREATE_VENDOR_OFFER", "SELECT_REQUISITION_OFFER", "CREATE_PURCHASE_ORDER"] : ["CREATE_PURCHASE_ORDER"]);
+    expect(h.request.mock.calls.at(-1)?.[1]).toMatchObject({ requisitionId: "req" });
+    expect(h.request.mock.calls.at(-1)?.[1]).not.toHaveProperty("duplicateOverrideReason");
+  });
+  it.each([
+    ["This parts requisition has already advanced. Refresh the parts board before continuing.", "BLOCKED", false],
+    ["Connection lost while selecting", "RETRY", true],
+  ] as const)("preserves confirmed records after a requisition selection interruption: %s", async (message, status, pending) => {
+    const h = harness();
+    h.request.mockImplementation(async (_path, body) => {
+      if (body.action === "SELECT_REQUISITION_OFFER") throw new Error(message);
+      return { result: { id: "saved-offer" } };
+    });
+    const context: CompactPartsEntryModel = { ...model, demands: [{ id: "needed", repairOrderId: "ro", partId: "part", quantityRequired: 2, quantityReserved: 0, status: "OPEN" }],
+      requisitions: [{ id: "req", demandId: "needed", status: "SOURCING" }] };
+    const result = await runCompactPartsEntry({ ...input, partId: "part", demandId: "needed", received: false }, context, h);
+    expect(result.status).toBe(status);
+    expect(result.progress.steps.offer.result?.id).toBe("saved-offer");
+    expect(Boolean(result.progress.steps.selection)).toBe(pending);
+    expect(result.progress.steps.purchase).toBeUndefined();
   });
   it("rejects a mismatched RO location before creating catalog or demand records", async () => {
     const h = harness(); expect((await runCompactPartsEntry({ ...input, locationId: "wrong" }, model, h)).status).toBe("BLOCKED"); expect(h.request).not.toHaveBeenCalled();

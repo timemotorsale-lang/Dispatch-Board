@@ -203,3 +203,9 @@ export function assertVehicleCapability(input: Parameters<typeof evaluateVehicle
   if (!decision.allowed) throw new Error(`Vehicle capability required: ${input.capability} (${decision.reason}).`);
   return decision;
 }
+
+export function isOperationsCoordinatorReceivingUser(user: AuthenticatedUser) {
+  return user.roles.includes("Operations Coordinator") ||
+    user.roles.includes("Front Desk Operations Coordinator") ||
+    (user.roles.includes("Office Manager") && user.roles.includes("Marketing/Advertisement Manager"));
+}

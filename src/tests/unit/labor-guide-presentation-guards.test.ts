@@ -61,9 +61,24 @@ describe("Server presentation guards", () => {
     await expect(presentRepairEstimate(actor, "ro", { ...body, lineItems: duplicateLines, taxCents: 0, estimateControls: controls, manualLaborReview: { ...body.manualLaborReview, scope: estimateReviewScope("vehicle", duplicateLines) } }, deps)).rejects.toThrow("already included");
     expect(estimate).not.toHaveBeenCalled();
   });
-  it("requires labor review even when the client omits the field", async () => {
+  it("still requires labor review in the legacy workflow when the client omits it", async () => {
     const { estimate, deps, body } = fixture();
     await expect(presentRepairEstimate(actor, "ro", { ...body, manualLaborReview: undefined }, deps)).rejects.toThrow("Manual labor review is required");
+    expect(estimate).not.toHaveBeenCalled();
+  });
+  it("presents a regular workbench labor line without a separate review or staff-quote exemptions", async () => {
+    const { estimate, deps, body } = fixture();
+    const injectorLine = { ...lines[0], key: "LINE-1", description: "R & R fuel injectors", plannedCorrection: "Replace fuel injectors", unitPriceCents: 80000, laborGuideMinutes: 0 };
+    await expect(presentRepairEstimate(actor, "ro", { ...body, lineItems: [injectorLine], taxCents: 0, estimateWorkflow: "WORKBENCH_ESTIMATE", manualLaborReview: undefined, estimateControls: undefined }, deps)).resolves.toMatchObject({ result: { id: "estimate" } });
+    const data = estimate.mock.calls[0][1];
+    expect(data).toMatchObject({ totalCents: 80000 });
+    expect(data.estimateWorkflow).toBeUndefined();
+    expect(data.assumptions).toContain("Workbench labor estimate (not OEM verified)");
+    expect(data.assumptions).not.toContain("Manual review");
+  });
+  it("keeps catalog-specific controls required in the workbench workflow", async () => {
+    const { estimate, deps, body } = fixture();
+    await expect(presentRepairEstimate(actor, "ro", { ...body, estimateWorkflow: "WORKBENCH_ESTIMATE", manualLaborReview: undefined, estimateControls: undefined }, deps)).rejects.toThrow("review is required");
     expect(estimate).not.toHaveBeenCalled();
   });
   it("requires estimate controls for recognized catalog keys even when omitted", async () => {

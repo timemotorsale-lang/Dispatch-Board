@@ -21,7 +21,7 @@ type VendorWork = { approvalStatus: string; approvedAmountCents: number | null; 
 type RepairOrder = Named & { origin?: string; closedAt: string | null; inventoryUnit?: { acquisitionAppraisals?: Array<{ conditionSummary?: unknown; decisionStatus?: string; estimatedReconCents?: number | null; estimatedRetailCents?: number | null }>; acquisitionCase?: { appraisalSnapshot?: unknown } | null; id: string; inventoryNumber?: string | null } | null; locationId: string; nextAction?: string | null; repairOrderNumber: string; stage: string; vehicle: { color?: string | null; make?: string | null; model?: string | null; stockNumber?: string | null; vehicleNumber: string; vin?: string | null; year?: number | null }; customer: { displayName: string } | null; invoicePackages: Array<{ id: string; mismatchCodes: string[]; repairOrderId: string; status: string; version: number }>; repairJobs?: Array<{ id: string; jobNumber: string; description?: string; status?: string } & Parameters<typeof waitingJobPartsReady>[0]>; vendorWorks?: VendorWork[] };
 type Demand = Named & { repairJobId?: string | null; repairOrderId?: string; notes?: string | null; partId: string; quantityRequired: number; quantityReserved: number; requiredAt: string; part: { partNumber: string; description?: string }; repairOrder: { id?: string; repairOrderNumber: string } };
 type Offer = Named & { partId: string; unitCostCents: number; vendorId: string; vendor: { name: string }; part: { partNumber: string; description?: string } };
-type Requisition = Named & { demandId?: string; requiredAt?: string; selectedOfferId: string | null; demand: { part: { partNumber: string; description?: string }; repairOrder: { repairOrderNumber: string } }; selectedOffer?: { vendor: { name: string } } | null };
+type Requisition = Named & { demandId?: string; requiredAt?: string; selectedOfferId: string | null; demand: { part: { partNumber: string; description?: string }; repairOrder: { repairOrderNumber: string } }; selectedOffer?: { vendorId?: string; vendor: { name: string } } | null };
 type PartLine = { damagedQuantity?: number; partId?: string; quantity?: number; unitCostCents?: number };
 type PurchaseOrder = Named & { createdAt?: string; reason?: string; lines?: PartLine[]; locationId: string; orderedTotalCents?: number; purchaseOrderNumber: string; requisition?: { demand?: { id?: string; repairOrder?: { id?: string; repairOrderNumber: string } } | null } | null; vendorId: string; vendor?: { name: string } };
 type Receipt = Named & { stockLocationId?: string; purchaseOrderId?: string; lines?: PartLine[]; receivedAt?: string; purchaseOrder?: { purchaseOrderNumber: string; requisition?: { demand?: { repairOrder?: { repairOrderNumber: string } } | null } | null }; stockLocation?: { code: string; name: string } };
@@ -38,7 +38,7 @@ export function compactPartsModel(model: Model): CompactPartsEntryModel {
       const repairOrderId = demand.repairOrderId ?? demand.repairOrder.id;
       return repairOrderId ? [{ id: demand.id, repairOrderId, repairJobId: demand.repairJobId, partId: demand.partId, quantityRequired: demand.quantityRequired, quantityReserved: demand.quantityReserved, status: demand.status ?? "" }] : [];
     }),
-    requisitions: model.requisitions.flatMap(item => item.demandId ? [{ id: item.id, demandId: item.demandId, status: item.status ?? "" }] : []),
+    requisitions: model.requisitions.flatMap(item => item.demandId ? [{ id: item.id, demandId: item.demandId, status: item.status ?? "", selectedOfferId: item.selectedOfferId, selectedVendorId: item.selectedOffer?.vendorId }] : []),
     catalog: model.parts.map(part => ({ id: part.id, partNumber: part.partNumber ?? "", description: part.description, status: part.status })),
     vendors: model.vendors.map(vendor => ({ id: vendor.id, name: vendor.name ?? "", status: vendor.status })),
     stockLocations: model.stockLocations.flatMap(stock => stock.locationId ? [{ id: stock.id, locationId: stock.locationId, status: stock.status, name: stock.name, isActive: stock.isActive, type: stock.type }] : []),
@@ -125,7 +125,7 @@ export function resolvePartsEntry(storage: Pick<Storage, "getItem" | "setItem">,
   return resolved;
 }
 export function partsEntryRecoveryGuidance(saved: SavedCompactEntry, purchaseOrder?: { status?: string }) {
-  if (canReplaceBlockedReceivingBin(saved.progress, saved.message)) return "Creating a new receiving bin is paused. The purchase order is still saved. Choose an existing bin at this store to finish receiving.";
+  if (canReplaceBlockedReceivingBin(saved.progress, saved.message)) return "The purchase order is still saved. Retry to add the storage location you entered, or choose an existing bin at this store.";
   if (partsRolloutDenied(saved.message)) return "This step is paused by the parts rollout setting. Ask a rollout administrator to review Parts Operations, then retry this saved entry.";
   if (saved.message?.includes("PARTS_MANAGE") && saved.message.includes("CAPABILITY_REQUIRED")) return "A staff member with parts access for this store needs to resume this saved entry.";
   if (Object.values(saved.progress.steps).some(step => !step.result?.id)) return saved.message || "The last save was not confirmed. Resume this entry using the details already entered.";
@@ -508,7 +508,7 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
       persist(prior?.progress ?? { submissionId: entry.requestId, input, startedAt: new Date().toISOString(), steps: {} });
       const result = await runCompactPartsEntry(input, compactPartsModel(workingModel), { progress: saved!.progress, onProgress: persist });
       saved = { entry: prior?.entry ?? entry, progress: result.progress, message: result.message, purchaseOrderId: result.purchaseOrderId, status: result.status, nextAction: result.nextAction };
-      const noRequestsStarted = result.status === "BLOCKED" && Object.keys(result.progress.steps).length === 0;
+      const noRequestsStarted = result.status === "BLOCKED" && Object.values(result.progress.steps).every(step => !step.path);
       if (noRequestsStarted && recoveryBase) {
         sessionStorage.setItem(key, JSON.stringify(recoveryBase));
         setUnfinished(items => [...items.filter(item => item.entry.requestId !== entry.requestId), recoveryBase]);
@@ -772,37 +772,6 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
     return existingLocation?.id ?? await createTemporaryStockLocation(locationId);
   }
 
-  async function createAndSelectManualOffer(requisitionId: string, partId: string, vendorId: string, line: string) {
-    const offerResult = await request({
-      action: "CREATE_VENDOR_OFFER",
-      availableQuantity: quantityFrom(line),
-      effectiveFrom: now(),
-      effectiveTo: null,
-      estimatedArrivalAt: new Date(demand.requiredAt).toISOString(),
-      partId,
-      reason: `Record the vendor quote used to buy ${descriptionFrom(line)}.`,
-      returnTerms: "Confirm return eligibility with vendor.",
-      unitCostCents: amountFrom(line),
-      vendorId,
-      vendorPartNumber: partNumberFor(partId),
-      warrantyTerms: "Vendor warranty terms require confirmation."
-    });
-    const offerId = offerResult.result?.id ?? offerResult.id;
-    if (!offerId) throw new Error(`The vendor quote was saved, but its record ID was not returned for ${descriptionFrom(line)}.`);
-    await request({ action: "SELECT_REQUISITION_OFFER", offerId, reason: `Select the entered vendor quote for ${descriptionFrom(line)}.`, subjectId: requisitionId });
-    return requisitionId;
-  }
-
-  async function ensureSelectedRequisition(partId: string, demandId: string, vendorId: string, vendorName: string, line: string) {
-    const matching = scopedRequisitions.find((item) => item.demand.part.partNumber === partNumberFor(partId) && !["CANCELLED", "ORDERED"].includes(item.status ?? ""));
-    if (matching?.status === "SELECTED" && vendorKey(matching.selectedOffer?.vendor.name ?? "") === vendorKey(vendorName)) return matching.id;
-    if (matching?.status === "SOURCING") return createAndSelectManualOffer(matching.id, partId, vendorId, line);
-    const requisitionResult = await request({ action: "CREATE_REQUISITION", demandId, quantity: quantityFrom(line), reason: `Order ${descriptionFrom(line)} for ${selectedOrder?.repairOrderNumber}.`, requiredAt: new Date(demand.requiredAt).toISOString() });
-    const requisitionId = requisitionResult.result?.id ?? requisitionResult.id;
-    if (!requisitionId) throw new Error(`The purchase request could not be created for ${descriptionFrom(line)}.`);
-    return createAndSelectManualOffer(requisitionId as string, partId, vendorId, line);
-  }
-
   async function recordModeNote(target: DeskMode) {
     if (!selectedOrder) throw new Error("Repair order is required.");
     const lines = noteLines(notes[target]);
@@ -821,17 +790,6 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
         const demandId = demandResult.result?.id;
         if (!demandId) throw new Error(`Sourcing demand was created for ${description}, but the demand ID was not returned.`);
         await request({ action: "CREATE_REQUISITION", demandId, quantity: quantityFrom(line), reason: `Sourcing requisition note: ${line}`, requiredAt: new Date(demand.requiredAt).toISOString() });
-      }
-    }
-    if (target === "order") {
-      for (const [index, line] of lines.entries()) {
-        const description = descriptionFrom(line), partId = await ensurePart(description), vendorName = vendorFrom(line), vendorId = await ensureVendor(vendorName);
-        const existingDemand = scopedDemands.find((item) => item.partId === partId && !["RELEASED", "CANCELLED"].includes(item.status ?? ""));
-        const demandResult = existingDemand ? null : await createDemand(selectedOrder.id, { notes: `Ordered parts note: ${line}`, partId, quantityRequired: quantityFrom(line), reason: "Link bought part to this repair order.", requiredAt: new Date(demand.requiredAt).toISOString(), substitutionAllowed: true });
-        const demandId = existingDemand?.id ?? demandResult?.result?.id;
-        if (!demandId) throw new Error(`The repair-order link could not be created for ${description}.`);
-        const requisitionId = await ensureSelectedRequisition(partId, demandId, vendorId, vendorName, line);
-        await request({ action: "CREATE_PURCHASE_ORDER", duplicateOverrideReason: "Additional purchase confirmed by staff for this repair order.", lines: [{ partId, quantity: quantityFrom(line), unitCostCents: amountFrom(line) }], locationId: defaultLocationId, purchaseOrderNumber: `PO-${crypto.randomUUID().slice(0, 8).toUpperCase()}-${index + 1}`, reason: `Ordered parts note: ${line}`, requisitionId, vendorId });
       }
     }
     if (target === "receive") {
@@ -1140,7 +1098,7 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
   const modeConfig: Record<DeskMode, { action: string; label: string; placeholder: string; title: string }> = {
     need: { action: "Save needed parts", label: "Needed parts note", placeholder: "Type needed parts here. Use the list tools or press Enter to continue a list.", title: "Add needed parts" },
     source: { action: "Save sourcing note", label: "Sourcing note", placeholder: "Add vendor quote, availability, contact, and any sourcing detail.", title: "Document sourcing" },
-    order: { action: "Record bought parts", label: "Bought / ordered parts note", placeholder: "Add part bought, vendor, amount, date bought/ordered, and any purchase detail.", title: "Document bought / ordered parts" },
+    order: { action: "Record bought parts", label: "Bought / ordered parts", placeholder: "", title: "Record or receive purchased parts" },
     budget: { action: "Request approval", label: "Budget approval request", placeholder: "Explain the overage, why it is needed, and what happens if it is denied.", title: "Request manager approval" },
     progress: { action: "Save repair progress", label: "Repair progress update", placeholder: "Record what repair work is moving forward while ordered parts are still pending.", title: "Update repair progress" },
     receive: { action: "Record received parts", label: "Received parts note", placeholder: "Add what arrived, condition, quantity, packing slip, and any exception.", title: "Document received parts" },
@@ -1456,8 +1414,8 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
           </select></label>
           <button type="submit" disabled={busy || resumingParts || refreshNeeded}>Save receipt to this bin</button>
         </form>}
-        {binBlocked && !recoveryBins.length && <p>No active receiving bin is listed for this store. Ask a rollout administrator to set one up, then reopen this entry.</p>}
-        {partsRolloutDenied(item.message) && <Link href="/settings/vehicle-operations">Review Parts Operations rollout settings</Link>}
+        {binBlocked && item.progress.input.stockLocationName && <p>New storage location: {item.progress.input.stockLocationName}</p>}
+        {!binBlocked && partsRolloutDenied(item.message) && <Link href="/settings/vehicle-operations">Review Parts Operations rollout settings</Link>}
         <button type="button" onClick={() => { setDetailsOpen(true); setMode("order"); }}>Review saved parts records</button>
         {po && <a href={`#parts-po-${encodeURIComponent(po.id)}`} onClick={() => { setDetailsOpen(true); setMode("order"); }}>Review purchase order {po.purchaseOrderNumber}</a>}
         {canResolvePartsEntry(item) && existingOptions.length === 1 && <button type="button" disabled={busy} onClick={() => void selectExistingOrder(existingOptions[0].id, existingOptions[0].partId, item)}>Use existing order</button>}
@@ -1477,12 +1435,12 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
               </label>
               <button disabled={busy || resumingParts || refreshNeeded}>Confirm separate purchase &amp; save</button>
             </form>
-          : <button type="button" disabled={busy || resumingParts || refreshNeeded} onClick={() => void saveCompact(item.entry, item)}>Retry save</button>}
+          : <button type="button" disabled={busy || resumingParts || refreshNeeded} onClick={() => void saveCompact(item.entry, item)}>{binBlocked ? "Add storage location and receive" : "Retry save"}</button>}
       </article>;
     })}</section>}
     {blockedPurchase && <section className={compactStyles.recovery}><p>An existing order already covers this part. Select its exact remaining line to receive it.</p>{compactPurchaseOptions(model, orderId).filter(option => blockedPurchase.purchaseOrderIds.includes(option.id) && (!blockedPurchase.partId || option.partId === blockedPurchase.partId)).map(option => <button type="button" key={option.selectionKey} disabled={busy} onClick={() => void selectExistingOrder(option.id, option.partId)}>Use existing order · {option.label} · {option.part}</button>)}<button type="button" onClick={() => { setDetailsOpen(true); setMode("order"); }}>Review saved orders and receipts</button></section>}
     {resolvedEntries.length > 0 && <details className={compactStyles.history}><summary>Resolved entry history</summary><ul>{resolvedEntries.map(item => <li key={item.entry.requestId}>{item.entry.part} · {item.resolution}</li>)}</ul></details>}
-    <div hidden={taskLayout && (partsTask !== "purchase" || Boolean(selectedOrder?.closedAt))} ref={entryArea}>
+    <div id="parts-entry" tabIndex={-1} hidden={taskLayout && (partsTask !== "purchase" || Boolean(selectedOrder?.closedAt))} ref={entryArea}>
     {selectedOrder?.closedAt ? <p role="status">This repair order is closed. Choose an open repair order to record parts.</p>
       : !storageReady ? <p role="status">Checking for unfinished parts entries. If this message persists, reload the page with browser storage enabled.</p>
       : refreshNeeded ? <p role="status">Reload the parts board below before recording another entry.</p>
@@ -1789,6 +1747,16 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
             </div>
             <div className="scp-save-row"><button className="scp-primary-button" disabled={busy || !activeVendorWork || !vendorDeliveryProgress.deliveredAt || vendorDeliveryProgress.note.trim().length === 0} type="submit">{busy ? "Saving..." : "Save next move"}<ArrowRight size={16} /></button><span className="scp-save-help">{activeVendorWork?.status === "QC_REQUIRED" ? "Pass moves to handoff. Fail returns to a repair decision." : "Keep it moving with one clear next step."}</span></div>
           </form>
+        </section> : mode === "order" ? <section className="scp-comment-composer" aria-label="Record or receive purchased parts">
+          <header><h2>{activeConfig.title}</h2><small>Use the saved purchase if it already exists. For a new purchase, open the form and check Purchased.</small></header>
+          {unfinished.length > 0 ? <a href="#unfinished-parts-entry">Resume unfinished parts entry</a> : <>
+            <button className="scp-primary-button" type="button" disabled={busy || !storageReady || refreshNeeded || !selectedOrder || Boolean(selectedOrder.closedAt)} onClick={() => {
+              setPartsTask("purchase");
+              requestAnimationFrame(() => entryArea.current?.focus());
+            }}>{activeConfig.action}<ArrowRight size={16} /></button>
+            {receiveOptions.map(option => <button key={option.selectionKey} type="button" disabled={busy || !storageReady || refreshNeeded || Boolean(selectedOrder?.closedAt)}
+              onClick={() => void selectExistingOrder(option.id, option.partId)}>Receive {option.part} · {option.label}</button>)}
+          </>}
         </section> : <form aria-busy={busy} className="scp-comment-composer" onSubmit={(event: FormEvent) => { event.preventDefault(); void run(() => recordModeNote(mode), `${activeConfig.label} saved. The parts board has been updated.`); }}>
           <header><span>{activeConfig.label}</span><h2>{activeConfig.title}</h2><small>Write the note the way you received the information. The system will structure the parts record after you save.</small></header>
           <label className="scp-big-entry">

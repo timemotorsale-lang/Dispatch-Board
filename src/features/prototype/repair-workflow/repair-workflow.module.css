@@ -2,11 +2,11 @@
 .header { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: start; gap: 10px; border-bottom: 1px solid #ccd7e4; padding-bottom: 12px; }
 .headerWithPath { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
 .header h1 { font-size: 22px; margin: 4px 0; }
-.header p, .task p { margin: 5px 0; }
-.header small, .notice { font-size: 12px; }
-.header nav, .steps, .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.header > div > p, .task p { margin: 5px 0; }
+.pathToggle small, .notice { font-size: 12px; }
+.header > details > nav, .steps, .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .workspace a, .workspace button { cursor: pointer; }
-.header a, .steps a, .actions a, .task button { border: 1px solid #aabed0; border-radius: 4px; padding: 7px 10px; font-size: 13px; }
+.header > div > a, .header > details a, .steps a, .actions a, .task button { border: 1px solid #aabed0; border-radius: 4px; padding: 7px 10px; font-size: 13px; }
 .steps { margin: 12px 0; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 5px; }
 .steps a { flex: 1 0 max-content; }
 .steps [aria-current] { color: white; background: #246daf; }
@@ -192,6 +192,24 @@ button.pathToggle:hover, button.pathToggle[aria-expanded="true"] { background: #
   scroll-margin-top: 7rem;
 }
 .pathPanel h2 { margin: 0 0 8px; font-size: 1em; }
+.routingAnchor { grid-column: 2; position: relative; align-self: center; min-width: 0; }
+.routingAnchor > .pathToggle { font: inherit; }
+.routingPopover {
+  position: absolute;
+  z-index: 12;
+  inset-block-start: calc(100% + 6px);
+  inset-inline-start: 50%;
+  translate: -50% 0;
+  width: min(31rem, calc(100vw - 32px));
+  max-height: 55dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  box-shadow: 0 8px 24px rgb(15 23 42 / 18%);
+}
+.routingHeading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.routingHeading h2 { margin: 0; }
+.routingHeading button { font: inherit; color: inherit; border: 1px solid var(--line, #ccd7e4); border-radius: 4px; background: transparent; padding: 4px 8px; }
 .pathOptions {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
@@ -252,7 +270,8 @@ button.pathToggle:hover, button.pathToggle[aria-expanded="true"] { background: #
 @media (max-width: 650px) {
   .steps a { flex: 0 0 max-content; }
   .headerWithPath { grid-template-columns: minmax(0, 1fr) auto; }
-  .pathToggle { grid-area: 2 / 1; justify-self: start; }
+  .pathToggle, .routingAnchor { grid-area: 2 / 1; justify-self: start; }
+  .routingPopover { inset-inline-start: 0; translate: none; }
   .toolsMenu { grid-area: 1 / 2; }
   .overview { grid-template-columns: minmax(0, 1fr); }
   .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }

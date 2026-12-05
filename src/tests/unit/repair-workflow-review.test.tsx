@@ -9,7 +9,48 @@ import { repairExecutionNextStep } from "@/features/prototype/repair-workflow/te
 import { ShopPlanningWorkspace } from "@/features/inventory/shop-planning-workspace";
 import { canOpenRepairQc, RepairQcDiagnostics } from "@/features/prototype/repair-workflow/repair-qc-diagnostics";
 import { RepairWorkflowFrame } from "@/features/prototype/repair-workflow/repair-workflow-frame";
+import { ReconWorkRouting } from "@/features/inventory/recon-work-routing";
 import { repairWorkflowSteps, type RepairWorkflowStep } from "@/lib/repair-workflow-review";
+
+it("keeps vendor routing under the existing Recon path badge and leaves the Workbench overview in place", () => {
+  const stepStatus = Object.fromEntries(repairWorkflowSteps.map(step => [step, "Not recorded"])) as Record<RepairWorkflowStep, string>;
+  const html = renderToStaticMarkup(<RepairWorkflowFrame repairOrderId="ro-42" vehicleId="v-42" vehicle="Honda" number="RO-42" stock="42" location="Shop" owner="Advisor" concern="Low power" inventoryRecon current="diagnosis" selected="diagnosis" closed={false} stepStatus={stepStatus}
+    repairPath="Northside Garage · Diagnosis only" canViewAttachments canViewParts
+    nextAction={{ label: "Review vendor findings", href: "#recon-path-options" }}
+    workRouting={<ReconWorkRouting orderId="ro-42" version={2} vendor="Northside Garage" canUpdate history={[]} links={[]}
+      finding="Replace fuel injectors" choices={[
+        { action: "return", label: "Confirm return to dealership" },
+        { action: "vendor-repair", label: "Request outside repair approval" },
+      ]} />}><p>Diagnosis record</p></RepairWorkflowFrame>);
+  const header = html.split("</header>")[0];
+  expect(header).toMatch(/aria-controls="recon-path-options" aria-expanded="false"[^>]*><strong>Recon path<\/strong>/);
+  expect(header).toMatch(/id="recon-path-options"[^>]* hidden=""/);
+  expect(header).toContain("Confirm return to dealership");
+  expect(header).toContain("Request outside repair approval");
+  const overview = html.slice(header.length);
+  expect(overview).toContain('aria-label="Repair task shortcuts"');
+  expect(overview).toContain('aria-label="Next action"');
+  expect(overview).toContain("Custody / location");
+  expect(overview).toContain('aria-label="Repair record tools"');
+  expect(overview).not.toContain("Confirm return to dealership");
+});
+
+it("adds an explicit route change under the same badge without replacing the current repair action", () => {
+  const stepStatus = Object.fromEntries(repairWorkflowSteps.map(step => [step, "Not recorded"])) as Record<RepairWorkflowStep, string>;
+  const html = renderToStaticMarkup(<RepairWorkflowFrame repairOrderId="ro-42" vehicleId="v-42" vehicle="Honda" number="RO-42" stock="42" location="Shop" owner="Advisor" concern="Low power" inventoryRecon current="parts" selected="parts" closed={false} stepStatus={stepStatus} repairPath="Bodywork"
+    nextAction={{ label: "Create technician work order" }}
+    workRouting={<ReconWorkRouting orderId="ro-42" version={3} canUpdate routeChange={{ current: "BODYWORK" }}
+      history={[{ kind: "change-route", label: "Mechanical Repair → Bodywork", detail: "Panel damage confirmed", at: "2026-12-05T15:00:00Z" }]}
+      links={[{ label: "Open current repair step", href: "#repair-workflow-action" }, { label: "Open bodywork planning", href: "/vehicles/shop-planning?repairOrderId=ro-42&reconPlan=BODYWORK" }]}
+      choices={[{ action: "change-route", label: "Change route" }]} />}><p>Parts and release</p></RepairWorkflowFrame>);
+  const [header, overview] = html.split("</header>", 2);
+  expect(header).toContain("<strong>Recon path</strong><small>Bodywork</small>");
+  expect(header).toContain(">Change route</button>");
+  expect(header).toContain("Open current repair step");
+  expect(header).toContain("Open bodywork planning");
+  expect(header).toContain("Panel damage confirmed");
+  expect(overview).toContain("Create technician work order");
+});
 
 it("uses the same order and current step in Rapid Shop Repair and keeps real tools reachable", () => {
   const status = Object.fromEntries(repairWorkflowSteps.map(step => [step, "Not recorded"])) as Record<RepairWorkflowStep, string>;
