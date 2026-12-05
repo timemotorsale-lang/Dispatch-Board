@@ -19,8 +19,16 @@ describe("compact parts orchestration", () => {
     const blocked = await runCompactPartsEntry(value, issued, first);
     expect(blocked).toMatchObject({ status: "RETRY", purchaseOrderId: "saved-po" });
     expect(first.request.mock.calls.map(([path]) => path)).toEqual(["/api/parts/locations"]);
+    // Older saved entries did not carry the repair-order ID on the bin request.
+    expect(blocked.progress.steps.stockLocation.body).not.toHaveProperty("repairOrderId");
+    const retryNew = harness();
+    const retryNewResult = await runCompactPartsEntry(value, { ...issued, stockLocations: [] }, { ...retryNew, progress: blocked.progress });
+    expect(retryNewResult).toMatchObject({ status: "COMPLETE", purchaseOrderId: "saved-po", receiptId: "exact-receipt" });
+    expect(retryNew.request).toHaveBeenNthCalledWith(1, "/api/parts/locations", expect.objectContaining({ repairOrderId: "ro", name: "New shelf", idempotencyKey: first.request.mock.calls[0][1].idempotencyKey }));
+    expect(retryNew.request).toHaveBeenNthCalledWith(2, "/api/service-close-parts", expect.objectContaining({ action: "RECEIVE_PURCHASE_ORDER", subjectId: "saved-po" }));
     expect(replaceBlockedReceivingBin(blocked.progress, "Connection lost", "bin", issued)).toBeNull();
     expect(replaceBlockedReceivingBin(blocked.progress, blocked.message, "other-bin", issued)).toBeNull();
+    expect(replaceBlockedReceivingBin(blocked.progress, blocked.message, "bin", { ...issued, stockLocations: [{ id: "bin", locationId: "store", isActive: false }] })).toBeNull();
     const resumed = replaceBlockedReceivingBin(blocked.progress, blocked.message, "bin", issued)!;
     expect(resumed.submissionId).toBe(blocked.progress.submissionId);
     const retry = harness();

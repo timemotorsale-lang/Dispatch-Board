@@ -5,7 +5,7 @@ import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation"
 import { normalizeEnterpriseCommand } from "@/server/enterprise-command/domain";
 import { createEnterpriseCommandRepository, type EnterpriseCommandRepository } from "@/server/enterprise-command/repository";
 import { describeVehicleOperationsBlock, evaluateVehicleOperationsFeature } from "@/server/enterprise-command/service";
-import { assertVehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
+import { assertVehicleCapability, isOperationsCoordinatorReceivingUser } from "@/server/enterprise-command/vehicle-capabilities";
 import { recordAcquisitionAppraisal } from "@/server/inventory-lifecycle/acquisition";
 import { assertAuthenticatedUser, isManager } from "@/server/policies/access";
 import {
@@ -39,12 +39,6 @@ type Domain = "SHOP_OPERATIONS" | "PARTS_OPERATIONS";
 
 function dependencies(input: Dependencies) {
   return { enforceRollout: input.enforceRollout ?? true, foundationRepository: input.foundationRepository ?? createEnterpriseCommandRepository(), now: input.now ?? (() => new Date()), organizationId: input.organizationId ?? INITIAL_ORGANIZATION.id, repository: input.repository ?? createServiceClosePartsRepository() };
-}
-
-function isOperationsCoordinatorReceivingUser(user: AuthenticatedUser) {
-  return user.roles.includes("Operations Coordinator") ||
-    user.roles.includes("Front Desk Operations Coordinator") ||
-    (user.roles.includes("Office Manager") && user.roles.includes("Marketing/Advertisement Manager"));
 }
 
 async function authorize(actor: AuthenticatedUser | null, domain: Domain, manage: boolean, locationId: string | null, context: ReturnType<typeof dependencies>, options: { allowCoordinatorReceiving?: boolean } = {}) {

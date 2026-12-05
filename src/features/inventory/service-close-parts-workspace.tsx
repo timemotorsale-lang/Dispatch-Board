@@ -125,7 +125,7 @@ export function resolvePartsEntry(storage: Pick<Storage, "getItem" | "setItem">,
   return resolved;
 }
 export function partsEntryRecoveryGuidance(saved: SavedCompactEntry, purchaseOrder?: { status?: string }) {
-  if (canReplaceBlockedReceivingBin(saved.progress, saved.message)) return "Creating a new receiving bin is paused. The purchase order is still saved. Choose an existing bin at this store to finish receiving.";
+  if (canReplaceBlockedReceivingBin(saved.progress, saved.message)) return "The purchase order is still saved. Retry to add the storage location you entered, or choose an existing bin at this store.";
   if (partsRolloutDenied(saved.message)) return "This step is paused by the parts rollout setting. Ask a rollout administrator to review Parts Operations, then retry this saved entry.";
   if (saved.message?.includes("PARTS_MANAGE") && saved.message.includes("CAPABILITY_REQUIRED")) return "A staff member with parts access for this store needs to resume this saved entry.";
   if (Object.values(saved.progress.steps).some(step => !step.result?.id)) return saved.message || "The last save was not confirmed. Resume this entry using the details already entered.";
@@ -1456,8 +1456,8 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
           </select></label>
           <button type="submit" disabled={busy || resumingParts || refreshNeeded}>Save receipt to this bin</button>
         </form>}
-        {binBlocked && !recoveryBins.length && <p>No active receiving bin is listed for this store. Ask a rollout administrator to set one up, then reopen this entry.</p>}
-        {partsRolloutDenied(item.message) && <Link href="/settings/vehicle-operations">Review Parts Operations rollout settings</Link>}
+        {binBlocked && item.progress.input.stockLocationName && <p>New storage location: {item.progress.input.stockLocationName}</p>}
+        {!binBlocked && partsRolloutDenied(item.message) && <Link href="/settings/vehicle-operations">Review Parts Operations rollout settings</Link>}
         <button type="button" onClick={() => { setDetailsOpen(true); setMode("order"); }}>Review saved parts records</button>
         {po && <a href={`#parts-po-${encodeURIComponent(po.id)}`} onClick={() => { setDetailsOpen(true); setMode("order"); }}>Review purchase order {po.purchaseOrderNumber}</a>}
         {canResolvePartsEntry(item) && existingOptions.length === 1 && <button type="button" disabled={busy} onClick={() => void selectExistingOrder(existingOptions[0].id, existingOptions[0].partId, item)}>Use existing order</button>}
@@ -1477,7 +1477,7 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
               </label>
               <button disabled={busy || resumingParts || refreshNeeded}>Confirm separate purchase &amp; save</button>
             </form>
-          : <button type="button" disabled={busy || resumingParts || refreshNeeded} onClick={() => void saveCompact(item.entry, item)}>Retry save</button>}
+          : <button type="button" disabled={busy || resumingParts || refreshNeeded} onClick={() => void saveCompact(item.entry, item)}>{binBlocked ? "Add storage location and receive" : "Retry save"}</button>}
       </article>;
     })}</section>}
     {blockedPurchase && <section className={compactStyles.recovery}><p>An existing order already covers this part. Select its exact remaining line to receive it.</p>{compactPurchaseOptions(model, orderId).filter(option => blockedPurchase.purchaseOrderIds.includes(option.id) && (!blockedPurchase.partId || option.partId === blockedPurchase.partId)).map(option => <button type="button" key={option.selectionKey} disabled={busy} onClick={() => void selectExistingOrder(option.id, option.partId)}>Use existing order · {option.label} · {option.part}</button>)}<button type="button" onClick={() => { setDetailsOpen(true); setMode("order"); }}>Review saved orders and receipts</button></section>}

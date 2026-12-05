@@ -4,7 +4,7 @@ import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation"
 import { normalizeEnterpriseCommand } from "@/server/enterprise-command/domain";
 import { createEnterpriseCommandRepository, type EnterpriseCommandRepository } from "@/server/enterprise-command/repository";
 import { describeVehicleOperationsBlock, evaluateVehicleOperationsFeature } from "@/server/enterprise-command/service";
-import { assertVehicleCapability, type VehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
+import { assertVehicleCapability, evaluateVehicleCapability, isOperationsCoordinatorReceivingUser, type VehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
 import { assertAuthenticatedUser } from "@/server/policies/access";
 import { normalizeDemandCancel,normalizeDemandCreate,normalizePartCreate,normalizeReservation,normalizeReservationRelease,normalizeStockLocationCreate,normalizeStockMovement } from "./domain";
 import { createPartsLedgerRepository,type PartsLedgerRepository } from "./repository";
@@ -40,7 +40,26 @@ export async function createPart(actor: AuthenticatedUser | null, value: unknown
   return context.repository.createPart(command({ actorUserId: user.id, commandType: "CREATE_PART", idempotencyKey: data.idempotencyKey, organizationId: context.organizationId, payload: data, reason: data.reason, subjectId: id, subjectType: "PART" }), data);
 }
 export async function createPartStockLocation(actor: AuthenticatedUser | null, value: unknown, input: Dependencies = {}) {
-  const context = deps(input), data = normalizeStockLocationCreate(value), user = await authorize(actor, "PARTS_MANAGE", context, true, data.locationId);
+  const context = deps(input), data = normalizeStockLocationCreate(value), user = assertAuthenticatedUser(actor);
+  const repairOrderId = (value as { repairOrderId?: unknown }).repairOrderId;
+  if (repairOrderId !== undefined) {
+    if (data.type !== "BIN" || typeof repairOrderId !== "string" || !repairOrderId.trim()) throw new Error("Choose a repair order to add a receiving bin.");
+    const order = await context.repository.repairOrderSite(context.organizationId, repairOrderId.trim());
+    if (!order || order.closedAt || order.locationId !== data.locationId) throw new Error("Choose an open repair order at the same store as the receiving bin.");
+    const grants = await context.foundationRepository.listCapabilityGrants(user.id, context.organizationId);
+    const scope = { actor: user, grants, locationId: order.locationId };
+    const access = evaluateVehicleCapability({ ...scope, capability: "PARTS_MANAGE" });
+    // Keep this exception scoped to staff receiving parts on a same-store repair order.
+    if (!access.allowed) {
+      if (access.reason !== "CAPABILITY_REQUIRED" || !isOperationsCoordinatorReceivingUser(user)) {
+        assertVehicleCapability({ ...scope, capability: "PARTS_MANAGE" });
+      } else {
+        assertVehicleCapability({ ...scope, capability: "PARTS_VIEW" });
+      }
+    }
+  } else {
+    await authorize(actor, "PARTS_MANAGE", context, true, data.locationId);
+  }
   const prior = await context.repository.commandReceipt(context.organizationId, "CREATE_PART_STOCK_LOCATION", data.idempotencyKey);
   const id = prior?.subjectId ?? stableCreationId(context.organizationId, "CREATE_PART_STOCK_LOCATION", data.idempotencyKey);
   return context.repository.createLocation(command({ actorUserId: user.id, commandType: "CREATE_PART_STOCK_LOCATION", idempotencyKey: data.idempotencyKey, locationId: data.locationId, organizationId: context.organizationId, payload: data, reason: data.reason, subjectId: id, subjectType: "PART_STOCK_LOCATION" }), data);

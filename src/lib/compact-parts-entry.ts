@@ -104,7 +104,7 @@ export async function runCompactPartsEntry(input: CompactPartsEntryInput, model:
     if (!saved.result) {
       await options.onProgress(copy(progress)); // Durable pending request before sending.
       const body = copy(saved.body);
-      if (["part", "vendor", "offer"].includes(name)) body.repairOrderId = input.repairOrderId;
+      if (["part", "vendor", "offer", "stockLocation"].includes(name)) body.repairOrderId = input.repairOrderId;
       const response = await (options.request ?? request)(saved.path, body);
       saved.result = copy(response.result);
       await options.onProgress(copy(progress));

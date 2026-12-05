@@ -13,9 +13,40 @@ function fixture(grants: VehicleCapabilityGrantRecord[] = [grant], enabledStore 
   const flags = ["VEHICLE_OPERATIONS_MASTER", "PARTS_OPERATIONS"].map(code => ({ id: code, organizationId: "org", code, mode: "GENERAL", locationId: enabledStore, rolloutPercent: 100, allowedUserIds: [], targetAt: null, version: 1, updatedAt: new Date(0) })) as VehicleFeatureFlagRecord[];
   const createLocation = vi.fn().mockResolvedValue({ result: { id: "stock" } });
   const commandReceipt = vi.fn().mockResolvedValue(null);
-  return { createLocation, dependencies: { organizationId: "org", repository: { commandReceipt, createLocation } as unknown as PartsLedgerRepository, foundationRepository: { listCapabilityGrants: vi.fn().mockResolvedValue(grants), listFeatureFlags: vi.fn().mockResolvedValue(flags) } as unknown as EnterpriseCommandRepository } };
+  const repairOrderSite = vi.fn().mockResolvedValue({ id: "ro", locationId: "store-a", closedAt: null });
+  const listFeatureFlags = vi.fn().mockResolvedValue(flags);
+  return { createLocation, repairOrderSite, listFeatureFlags, dependencies: { organizationId: "org", repository: { commandReceipt, createLocation, repairOrderSite } as unknown as PartsLedgerRepository, foundationRepository: { listCapabilityGrants: vi.fn().mockResolvedValue(grants), listFeatureFlags } as unknown as EnterpriseCommandRepository } };
 }
 describe("stock location service authorization", () => {
+  const receivingBin = { ...request, repairOrderId: "ro", type: "BIN" };
+  it("allows an authorized receiver to add a real bin at the open order's store without rollout", async () => {
+    const f = fixture([grant], "another-store");
+    await expect(createPartStockLocation(actor, receivingBin, f.dependencies)).resolves.toMatchObject({ result: { id: "stock" } });
+    expect(f.repairOrderSite).toHaveBeenCalledWith("org", "ro");
+    expect(f.createLocation).toHaveBeenCalledWith(expect.objectContaining({ actorUserId: "staff", locationId: "store-a" }), expect.objectContaining({ type: "BIN", name: "Receiving" }));
+    expect(f.listFeatureFlags).not.toHaveBeenCalled();
+  });
+  it("allows receiving coordinators with view access but does not override an explicit deny", async () => {
+    const receiver: AuthenticatedUser = { ...actor, roles: ["Operations Coordinator"] };
+    const view: VehicleCapabilityGrantRecord = { ...grant, capability: "PARTS_VIEW" };
+    const f = fixture([view], "another-store");
+    await createPartStockLocation(receiver, receivingBin, f.dependencies);
+    expect(f.createLocation).toHaveBeenCalledTimes(1);
+    const denied = fixture([view, { ...grant, effect: "DENY" }]);
+    await expect(createPartStockLocation(receiver, receivingBin, denied.dependencies)).rejects.toThrow("EXPLICIT_DENY");
+    expect(denied.createLocation).not.toHaveBeenCalled();
+  });
+  it("does not allow unrelated staff, cross-store, closed-order, or non-bin setup through receiving", async () => {
+    const denied = fixture([]);
+    await expect(createPartStockLocation({ ...actor, roles: ["Sales"] }, receivingBin, denied.dependencies)).rejects.toThrow("PARTS_MANAGE");
+    expect(denied.createLocation).not.toHaveBeenCalled();
+    const f = fixture();
+    await expect(createPartStockLocation(actor, { ...receivingBin, type: "WAREHOUSE" }, f.dependencies)).rejects.toThrow("receiving bin");
+    await expect(createPartStockLocation(actor, { ...receivingBin, locationId: "store-b" }, f.dependencies)).rejects.toThrow("same store");
+    f.repairOrderSite.mockResolvedValueOnce({ id: "ro", locationId: "store-a", closedAt: new Date() });
+    await expect(createPartStockLocation(actor, receivingBin, f.dependencies)).rejects.toThrow("open repair order");
+    expect(f.createLocation).not.toHaveBeenCalled();
+  });
   it("permits an explicit same-store grant with store-scoped rollout enabled", async () => {
     const f = fixture();
     await createPartStockLocation(actor, request, f.dependencies);
