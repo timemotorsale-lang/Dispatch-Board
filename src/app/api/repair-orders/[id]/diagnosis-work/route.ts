@@ -1,14 +1,15 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/server/auth/current-user";
 import { EnterpriseCommandConflictError } from "@/server/enterprise-command/domain";
+import { reconRoutingActions, type DiagnosisWorkAction } from "@/lib/repair-diagnosis-request";
 import { saveRepairDiagnosisWork } from "@/server/shop-planning/service";
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const body = await request.json().catch(() => null);
-    if (body?.action !== "request" && body?.action !== "findings") throw new Error("Choose diagnosis request or findings.");
+    if (!(["request", "findings", ...reconRoutingActions] as unknown[]).includes(body?.action)) throw new Error("Choose a valid diagnosis or recon routing action.");
     const { id } = await params;
-    const result = await saveRepairDiagnosisWork(await getCurrentUser(), id, body.action, body);
+    const result = await saveRepairDiagnosisWork(await getCurrentUser(), id, body.action as DiagnosisWorkAction, body);
     return NextResponse.json(result, { status: result.duplicate ? 200 : 201 });
   } catch (error) {
     const concurrent = error instanceof Error && "code" in error && error.code === "P2034";

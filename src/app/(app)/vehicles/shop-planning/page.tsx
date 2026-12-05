@@ -3,7 +3,7 @@ import Link from "next/link";
 import { ShopPlanningWorkspace } from "@/features/inventory/shop-planning-workspace";
 import { EstimateWorkflowNextStep } from "@/features/inventory/estimate-workflow-next-step";
 import { requireCurrentUser } from "@/server/auth/current-user";
-import { getShopPlanningWorkspace } from "@/server/shop-planning/service";
+import { getReconFollowUpVendors, getShopPlanningWorkspace } from "@/server/shop-planning/service";
 import { getActiveLaborRate } from "@/server/services/labor-rate-settings";
 import { canManageSettings } from "@/server/policies/access";
 
@@ -54,6 +54,9 @@ export default async function ShopPlanningPage({
     if (!selected) return <section><h1>Repair planning unavailable</h1><p role="alert">This repair order is not available for planning. No other vehicle was selected.</p><Link href="/vehicles/recon-repair-advisor">Return to advisor</Link></section>;
     initial.repairOrders = [selected];
   }
+  const followUp = params.vendorFollowUp === "1" || params.vendorFollowUp === "true";
+  const followUpOrder = followUp && params.repairOrderId ? initial.repairOrders[0] : undefined;
+  const followUpVendors = followUpOrder ? await getReconFollowUpVendors(user, followUpOrder).catch(() => []) : [];
   const savedEstimate = params.repairOrderId && params.estimateId
     ? initial.repairOrders[0]?.estimateVersions.find(estimate => estimate.id === params.estimateId)
     : null;
@@ -64,7 +67,8 @@ export default async function ShopPlanningPage({
       defaultLaborRate={(await getActiveLaborRate(user)).laborRate}
       canOverrideLaborRate={canManageSettings(user)}
       returnTo={params.returnTo}
-      vendorFollowUp={params.vendorFollowUp === "1" || params.vendorFollowUp === "true"}
+      vendorFollowUp={followUp}
+      followUpVendors={followUpVendors}
     /></>
   );
 }

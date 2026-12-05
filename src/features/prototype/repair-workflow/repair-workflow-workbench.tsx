@@ -8,6 +8,8 @@ import { repairLaborGuideHref } from "@/lib/repair-resume";
 import { prisma } from "@/server/db/client";
 import { diagnosticAuthorizationMessage, requiresDiagnosticAuthorization } from "@/server/repair-order/diagnostic-authorization";
 import { getRepairResume } from "@/server/repair-order/resume-service";
+import { ReconWorkRouting, type ReconRouteChoice } from "@/features/inventory/recon-work-routing";
+import { readReconDiagnosisRouting } from "@/server/shop-planning/diagnosis-request";
 import { RepairDiagnosisWork } from "@/features/inventory/repair-diagnosis-work";
 import { diagnosisRequestStatus } from "@/lib/repair-diagnosis-request";
 import { getQualityControlWorkspace } from "@/server/quality-control/service";
@@ -15,7 +17,7 @@ import { getShopExecutionWorkspace } from "@/server/shop-execution/service";
 import { getServiceClosePartsWorkspace } from "@/server/service-close-parts/service";
 import { getActiveLaborRate } from "@/server/services/labor-rate-settings";
 import { canManageSettings, isManager } from "@/server/policies/access";
-import { currentRepairAdvisorReason, currentRepairWorkflowStep, pendingApprovedLabor, repairReviewHref, repairWorkflowSteps, scopedRepairOrders, type RepairWorkflowStep } from "@/lib/repair-workflow-review";
+import { currentRepairAdvisorReason, currentRepairWorkflowStep, pendingApprovedLabor, repairReviewHref, repairWorkflowLabels, repairWorkflowSteps, scopedRepairOrders, type RepairWorkflowStep } from "@/lib/repair-workflow-review";
 import { ShopPlanningWorkspace } from "@/features/inventory/shop-planning-workspace";
 import { ShopExecutionWorkspace } from "@/features/inventory/shop-execution-workspace";
 import { ServiceClosePartsWorkspace } from "@/features/inventory/service-close-parts-workspace";
@@ -65,8 +67,14 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
   sourceContext?: ReactNode;
   canCompose?: boolean;
 }) {
-  const current = currentRepairWorkflowStep(order);
   const closed = Boolean(order.closedAt);
+  const inventoryRecon = order.origin === "INVENTORY_RECON";
+  const routing = inventoryRecon ? await readReconDiagnosisRouting(prisma, order.organizationId, order.id, order.vehicle.id) : null;
+  const activeVendor = order.vendorWorks.find(work => !["CANCELLED", "COMPLETED", "RETURNED", "QC_REQUIRED"].includes(work.status))
+    ?? order.vendorWorks.find(work => ["RETURNED", "QC_REQUIRED"].includes(work.status));
+  const findings = order.diagnosisVersions[0];
+  const diagnosisOffsite = !closed && ["DIAGNOSIS", "AUTHORIZATION"].includes(order.stage) && !activeVendor && routing?.custody === "AT_VENDOR";
+  const current = diagnosisOffsite ? "diagnosis" : currentRepairWorkflowStep(order);
   const diagnosticRequired = !closed && order.origin === "CUSTOMER_REPAIR" && requiresDiagnosticAuthorization(order.serviceVisit.sourceSnapshot);
   const authorizationResume = !closed && order.origin === "CUSTOMER_REPAIR" && (diagnosticRequired || params.step === "authorization")
     ? await getRepairResume(user, order.id, true) : null;
@@ -85,7 +93,6 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
     && ["OPEN", "PARTIALLY_RESERVED"].includes(demand.status) && demand.quantityReserved < demand.quantityRequired);
   const advisorReason = currentRepairAdvisorReason(order.stateReason,
     repairWorkflowSteps.indexOf(current) >= repairWorkflowSteps.indexOf("assignment") && !needsParts && !unlinkedPartsPending);
-  const activeVendor = order.vendorWorks.find(work => !["CANCELLED", "COMPLETED"].includes(work.status));
   const diagnosisWork = !closed && current === "diagnosis" && !activeVendor
     ? await getDiagnosisWorkbench(user, order)
     : null;
@@ -97,7 +104,7 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
   const attachmentsOpen = params.tool === "attachments";
   const partsOperationsOpen = params.tool === "partsOperations";
   const stageOpen = !shopView || rapid || attachmentsOpen || partsOperationsOpen || repairWorkflowSteps.includes(params.step as RepairWorkflowStep);
-  const compactDiagnosis = Boolean(diagnosisWork && selected === "diagnosis" && !supportingTool &&
+  const compactDiagnosis = Boolean(diagnosisWork && !findings && selected === "diagnosis" && !supportingTool &&
     (diagnosisWork.request || !chosenPath || ["MECHANICAL", "OUTSIDE_VENDOR"].includes(chosenPath.value)));
   const context = { returnTo, returnLabel, reconPath: chosenPath?.value, workflow: rapid ? "rapid" as const : shopView ? "shop" as const : undefined };
   const home = repairReviewHref(order.id, undefined, context);
@@ -143,7 +150,7 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
   const vendor = activeVendor ?? order.vendorWorks[0];
   const vendorAmount = vendor?.approvedAmountCents ?? vendor?.estimateAmountCents;
   const custody = order.vehicle.custodyEvents[0];
-  const repairPath = activeVendor ? "Outside vendor"
+  let repairPath = activeVendor ? "Outside vendor"
     : order.diagnosisVersions[0]?.cause?.includes("Direct repair scope approved without troubleshooting diagnosis.")
       ? "Bodywork"
       : order.diagnosisVersions.length ? "Mechanical Repair" : undefined;
@@ -188,6 +195,84 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
       detail: `${diagnosisRequestStatus(diagnosisWork.request)} · ${diagnosisWork.request.assigneeName}`,
     };
   }
+  const routingChoices: ReconRouteChoice[] = [];
+  const routingLinks: { href: string; label: string }[] = [];
+  const request = routing?.request;
+  const diagnosingVendor = request?.route === "OUTSIDE_VENDOR" ? request.assigneeName : undefined;
+  const vendorFollowUp = activeVendor?.status === "QC_REQUIRED" && /dealership qc failed|follow-up repair scope/i.test(`${activeVendor.lastUpdateSummary} ${activeVendor.nextAction}`);
+  const vendorFailureId = activeVendor?.events.find(event => event.reason === "RECON_VENDOR_QC_FAIL")?.id;
+  const correctiveVendorPassed = Boolean(vendorFailureId && order.vendorWorks.some(work =>
+    work.status === "COMPLETED" &&
+    work.events.some(event => event.reason === "RECON_VENDOR_QC_PASS" && event.version === work.version) &&
+    work.events.some(event => event.reason === "RECON_VENDOR_FOLLOW_UP_CREATED" && event.internalNotes?.startsWith(`Corrective work for vendor QC exception ${vendorFailureId}.`))));
+  const vendorPlanHref = `/vehicles/shop-planning?${new URLSearchParams({ repairOrderId: order.id, returnTo: home, ...(vendorFollowUp ? { vendorFollowUp: "1" } : {}) })}${vendorFollowUp ? "#repair-planning-step-2" : ""}`;
+  const diagnosisHref = `${repairReviewHref(order.id, "diagnosis", context)}#repair-workflow-action`;
+  const openRouting = (label: string, detail: string) => { nextAction = { label, detail, href: "#recon-path-options" }; };
+  if (!closed && inventoryRecon) {
+    if (activeVendor) {
+      if (vendorFollowUp && correctiveVendorPassed) {
+        repairPath = "Corrective vendor repair passed QC";
+        nextAction = { label: "Resolve vendor QC exception", detail: "Link the verified follow-up repair and clear the vehicle for inventory handoff.", href: clearanceHref };
+      } else if (vendorFollowUp) {
+        repairPath = "Vendor repair incomplete · follow-up needed";
+        const releasedFollowUp = order.repairJobs.some(job => job.status !== "CANCELLED");
+        if (!releasedFollowUp) nextAction = { label: "Plan remaining work", detail: "Keep the saved vendor work and scope only what remains. Review approval before releasing more work.", href: vendorPlanHref };
+      } else if (["RETURNED", "QC_REQUIRED"].includes(activeVendor.status)) {
+        repairPath = "Vendor repair returned · QC pending";
+        nextAction = { label: "Open dealership QC", detail: "Verify the repair and the original concern after return.", href: clearanceHref };
+      } else if (["READY_FOR_PICKUP", "RETURN_TRANSPORT"].includes(activeVendor.status)) {
+        repairPath = "Vendor repair · return pending";
+        nextAction = { label: "Record vendor return", detail: "Update the custody record after the vehicle is physically back.", href: vendorPlanHref };
+      } else if (["ESTIMATE_NEEDED", "APPROVAL_NEEDED", "SUPPLEMENT_NEEDED"].includes(activeVendor.status) || !["APPROVED", "NOT_REQUIRED"].includes(activeVendor.approvalStatus)) {
+        const approved = activeVendor.approvalStatus === "APPROVED";
+        repairPath = approved ? "Outside repair approved · start pending" : "Outside repair · authorization pending";
+        nextAction = { label: approved ? "Confirm vendor repair started" : "Review outside estimate and approval", detail: activeVendor.nextAction, href: vendorPlanHref };
+      } else {
+        repairPath = `Outside repair · ${activeVendor.vendorName}`;
+        nextAction = { label: "Update outside repair", detail: activeVendor.nextAction, href: vendorPlanHref };
+      }
+      routingLinks.push({ href: nextAction.href ?? repairReviewHref(order.id, current, context) + "#repair-workflow-action", label: nextAction.label });
+    } else if (diagnosingVendor && diagnosisOffsite) {
+      repairPath = `${diagnosingVendor} · Diagnosis only`;
+      if (diagnosisWork?.canManageRouting) {
+        routingChoices.push({ action: "return", label: "Confirm return to dealership" });
+        if (findings && order.stage === "DIAGNOSIS") routingChoices.push({ action: "vendor-repair", label: "Request outside repair approval" });
+      }
+      if (findings) {
+        if (routingChoices.length) openRouting(order.stage === "AUTHORIZATION" ? "Confirm return to dealership" : "Choose what happens next",
+          order.stage === "AUTHORIZATION" ? "Outside repair is no longer active. Record the physical return before resuming in-house work." : "Findings are saved. Confirm pickup or request repair approval while the vehicle stays at the vendor.");
+        else nextAction = { label: "Await the advisor’s routing decision", detail: "Findings are saved. An authorized advisor records the return or starts vendor repair review.", href: diagnosisHref };
+      } else {
+        nextAction = { label: "Record vendor findings", detail: `Vehicle custody is with ${diagnosingVendor} for diagnosis only.`, href: diagnosisHref };
+        routingLinks.push({ href: diagnosisHref, label: "Open diagnosis findings" });
+      }
+    } else if (diagnosingVendor && routing?.custody === "NONE" && current === "diagnosis") {
+      repairPath = `Outside diagnosis requested · ${diagnosingVendor}`;
+      if (diagnosisWork?.canManageRouting) {
+        routingChoices.push({ action: "dropoff", label: "Confirm vendor drop-off" });
+        openRouting("Confirm vendor drop-off", "Only confirm when the vehicle is physically at the vendor.");
+      }
+    } else if (routing?.custody === "RETURNED") {
+      repairPath = findings ? `Back in-house · ${repairWorkflowLabels[current]}` : "Returned · vendor findings needed";
+      routingLinks.push({ href: repairReviewHref(order.id, current, context) + "#repair-workflow-action", label: findings ? "Continue in-house work" : "Open diagnosis findings" });
+    } else if (request?.route === "IN_HOUSE" && !findings && current === "diagnosis") {
+      repairPath = routing?.inconclusive ? "In-house diagnosis · inconclusive" : "In-house diagnosis";
+      if (routing?.inconclusive) {
+        nextAction = { label: "Choose a new diagnostic route", detail: "The prior attempt is saved. An authorized advisor can send it outside or assign another diagnostic attempt.", href: diagnosisHref };
+      } else if (diagnosisWork?.canRecordInconclusive) {
+        routingChoices.push({ action: "inconclusive", label: "Record inconclusive diagnosis" });
+      }
+      routingLinks.push({ href: diagnosisHref, label: routing?.inconclusive ? "Open diagnostic routing" : "Open diagnosis findings" });
+    } else if (vendor?.status === "COMPLETED" && /dealership qc passed/i.test(vendor.lastUpdateSummary)) {
+      repairPath = "Outside repair passed dealership QC";
+    }
+  }
+  const workRouting = inventoryRecon && (routing?.history.length || activeVendor || (!canChoosePath && repairPath))
+    ? <ReconWorkRouting orderId={order.id} version={order.version} vendor={diagnosingVendor}
+        timeZone={order.location.timezone} choices={routingChoices} canUpdate={!closed && routingChoices.length > 0} history={routing?.history ?? []}
+        suggestedScope={findings?.proposedCorrection ?? undefined} finding={diagnosingVendor ? findings?.recommendation : undefined}
+        links={routingLinks.length ? routingLinks : [{ href: repairReviewHref(order.id, current, context) + "#repair-workflow-action", label: "Open current repair step" }]} />
+    : undefined;
   const diagnosticHref = repairReviewHref(order.id, "authorization", context);
   if (diagnosticPending) {
     nextAction = { label: "Authorize diagnosis", detail: "Review the saved concern and diagnostic fee with the customer.", href: diagnosticHref };
@@ -206,10 +291,17 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
     if (previewOnly && selected !== "handoff" && !customerAuthorization) {
       return <p role="status">Complete the current repair step before recording work in this stage.</p>;
     }
+    if (diagnosisOffsite && findings && !supportingTool && ["diagnosis", "estimate", "authorization", "parts", "assignment", "repair", "qc", "handoff"].includes(selected)) {
+      return <section aria-label="Outside diagnosis findings">
+        <h3>Vendor findings are saved</h3>
+        <p>{findings.recommendation}</p>
+        <p>The vehicle is still at {diagnosingVendor}. Use Current work &amp; next action to confirm return or start vendor repair review.</p>
+      </section>;
+    }
     if (selected === "diagnosis" && current === "diagnosis") {
       if (compactDiagnosis && diagnosisWork) {
         return <RepairDiagnosisWork repairOrderId={order.id} vehicleId={order.vehicle.id} version={order.version}
-          concern={order.serviceVisit.concernSummary} initiallyVendor={chosenPath?.value === "OUTSIDE_VENDOR"} {...diagnosisWork} />;
+          concern={order.serviceVisit.concernSummary} initiallyVendor={chosenPath?.value === "OUTSIDE_VENDOR"} inHouseInconclusive={routing?.inconclusive} {...diagnosisWork} />;
       }
       if (chosenPath?.value === "INSPECTION_ONLY") {
         const inspection = order.inspectionVersions[0];
@@ -414,17 +506,18 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
     inventoryStage={order.inventoryUnit ? readableRepairStatus(order.inventoryUnit.lifecycleStage) : undefined}
     customerOwned={customerOwned}
     repairPath={repairPath}
+    workRouting={workRouting}
     canChoosePath={canChoosePath}
     chosenPath={chosenPath?.value}
     shopView={shopView}
     rapid={rapid}
     advisorRepairTab={params.tab === "repair"}
     stageOpen={stageOpen}
-    custody={activeVendor?.currentLocation || custody?.positionLabel || custody?.location?.name}
+    custody={diagnosisOffsite ? diagnosingVendor : activeVendor?.currentLocation || custody?.positionLabel || custody?.location?.name}
     target={order.targetAt ? new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short", timeZone: order.location.timezone }).format(order.targetAt) : undefined}
     vendorAmount={vendor ? vendorAmount == null ? "Not recorded" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(vendorAmount / 100) : undefined}
     nextAction={nextAction}
-    inlineNextAction={selected === "parts" && current === "parts" && !supportingTool}
+    inlineNextAction={selected === "parts" && current === "parts" && !supportingTool && !activeVendor}
     suppressFooterAction={compactDiagnosis || (!supportingTool && (selected === "parts" || (selected === "estimate" && current === "estimate") || (selected === current && (selected === "assignment" || selected === "repair"))))}
     current={current}
     selected={selected}

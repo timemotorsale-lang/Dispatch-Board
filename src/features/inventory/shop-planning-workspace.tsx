@@ -250,7 +250,7 @@ const inspectionClearanceSeed: ClearanceItem[] = [
   { detail: "Extra customer concern, cosmetic note, or optional shop observation.", key: "OPTIONAL_NOTE", label: "Optional note", proof: "", required: false, result: "NOT_APPLICABLE", status: "OPTIONAL" },
 ];
 
-export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = false, defaultLaborRate = 125, canOverrideLaborRate = false, reviewOrderId, focusStep, repairOnly = false, guidedPath, compactStage = false, estimateNextHref }: { estimateNextHref?: string; initial: Model; reviewOrderId?: string; focusStep?: number; repairOnly?: boolean; returnTo?: string; vendorFollowUp?: boolean; defaultLaborRate?: number; canOverrideLaborRate?: boolean; guidedPath?: RepairPath; compactStage?: boolean }) {
+export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = false, followUpVendors = [], defaultLaborRate = 125, canOverrideLaborRate = false, reviewOrderId, focusStep, repairOnly = false, guidedPath, compactStage = false, estimateNextHref }: { estimateNextHref?: string; initial: Model; followUpVendors?: { id: string; name: string }[]; reviewOrderId?: string; focusStep?: number; repairOnly?: boolean; returnTo?: string; vendorFollowUp?: boolean; defaultLaborRate?: number; canOverrideLaborRate?: boolean; guidedPath?: RepairPath; compactStage?: boolean }) {
   const router = useRouter();
   const [model, setModel] = useState(initial);
   const [selectedId, setSelectedId] = useState(initial.repairOrders[0]?.id ?? "");
@@ -271,6 +271,7 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
   const [diagnosis, setDiagnosis] = useState({ concern: first?.serviceVisit.concernSummary ?? "", symptoms: "", testName: "", testResult: "", evidence: "", cause: "", uncertainty: "MEDIUM", recommendation: "", proposedCorrection: "", technicianUserId: initial.users[0]?.id ?? "", diagnosedAt: defaultTime ? local(defaultTime) : "" });
   const [directScope, setDirectScope] = useState({ concern: first?.serviceVisit.concernSummary ?? "", diagnosedAt: defaultTime ? local(defaultTime) : "", evidence: "", ...bodyworkRepairDefaults(first?.serviceVisit.concernSummary), scopeType: "BODYWORK", technicianUserId: initial.users[0]?.id ?? "", uncertainty: "LOW", whyNoDiagnosis: "Visible body or collision damage can move directly to scope, estimate, parts, and repair without troubleshooting diagnostics." });
   const [vendorWork, setVendorWork] = useState({ approvalStatus: "NEEDS_DOCUMENTATION", customerVisibleSummary: "", directFromSource: false, evidence: "", expectedReturnAt: "", internalNotes: "", lastUpdateSummary: "Outside vendor route created from repair planning.", nextAction: "Confirm vendor received the vehicle, estimate or scope, parts needs, and expected return.", nextFollowUpAt: "", scope: first?.serviceVisit.concernSummary ?? "", sentAt: defaultTime ? local(defaultTime) : "", sentFrom: "Dealership", status: "AT_VENDOR", transportMethod: "Internal transport", vendorName: "", workType: "BODY_SHOP" });
+  const [correctiveVendor, setCorrectiveVendor] = useState({ vendorId: "", scope: "", estimate: "", approved: "", delivered: false });
   const [vendorProgress, setVendorProgress] = useState(seedVendorProgress(activeVendorWork(first), first));
   const defaultPresentedAt = defaultTime ? local(defaultTime) : "";
   const defaultExpiresAt = defaultTime ? daysAfter(defaultTime, 7) : "";
@@ -1032,6 +1033,39 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
     }
   }
 
+  async function submitCorrectiveVendor(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const vendor = followUpVendors.find(item => item.id === correctiveVendor.vendorId);
+    if (!selected || !vendor || busy || !correctiveVendor.delivered) return;
+    const estimateAmountCents = Math.round(Number(correctiveVendor.estimate) * 100);
+    const approvedAmountCents = Math.round(Number(correctiveVendor.approved) * 100);
+    const occurredAt = new Date().toISOString();
+    setBusy(true);
+    setNotice("");
+    try {
+      const result = await request(`/api/repair-orders/${selected.id}/vendor-work`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "CREATE", vendorId: vendor.id, vendorName: vendor.name, workType: "MECHANICAL",
+          scope: correctiveVendor.scope, estimateAmountCents, approvedAmountCents, approvalStatus: "APPROVED",
+          status: "AT_VENDOR", currentLocation: vendor.name, sentFrom: "Dealership", sentAt: occurredAt, occurredAt,
+          keysCustodian: vendor.name, idempotencyKey: crypto.randomUUID(),
+          lastUpdateSummary: "Approved corrective scope is at the vendor. Physical delivery confirmed.",
+          nextAction: "Track the remaining vendor repair and confirm physical return.",
+          reason: "Record approved corrective work and confirmed delivery for the failed vendor scope.",
+        }),
+      }) as { duplicate?: boolean };
+      setNotice(result.duplicate ? "An outside handoff is already active. Review the saved work before creating another." : "Corrective vendor work recorded on this repair order.");
+      setCorrectiveVendor({ vendorId: "", scope: "", estimate: "", approved: "", delivered: false });
+      await refresh();
+      setRepairPath("VENDOR");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not record the corrective vendor repair.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function submitVendorProgress(statusOverride?: string, summaryOverride?: string, nextActionOverride?: string, overrides: Partial<typeof vendorProgress> = {}) {
     if (!selected || !currentVendorWork) return;
     setBusy(true);
@@ -1292,6 +1326,22 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
             <div className={styles.concern}><span>Carried forward from intake</span><p>{selected.serviceVisit.concernSummary}</p></div>
             {vendorNeedsInternalCompletion ? (
               <div className={styles.simpleCard}>
+                {vendorFollowUp && <details className={styles.advancedDetails}>
+                  <summary>Send remaining work to an outside vendor</summary>
+                  {followUpVendors.length ? <form onSubmit={submitCorrectiveVendor}>
+                    <p>Use this only after the corrective quote is approved and the vehicle is physically with the selected vendor.</p>
+                    <FormGrid>
+                      <Field label="Registered vendor"><select required value={correctiveVendor.vendorId} onChange={event => setCorrectiveVendor(value => ({ ...value, vendorId: event.target.value }))}>
+                        <option value="">Choose vendor</option>{followUpVendors.map(vendor => <option key={vendor.id} value={vendor.id}>{vendor.name}</option>)}
+                      </select></Field>
+                      <Field label="Remaining approved scope" wide><textarea required maxLength={2000} value={correctiveVendor.scope} onChange={event => setCorrectiveVendor(value => ({ ...value, scope: event.target.value }))} /></Field>
+                      <Field label="Vendor estimate ($)"><input type="number" min="0" max="21474836.47" step="0.01" required value={correctiveVendor.estimate} onChange={event => setCorrectiveVendor(value => ({ ...value, estimate: event.target.value }))} /></Field>
+                      <Field label="Approved amount ($)"><input type="number" min="0" max="21474836.47" step="0.01" required value={correctiveVendor.approved} onChange={event => setCorrectiveVendor(value => ({ ...value, approved: event.target.value }))} /></Field>
+                    </FormGrid>
+                    <label className={styles.check}><input type="checkbox" required checked={correctiveVendor.delivered} onChange={event => setCorrectiveVendor(value => ({ ...value, delivered: event.target.checked }))} />Confirmed vehicle physically at the selected vendor</label>
+                    <Submit busy={busy}>Record approved corrective vendor work</Submit>
+                  </form> : <p>An authorized advisor and an active registered vendor are required.</p>}
+                </details>}
                 <span className={styles.simpleEyebrow}>Same-RO completion work</span>
                 <h3>Create the internal follow-up job here, not a separate unrelated RO</h3>
                 <p>Dealership QC failed the outside-vendor return. Keep {selected.repairOrderNumber} as the parent record, choose the internal path that fits the missing work, then create the estimate and repair job for the unfinished items.</p>
