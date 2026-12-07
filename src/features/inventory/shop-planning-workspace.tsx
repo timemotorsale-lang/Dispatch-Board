@@ -249,7 +249,7 @@ const inspectionClearanceSeed: ClearanceItem[] = [
   { detail: "Extra customer concern, cosmetic note, or optional shop observation.", key: "OPTIONAL_NOTE", label: "Optional note", proof: "", required: false, result: "NOT_APPLICABLE", status: "OPTIONAL" },
 ];
 
-export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = false, followUpVendors = [], defaultLaborRate = 125, canOverrideLaborRate = false, reviewOrderId, focusStep, repairOnly = false, guidedPath, reconPlan, compactStage = false, estimateNextHref }: { estimateNextHref?: string; initial: Model; followUpVendors?: { id: string; name: string }[]; reviewOrderId?: string; focusStep?: number; repairOnly?: boolean; returnTo?: string; vendorFollowUp?: boolean; defaultLaborRate?: number; canOverrideLaborRate?: boolean; guidedPath?: RepairPath; reconPlan?: RepairPath; compactStage?: boolean }) {
+export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = false, followUpVendors = [], defaultLaborRate = 125, canOverrideLaborRate = false, reviewOrderId, focusStep, repairOnly = false, guidedPath, reconPlan, compactStage = false, estimateNextHref, authorizationEstimateHref }: { authorizationEstimateHref?: string; estimateNextHref?: string; initial: Model; followUpVendors?: { id: string; name: string }[]; reviewOrderId?: string; focusStep?: number; repairOnly?: boolean; returnTo?: string; vendorFollowUp?: boolean; defaultLaborRate?: number; canOverrideLaborRate?: boolean; guidedPath?: RepairPath; reconPlan?: RepairPath; compactStage?: boolean }) {
   const router = useRouter();
   const [model, setModel] = useState(initial);
   const [selectedId, setSelectedId] = useState(initial.repairOrders[0]?.id ?? "");
@@ -295,7 +295,7 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
     return () => window.removeEventListener("beforeunload", protectDraft);
   }, [editingStep]);
   const [laborGuideQuery, setLaborGuideQuery] = useState("");
-  const [authorization, setAuthorization] = useState({ estimateVersionId: "", disposition: "ACCEPTED", channel: "IN_PERSON", authorizedLineKeys: "", decisionActorType: "CUSTOMER", decisionActorName: "", decisionActorReference: "", decidedAt: defaultTime ? local(defaultTime) : "" });
+  const [authorization, setAuthorization] = useState({ disposition: "ACCEPTED", channel: "IN_PERSON", authorizedLineKeys: "", decisionActorType: "CUSTOMER", decisionActorName: "", decisionActorReference: "", decidedAt: defaultTime ? local(defaultTime) : "" });
   const [job, setJob] = useState({ authorizationId: firstAccepted?.id ?? "", authorizedLineKey: firstReleaseLine?.key ?? "", diagnosisVersionId: first?.diagnosisVersions[0]?.id ?? "", workTypeCode: firstReleaseLine?.workTypeCode ?? "GENERAL_REPAIR", description: firstReleaseLine?.description ?? "", plannedCorrection: firstReleaseLine?.plannedCorrection ?? "", laborGuideMinutes: firstReleaseLine?.laborGuideMinutes ?? 60, requiredSkills: "", requiredCertifications: "", bayRequirements: "", toolRequirements: "", priority: "NORMAL", dependencyJobIds: "", partsRequired: false, partDemandIds: [] as string[] });
   const [releaseJobs, setReleaseJobs] = useState<ReleaseJobDraft[]>([]);
   const [repairProgress, setRepairProgress] = useState({ statusCode: "REPAIR_IN_PROGRESS", contactOutcome: "Repair progress updated", customerVisibleSummary: "", internalNotes: "", nextContactAt: defaultTime ? local(defaultTime) : "", promiseAt: "", nextAction: "Continue repair and record the next progress update." });
@@ -316,7 +316,11 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
   const latestDiagnosis = selected?.diagnosisVersions[0];
   const latestDecision = latestEstimate?.authorizations[0];
   const accepted = latestEstimate && latestDecision && ["ACCEPTED", "PARTIAL"].includes(latestDecision.disposition) ? { ...latestDecision, estimate: latestEstimate } : undefined;
-  const authorizationEstimate = selected?.estimateVersions.find((item) => item.id === (authorization.estimateVersionId || latestEstimate?.id)) ?? latestEstimate;
+  // The authorization command accepts only the latest version, and only if it is presented.
+  const authorizationEstimate = latestEstimate?.status === "PRESENTED" ? latestEstimate : undefined;
+  const estimateRecoveryHref = focusStep === 4 && selected
+    ? authorizationEstimateHref ?? `${repairReviewHref(selected.id, "estimate", { returnTo: safeReturnTo })}#repair-workflow-action`
+    : "#repair-planning-step-3";
   const authorizationLineKeys = authorizationEstimate?.lineItems.map((line) => line.key).filter(Boolean) ?? [];
   const typedAuthorizationLineKeys = authorization.authorizedLineKeys.split(",").map((value) => value.trim()).filter(Boolean);
   const approvalNeedsLineKeys = ["ACCEPTED", "PARTIAL"].includes(authorization.disposition);
@@ -437,7 +441,9 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
     { detail: latestEstimate ? `${money(latestEstimate.totalCents)} estimate version ${latestEstimate.version}` : "Estimate and approval stay gated", label: "Stage 4 - Estimate / Approval", state: accepted ? "Clear" : latestEstimate ? "Needs approval" : "Locked", tone: accepted ? "done" : "locked" },
     { detail: hasRepairJob ? `${selected.repairJobs.length} repair job${selected.repairJobs.length === 1 ? "" : "s"} created` : "Repair release waits for authorization", label: "Stage 5 - Repair Ready", state: hasRepairJob ? "Clear" : "Locked", tone: hasRepairJob ? "done" : "locked" },
   ];
-  const staffNext = !selected ? null : currentVendorWork
+  const staffNext = !selected ? null : focusStep === 4 && !vendorPath && !authorizationEstimate
+    ? { action: "Open estimate", detail: "Present an estimate for this repair order before recording the approval decision.", href: estimateRecoveryHref, step: 3, title: "Present an estimate first" }
+    : currentVendorWork
     ? vendorNeedsInternalCompletion
       ? !followUpScopeReady
         ? { action: "Create internal follow-up scope", detail: "Keep this same RO open and create the internal completion work for the items the outside vendor did not finish.", href: "#repair-planning-step-2", step: 2, title: "Create same-RO completion work" }
@@ -820,7 +826,7 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
       setEstimateLines([]);
       resetEstimateDraft("LINE-1");
       setRevisionSource(null); setRevisionReason(""); setRevisionNotes(""); setRevisionOptions(null);
-      setAuthorization(value => ({ ...value, estimateVersionId: "", authorizedLineKeys: "", decisionActorName: "", decisionActorReference: "", decidedAt: local(new Date().toISOString()) }));
+      setAuthorization(value => ({ ...value, authorizedLineKeys: "", decisionActorName: "", decisionActorReference: "", decidedAt: local(new Date().toISOString()) }));
       setNotice("Estimate saved. Authorization is a separate step.");
       if (focusStep === 3 && estimateNextHref && saved.result?.id) {
         setSavedEstimateId(saved.result.id);
@@ -1496,13 +1502,13 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
               </div> : null}
               {estimateLines.some(line => laborOperationForLineKey(line.key, flattenLaborOperationTaxonomy())) && <EstimateControlsPanel controls={estimateControls} scope={estimateControlsScope(selected.vehicle.id, estimateLines, estimateControls)} labor={estimateLines.flatMap(line => { const operation = laborOperationForLineKey(line.key, flattenLaborOperationTaxonomy()); return operation ? [operation] : []; })} parts={estimateLines.filter(line => line.type === "PART").map(line => ({ key: line.key, label: line.description }))} onChange={setEstimateControls} canOverrideLaborRate={canOverrideLaborRate} shopLaborRate={defaultLaborRate} />}
               <Submit busy={busy} disabled={Boolean(savedEstimateId && !reviewLines.length)}>{revisionSource ? "Save revised estimate version" : "Present estimate version"}</Submit>
-              {focusStep === 3 && estimateNextHref && !estimateLines.length && !estimate.description.trim() && !estimate.plannedCorrection.trim() && (savedEstimateId || latestEstimate?.id) && <div ref={estimateSavedPanel} tabIndex={-1}>
-                <EstimateWorkflowNextStep repairOrderId={selected.id} estimateId={savedEstimateId ?? latestEstimate!.id} nextHref={estimateNextHref} reviewWorkflow />
+              {focusStep === 3 && estimateNextHref && !estimateLines.length && !estimate.description.trim() && !estimate.plannedCorrection.trim() && (savedEstimateId || authorizationEstimate?.id) && <div ref={estimateSavedPanel} tabIndex={-1}>
+                <EstimateWorkflowNextStep repairOrderId={selected.id} estimateId={savedEstimateId ?? authorizationEstimate!.id} nextHref={estimateNextHref} reviewWorkflow />
               </div>}
             </form>
           </WorkflowStep>}
 
-          {(!focusStep || (focusStep === 4 && !repairOnly)) && <WorkflowStep editing={editingStep === 4} editDisabled={busy || (editingStep !== null && editingStep !== 4)} onEdit={() => beginDraftEdit(4)} onCancel={cancelEditing} complete={vendorPath ? vendorApprovalCaptured(currentVendorWork) : Boolean(accepted)} icon={<ShieldCheck />} number={4} open={Boolean(focusStep) || currentStep === 3 || staffNext?.step === 4} subtitle={vendorPath ? "Record the outside-vendor approval decision and release the vendor repair lifecycle." : "Record who decided, through which channel, and exactly which estimate lines were accepted."} title={vendorPath ? "Vendor approval decision" : "Attributable authorization"}>
+          {(!focusStep || (focusStep === 4 && !repairOnly)) && <WorkflowStep editing={editingStep === 4} editDisabled={busy || (editingStep !== null && editingStep !== 4)} onEdit={() => beginDraftEdit(4)} onCancel={cancelEditing} complete={vendorPath ? vendorApprovalCaptured(currentVendorWork) : Boolean(accepted)} icon={<ShieldCheck />} number={4} open={Boolean(focusStep) || currentStep === 3 || staffNext?.step === 4} subtitle={vendorPath ? "Record the outside-vendor approval decision and release the vendor repair lifecycle." : "Record who decided, through which channel, and exactly which estimate lines were accepted."} showEditControls={Boolean(vendorPath && currentVendorWork) || Boolean(authorizationEstimate)} title={vendorPath ? "Vendor approval decision" : "Attributable authorization"}>
             {vendorPath && currentVendorWork ? <form className={styles.vendorProgressForm} onSubmit={(event: FormEvent) => { event.preventDefault(); void submitVendorProgress(vendorProgress.status, vendorProgress.lastUpdateSummary || "Vendor approval updated.", vendorProgress.nextAction || "Continue vendor repair and monitor parts or return timing."); }}>
               <div className={styles.pathInfo}><strong>Staff-entered vendor approval</strong><p>Record the approval your team received or decided from the vendor quote. Once approved, the outside-vendor record projects the repair order out of authorization waiting and into vendor repair.</p></div>
               <FormGrid>
@@ -1519,8 +1525,29 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
                 <button disabled={busy} onClick={() => void submitVendorProgress(vendorProgress.status, "Vendor approval is pending.", "Confirm the approval decision before releasing more vendor work.", { approvalStatus: "PENDING" })} type="button">Still pending</button>
               </div>
               <Submit busy={busy}>Save vendor approval</Submit>
-            </form> : <form onSubmit={(event: FormEvent) => { event.preventDefault(); void submitAuthorizationDecision(); }}>
-              <div className={styles.estimateLineActions}><button type="button" disabled={busy || !authorizationEstimate || (editingStep !== null && editingStep !== 3 && editingStep !== 4)} onClick={reviseEstimate}>Edit selected estimate</button><span>Creates a new version; previous estimates and decisions stay in history.</span></div>{revisionSource && editingStep === 3 ? <div id="estimate-price-correction" tabIndex={-1}><EstimatePriceCorrection key={revisionSource.id} lines={estimateLines} taxCents={estimate.taxCents} discountCents={estimate.discountCents} reason={revisionReason} feedback={displayNotice} busy={busy} onReason={setRevisionReason} onSave={lines => void submitEstimate(lines)} onCancel={cancelEditing} /></div> : null}<FormGrid><Field label="Estimate version"><select value={authorization.estimateVersionId || latestEstimate?.id || ""} onChange={(event) => setAuthorization((value) => ({ ...value, estimateVersionId: event.target.value, authorizedLineKeys: value.disposition === "ACCEPTED" ? "" : value.authorizedLineKeys }))}>{selected.estimateVersions.map((item) => <option key={item.id} value={item.id}>v{item.version} · {money(item.totalCents)}</option>)}</select></Field><Field label="Decision"><select value={authorization.disposition} onChange={(event) => setAuthorization((value) => ({ ...value, disposition: event.target.value, authorizedLineKeys: event.target.value === "ACCEPTED" ? "" : value.authorizedLineKeys }))}>{["ACCEPTED", "PARTIAL", "DECLINED", "DEFERRED", "EXPIRED", "REVOKED"].map((value) => <option key={value}>{value}</option>)}</select></Field><Field label="Authorized line keys"><input disabled={authorization.disposition === "ACCEPTED" || !approvalNeedsLineKeys} placeholder={authorizationLineKeys.join(",")} value={authorization.disposition === "ACCEPTED" ? authorizationLineKeys.join(", ") : authorization.authorizedLineKeys} onChange={(event) => setAuthorization((value) => ({ ...value, authorizedLineKeys: event.target.value }))} /></Field><Field label="Channel"><select value={authorization.channel} onChange={(event) => setAuthorization((value) => ({ ...value, channel: event.target.value }))}>{["IN_PERSON", "PHONE", "SMS", "EMAIL", "INTERNAL", "WARRANTY"].map((value) => <option key={value}>{value}</option>)}</select></Field><Field label="Decision actor"><input value={authorization.decisionActorName} onChange={(event) => setAuthorization((value) => ({ ...value, decisionActorName: event.target.value }))} /></Field><Field label="Decision time"><input type="datetime-local" value={authorization.decidedAt} onChange={(event) => setAuthorization((value) => ({ ...value, decidedAt: event.target.value }))} /></Field></FormGrid>
+            </form> : !authorizationEstimate ? (
+              <div className={`${styles.authorizationGuardrail} ${styles.authorizationGuardrailBlocked}`} role="status">
+                <strong>No presented estimate</strong>
+                <p>{authorizationBlockedReason}</p>
+                <p>Open Estimate on this repair order, confirm the work and prices, then select Present estimate version. Return here to record approval.</p>
+                <div className={styles.simpleActions}>
+                  {estimateRecoveryHref.startsWith("/")
+                    ? <Link href={estimateRecoveryHref}>Open estimate<ChevronRight /></Link>
+                    : <button className={styles.inlineNavAction} onClick={() => navigateToInternalTarget(estimateRecoveryHref)} type="button">Open estimate<ChevronRight /></button>}
+                </div>
+              </div>
+            ) : <form onSubmit={(event: FormEvent) => { event.preventDefault(); void submitAuthorizationDecision(); }}>
+              <div className={styles.pathInfo}>
+                <strong>Current estimate version</strong>
+                <p>v{authorizationEstimate.version} · {money(authorizationEstimate.totalCents)}</p>
+                <p>Authorize this version only. Earlier versions and decisions stay in history.</p>
+              </div>
+              <div className={styles.estimateLineActions}>
+                <button type="button" disabled={busy || (editingStep !== null && editingStep !== 3 && editingStep !== 4)} onClick={reviseEstimate}>Revise current estimate</button>
+                <span>Creates a new version and requires a new decision.</span>
+              </div>
+              {revisionSource && editingStep === 3 ? <div id="estimate-price-correction" tabIndex={-1}><EstimatePriceCorrection key={revisionSource.id} lines={estimateLines} taxCents={estimate.taxCents} discountCents={estimate.discountCents} reason={revisionReason} feedback={displayNotice} busy={busy} onReason={setRevisionReason} onSave={lines => void submitEstimate(lines)} onCancel={cancelEditing} /></div> : null}
+              <FormGrid><Field label="Decision"><select value={authorization.disposition} onChange={(event) => setAuthorization((value) => ({ ...value, disposition: event.target.value, authorizedLineKeys: event.target.value === "ACCEPTED" ? "" : value.authorizedLineKeys }))}>{["ACCEPTED", "PARTIAL", "DECLINED", "DEFERRED", "EXPIRED", "REVOKED"].map((value) => <option key={value}>{value}</option>)}</select></Field><Field label="Authorized line keys"><input disabled={authorization.disposition === "ACCEPTED" || !approvalNeedsLineKeys} placeholder={authorizationLineKeys.join(",")} value={authorization.disposition === "ACCEPTED" ? authorizationLineKeys.join(", ") : authorization.authorizedLineKeys} onChange={(event) => setAuthorization((value) => ({ ...value, authorizedLineKeys: event.target.value }))} /></Field><Field label="Channel"><select value={authorization.channel} onChange={(event) => setAuthorization((value) => ({ ...value, channel: event.target.value }))}>{["IN_PERSON", "PHONE", "SMS", "EMAIL", "INTERNAL", "WARRANTY"].map((value) => <option key={value}>{value}</option>)}</select></Field><Field label="Decision actor"><input value={authorization.decisionActorName} onChange={(event) => setAuthorization((value) => ({ ...value, decisionActorName: event.target.value }))} /></Field><Field label="Decision time"><input type="datetime-local" value={authorization.decidedAt} onChange={(event) => setAuthorization((value) => ({ ...value, decidedAt: event.target.value }))} /></Field></FormGrid>
               <div className={`${styles.authorizationGuardrail} ${authorizationBlockedReason ? styles.authorizationGuardrailBlocked : ""}`} aria-live="polite">
                 <strong>{authorizationBlockedReason ? "Authorization needs attention" : "Authorization ready"}</strong>
                 <p>{authorizationBlockedReason || authorizationHelper}</p>
