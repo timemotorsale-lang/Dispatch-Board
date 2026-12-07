@@ -7,6 +7,20 @@ For a production-oriented Ubuntu Server deployment, use
 configuration, migrations, TLS, scheduling, persistence, and backups separate
 from this local development flow.
 
+## Stable local review on Windows
+
+From the checkout containing this launcher, open PowerShell and run:
+
+```powershell
+& .\scripts\Start-LocalReview.ps1
+```
+
+This serves the selected local checkout on port 3000 with the isolated sample database. Leave the launcher window open. The app hot-reloads local source edits and the launcher restarts it on the same port if that checkout's branch or HEAD changes. The console prints the full checkout path, branch and commit. The local `/api/health` response reports the commit the server started with.
+
+Use `-Checkout 'C:\path\to\another\checkout'` when starting the launcher to review another worktree. It does not fetch, pull, change branches, run migrations or select an unrelated worktree by timestamp. Install dependencies and prepare the sample database separately when required. The Windows fixture launcher expects the existing isolated PostgreSQL instance from `C:\workspace\repair-auth-preview-local`, or an equivalent directory provided with `-FixtureRoot`.
+
+If port 3000 is occupied, stop the old local server from its own terminal before launching. The launcher will not terminate a process it did not start. This is not a production deployment.
+
 ## Prerequisites
 
 - Node.js 24 or newer
