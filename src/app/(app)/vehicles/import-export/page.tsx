@@ -6,7 +6,7 @@ import { InventoryTransferWorkspace } from "@/features/inventory/inventory-trans
 import { requireCurrentUser } from "@/server/auth/current-user";
 import { getVehicleRegistryCreateOptions } from "@/server/vehicle-registry/service";
 
-export default async function InventoryTransferPage({ searchParams }: { searchParams?: Promise<{ mode?: string; kind?: string; destination?: string; batch?: string; history?: string }> }) {
+export default async function InventoryTransferPage({ searchParams }: { searchParams?: Promise<{ mode?: string; kind?: string; destination?: string; batch?: string; history?: string; view?: string }> }) {
   const user = await requireCurrentUser();
   const params = searchParams ? await searchParams : {};
   if (params.batch) {
@@ -28,8 +28,9 @@ export default async function InventoryTransferPage({ searchParams }: { searchPa
     </section>;
   }
   const { locations } = await getVehicleRegistryCreateOptions(user);
-  const mode = params.mode === "import" ? "import" : params.mode === "publish" || (!params.mode && !params.destination) ? "publish" : "export";
+  const mode = params.mode === "import" ? "import" : params.mode === "publish" ? "publish" : params.mode === "export" || params.destination ? "export" : "desk";
+  const view = params.mode === "publish" && params.view === "history" ? "history" : "readiness";
   const kind = params.kind === "documents" ? "documents" : "csv";
   const destination = params.destination === "website" || params.destination === "google" || params.destination === "meta" ? params.destination : "applications";
-  return <InventoryTransferWorkspace showDealerCenter={isManager(user)} initialMode={mode} initialImportKind={kind} initialDestination={destination} key={`${mode}:${kind}:${destination}`} locations={locations} />;
+  return <InventoryTransferWorkspace showDealerCenter={isManager(user)} initialMode={mode} initialPublishingView={view} initialImportKind={kind} initialDestination={destination} key={`${mode}:${kind}:${destination}:${view}`} locations={locations} />;
 }

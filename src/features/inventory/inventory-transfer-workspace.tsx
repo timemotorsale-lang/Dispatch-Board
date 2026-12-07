@@ -2,8 +2,11 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { ArrowDownToLine, ArrowUpFromLine, Check, ChevronLeft, ChevronRight, FileDown, Search, Upload, X } from "lucide-react";
+import { ArrowDownToLine, ArrowUpFromLine, Check, ChevronLeft, ChevronRight, FileDown, LayoutGrid, Search, Upload, X } from "lucide-react";
 import { IMPORT_FIELDS, decodeInventorySpreadsheetText, inventoryCsv, MAX_CSV_BYTES, MAX_IMPORT_ROWS, MAX_INVENTORY_SOURCE_COLUMNS, parseInventorySpreadsheet, suggestMapping, type ImportPreview, type InventoryDelimiter, type Mapping, type TransferRow, type WorkbookInspection } from "@/lib/inventory-transfer";
+import { applyImportTransferPreset } from "@/lib/inventory-transfer-presets";
+import { InventoryTransferOverview } from "./inventory-transfer-overview";
+import { InventoryTransferPresets } from "./inventory-transfer-presets";
 import styles from "./inventory-transfer-workspace.module.css";
 import { InventoryExportPanel, type Destination } from "./inventory-export-panel";
 import { InventoryPublishingPanel } from "./inventory-publishing-panel";
@@ -46,10 +49,10 @@ async function request(action: string, values: object) {
   return response;
 }
 
-export function InventoryTransferWorkspace({ locations, initialMode = "export", initialImportKind = "csv", initialDestination = "applications", showDealerCenter = false }: { locations: { id: string; name: string; code: string }[]; initialMode?: "export" | "import" | "publish"; initialImportKind?: "csv" | "documents"; initialDestination?: "applications" | "website" | "google" | "meta"; showDealerCenter?: boolean }) {
+export function InventoryTransferWorkspace({ locations, initialMode = "export", initialImportKind = "csv", initialDestination = "applications", initialPublishingView = "readiness", showDealerCenter = false }: { locations: { id: string; name: string; code: string }[]; initialMode?: "export" | "import" | "publish" | "desk"; initialPublishingView?: "readiness" | "history"; initialImportKind?: "csv" | "documents"; initialDestination?: "applications" | "website" | "google" | "meta"; showDealerCenter?: boolean }) {
   const [exportDestination, setExportDestination] = useState<Destination>(initialDestination);
   const [exportBusy, setExportBusy] = useState(false);
-  const [mode, setMode] = useState<"export" | "import" | "publish">(initialMode);
+  const [mode, setMode] = useState<"export" | "import" | "publish" | "desk">(initialMode);
   const [importKind, setImportKind] = useState<"csv" | "documents">(initialImportKind);
   const [locationId, setLocationId] = useState(locations.length === 1 ? locations[0].id : "");
   const [csv, setCsv] = useState("");
@@ -77,10 +80,11 @@ export function InventoryTransferWorkspace({ locations, initialMode = "export", 
   const created = results?.filter(row => row.status === "CREATED").length ?? 0;
   const visibleRows = rowFilter ? rows.filter(row => row.status === rowFilter) : rows;
   const pageCount = Math.max(1, Math.ceil(visibleRows.length / 50));
-  function changeMode(nextMode: "export" | "import" | "publish") {
+  function changeMode(nextMode: "export" | "import" | "publish" | "desk") {
     setMode(nextMode); setError(""); setNotice("");
     const url = new URL(window.location.href);
     url.searchParams.set("mode", nextMode);
+    if (nextMode !== "publish") url.searchParams.delete("view");
     window.history.replaceState(null, "", url);
   }
   function invalidateImport() { setRowFilter(""); setPreview(null); setResults(null); setConfirmed(false); setPage(1); setError(""); setNotice(""); }
@@ -147,20 +151,27 @@ export function InventoryTransferWorkspace({ locations, initialMode = "export", 
     <header className={styles.heading}><div><h1>Inventory Import / Export</h1><span>Bring vehicles in, download files, or manage listing feeds.</span></div><Link href="/vehicles/registry">Vehicle registry</Link></header>
     <div className={styles.layout}>
       <nav className={styles.rail} aria-label="Data transfer tasks">
+        <button disabled={!!busy || exportBusy} aria-current={mode === "desk" ? "page" : undefined} onClick={() => changeMode("desk")}><LayoutGrid size={17} />Transfer desk</button>
         <button disabled={!!busy || exportBusy} aria-current={mode === "publish" ? "page" : undefined} onClick={() => changeMode("publish")}><Upload size={17} />Publishing</button>
         <button disabled={!!busy || exportBusy} aria-current={mode === "export" ? "page" : undefined} onClick={() => changeMode("export")}><ArrowDownToLine size={17} />Export</button>
         <button disabled={!!busy || exportBusy} aria-current={mode === "import" ? "page" : undefined} onClick={() => changeMode("import")}><ArrowUpFromLine size={17} />Import</button>
       </nav>
-      <section className={styles.content} aria-label={mode === "publish" ? "Publishing destinations" : mode === "export" ? "Export inventory" : "Import vehicles"} aria-busy={!!busy || exportBusy}>
+      <section className={styles.content} aria-label={mode === "desk" ? "Transfer desk" : mode === "publish" ? "Publishing destinations" : mode === "export" ? "Export inventory" : "Import vehicles"} aria-busy={!!busy || exportBusy}>
+        {mode === "desk" ? <InventoryTransferOverview showDealerCenter={showDealerCenter} /> : <>
         <header className={styles.sectionHeading}><h2>{mode === "publish" ? "Publishing destinations" : mode === "export" ? "Export inventory" : "Import vehicles"}</h2><span className={styles.badge}>{mode === "import" && importKind === "documents" ? "Purchase documents" : mode === "import" ? "Spreadsheet" : mode === "publish" ? "Listing feeds" : "Files & feeds"}</span>{mode === "import" && importKind === "csv" ? <Link href="/vehicles/import-export?mode=import&history=1">Spreadsheet import history</Link> : null}</header>
         {mode === "import" ? <div className={styles.toolbar} role="tablist" aria-label="Import source"><button role="tab" aria-selected={importKind === "csv"} disabled={!!busy} onClick={() => changeImportKind("csv")}>Spreadsheet</button><button role="tab" aria-selected={importKind === "documents"} disabled={!!busy} onClick={() => changeImportKind("documents")}>Purchase documents</button>{showDealerCenter && <Link href="/dealercenter-reports?kind=INVENTORY">DealerCenter reports</Link>}</div> : null}
         {error ? <div role="alert" className={styles.error}>{error}</div> : null}
         {notice ? <div role="status" className={styles.success}>{notice}</div> : null}
-        {mode === "import" && importKind === "csv" && <p className={styles.taskSteps}>1. Choose location and file · 2. Map columns · 3. Review and import ready rows</p>}
+        {mode === "import" && importKind === "csv" && <ol className={styles.transferSteps} aria-label="Spreadsheet import steps">
+          {["Choose file", "Map columns", "Review rows", "Import ready rows"].map((label, index) => {
+            const current = results || preview?.batchId && ready ? 3 : preview ? 2 : headers.length ? 1 : 0;
+            return <li key={label} aria-current={index === current ? "step" : undefined}>{label}</li>;
+          })}
+        </ol>}
         {mode === "import" && <fieldset disabled={!!busy} className={styles.fields}>
           <label>Location<select value={locationId} onChange={event => { setLocationId(event.target.value); invalidateImport(); }}><option value="">Select location</option>{locations.map(location => <option key={location.id} value={location.id}>{location.name} ({location.code})</option>)}</select></label>
         </fieldset>}
-        {mode === "publish" ? <InventoryPublishingPanel initialDestination={exportDestination === "google" || exportDestination === "meta" ? exportDestination : "website"} request={request} onBusyChange={setExportBusy} /> : mode === "export" ? <InventoryExportPanel locations={locations} destination={exportDestination} onDestinationChange={setExportDestination} onBusyChange={setExportBusy} request={request} download={download} /> : importKind === "documents" ? <PurchaseDocumentImport key={locationId} locationId={locationId} onBusyChange={setBusy} /> : <>
+        {mode === "publish" ? <InventoryPublishingPanel initialView={initialPublishingView} initialDestination={exportDestination === "google" || exportDestination === "meta" ? exportDestination : "website"} request={request} onBusyChange={setExportBusy} /> : mode === "export" ? <InventoryExportPanel locations={locations} destination={exportDestination} onDestinationChange={setExportDestination} onBusyChange={setExportBusy} request={request} download={download} /> : importKind === "documents" ? <PurchaseDocumentImport key={locationId} locationId={locationId} onBusyChange={setBusy} /> : <>
           <div className={styles.toolbar}>
             <label className={styles.upload}><Upload size={16} />Choose spreadsheet<input aria-label="Choose spreadsheet" disabled={!!busy || !locationId} type="file" accept=".csv,.tsv,.xlsx" onChange={event => { void loadFile(event.target.files?.[0]); event.target.value = ""; }} /></label>
             <button disabled={!!busy} onClick={() => download(new Blob([inventoryCsv(IMPORT_FIELDS.map(([key]) => key), [])], { type: "text/csv;charset=utf-8" }), "inventory-import-template.csv")}><FileDown size={16} />Template</button>
@@ -178,6 +189,13 @@ export function InventoryTransferWorkspace({ locations, initialMode = "export", 
             </select></label></fieldset>
           </details>}
           {headers.length ? <section className={styles.band}><h3>Column mapping</h3>
+            <InventoryTransferPresets key={locationId} kind="import" locationId={locationId} disabled={!!busy} canSave={!!(mapping.vin || mapping.nonVinReason)} values={{ headers, mapping }} request={request}
+              onBusyChange={active => setBusy(active ? "Working on source mappings" : "")} onApply={preset => {
+                if (preset.kind !== "import") return;
+                const next = applyImportTransferPreset(preset, headers);
+                invalidateImport();
+                setMapping(next);
+              }} />
             <p className={styles.meta}>{sourceRowCount} rows · {mappedCount} columns mapped · {headers.length - mappedCount} ignored. Review the suggested matches before continuing.</p>
             {unevenRows > 0 && <p className={styles.meta}>{unevenRows} rows have a different column count and won’t be imported. Review import to find the rows to correct.</p>}
             <fieldset disabled={!!busy} className={styles.mapping}>{IMPORT_FIELDS.map(([key, label]) => <label key={key}>{label}<select value={mapping[key] ?? ""} onChange={event => { setMapping({ ...mapping, [key]: event.target.value || undefined }); invalidateImport(); }}><option value="">Not imported</option>{headers.map(header => <option key={header} value={header}>{header}</option>)}</select></label>)}</fieldset></section> : null}
@@ -188,6 +206,7 @@ export function InventoryTransferWorkspace({ locations, initialMode = "export", 
           {rows.length ? <><div className={styles.toolbar}><label>Row status<select value={rowFilter} onChange={event => { setRowFilter(event.target.value); setPage(1); }}><option value="">All rows</option>{Array.from(new Set(rows.map(row => row.status))).map(status => <option key={status} value={status}>{status}</option>)}</select></label><span>The row report includes all rows.</span></div><div className={styles.tableScroll}><table><caption className={styles.srOnly}>Import row results</caption><thead><tr><th>Spreadsheet row</th><th>Vehicle / VIN</th><th>Mapped values</th><th>Status</th><th>Result</th><th>Open</th></tr></thead><tbody>{visibleRows.slice((page - 1) * 50, page * 50).map(row => <tr key={row.row}><td>{row.row}</td><td>{row.vehicle}</td><td>{row.values ? <details><summary>View mapped values</summary><dl>{IMPORT_FIELDS.filter(([key]) => row.values?.[key]).map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{row.values?.[key]}</dd></div>)}</dl></details> : "-"}</td><td><span className={styles.status} data-status={row.status}>{row.status}</span></td><td>{row.message}</td><td>{row.vehicleId ? <Link href={`/vehicles/360/${encodeURIComponent(row.vehicleId)}`}>Vehicle record</Link> : "—"}</td></tr>)}</tbody></table></div><div className={styles.pagination}><span>{visibleRows.length} rows · page {page} of {pageCount}</span><button title="Previous page" aria-label="Previous page" disabled={!!busy || page === 1} onClick={() => setPage(page - 1)}><ChevronLeft size={16} /></button><button title="Next page" aria-label="Next page" disabled={!!busy || page === pageCount} onClick={() => setPage(page + 1)}><ChevronRight size={16} /></button></div></> : null}
         </>}
         {busy ? <p role="status" className={styles.progress}>{busy}...</p> : null}
+        </>}
       </section>
     </div>
   </main>;

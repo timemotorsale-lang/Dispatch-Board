@@ -4,7 +4,7 @@ import { InventoryExportConflict } from "@/server/inventory-transfer/export-revi
 import { NextResponse } from "next/server";
 import { activateImportedInventory } from "@/server/inventory-transfer/import-batches";
 import { getCurrentUser } from "@/server/auth/current-user";
-import { applyInventoryImport, exportInventory, previewInventoryImport, readInventoryWorkbook, reviewWebsiteInventoryFeed } from "@/server/inventory-transfer/service";
+import { applyInventoryImport, exportInventory, inventoryTransferPreset, previewInventoryImport, readInventoryWorkbook, reviewWebsiteInventoryFeed } from "@/server/inventory-transfer/service";
 
 export async function POST(request: Request) {
   try {
@@ -14,9 +14,10 @@ export async function POST(request: Request) {
     const input = JSON.parse(body);
     const user = await getCurrentUser();
     const headers = { "Cache-Control": "no-store" };
-    if (["preview-feed", "publish-feed", "withdraw-feed", "feed-history"].includes(input.action)) {
+    if (["preview-feed", "publish-feed", "withdraw-feed", "feed-history", "feed-connection", "list-transfer-presets", "save-transfer-preset"].includes(input.action)) {
       const origin = request.headers.get("origin");
       if (request.headers.get("sec-fetch-site") === "cross-site" || (origin && new URL(origin).host !== (request.headers.get("host") || new URL(request.url).host))) return NextResponse.json({ error: "Open this action from Dispatch Board." }, { status: 403, headers });
+      if (input.action.endsWith("transfer-preset") || input.action === "list-transfer-presets") return NextResponse.json(await inventoryTransferPreset(user, input), { headers });
       return NextResponse.json(await inventoryFeedAction(user, input), { headers });
     }
     if (input.action === "read-workbook") return NextResponse.json(await readInventoryWorkbook(user, input), { headers });

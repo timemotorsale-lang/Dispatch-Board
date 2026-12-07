@@ -94,3 +94,12 @@
 .channelPicker button[aria-pressed="true"], .toolbar button[aria-pressed="true"] { background: #eaf2ff; border-color: #3974bc; color: #154683; }
 .feedSummary { display: flex; flex-wrap: wrap; gap: 8px 18px; background: #eff5fb; border: 1px solid #dbe3ec; border-radius: 4px; padding: 10px 12px; }
 .taskSteps { font-size: 13px; color: #415871; margin: 8px 0 0; }
+
+.transferTaskGrid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px; }
+.transferTask { display: grid; gap: 8px; align-content: start; min-width: 0; padding: 14px; border: 1px solid #dbe3ec; border-radius: 5px; background: #f8fafc; }
+.transferTask h3 { display: flex; gap: 8px; align-items: center; margin: 0; font-size: 15px; }
+.transferTask p { margin: 0; color: #415871; }
+.taskLink { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; justify-self: start; padding-block: 4px; }
+.transferSteps { display: flex; flex-wrap: wrap; gap: 6px 25px; margin: 10px 0 0; padding: 8px 10px 8px 31px; background: #eff5fb; color: #415871; }
+.transferSteps [aria-current="step"] { color: #154683; font-weight: 700; }
+@media (max-width: 700px) { .transferTaskGrid { grid-template-columns: minmax(0,1fr); } }

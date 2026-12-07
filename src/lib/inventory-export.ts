@@ -17,7 +17,7 @@ export const exportStages = [
 ] as const;
 type Cell = string | number | null;
 
-export function normalizeExportOptions(input: Record<string, unknown>): { columns: string[]; headers: string[]; format: keyof typeof exportFormats; stage?: (typeof exportStages)[number] } {
+export function normalizeExportOptions(input: Record<string, unknown>): { columns: string[]; headers: string[]; format: keyof typeof exportFormats; scope: "open" | "closed" | "all"; stage?: (typeof exportStages)[number] } {
   const columns = Array.isArray(input.columns) ? input.columns : [];
   if (!columns.length || new Set(columns).size !== columns.length || columns.some(key => typeof key !== "string" || !EXPORT_FIELDS.some(([field]) => field === key))) {
     throw new Error("Choose valid export columns.");
@@ -34,7 +34,9 @@ export function normalizeExportOptions(input: Record<string, unknown>): { column
   if (new Set(headers.map(header => header.toLowerCase())).size !== headers.length) throw new Error("Column headings must be unique.");
   const stage = input.stage == null || input.stage === "" ? undefined : exportStages.find(value => value === input.stage);
   if (!stage && input.stage != null && input.stage !== "") throw new Error("Choose a valid inventory stage.");
-  return { columns: columns as string[], headers, format, stage };
+  const scope = input.scope ?? "open";
+  if (scope !== "open" && scope !== "closed" && scope !== "all") throw new Error("Choose a valid inventory scope.");
+  return { columns: columns as string[], headers, format, stage, scope };
 }
 
 export function serializeInventoryExport(format: keyof typeof exportFormats, headers: string[], rows: Cell[][]) {

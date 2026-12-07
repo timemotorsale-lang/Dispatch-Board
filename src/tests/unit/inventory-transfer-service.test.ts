@@ -2,16 +2,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthenticatedUser } from "@/server/auth/store";
 
 const mocks = vi.hoisted(() => ({
-  location: vi.fn(), vehicle: vi.fn(), units: vi.fn(), auditCreate: vi.fn(), auditFind: vi.fn(), ledger: vi.fn(), grants: vi.fn(), flags: vi.fn(), rollout: vi.fn(), create: vi.fn(),
+  location: vi.fn(), vehicle: vi.fn(), units: vi.fn(), auditCreate: vi.fn(), auditFind: vi.fn(), auditList: vi.fn(), ledger: vi.fn(), grants: vi.fn(), flags: vi.fn(), rollout: vi.fn(), create: vi.fn(),
 }));
 vi.mock("@/server/db/client", () => ({ prisma: {
   location: { findFirst: mocks.location }, vehicle: { findFirst: mocks.vehicle }, inventoryUnit: { findMany: mocks.units },
-  enterpriseAuditEvent: { create: mocks.auditCreate, findFirst: mocks.auditFind }, enterpriseCommandLedger: { findUnique: mocks.ledger },
+  enterpriseAuditEvent: { create: mocks.auditCreate, findFirst: mocks.auditFind, findMany: mocks.auditList }, enterpriseCommandLedger: { findUnique: mocks.ledger },
 } }));
 vi.mock("@/server/enterprise-command/repository", () => ({ createEnterpriseCommandRepository: () => ({ listCapabilityGrants: mocks.grants, listFeatureFlags: mocks.flags }) }));
 vi.mock("@/server/enterprise-command/service", () => ({ evaluateVehicleOperationsFeature: mocks.rollout }));
 vi.mock("@/server/vehicle-registry/service", () => ({ createRegistryVehicle: mocks.create }));
-import { applyInventoryImport, exportInventory, previewInventoryImport, readInventoryWorkbook, reviewWebsiteInventoryFeed } from "@/server/inventory-transfer/service";
+import { applyInventoryImport, exportInventory, inventoryTransferPreset, previewInventoryImport, readInventoryWorkbook, reviewWebsiteInventoryFeed } from "@/server/inventory-transfer/service";
 
 const user: AuthenticatedUser = { id: "staff", name: "Staff", email: "staff@example.test", isActive: true, roles: ["Staff"], duties: { all: ["Import inventory records", "Export inventory data"], direct: [], roleDefaults: [] } };
 const input = { locationId: "lot", csv: "VIN,Stock\n1HGCM82633A004352,00123", mapping: { vin: "VIN", stockNumber: "Stock" } };
@@ -29,6 +29,32 @@ async function preview() {
   return result;
 }
 describe("inventory transfer authorization and execution", () => {
+  it("saves only setup and loads personal presets only at the chosen location", async () => {
+    const data = { action: "save-transfer-preset", kind: "import", name: "DealerCenter weekly", locationId: "lot", headers: ["Stock", "VIN"], mapping: { vin: "VIN", stockNumber: "Stock" }, csv: "private rows" };
+    const saved = await inventoryTransferPreset(user, data);
+    expect(saved).toEqual({ kind: "import", name: data.name, headers: ["Stock", "VIN"], mapping: data.mapping });
+    expect(mocks.auditCreate.mock.calls[0][0].data.metadata).not.toHaveProperty("csv");
+    expect(mocks.vehicle).not.toHaveBeenCalled();
+    mocks.auditList.mockResolvedValueOnce([{ metadata: saved }]);
+    await expect(inventoryTransferPreset(user, { action: "list-transfer-presets", kind: "import", locationId: "lot" })).resolves.toEqual([saved]);
+    expect(mocks.auditList.mock.calls[0][0].where).toMatchObject({ actorUserId: user.id, locationId: "lot", subjectType: "INVENTORY_TRANSFER_PRESET" });
+    mocks.grants.mockResolvedValue([{ capability: "VEHICLE_IDENTITY_CREATE", effect: "DENY", locationId: "lot", validFrom: new Date(0), validTo: null }]);
+    await expect(inventoryTransferPreset(user, { ...data, name: "Other" })).rejects.toThrow("EXPLICIT_DENY");
+    expect(mocks.auditCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps open inventory as the default and explicitly scopes historical downloads", async () => {
+    const params = { locationId: "lot", columns: ["stockNumber"], format: "csv" };
+    const open = await exportInventory(user, params);
+    const closed = await exportInventory(user, { ...params, scope: "closed" });
+    expect(mocks.units.mock.calls[0][0].where.closedAt).toBeNull();
+    expect(mocks.units.mock.calls[1][0].where.closedAt).toEqual({ not: null });
+    expect(closed.previewToken).not.toEqual(open.previewToken);
+    mocks.grants.mockResolvedValue([{ capability: "VEHICLE_OUTPUT_CREATE", effect: "ALLOW", locationId: "lot", constraints: { fieldAllowlist: ["stockNumber"] }, validFrom: new Date(0), validTo: null }]);
+    await expect(exportInventory(user, { ...params, scope: "all" })).rejects.toThrow("GRANT_CONSTRAINTS_NOT_MET");
+    expect(mocks.units).toHaveBeenCalledTimes(2);
+  });
+
   it("refuses unauthenticated, inactive and unauthorized staff before reading data", async () => {
     await expect(previewInventoryImport(null, input)).rejects.toThrow();
     await expect(previewInventoryImport({ ...user, isActive: false }, input)).rejects.toThrow();

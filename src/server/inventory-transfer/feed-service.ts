@@ -16,6 +16,7 @@ import { buildWebsitePayload, classifyFeedUnit, feedFields, feedKey, partnerMedi
 
 const organizationId = INITIAL_ORGANIZATION.id;
 const eventType = "INVENTORY_FEED_RELEASE";
+const deliveryEventType = "INVENTORY_FEED_DELIVERY";
 const subjectType = "INVENTORY_FEED";
 const repository = createEnterpriseCommandRepository();
 const configured = (channel: FeedChannel) => Boolean(feedKey(channel) && (channel !== "partner" || partnerMediaOrigin()));
@@ -32,6 +33,12 @@ const orderBy = [{ occurredAt: "desc" }, { id: "desc" }] satisfies Prisma.Enterp
 export class InventoryFeedConflict extends Error {
   constructor() { super("The selected feed or inventory changed. Refresh the preview before continuing."); }
 }
+export class InventoryFeedUnavailable extends Error {
+  constructor(readonly state: "NOT_RELEASED" | "PAUSED" | "SETUP_REQUIRED") {
+    super(state);
+  }
+}
+const wasWithdrawn = (metadata: unknown) => (metadata as { withdrawn?: unknown } | null)?.withdrawn === true;
 async function authorize(actor: AuthenticatedUser | null, now: Date) {
   const user = assertAuthenticatedUser(actor);
   const [grants, locations] = await Promise.all([
@@ -91,6 +98,15 @@ export async function inventoryFeedAction(actor: AuthenticatedUser | null, input
   if (!isFeedChannel(channel)) throw new Error("Choose a supported feed.");
   const now = new Date();
   const user = await authorize(actor, now);
+  if (input.action === "feed-connection") {
+    const release = await lastRelease(prisma, channel);
+    const state = !configured(channel) ? "Setup required" : !release ? "Awaiting first release" : wasWithdrawn(release.metadata) ? "Withdrawn" : !await rolloutEnabled(prisma, release.actorUserId) ? "Paused by retail rollout" : "Release available";
+    return {
+      state,
+      releasedAt: release?.occurredAt ?? null,
+      delivery: release ? await latestFeedDelivery(channel, release.id) : null,
+    };
+  }
   if (input.action === "feed-history") {
     const runs = await prisma.enterpriseAuditEvent.findMany({ where: eventWhere(channel), orderBy, take: 50, select: { id: true, occurredAt: true, metadata: true } });
     return runs.map(run => {
@@ -138,17 +154,40 @@ export async function inventoryFeedAction(actor: AuthenticatedUser | null, input
     throw error;
   });
 }
+async function latestFeedDelivery(channel: FeedChannel, releaseId: string) {
+  const event = await prisma.enterpriseAuditEvent.findFirst({
+    where: { organizationId, subjectType, subjectId: channel, eventType: deliveryEventType, correlationId: releaseId },
+    orderBy, select: { metadata: true, occurredAt: true },
+  });
+  return event ? { at: event.occurredAt, count: (event.metadata as { count: number }).count } : null;
+}
+
+export async function recordInventoryFeedDelivery(channel: FeedChannel, feed: { releaseId: string; releaseActor: string; count: number }, now = new Date()) {
+  // At most one observation per count, release and hour. Never record secrets, URLs or vehicle data.
+  const sampleId = importExportReviewToken([deliveryEventType, channel, feed.releaseId, feed.count, Math.floor(now.getTime() / 3_600_000)]);
+  await prisma.enterpriseAuditEvent.createMany({
+    data: [{ id: sampleId, organizationId, actorUserId: feed.releaseActor, domain: "RETAIL_INVENTORY", subjectType, subjectId: channel, eventType: deliveryEventType, correlationId: feed.releaseId, reason: "Authenticated pull response prepared", metadata: { count: feed.count }, occurredAt: now }],
+    skipDuplicates: true,
+  });
+}
+
 export async function readPublishedInventoryFeed(channel: FeedChannel) {
   const now = new Date();
-  const rows = await prisma.$transaction(async db => {
+  if (!configured(channel)) throw new InventoryFeedUnavailable("SETUP_REQUIRED");
+  const { rows, releaseId, releaseActor, state } = await prisma.$transaction(async db => {
     const release = await lastRelease(db, channel);
     const manifest = hashes(release?.metadata);
-    if (!release || !manifest.size || !await rolloutEnabled(db, release.actorUserId)) return [];
-    return publishedCandidates((await preview(db, channel, now)).filter(isCandidate), manifest).map(row => row.facts);
+    if (!release) throw new InventoryFeedUnavailable("NOT_RELEASED");
+    const identity = { releaseId: release.id, releaseActor: release.actorUserId };
+    if (wasWithdrawn(release.metadata)) return { ...identity, rows: [], state: "WITHDRAWN" as const };
+    if (!await rolloutEnabled(db, release.actorUserId)) throw new InventoryFeedUnavailable("PAUSED");
+    if (!manifest.size) throw new InventoryFeedUnavailable("NOT_RELEASED");
+    return { ...identity, state: "ACTIVE" as const, rows: publishedCandidates((await preview(db, channel, now)).filter(isCandidate), manifest).map(row => row.facts) };
   }, { isolationLevel: "RepeatableRead", timeout: 15000 });
-  if (channel === "website") return { body: encodeWebsiteFeed(rows, now), contentType: "application/json; charset=utf-8" };
+  const info = { releaseId, releaseActor, count: rows.length, state };
+  if (channel === "website") return { ...info, body: encodeWebsiteFeed(rows, now), contentType: "application/json; charset=utf-8" };
   const origin = partnerMediaOrigin();
   if (!origin) throw new Error("Partner media origin is not configured.");
-  return { body: inventoryCsv(["listing_id", "year", "make", "model", "trim", "mileage_mi", "price_usd", "availability", "photo_url"],
+  return { ...info, body: inventoryCsv(["listing_id", "year", "make", "model", "trim", "mileage_mi", "price_usd", "availability", "photo_url"],
     rows.map(row => [row.id, row.year, row.make, row.model, row.trim, row.mileage, row.price, row.availability, row.photo ? new URL(row.photo, origin).href : null])), contentType: "text/csv; charset=utf-8" };
 }

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { FileDown, Search } from "lucide-react";
 import { exportFormats, exportStages, inventoryExportProfiles } from "@/lib/inventory-export";
 import { EXPORT_FIELDS, MAX_CSV_BYTES } from "@/lib/inventory-transfer";
+import { InventoryTransferPresets } from "./inventory-transfer-presets";
 import styles from "./inventory-transfer-workspace.module.css";
 
 type Preview = { headers: string[]; rows: (string | number | null)[][]; total: number; previewToken: string };
@@ -18,6 +19,7 @@ export function InventoryExportPanel({ locations, destination, onDestinationChan
 }) {
   const [locationId, setLocationId] = useState(locations.length === 1 ? locations[0].id : "");
   const [query, setQuery] = useState("");
+  const [scope, setScope] = useState<"open" | "closed" | "all">("open");
   const [stage, setStage] = useState("");
   const [profile, setProfile] = useState("inventory");
   const [columns, setColumns] = useState<string[]>([...inventoryExportProfiles[0].columns]);
@@ -31,7 +33,7 @@ export function InventoryExportPanel({ locations, destination, onDestinationChan
   const [notice, setNotice] = useState("");
   const website = destination === "website";
   const configured = destination === "applications" || website;
-  const values = website ? { locationId, snapshot } : { locationId, query, columns, format, stage, aliases: Object.fromEntries(columns.filter(key => aliases[key]).map(key => [key, aliases[key]])) };
+  const values = website ? { locationId, snapshot } : { locationId, query, columns, format, stage, scope, aliases: Object.fromEntries(columns.filter(key => aliases[key]).map(key => [key, aliases[key]])) };
 
   function invalidate() { setPreview(null); setError(""); setNotice(""); }
   async function run(label: string, action: () => Promise<void>) {
@@ -84,7 +86,7 @@ export function InventoryExportPanel({ locations, destination, onDestinationChan
       <p>Choose a separately approved public inventory snapshot. This checks the file and builds a website JSON download. It does not approve vehicles, pull internal inventory, or publish anything.</p>
       <div className={styles.toolbar}><label className={styles.upload}>Choose approved snapshot<input aria-label="Choose approved snapshot" type="file" accept=".json,application/json" disabled={!!busy} onChange={event => { void chooseSnapshot(event.target.files?.[0]); event.target.value = ""; }} /></label><span>{filename || "No file selected"}</span></div>
     </div> : <>
-      <p className={styles.meta}>Exports open inventory at the selected location. Use this for internal reporting or an application that accepts a mapped file.</p>
+      <p className={styles.meta}>Exports inventory at the selected location. Public listing feeds are managed separately. Use this for internal reporting or an application that accepts a mapped file.</p>
       <fieldset disabled={!!busy} className={styles.fields}>
         <label>Export profile<select value={profile} onChange={event => chooseProfile(event.target.value)}>
           {inventoryExportProfiles.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
@@ -94,10 +96,19 @@ export function InventoryExportPanel({ locations, destination, onDestinationChan
           {Object.entries(exportFormats).map(([key, value]) => <option key={key} value={key}>{value.label}</option>)}
         </select></label>
         <label>VIN, stock, make or model<input value={query} maxLength={100} onChange={event => { setQuery(event.target.value); invalidate(); }} /></label>
+        <label>Inventory scope<select value={scope} onChange={event => { setScope(event.target.value as typeof scope); invalidate(); }}>
+          <option value="open">Open inventory</option><option value="closed">Closed inventory cycles</option><option value="all">Open and closed cycles</option>
+        </select></label>
         <label>Inventory stage<select value={stage} onChange={event => { setStage(event.target.value); invalidate(); }}>
           <option value="">Any stage</option>{exportStages.map(value => <option key={value} value={value}>{value.toLowerCase().replaceAll("_", " ").replace(/^./, char => char.toUpperCase())}</option>)}
         </select></label>
       </fieldset>
+      <InventoryTransferPresets key={locationId} kind="export" locationId={locationId} disabled={!!busy} canSave={!!columns.length} values={values} request={request}
+        onBusyChange={active => { setBusy(active ? "Working on export setups" : ""); onBusyChange(active); }} onApply={preset => {
+          if (preset.kind !== "export") return;
+          setProfile("custom"); setColumns(preset.columns); setAliases(preset.aliases);
+          setFormat(preset.format); setStage(preset.stage); setScope(preset.scope); invalidate();
+        }} />
       <details className={styles.band}>
         <summary>Customize columns and headings ({columns.length})</summary>
         <fieldset disabled={!!busy} className={styles.mapping}>
@@ -123,7 +134,7 @@ export function InventoryExportPanel({ locations, destination, onDestinationChan
         download(await response.blob(), website ? "website-feed-review.json" : `inventory-${new Date().toISOString().slice(0, 10)}.${format}`);
         setNotice(website ? "Website review file downloaded. Nothing was published." : "Inventory file downloaded. Nothing was sent to another application.");
       })}><FileDown size={16} />Download {website ? "website JSON" : format.toUpperCase()}</button>
-      {preview && <span>{preview.total} {website ? "approved listings" : "matching open inventory records"}{preview.total > 25 && " · first 25 shown"}</span>}
+      {preview && <span>{preview.total} {website ? "approved listings" : "matching inventory cycles"}{preview.total > 25 && " · first 25 shown"}</span>}
     </div>}
     {busy && <p role="status" className={styles.progress}>{busy}…</p>}
     {preview && (preview.total ? <div className={styles.tableScroll} role="region" aria-label="Export preview" tabIndex={0}>

@@ -1,3 +1,4 @@
+import { normalizeTransferPreset } from "@/lib/inventory-transfer-presets";
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/client";
@@ -40,6 +41,30 @@ async function authorizeImport(actor: AuthenticatedUser | null, locationId: stri
 }
 async function audit(user: AuthenticatedUser, locationId: string, batchId: string, eventType: string, data: unknown) {
   return prisma.enterpriseAuditEvent.create({ data: { organizationId, actorUserId: user.id, locationId, domain: "VEHICLE_REGISTRY", subjectType: "INVENTORY_TRANSFER", subjectId: batchId, eventType, reason: "Staff inventory data transfer", metadata: json(data), correlationId: batchId } });
+}
+export async function inventoryTransferPreset(actor: AuthenticatedUser | null, value: unknown) {
+  const input = object(value);
+  const kind = input.kind;
+  if (kind !== "import" && kind !== "export") throw new Error("Choose the type of transfer preset.");
+  const locationId = typeof input.locationId === "string" ? input.locationId : "";
+  const capability = kind === "import" ? "VEHICLE_IDENTITY_CREATE" : "VEHICLE_OUTPUT_CREATE";
+  const user = await authorize(actor, capability, locationId);
+  const where = { organizationId, actorUserId: user.id, locationId, subjectType: "INVENTORY_TRANSFER_PRESET", eventType: kind === "import" ? "INVENTORY_IMPORT_PRESET_SAVED" : "INVENTORY_EXPORT_PRESET_SAVED" };
+  if (input.action === "list-transfer-presets") {
+    const events = await prisma.enterpriseAuditEvent.findMany({ where, distinct: ["subjectId"], orderBy: [{ occurredAt: "desc" }, { id: "desc" }], take: 20, select: { metadata: true } });
+    return events.flatMap(event => {
+      try { return [normalizeTransferPreset(event.metadata)]; }
+      catch { return []; }
+    });
+  }
+  const preset = normalizeTransferPreset(input);
+  if (preset.kind === "export") {
+    await authorize(user, "INVENTORY_UNIT_VIEW", locationId);
+    await authorize(user, "VEHICLE_OUTPUT_CREATE", locationId, exportPermissionFields(preset));
+  }
+  const subjectId = importExportReviewToken([kind, user.id, locationId, preset.name.toLowerCase()]);
+  await prisma.enterpriseAuditEvent.create({ data: { ...where, subjectId, domain: "VEHICLE_REGISTRY", correlationId: randomUUID(), reason: "Staff saved a reusable transfer setup", metadata: json(preset) } });
+  return preset;
 }
 async function duplicate(values: Record<string, string>) {
   const normalized = normalizeVehicleIdentity({ ...values, reason: "Inventory import", idempotencyKey: "duplicate-check" });
@@ -131,25 +156,29 @@ export async function applyInventoryImport(actor: AuthenticatedUser | null, valu
   return { batchId: preview.batchId, rows };
 }
 
+function exportPermissionFields(options: { columns: string[]; stage?: string; scope: string }) {
+  return [...new Set([...options.columns, ...(options.stage ? ["lifecycleStage"] : []), ...(options.scope !== "open" ? ["closedAt"] : [])])];
+}
+
 export async function exportInventory(actor: AuthenticatedUser | null, value: unknown, download = false) {
   const input = object(value);
   const locationId = typeof input.locationId === "string" ? input.locationId : "";
   const user = await authorize(actor, "VEHICLE_OUTPUT_CREATE", locationId);
   await authorize(user, "INVENTORY_UNIT_VIEW", locationId);
-  const { columns, headers, format, stage } = normalizeExportOptions(input);
-  await authorize(user, "VEHICLE_OUTPUT_CREATE", locationId, stage ? [...new Set([...columns, "lifecycleStage"])] : columns);
+  const { columns, headers, format, stage, scope } = normalizeExportOptions(input);
+  await authorize(user, "VEHICLE_OUTPUT_CREATE", locationId, exportPermissionFields({ columns, stage, scope }));
   const query = typeof input.query === "string" ? input.query.trim().slice(0, 100) : "";
-  const items = await prisma.inventoryUnit.findMany({ where: { organizationId, locationId, closedAt: null, ...(stage ? { lifecycleStage: stage } : {}), vehicle: { mergedIntoVehicleId: null, ...(query ? { OR: [{ vin: { contains: query.toUpperCase() } }, { stockNumber: { contains: query, mode: "insensitive" } }, { make: { contains: query, mode: "insensitive" } }, { model: { contains: query, mode: "insensitive" } }] } : {}) } }, take: 5001, orderBy: { inventoryNumber: "asc" }, select: { inventoryNumber: true, lifecycleStage: true, operatingState: true, financialAcquiredAt: true, location: { select: { name: true } }, vehicle: { select: { vin: true, stockNumber: true, vehicleNumber: true, year: true, make: true, model: true, color: true } } } });
+  const items = await prisma.inventoryUnit.findMany({ where: { organizationId, locationId, ...(scope === "all" ? {} : { closedAt: scope === "closed" ? { not: null } : null }), ...(stage ? { lifecycleStage: stage } : {}), vehicle: { mergedIntoVehicleId: null, ...(query ? { OR: [{ vin: { contains: query.toUpperCase() } }, { stockNumber: { contains: query, mode: "insensitive" } }, { make: { contains: query, mode: "insensitive" } }, { model: { contains: query, mode: "insensitive" } }] } : {}) } }, take: 5001, orderBy: { inventoryNumber: "asc" }, select: { inventoryNumber: true, lifecycleStage: true, operatingState: true, financialAcquiredAt: true, location: { select: { name: true } }, vehicle: { select: { vin: true, stockNumber: true, vehicleNumber: true, year: true, make: true, model: true, color: true } } } });
   if (items.length > 5000) throw new Error("Export exceeds 5,000 vehicles. Narrow the search.");
   const rows = items.map(item => {
     const record: Record<string, string | number | null> = { ...item.vehicle, inventoryNumber: item.inventoryNumber, lifecycleStage: item.lifecycleStage, operatingState: item.operatingState, location: item.location?.name ?? "", financialAcquiredAt: item.financialAcquiredAt.toISOString() };
     return columns.map(key => record[key] ?? (format === "json" ? null : ""));
   });
-  const previewToken = importExportReviewToken([user.id, locationId, format, columns, headers, stage, query, rows]);
+  const previewToken = importExportReviewToken([user.id, locationId, format, columns, headers, stage, scope, query, rows]);
   if (!download) return { headers, rows: rows.slice(0, 25), total: rows.length, previewToken };
   if (!rows.length || input.previewToken !== previewToken) throw new InventoryExportConflict();
   const file = serializeInventoryExport(format, headers, rows);
-  await audit(user, locationId, randomUUID(), "INVENTORY_EXPORT_GENERATED", { columns, headers, format, stage, count: rows.length });
+  await audit(user, locationId, randomUUID(), "INVENTORY_EXPORT_GENERATED", { columns, headers, format, stage, scope, count: rows.length });
   return { file, format, total: rows.length };
 }
 

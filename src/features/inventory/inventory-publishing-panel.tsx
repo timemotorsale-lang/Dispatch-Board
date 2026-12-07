@@ -13,6 +13,7 @@ const destinations = {
 };
 type Destination = keyof typeof destinations;
 type Run = { id: string; date: string; count: number; excluded: number | null; withdrawn: boolean; withdrawToken: string | null };
+type Connection = { state: string; releasedAt: string | null; delivery: { at: string; count: number } | null };
 type FeedPreview = {
   configured: boolean; enabled: boolean; withdrawToken: string | null; ready: number; excluded: number; available: number; released: number; previewToken: string;
   rows: { id: string; vehicleId: string; vehicle: string; stock: string; stage: string; reasons: string[]; price?: number; state: string }[];
@@ -20,10 +21,11 @@ type FeedPreview = {
 const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 const centralTime = new Intl.DateTimeFormat("en-US", { dateStyle: "short", timeStyle: "short", timeZone: "America/Chicago" });
 
-export function InventoryPublishingPanel({ request, onBusyChange, initialDestination = "website" }: { request: (action: string, values: object) => Promise<Response>; onBusyChange: (busy: boolean) => void; initialDestination?: "website" | "partner" | "google" | "meta" }) {
+export function InventoryPublishingPanel({ request, onBusyChange, initialDestination = "website", initialView = "readiness" }: { request: (action: string, values: object) => Promise<Response>; onBusyChange: (busy: boolean) => void; initialDestination?: "website" | "partner" | "google" | "meta"; initialView?: "readiness" | "history" }) {
   const [channel, setChannel] = useState<Destination>(initialDestination);
-  const [view, setView] = useState<"readiness" | "history" | "connection">("readiness");
+  const [view, setView] = useState<"readiness" | "history" | "connection">(initialView);
   const [preview, setPreview] = useState<FeedPreview>();
+  const [connection, setConnection] = useState<Connection>();
   const [runs, setRuns] = useState<Run[]>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -43,7 +45,7 @@ export function InventoryPublishingPanel({ request, onBusyChange, initialDestina
     finally { setBusy(false); onBusyChange(false); }
   }
   function changeChannel(next: Destination) {
-    setChannel(next); setPreview(undefined); setRuns(undefined); setConfirm(undefined); setView("readiness");
+    setChannel(next); setPreview(undefined); setRuns(undefined); setConnection(undefined); setConfirm(undefined); setView("readiness");
     setQuery(""); setStatus(""); setPage(1); setError(""); setNotice("");
   }
   async function load() {
@@ -53,6 +55,13 @@ export function InventoryPublishingPanel({ request, onBusyChange, initialDestina
   function loadHistory() {
     setView("history"); setConfirm(undefined);
     return perform(async () => { setRuns(undefined); setRuns(await (await request("feed-history", { channel })).json()); });
+  }
+  function checkConnection() {
+    setView("connection"); setConfirm(undefined);
+    return perform(async () => {
+      setConnection(undefined);
+      setConnection(await (await request("feed-connection", { channel })).json());
+    });
   }
   async function submit() {
     if (!confirm) return;
@@ -75,10 +84,19 @@ export function InventoryPublishingPanel({ request, onBusyChange, initialDestina
       <nav className={styles.toolbar} aria-label="Publishing tools">
         <button aria-pressed={view === "readiness"} disabled={busy} onClick={() => { setView("readiness"); setError(""); setNotice(""); }}>Vehicle readiness</button>
         <button aria-pressed={view === "history"} disabled={busy} onClick={() => void loadHistory()}><Clock size={16} />Run history</button>
-        <button aria-pressed={view === "connection"} disabled={busy} onClick={() => { setView("connection"); setConfirm(undefined); setError(""); setNotice(""); }}>Connection setup</button>
+        <button aria-pressed={view === "connection"} disabled={busy} onClick={() => void checkConnection()}>Connection &amp; delivery</button>
       </nav>
-      {view === "connection" && <section className={styles.band}><h3>Connect the receiving application</h3><p>Ask your administrator to set the destination key on Dispatch Board and give the receiving application its own credential. The receiver must send the key as an Authorization bearer header. Do not paste credentials into the feed URL.</p><p>Endpoint path <code>/api/inventory-feeds/{channel}</code></p><p className={styles.meta}>{channel === "website" ? "Use this path in the dealership website’s live feed configuration." : "The receiving importer must support authenticated HTTPS CSV pulls and map the listing headers. An administrator must also configure the HTTPS origin that serves the public listing photos. This is not a provider-specific schema."}</p></section>}
+      {view === "connection" && <section className={styles.band}><h3>Connection and receiver activity</h3>
+        {connection && <dl className={styles.feedSummary}>
+          <div><dt>Feed status</dt><dd>{connection.state}</dd></div>
+          <div><dt>Latest staff action</dt><dd>{connection.releasedAt ? centralTime.format(new Date(connection.releasedAt)) + " CT" : "None"}</dd></div>
+          <div><dt>Observed pull for this release</dt><dd>{connection.delivery ? centralTime.format(new Date(connection.delivery.at)) + " CT · " + connection.delivery.count + " listings" : "None observed"}</dd></div>
+        </dl>}
+        <p>A pull means Dispatch Board prepared a response to an authenticated request. It does not confirm the receiver accepted or published the listings.</p>
+        <button disabled={busy} onClick={() => void checkConnection()}>Refresh connection status</button>
+        <h3>Connect the receiving application</h3><p>Ask your administrator to set the destination key on Dispatch Board and give the receiving application its own credential. The receiver must send the key as an Authorization bearer header. Do not paste credentials into the feed URL.</p><p>Endpoint path <code>/api/inventory-feeds/{channel}</code></p><p className={styles.meta}>{channel === "website" ? "Use this path in the dealership website’s live feed configuration." : "The receiving importer must support authenticated HTTPS CSV pulls and map the listing headers. An administrator must also configure the HTTPS origin that serves the public listing photos. This is not a provider-specific schema."}</p></section>}
       {view === "history" && <section>
+        {!runs && <button disabled={busy} onClick={() => void loadHistory()}>Load run history</button>}
         {runs?.length ? <div className={styles.tableScroll}><table><caption className={styles.srOnly}>Destination feed runs</caption><thead><tr><th>Date (CT)</th><th>Feed action</th><th>Released</th><th>Excluded</th></tr></thead><tbody>{runs.map(run => <tr key={run.id}><td>{centralTime.format(new Date(run.date))}</td><td>{run.withdrawn ? "Withdrawn" : "Released to feed"}</td><td>{run.count}</td><td>{run.excluded ?? "—"}</td></tr>)}</tbody></table></div> : runs ? <p>No feed releases yet.</p> : null}
                 {runs?.[0]?.withdrawToken && <div className={styles.toolbar}><button disabled={busy} onClick={() => setConfirm("withdraw-feed")}>Withdraw latest release</button></div>}
         {confirm === "withdraw-feed" && <div className={styles.confirm}><p>Replace the current release with an empty inventory?</p><button className={styles.primary} disabled={busy} onClick={() => void perform(submit)}>Confirm withdrawal</button><button disabled={busy} onClick={() => setConfirm(undefined)}>Cancel</button></div>}
@@ -94,7 +112,7 @@ export function InventoryPublishingPanel({ request, onBusyChange, initialDestina
             <button type="button" className={styles.primary} disabled={busy || !preview.configured || !preview.enabled || !preview.ready} onClick={() => setConfirm("publish-feed")}>Publish feed</button>
             {preview.released > 0 && <button type="button" disabled={busy} onClick={() => setConfirm("withdraw-feed")}>Withdraw feed</button>}
           </div>
-          {!preview.configured && <p role="status">Destination setup is incomplete. You can review readiness now. Ask an administrator to complete Connection setup before publishing.</p>}
+          {!preview.configured && <p role="status">Destination setup is incomplete. You can review readiness now. Ask an administrator to complete setup under Connection &amp; delivery before publishing.</p>}
           {!preview.enabled && <p role="status">Retail Inventory rollout does not allow this account to publish across all dealership locations.</p>}
           {confirm && <div className={styles.confirm}>
             <p>{confirm === "publish-feed" ? `Replace the destination feed with all ${preview.ready} eligible listings from this review? Table filters do not change feed contents.` : "Replace the destination feed with an empty inventory? The receiver must pull the feed to see this change."}</p>
