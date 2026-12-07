@@ -18,7 +18,11 @@ describe("inventory worklist navigation", () => {
     expect(inventoryAcquiredDateRange("31-45", now)).toEqual({ lte: new Date("2026-11-06T12:00:00Z"), gt: new Date("2026-10-22T12:00:00Z") });
     expect(inventoryAcquiredDateRange("46-60", now)?.lte).toEqual(new Date("2026-10-22T12:00:00Z"));
   });
+  it("preserves list layout, ordering, page size and selected cycle", () => {
+    const parsed = inventoryWorklistSearch({ layout: "detail", sort: "oldest", pageSize: "50", page: "2", query: "Stock" }, []);
+    expect(inventoryWorklistHref({ ...parsed, inventoryUnitId: "unit" })).toBe("/vehicles/inventory/units?query=Stock&layout=detail&sort=oldest&pageSize=50&page=2&inventoryUnitId=unit");
+  });
   it("falls back safely for malformed filters and pagination", () => {
-    expect(inventoryWorklistSearch({ overdue: "no", stage: ["INSPECTION"], state: "wrong", page: "-3", query: ["first", "second"], view: "bogus" }, ["INSPECTION"])).toEqual({ filters: { query: "", stage: undefined, state: undefined, locationId: undefined, overdue: false, age: undefined }, view: "units", page: 1 });
+    expect(inventoryWorklistSearch({ overdue: "no", stage: ["INSPECTION"], state: "wrong", page: "-3", query: ["first", "second"], view: "bogus" }, ["INSPECTION"])).toEqual({ filters: { query: "", stage: undefined, state: undefined, locationId: undefined, overdue: false, age: undefined }, view: "units", layout: "compact", sort: "target", pageSize: 25, page: 1 });
   });
 });

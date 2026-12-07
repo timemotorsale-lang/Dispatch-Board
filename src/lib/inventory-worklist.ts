@@ -16,10 +16,13 @@ export function inventoryAcquiredDateRange(bandId: string | undefined, now: Date
   const before = (days: number) => new Date(now.getTime() - days * 86_400_000);
   return { ...(band.min ? { lte: before(band.min) } : {}), ...(band.max !== null ? { gt: before(band.max + 1) } : {}) };
 }
+export type InventoryWorklistLayout = "compact" | "detail";
+export const inventoryWorklistSorts = ["target", "location", "oldest", "newest"] as const;
+export const inventoryWorklistPageSizes = [25, 50, 100] as const;
 export type WorklistFilters = { query?: string; stage?: string; state?: string; locationId?: string; overdue?: boolean; age?: string };
-type ViewContext = { filters?: WorklistFilters; view: InventoryWorklistView; page?: number; returnTo?: string; vehicleId?: string; inventoryUnitId?: string };
+type ViewContext = { filters?: WorklistFilters; view: InventoryWorklistView; page?: number; returnTo?: string; vehicleId?: string; inventoryUnitId?: string; layout?: InventoryWorklistLayout; sort?: string; pageSize?: number };
 
-export function inventoryWorklistParams({ filters, view, page, returnTo, vehicleId, inventoryUnitId }: ViewContext) {
+export function inventoryWorklistParams({ filters, view, page, returnTo, vehicleId, inventoryUnitId, layout, sort, pageSize }: ViewContext) {
   const params = new URLSearchParams();
   if (view !== "units") params.set("view", view);
   if (filters?.query?.trim()) params.set("query", filters.query.trim());
@@ -28,6 +31,9 @@ export function inventoryWorklistParams({ filters, view, page, returnTo, vehicle
   if (filters?.locationId) params.set("locationId", filters.locationId);
   if (inventoryWorklistScope(view) === "open" && filters?.overdue) params.set("overdue", "true");
   if (inventoryWorklistScope(view) === "open" && filters?.age) params.set("age", filters.age);
+  if (layout === "detail") params.set("layout", layout);
+  if (sort && sort !== (view === "locations" ? "location" : "target")) params.set("sort", sort);
+  if (pageSize && pageSize !== 25) params.set("pageSize", String(pageSize));
   if (page && page > 1) params.set("page", String(page));
   if (returnTo) params.set("returnTo", returnTo);
   if (vehicleId) params.set("vehicleId", vehicleId);
@@ -52,5 +58,8 @@ export function inventoryWorklistSearch(query: Record<string, string | string[] 
     overdue: open && query.overdue === "true",
     age: open ? inventoryAgeBands.find(band => band.id === query.age)?.id : undefined,
   };
-  return { filters, view, page: Number.isSafeInteger(page) && page > 0 && page <= 1_000_000 ? page : 1 };
+  const layout: InventoryWorklistLayout = query.layout === "detail" ? "detail" : "compact";
+  const sort = inventoryWorklistSorts.find(value => value === query.sort) ?? (view === "locations" ? "location" : "target");
+  const pageSize = inventoryWorklistPageSizes.find(value => String(value) === query.pageSize) ?? 25;
+  return { filters, view, layout, sort, pageSize, page: Number.isSafeInteger(page) && page > 0 && page <= 1_000_000 ? page : 1 };
 }
