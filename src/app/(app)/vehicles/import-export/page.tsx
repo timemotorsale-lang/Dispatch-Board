@@ -28,8 +28,8 @@ export default async function InventoryTransferPage({ searchParams }: { searchPa
     </section>;
   }
   const { locations } = await getVehicleRegistryCreateOptions(user);
-  const mode = params.mode === "import" ? "import" : "export";
+  const mode = params.mode === "import" ? "import" : params.mode === "publish" || (!params.mode && !params.destination) ? "publish" : "export";
   const kind = params.kind === "documents" ? "documents" : "csv";
   const destination = params.destination === "website" || params.destination === "google" || params.destination === "meta" ? params.destination : "applications";
-  return <>{mode === "import" && isManager(user) && <Link className="button button-secondary" href="/dealercenter-reports?kind=INVENTORY">Import DealerCenter inventory report</Link>}<InventoryTransferWorkspace initialMode={mode} initialImportKind={kind} initialDestination={destination} key={`${mode}:${kind}:${destination}`} locations={locations} /></>;
+  return <InventoryTransferWorkspace showDealerCenter={isManager(user)} initialMode={mode} initialImportKind={kind} initialDestination={destination} key={`${mode}:${kind}:${destination}`} locations={locations} />;
 }

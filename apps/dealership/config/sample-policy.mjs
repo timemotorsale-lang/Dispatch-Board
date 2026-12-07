@@ -8,7 +8,8 @@ export function samplePolicy(environment = {}) {
   else if (deployment === "development" && environment.NODE_ENV === "production") error = "Production builds must use private-review or public-production, not development.";
   else if (environment.DEALERSHIP_HOSTED_REVIEW === "1" && deployment !== "private-review") error = "Hosted samples require the explicit private-review environment.";
   else if (deployment === "private-review" && environment.DEALERSHIP_HOSTED_REVIEW !== "1") error = "Private review requires the staff gateway configuration.";
-  else if (requested && environment.DEALERSHIP_LISTINGS_PATH) error = "Sample data and a live inventory feed cannot be combined.";
+  else if (environment.DEALERSHIP_LISTINGS_PATH && environment.DEALERSHIP_LISTINGS_FEED_URL) error = "Configure either a live feed URL or a snapshot path, not both.";
+  else if (requested && (environment.DEALERSHIP_LISTINGS_PATH || environment.DEALERSHIP_LISTINGS_FEED_URL)) error = "Sample data and a live inventory feed cannot be combined.";
   if (!error && requested && deployment === "private-review") {
     try {
       const origin = new URL(environment.DEALERSHIP_REVIEW_ORIGIN || "");

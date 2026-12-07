@@ -104,6 +104,16 @@ Open Inventory → Export, select a destination, then preview and download. For 
 
 For the dealership website, choose **Time Motor Sales website** and supply a separately approved public JSON snapshot (2 MB maximum). The location is for audit history and does not filter that snapshot. Preview validates approvals, freshness, versions and allowed public fields. Download creates a website-format review file, not a live publishing action. Google and Facebook / Meta require separate configured connections and are not live destinations.
 
+## Direct inventory publishing
+
+Open Inventory Import / Export, then **Publishing**. Choose Website feed or Importer feed. **Check readiness** to see the complete inventory and blockers. Filter and open a vehicle to resolve issues in its lifecycle. After refreshing the review, an authorized publisher can release the entire eligible set. Table filters do not affect the feed. Run history records releases and withdrawals, not proof of receipt by an external application. For imports, use **Import** to choose Spreadsheet, Purchase documents, or DealerCenter reports where allowed. Map and validate the file before applying ready rows. The row-status filter does not change what is imported.
+
+- Website pull path is `/api/inventory-feeds/website` (JSON). Set `INVENTORY_WEBSITE_FEED_KEY` on Dispatch Board. On the dealership website, set `DEALERSHIP_LISTINGS_FEED_URL` to the matching HTTPS endpoint and `DEALERSHIP_LISTINGS_FEED_KEY` to the same key. Remove the old snapshot path when switching. Publish and verify a matching release before switching an active storefront.
+- Generic importer pull path is `/api/inventory-feeds/partner` (UTF-8 CSV). Set a different `INVENTORY_PARTNER_FEED_KEY` and an `INVENTORY_PARTNER_MEDIA_ORIGIN` HTTPS origin. Configure the consumer to pull with an HTTP Authorization bearer header and map the supplied headers; do not place keys in URLs. Only use a host that serves the approved photo paths. This is one independently approved generic feed, not a catalog integration with Google, Meta, or another provider.
+- Staff need organization-wide publishing and output permissions and retail inventory rollout must allow publishing. Add `WEBSITE` or `PARTNER_FEED` to the reviewed merchandising package as applicable. Approval must be current, with a positive whole-dollar price and a photo deployed under `/listing-media/`. Existing internal photo IDs and fixture inventory do not qualify. The website does not upload or map photo assets through this flow.
+- A future pull omits new, changed, or ineligible rows until they match an approved release. A temporary hold can restore an unchanged approved listing once cleared. The reader checks current eligibility on each pull; short-lived observation timestamps describe that read, not a new staff approval. Withdraw from Run history or readiness to serve an empty feed. Leaving keys unset disables these endpoints. An existing file-based website remains unchanged until an administrator switches it to the URL.
+- Google listings and Facebook / Meta remain unconnected. Use the actual provider’s onboarding requirements and supported catalog/feed workflow before enabling distribution.
+
 ## Seeded local users
 
 The development seed creates day-one roles, duties, task templates, app settings, and local users.

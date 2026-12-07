@@ -89,3 +89,8 @@
 .exportColumn label { display: flex; align-items: center; gap: 7px; }
 .band > summary { cursor: pointer; font-weight: 600; }
 .band > summary + .mapping { padding-top: 12px; }
+
+.channelPicker { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px 0 4px; }
+.channelPicker button[aria-pressed="true"], .toolbar button[aria-pressed="true"] { background: #eaf2ff; border-color: #3974bc; color: #154683; }
+.feedSummary { display: flex; flex-wrap: wrap; gap: 8px 18px; background: #eff5fb; border: 1px solid #dbe3ec; border-radius: 4px; padding: 10px 12px; }
+.taskSteps { font-size: 13px; color: #415871; margin: 8px 0 0; }

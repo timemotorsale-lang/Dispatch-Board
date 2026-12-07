@@ -1,3 +1,4 @@
+import { inventoryFeedAction, InventoryFeedConflict } from "@/server/inventory-transfer/feed-service";
 import { exportFormats } from "@/lib/inventory-export";
 import { InventoryExportConflict } from "@/server/inventory-transfer/export-review";
 import { NextResponse } from "next/server";
@@ -13,6 +14,11 @@ export async function POST(request: Request) {
     const input = JSON.parse(body);
     const user = await getCurrentUser();
     const headers = { "Cache-Control": "no-store" };
+    if (["preview-feed", "publish-feed", "withdraw-feed", "feed-history"].includes(input.action)) {
+      const origin = request.headers.get("origin");
+      if (request.headers.get("sec-fetch-site") === "cross-site" || (origin && new URL(origin).host !== (request.headers.get("host") || new URL(request.url).host))) return NextResponse.json({ error: "Open this action from Dispatch Board." }, { status: 403, headers });
+      return NextResponse.json(await inventoryFeedAction(user, input), { headers });
+    }
     if (input.action === "read-workbook") return NextResponse.json(await readInventoryWorkbook(user, input), { headers });
     if (input.action === "preview-import") return NextResponse.json(await previewInventoryImport(user, input), { headers });
     if (input.action === "activate-imported-inventory") return NextResponse.json(await activateImportedInventory(user, input), { headers });
@@ -33,6 +39,6 @@ export async function POST(request: Request) {
   } catch (error) {
     const message = error instanceof Error ? error.message : "Transfer failed.";
     const safe = error instanceof SyntaxError ? "Invalid transfer request." : message.includes("prisma.") ? "Data transfer is temporarily unavailable." : message;
-    return NextResponse.json({ error: safe }, { status: error instanceof InventoryExportConflict ? 409 : message === "Authentication required." ? 401 : message.startsWith("Vehicle capability required") ? 403 : 400, headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json({ error: safe }, { status: error instanceof InventoryExportConflict || error instanceof InventoryFeedConflict ? 409 : message === "Authentication required." ? 401 : message.startsWith("Vehicle capability required") ? 403 : 400, headers: { "Cache-Control": "no-store" } });
   }
 }
