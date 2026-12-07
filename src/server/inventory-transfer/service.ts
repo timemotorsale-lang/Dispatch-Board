@@ -10,7 +10,10 @@ import { evaluateVehicleOperationsFeature } from "@/server/enterprise-command/se
 import { normalizeVehicleIdentity } from "@/server/vehicle-registry/domain";
 import { createRegistryVehicle } from "@/server/vehicle-registry/service";
 import { decodeInventoryImportBytes, inspectInventoryWorkbook } from "./inventory-workbook";
-import { EXPORT_FIELDS, IMPORT_FIELDS, inventoryCsv, prepareInventorySpreadsheet, INVENTORY_DELIMITERS, type InventoryDelimiter, type ImportPreview, type SavedImportPreview, type Mapping, type TransferRow } from "@/lib/inventory-transfer";
+import { importExportReviewToken, InventoryExportConflict } from "./export-review";
+import { normalizeExportOptions, serializeInventoryExport } from "@/lib/inventory-export";
+import { prepareWebsiteFeed } from "../../../apps/dealership/src/lib/prepare-website-feed";
+import { IMPORT_FIELDS, MAX_CSV_BYTES, prepareInventorySpreadsheet, INVENTORY_DELIMITERS, type InventoryDelimiter, type ImportPreview, type SavedImportPreview, type Mapping, type TransferRow } from "@/lib/inventory-transfer";
 
 const organizationId = INITIAL_ORGANIZATION.id;
 const foundation = createEnterpriseCommandRepository();
@@ -133,18 +136,46 @@ export async function exportInventory(actor: AuthenticatedUser | null, value: un
   const locationId = typeof input.locationId === "string" ? input.locationId : "";
   const user = await authorize(actor, "VEHICLE_OUTPUT_CREATE", locationId);
   await authorize(user, "INVENTORY_UNIT_VIEW", locationId);
-  const columns = Array.isArray(input.columns) ? input.columns.filter((item): item is string => typeof item === "string") : [];
-  if (!columns.length || new Set(columns).size !== columns.length || columns.some(key => !EXPORT_FIELDS.some(([field]) => field === key))) throw new Error("Choose valid export columns.");
-  await authorize(user, "VEHICLE_OUTPUT_CREATE", locationId, columns);
+  const { columns, headers, format, stage } = normalizeExportOptions(input);
+  await authorize(user, "VEHICLE_OUTPUT_CREATE", locationId, stage ? [...new Set([...columns, "lifecycleStage"])] : columns);
   const query = typeof input.query === "string" ? input.query.trim().slice(0, 100) : "";
-  const items = await prisma.inventoryUnit.findMany({ where: { organizationId, locationId, closedAt: null, vehicle: { mergedIntoVehicleId: null, ...(query ? { OR: [{ vin: { contains: query.toUpperCase() } }, { stockNumber: { contains: query, mode: "insensitive" } }, { make: { contains: query, mode: "insensitive" } }, { model: { contains: query, mode: "insensitive" } }] } : {}) } }, take: 5001, orderBy: { inventoryNumber: "asc" }, select: { inventoryNumber: true, lifecycleStage: true, operatingState: true, financialAcquiredAt: true, location: { select: { name: true } }, vehicle: { select: { vin: true, stockNumber: true, vehicleNumber: true, year: true, make: true, model: true, color: true } } } });
+  const items = await prisma.inventoryUnit.findMany({ where: { organizationId, locationId, closedAt: null, ...(stage ? { lifecycleStage: stage } : {}), vehicle: { mergedIntoVehicleId: null, ...(query ? { OR: [{ vin: { contains: query.toUpperCase() } }, { stockNumber: { contains: query, mode: "insensitive" } }, { make: { contains: query, mode: "insensitive" } }, { model: { contains: query, mode: "insensitive" } }] } : {}) } }, take: 5001, orderBy: { inventoryNumber: "asc" }, select: { inventoryNumber: true, lifecycleStage: true, operatingState: true, financialAcquiredAt: true, location: { select: { name: true } }, vehicle: { select: { vin: true, stockNumber: true, vehicleNumber: true, year: true, make: true, model: true, color: true } } } });
   if (items.length > 5000) throw new Error("Export exceeds 5,000 vehicles. Narrow the search.");
-  const headers = columns.map(key => EXPORT_FIELDS.find(([field]) => field === key)![1]);
   const rows = items.map(item => {
     const record: Record<string, string | number | null> = { ...item.vehicle, inventoryNumber: item.inventoryNumber, lifecycleStage: item.lifecycleStage, operatingState: item.operatingState, location: item.location?.name ?? "", financialAcquiredAt: item.financialAcquiredAt.toISOString() };
-    return columns.map(key => record[key] ?? "");
+    return columns.map(key => record[key] ?? (format === "json" ? null : ""));
   });
-  if (!download) return { headers, rows: rows.slice(0, 25), total: rows.length };
-  await audit(user, locationId, randomUUID(), "INVENTORY_EXPORT_GENERATED", { columns, query, count: rows.length });
-  return { csv: inventoryCsv(headers, rows), total: rows.length };
+  const previewToken = importExportReviewToken([user.id, locationId, format, columns, headers, stage, query, rows]);
+  if (!download) return { headers, rows: rows.slice(0, 25), total: rows.length, previewToken };
+  if (!rows.length || input.previewToken !== previewToken) throw new InventoryExportConflict();
+  const file = serializeInventoryExport(format, headers, rows);
+  await audit(user, locationId, randomUUID(), "INVENTORY_EXPORT_GENERATED", { columns, headers, format, stage, count: rows.length });
+  return { file, format, total: rows.length };
+}
+
+export async function reviewWebsiteInventoryFeed(actor: AuthenticatedUser | null, value: unknown, download = false) {
+  const input = object(value);
+  const locationId = typeof input.locationId === "string" ? input.locationId : "";
+  // Require organization-wide publishing and output authority as the uploaded feed may contain multiple locations.
+  const user = assertAuthenticatedUser(actor);
+  const grants = await foundation.listCapabilityGrants(user.id, organizationId);
+  const fields = ["id", "year", "make", "model", "trim", "mileage", "price", "body", "drivetrain", "transmission", "fuel", "availability", "photo", "sourceVersion", "priceVersion", "observedAt", "validUntil", "features", "exteriorColor", "interiorColor", "mpgCombined", "seatingCapacity", "cylinders", "previousPrice", "publication"];
+  const now = new Date();
+  for (const capability of ["INVENTORY_PUBLISH_MANAGE", "VEHICLE_OUTPUT_CREATE"] as const) {
+    for (const scope of [null, ...new Set(grants.flatMap(grant => grant.locationId ? [grant.locationId] : []))]) {
+      assertVehicleCapability({ actor: user, capability, grants, locationId: scope, requestedFields: fields, now });
+    }
+  }
+  await authorize(user, "VEHICLE_OPERATIONS_VIEW", locationId);
+  if (typeof input.snapshot !== "string" || Buffer.byteLength(input.snapshot) > MAX_CSV_BYTES) throw new Error("Choose an approved JSON snapshot of at most 2 MB.");
+  const prepared = prepareWebsiteFeed(JSON.parse(input.snapshot), now);
+  if (!prepared.listings.length) throw new Error("The snapshot does not contain any approved listings.");
+  const previewToken = importExportReviewToken([user.id, locationId, prepared]);
+  if (!download) {
+    const rows = prepared.listings.slice(0, 25).map(row => [row.id, `${row.year} ${row.make} ${row.model}`, row.availability, row.price]);
+    return { total: prepared.listings.length, headers: ["Listing ID", "Vehicle", "Availability", "Price (USD)"], rows, previewToken };
+  }
+  if (input.previewToken !== previewToken) throw new InventoryExportConflict();
+  await audit(user, locationId, randomUUID(), "WEBSITE_FEED_REVIEW_GENERATED", { destination: "DEALERSHIP_WEBSITE", count: prepared.listings.length });
+  return JSON.stringify(prepared) + "\n";
 }

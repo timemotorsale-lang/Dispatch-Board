@@ -6,7 +6,7 @@ import { InventoryTransferWorkspace } from "@/features/inventory/inventory-trans
 import { requireCurrentUser } from "@/server/auth/current-user";
 import { getVehicleRegistryCreateOptions } from "@/server/vehicle-registry/service";
 
-export default async function InventoryTransferPage({ searchParams }: { searchParams?: Promise<{ mode?: string; kind?: string; batch?: string; history?: string }> }) {
+export default async function InventoryTransferPage({ searchParams }: { searchParams?: Promise<{ mode?: string; kind?: string; destination?: string; batch?: string; history?: string }> }) {
   const user = await requireCurrentUser();
   const params = searchParams ? await searchParams : {};
   if (params.batch) {
@@ -30,5 +30,6 @@ export default async function InventoryTransferPage({ searchParams }: { searchPa
   const { locations } = await getVehicleRegistryCreateOptions(user);
   const mode = params.mode === "import" ? "import" : "export";
   const kind = params.kind === "documents" ? "documents" : "csv";
-  return <>{mode === "import" && isManager(user) && <Link className="button button-secondary" href="/dealercenter-reports?kind=INVENTORY">Import DealerCenter inventory report</Link>}<InventoryTransferWorkspace initialMode={mode} initialImportKind={kind} key={`${mode}:${kind}`} locations={locations} /></>;
+  const destination = params.destination === "website" || params.destination === "google" || params.destination === "meta" ? params.destination : "applications";
+  return <>{mode === "import" && isManager(user) && <Link className="button button-secondary" href="/dealercenter-reports?kind=INVENTORY">Import DealerCenter inventory report</Link>}<InventoryTransferWorkspace initialMode={mode} initialImportKind={kind} initialDestination={destination} key={`${mode}:${kind}:${destination}`} locations={locations} /></>;
 }

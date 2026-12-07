@@ -11,7 +11,7 @@ vi.mock("@/server/db/client", () => ({ prisma: {
 vi.mock("@/server/enterprise-command/repository", () => ({ createEnterpriseCommandRepository: () => ({ listCapabilityGrants: mocks.grants, listFeatureFlags: mocks.flags }) }));
 vi.mock("@/server/enterprise-command/service", () => ({ evaluateVehicleOperationsFeature: mocks.rollout }));
 vi.mock("@/server/vehicle-registry/service", () => ({ createRegistryVehicle: mocks.create }));
-import { applyInventoryImport, exportInventory, previewInventoryImport, readInventoryWorkbook } from "@/server/inventory-transfer/service";
+import { applyInventoryImport, exportInventory, previewInventoryImport, readInventoryWorkbook, reviewWebsiteInventoryFeed } from "@/server/inventory-transfer/service";
 
 const user: AuthenticatedUser = { id: "staff", name: "Staff", email: "staff@example.test", isActive: true, roles: ["Staff"], duties: { all: ["Import inventory records", "Export inventory data"], direct: [], roleDefaults: [] } };
 const input = { locationId: "lot", csv: "VIN,Stock\n1HGCM82633A004352,00123", mapping: { vin: "VIN", stockNumber: "Stock" } };
@@ -127,6 +127,7 @@ describe("inventory transfer authorization and execution", () => {
     await expect(exportInventory({ ...user, duties: { all: ["Work on inventory"], direct: [], roleDefaults: [] } }, request)).rejects.toThrow("VEHICLE_OUTPUT_CREATE");
     mocks.grants.mockResolvedValue([{ capability: "VEHICLE_OUTPUT_CREATE", effect: "ALLOW", locationId: "lot", validFrom: new Date(0), validTo: null, constraints: { fieldAllowlist: ["vin"] } }]);
     await expect(exportInventory(user, request)).rejects.toThrow("GRANT_CONSTRAINTS_NOT_MET");
+    await expect(exportInventory(user, { ...request, columns: ["vin"], stage: "INSPECTION" })).rejects.toThrow("GRANT_CONSTRAINTS_NOT_MET");
     await expect(exportInventory(user, { ...request, columns: ["customerName"] })).rejects.toThrow("valid export columns");
     expect(mocks.units).not.toHaveBeenCalled();
   });
@@ -134,12 +135,44 @@ describe("inventory transfer authorization and execution", () => {
     const item = { vehicle: { vin: "1HGCM82633A004352", make: "=cmd" }, inventoryNumber: "00123", lifecycleStage: "INSPECTION", operatingState: "ACTIVE", financialAcquiredAt: new Date("2026-01-01"), location: { name: "Lot" } };
     mocks.units.mockResolvedValue([item]);
     const request = { locationId: "lot", columns: ["vin", "make"] };
-    expect(await exportInventory(user, request)).toMatchObject({ total: 1, rows: [[item.vehicle.vin, "=cmd"]] });
+    const reviewed = await exportInventory(user, request);
+    expect(reviewed).toMatchObject({ total: 1, rows: [[item.vehicle.vin, "=cmd"]] });
     expect(mocks.units.mock.calls[0][0].where).toMatchObject({ locationId: "lot", closedAt: null });
     expect(mocks.auditCreate).not.toHaveBeenCalled();
-    expect(await exportInventory(user, request, true)).toMatchObject({ total: 1, csv: expect.stringContaining("'=cmd") });
+    expect(await exportInventory(user, { ...request, previewToken: reviewed.previewToken }, true)).toMatchObject({ total: 1, file: expect.stringContaining("'=cmd") });
     expect(mocks.auditCreate).toHaveBeenCalledOnce();
     mocks.units.mockResolvedValue(Array(5001).fill(item));
     await expect(exportInventory(user, request)).rejects.toThrow("5,000");
+  });
+  it("requires an exact current preview and rejects a changed stage or row before audit", async () => {
+    const item = { vehicle: { vin: "1HGCM82633A004352", make: "Honda" }, inventoryNumber: "00123", lifecycleStage: "INSPECTION", operatingState: "ACTIVE", financialAcquiredAt: new Date("2026-01-01"), location: { name: "Lot" } };
+    mocks.units.mockResolvedValue([item]);
+    const request = { locationId: "lot", columns: ["vin", "make"], stage: "INSPECTION", format: "json", aliases: { make: "brand" } };
+    const review = await exportInventory(user, request);
+    expect(mocks.units.mock.calls[0][0].where.lifecycleStage).toBe("INSPECTION");
+    await expect(exportInventory(user, { ...request, previewToken: review.previewToken, stage: "RECONDITIONING" }, true)).rejects.toThrow("Run Preview again");
+    mocks.units.mockResolvedValue([{ ...item, vehicle: { ...item.vehicle, make: "Updated" } }]);
+    await expect(exportInventory(user, { ...request, previewToken: review.previewToken }, true)).rejects.toThrow("Run Preview again");
+    expect(mocks.auditCreate).not.toHaveBeenCalled();
+    const updated = await exportInventory(user, request);
+    const output = await exportInventory(user, { ...request, previewToken: updated.previewToken }, true);
+    expect(output).toMatchObject({ format: "json", file: expect.stringContaining('"brand": "Updated"') });
+    expect(mocks.auditCreate).toHaveBeenCalledOnce();
+  });
+  it("validates and strips private website fields without granting publishing to an ordinary exporter", async () => {
+    const row = { id: "unit-one", year: 2022, make: "Toyota", model: "Camry", trim: "SE", mileage: 43000, price: 19995, body: "Sedan", drivetrain: "FWD", transmission: "Automatic", fuel: "Gasoline", availability: "AVAILABLE", photo: "/listing-media/unit-one/front.jpg", sourceVersion: 3, priceVersion: 2, observedAt: new Date(Date.now() - 60_000).toISOString(), validUntil: new Date(Date.now() + 60_000).toISOString(), publication: "APPROVED", privateNotes: "Exclude from public output" };
+    const request = { locationId: "lot", snapshot: JSON.stringify({ dataMode: "LIVE", schemaVersion: 1, listings: [row] }) };
+    await expect(reviewWebsiteInventoryFeed(user, request)).rejects.toThrow("INVENTORY_PUBLISH_MANAGE");
+    const manager = { ...user, roles: ["General Manager"] };
+    mocks.grants.mockResolvedValue([{ capability: "INVENTORY_PUBLISH_MANAGE", effect: "DENY", locationId: "different-lot", validFrom: new Date(0), validTo: null }]);
+    await expect(reviewWebsiteInventoryFeed(manager, request)).rejects.toThrow("EXPLICIT_DENY");
+    mocks.grants.mockResolvedValue([]);
+    const preview = await reviewWebsiteInventoryFeed(manager, request);
+    expect(preview).toMatchObject({ total: 1 });
+    expect(mocks.auditCreate).not.toHaveBeenCalled();
+    const output = await reviewWebsiteInventoryFeed(manager, { ...request, previewToken: typeof preview === "string" ? "" : preview.previewToken }, true);
+    expect(typeof output).toBe("string");
+    expect(output).not.toContain("privateNotes");
+    expect(mocks.auditCreate).toHaveBeenCalledOnce();
   });
 });

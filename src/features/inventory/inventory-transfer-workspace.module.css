@@ -84,3 +84,8 @@
   .confirm label { align-items: flex-start; }
   .heading a { font-size: 12px; }
 }
+
+.exportColumn { display: grid; gap: 5px; min-width: 0; }
+.exportColumn label { display: flex; align-items: center; gap: 7px; }
+.band > summary { cursor: pointer; font-weight: 600; }
+.band > summary + .mapping { padding-top: 12px; }

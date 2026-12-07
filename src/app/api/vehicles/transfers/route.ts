@@ -1,7 +1,9 @@
+import { exportFormats } from "@/lib/inventory-export";
+import { InventoryExportConflict } from "@/server/inventory-transfer/export-review";
 import { NextResponse } from "next/server";
 import { activateImportedInventory } from "@/server/inventory-transfer/import-batches";
 import { getCurrentUser } from "@/server/auth/current-user";
-import { applyInventoryImport, exportInventory, previewInventoryImport, readInventoryWorkbook } from "@/server/inventory-transfer/service";
+import { applyInventoryImport, exportInventory, previewInventoryImport, readInventoryWorkbook, reviewWebsiteInventoryFeed } from "@/server/inventory-transfer/service";
 
 export async function POST(request: Request) {
   try {
@@ -16,15 +18,21 @@ export async function POST(request: Request) {
     if (input.action === "activate-imported-inventory") return NextResponse.json(await activateImportedInventory(user, input), { headers });
     if (input.action === "apply-import") return NextResponse.json(await applyInventoryImport(user, input), { headers });
     if (input.action === "preview-export") return NextResponse.json(await exportInventory(user, input), { headers });
+    if (input.action === "preview-website-feed") return NextResponse.json(await reviewWebsiteInventoryFeed(user, input), { headers });
+    if (input.action === "download-website-feed") {
+      const file = await reviewWebsiteInventoryFeed(user, input, true);
+      if (typeof file !== "string") throw new Error("Website feed did not generate a file.");
+      return new Response(file, { headers: { ...headers, "Content-Type": "application/json; charset=utf-8", "Content-Disposition": 'attachment; filename="website-feed-review.json"' } });
+    }
     if (input.action === "export") {
       const result = await exportInventory(user, input, true);
-      if (!("csv" in result)) throw new Error("Export did not generate a file.");
-      return new Response(result.csv, { headers: { ...headers, "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="inventory-${new Date().toISOString().slice(0, 10)}.csv"` } });
+      if (!("file" in result) || !result.format) throw new Error("Export did not generate a file.");
+      return new Response(result.file, { headers: { ...headers, "Content-Type": exportFormats[result.format].contentType, "Content-Disposition": `attachment; filename="inventory-${new Date().toISOString().slice(0, 10)}.${result.format}"` } });
     }
     return NextResponse.json({ error: "Choose a valid transfer action." }, { status: 400, headers });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Transfer failed.";
     const safe = error instanceof SyntaxError ? "Invalid transfer request." : message.includes("prisma.") ? "Data transfer is temporarily unavailable." : message;
-    return NextResponse.json({ error: safe }, { status: message === "Authentication required." ? 401 : message.startsWith("Vehicle capability required") ? 403 : 400, headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json({ error: safe }, { status: error instanceof InventoryExportConflict ? 409 : message === "Authentication required." ? 401 : message.startsWith("Vehicle capability required") ? 403 : 400, headers: { "Cache-Control": "no-store" } });
   }
 }

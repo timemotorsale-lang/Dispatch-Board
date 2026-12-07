@@ -98,6 +98,12 @@ npm run db:seed
 npm run db:validate
 ```
 
+## Inventory export review
+
+Open Inventory → Export, select a destination, then preview and download. For another application, select a location, choose CSV, TSV or JSON and use **Customize columns and headings** to match its import template. Exports include open inventory only. A download is blocked if the matching data or options changed after preview. The file is not sent to the receiving application.
+
+For the dealership website, choose **Time Motor Sales website** and supply a separately approved public JSON snapshot (2 MB maximum). The location is for audit history and does not filter that snapshot. Preview validates approvals, freshness, versions and allowed public fields. Download creates a website-format review file, not a live publishing action. Google and Facebook / Meta require separate configured connections and are not live destinations.
+
 ## Seeded local users
 
 The development seed creates day-one roles, duties, task templates, app settings, and local users.
