@@ -131,7 +131,7 @@ describe("R3 Inventory Lifecycle UI", () => {
     expect(markup).not.toContain('id="ict-stage-map" open');
     expect(markup).toContain("inventoryUnitId=unit-blocked#ict-vehicle-unit-blocked");
     expect(markup).toContain('aria-expanded="false"');
-    expect(markup).toContain("All Vehicles");
+    expect(markup).toContain("All Inventory");
     expect(markup).not.toContain("Saved Views");
   });
 

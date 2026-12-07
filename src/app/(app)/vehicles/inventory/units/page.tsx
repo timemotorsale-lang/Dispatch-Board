@@ -1,6 +1,6 @@
 import { InventoryUnitLifecycleStage } from "@prisma/client";
 import { InventoryUnitFoundationWorkspace } from "@/features/inventory/inventory-unit-foundation-workspace";
-import { inventoryWorklistSearch } from "@/lib/inventory-worklist";
+import { inventoryWorklistScope, inventoryWorklistSearch } from "@/lib/inventory-worklist";
 import { requireCurrentUser } from "@/server/auth/current-user";
 import { getInventoryUnitCreateOptions, getInventoryUnitDetail, listInventoryUnits } from "@/server/inventory-unit/service";
 
@@ -14,7 +14,7 @@ export default async function InventoryUnitsPage({ searchParams }: PageProps) {
   const returnTo = typeof query.returnTo === "string" && query.returnTo.startsWith("/vehicles/repair-orders?") ? query.returnTo : undefined;
   const user = await requireCurrentUser();
   const [initial, options, initialSelected] = await Promise.all([
-    listInventoryUnits(user, { ...filters, page, pageSize: 25, sort: view === "locations" ? "location" : "target" }),
+    listInventoryUnits(user, { ...filters, scope: inventoryWorklistScope(view), page, pageSize: 25, sort: view === "locations" ? "location" : "target" }),
     getInventoryUnitCreateOptions(user),
     inventoryUnitId ? getInventoryUnitDetail(user, inventoryUnitId) : Promise.resolve(null),
   ]);

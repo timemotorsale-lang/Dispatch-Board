@@ -1,7 +1,22 @@
 export const inventoryWorklistPath = "/vehicles/inventory/units";
 export const inventoryWorklistStates = ["ACTIVE", "WAITING", "BLOCKED"] as const;
-export type InventoryWorklistView = "units" | "locations" | "aging";
-export type WorklistFilters = { query?: string; stage?: string; state?: string; locationId?: string; overdue?: boolean };
+export type InventoryWorklistView = "units" | "all" | "closed" | "locations" | "aging";
+export type InventoryWorklistScope = "open" | "all" | "closed";
+export const inventoryAgeBands = [
+  { id: "0-15", label: "0–15 days", min: 0, max: 15 },
+  { id: "16-30", label: "16–30 days", min: 16, max: 30 },
+  { id: "31-45", label: "31–45 days", min: 31, max: 45 },
+  { id: "46-60", label: "46–60 days", min: 46, max: 60 },
+  { id: "61-plus", label: "61+ days", min: 61, max: null },
+] as const;
+export const inventoryWorklistScope = (view: InventoryWorklistView): InventoryWorklistScope => view === "all" || view === "closed" ? view : "open";
+export function inventoryAcquiredDateRange(bandId: string | undefined, now: Date) {
+  const band = inventoryAgeBands.find(item => item.id === bandId);
+  if (!band) return undefined;
+  const before = (days: number) => new Date(now.getTime() - days * 86_400_000);
+  return { ...(band.min ? { lte: before(band.min) } : {}), ...(band.max !== null ? { gt: before(band.max + 1) } : {}) };
+}
+export type WorklistFilters = { query?: string; stage?: string; state?: string; locationId?: string; overdue?: boolean; age?: string };
 type ViewContext = { filters?: WorklistFilters; view: InventoryWorklistView; page?: number; returnTo?: string; vehicleId?: string; inventoryUnitId?: string };
 
 export function inventoryWorklistParams({ filters, view, page, returnTo, vehicleId, inventoryUnitId }: ViewContext) {
@@ -9,9 +24,10 @@ export function inventoryWorklistParams({ filters, view, page, returnTo, vehicle
   if (view !== "units") params.set("view", view);
   if (filters?.query?.trim()) params.set("query", filters.query.trim());
   if (filters?.stage) params.set("stage", filters.stage);
-  if (filters?.state) params.set("state", filters.state);
+  if (inventoryWorklistScope(view) === "open" && filters?.state) params.set("state", filters.state);
   if (filters?.locationId) params.set("locationId", filters.locationId);
-  if (filters?.overdue) params.set("overdue", "true");
+  if (inventoryWorklistScope(view) === "open" && filters?.overdue) params.set("overdue", "true");
+  if (inventoryWorklistScope(view) === "open" && filters?.age) params.set("age", filters.age);
   if (page && page > 1) params.set("page", String(page));
   if (returnTo) params.set("returnTo", returnTo);
   if (vehicleId) params.set("vehicleId", vehicleId);
@@ -25,14 +41,16 @@ export function inventoryWorklistHref(context: ViewContext) {
 }
 
 export function inventoryWorklistSearch(query: Record<string, string | string[] | undefined>, stages: readonly string[]) {
-  const view: InventoryWorklistView = query.view === "locations" || query.view === "aging" ? query.view : "units";
+  const view: InventoryWorklistView = query.view === "locations" || query.view === "aging" || query.view === "all" || query.view === "closed" ? query.view : "units";
+  const open = inventoryWorklistScope(view) === "open";
   const page = typeof query.page === "string" ? Number(query.page) : 1;
   const filters = {
     query: typeof query.query === "string" ? query.query.trim().slice(0, 500) : "",
     stage: stages.find(stage => stage === query.stage),
-    state: inventoryWorklistStates.find(state => state === query.state),
+    state: open ? inventoryWorklistStates.find(state => state === query.state) : undefined,
     locationId: typeof query.locationId === "string" ? query.locationId.trim() || undefined : undefined,
-    overdue: query.overdue === "true",
+    overdue: open && query.overdue === "true",
+    age: open ? inventoryAgeBands.find(band => band.id === query.age)?.id : undefined,
   };
   return { filters, view, page: Number.isSafeInteger(page) && page > 0 && page <= 1_000_000 ? page : 1 };
 }

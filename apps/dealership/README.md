@@ -149,6 +149,8 @@ Staff review: **Website Console → Payment Estimates**. Public activation, reco
 
 `DEALERSHIP_LISTINGS_PATH` may point to a separately approved public JSON projection. `schemaVersion` must be `1`; each visible row needs `publication: APPROVED`, safe identity/photo fields, integer source/price versions, observed timestamp and future valid-until timestamp. Do not point this at raw staff/customer exports. The loader projects an explicit safe field set, skips non-approved rows and rejects invalid/stale snapshots. The private operations publishing worker and canonical commitment handshake are not implemented yet.
 
+For a separately approved input snapshot, run `npm run inventory:prepare-website-feed -- approved-input.json website-feed-review.json` from the repository root. This validates live provenance, versions, age and approval, removes unrecognized fields, and creates a new review file without replacing anything. Use a private review directory, never a watched or public directory. The tool trusts the upstream approval decision and validates approved media paths, not whether the photo is deployed. It does not fetch staff records, approve a vehicle or upload to any provider.
+
 ### Discovery specification filters
 
 The sidebar supports multi-select make/model, body, fuel, drivetrain, transmission, exterior/interior color and cylinders; year/mileage ranges; minimum combined MPG/seats; all-selected features; and verified price drops. Different groups combine with AND, alternatives within a group combine with OR, and selected features must all be present. URLs retain repeated parameters, keyword searches and sorting. Unknown facts never match a selected specification filter.

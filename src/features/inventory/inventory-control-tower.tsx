@@ -169,7 +169,7 @@ export function InventoryControlTower({
           >
             Start Vehicle Intake
           </Link>
-          <Link className="ict-exact-secondary-action" href="/vehicles/inventory/units">All Vehicles</Link>
+          <Link className="ict-exact-secondary-action" href="/vehicles/inventory/units?view=all">All Inventory</Link>
         </div>
       </header>
 
