@@ -49,24 +49,28 @@ const detailInclude = (organizationId: string) => ({ vehicle: { select: { id: tr
 
 export function createInventoryUnitRepository(database: PrismaClient = prisma) {
   return {
-    async search(organizationId: string, input: { page: number; pageSize: number; query: string; state?: InventoryUnitOperatingState; stage?: InventoryUnitLifecycleStage; locationId?: string; overdue?: boolean; sort?: "target" | "location"; now: Date }) {
-      const where: Prisma.InventoryUnitWhereInput = { organizationId, closedAt: null };
+    async search(organizationId: string, input: { page: number; pageSize: number; query: string; state?: InventoryUnitOperatingState; stage?: InventoryUnitLifecycleStage; locationId?: string; overdue?: boolean; sort?: "target" | "location" | "oldest" | "newest"; scope?: "open" | "all" | "closed"; acquiredRange?: { gt?: Date; lte?: Date }; excludedLocationIds?: string[]; now: Date }) {
+      const scope = input.scope ?? "open";
+      const where: Prisma.InventoryUnitWhereInput = { organizationId, ...(scope === "open" ? { closedAt: null } : scope === "closed" ? { closedAt: { not: null } } : {}) };
+      if (input.acquiredRange) where.financialAcquiredAt = input.acquiredRange;
       if (input.state) where.operatingState = input.state;
       if (input.stage) where.lifecycleStage = input.stage;
       if (input.locationId) where.locationId = input.locationId;
+      else if (input.excludedLocationIds?.length) where.locationId = { notIn: input.excludedLocationIds };
       if (input.overdue) where.targetAt = { lt: input.now };
       if (input.query.trim()) where.AND = input.query.trim().split(/\s+/).map((token) => ({ OR: [{ inventoryNumber: { contains: token, mode: "insensitive" } }, { nextAction: { contains: token, mode: "insensitive" } }, { vehicle: { vehicleNumber: { contains: token, mode: "insensitive" } } }, { vehicle: { vin: { contains: token.toUpperCase() } } }, { vehicle: { stockNumber: { contains: token, mode: "insensitive" } } }, { vehicle: { make: { contains: token, mode: "insensitive" } } }, { vehicle: { model: { contains: token, mode: "insensitive" } } }, ...(/^\d{4}$/.test(token) ? [{ vehicle: { year: Number(token) } }] : []), { ownerUser: { name: { contains: token, mode: "insensitive" } } }, { location: { name: { contains: token, mode: "insensitive" } } }] }));
       return database.$transaction(async tx => {
         const total = await tx.inventoryUnit.count({ where });
         const totalPages = Math.max(1, Math.ceil(total / input.pageSize));
         const page = Math.min(input.page, totalPages);
-        const items = await tx.inventoryUnit.findMany({ where, orderBy: [...(input.sort === "location" ? [{ location: { name: "asc" as const } }] : []), { targetAt: "asc" }, { inventoryNumber: "asc" }, { id: "asc" }], skip: (page - 1) * input.pageSize, take: input.pageSize, include: { vehicle: { select: { id: true, vehicleNumber: true, vin: true, stockNumber: true, year: true, make: true, model: true, vehicleUseBookings: vehicleCustodySelection(organizationId) } }, ownerUser: { select: { id: true, name: true } }, location: { select: { id: true, code: true, name: true } }, _count: { select: { stateEvents: true } } } });
+        const items = await tx.inventoryUnit.findMany({ where, orderBy: [...(scope === "open" || (input.sort && input.sort !== "target") ? [] : [{ closedAt: { sort: "desc" as const, nulls: "first" as const } }]), ...(input.sort === "location" ? [{ location: { name: "asc" as const } }] : input.sort === "oldest" || input.sort === "newest" ? [{ financialAcquiredAt: input.sort === "oldest" ? "asc" as const : "desc" as const }] : []), { targetAt: "asc" }, { inventoryNumber: "asc" }, { id: "asc" }], skip: (page - 1) * input.pageSize, take: input.pageSize, include: { vehicle: { select: { id: true, vehicleNumber: true, vin: true, stockNumber: true, year: true, make: true, model: true, vehicleUseBookings: vehicleCustodySelection(organizationId) } }, ownerUser: { select: { id: true, name: true } }, location: { select: { id: true, code: true, name: true } }, _count: { select: { stateEvents: true } } } });
         const groups = await tx.inventoryUnit.groupBy({ by: ["locationId", "operatingState", "lifecycleStage"], where, _count: { _all: true } });
-        const overdueWhere = { ...where, targetAt: { lt: input.now } };
+        const overdueWhere: Prisma.InventoryUnitWhereInput = scope === "closed" ? { ...where, id: { in: [] } } : { ...where, closedAt: null, targetAt: { lt: input.now } };
         const overdueGroups = await tx.inventoryUnit.groupBy({ by: ["locationId"], where: overdueWhere, _count: { _all: true } });
         const oldestOverdue = await tx.inventoryUnit.findFirst({ where: overdueWhere, orderBy: [{ targetAt: "asc" }, { id: "asc" }], select: { id: true, inventoryNumber: true, targetAt: true, vehicle: { select: { year: true, make: true, model: true } } } });
-        const locations = await tx.location.findMany({ where: { organizationId }, orderBy: [{ name: "asc" }, { id: "asc" }], select: { id: true, code: true, name: true } });
-        const countState = (state: InventoryUnitOperatingState, locationId?: string) => groups.filter(group => group.operatingState === state && (!locationId || group.locationId === locationId)).reduce((sum, group) => sum + group._count._all, 0);
+        const locations = await tx.location.findMany({ where: { organizationId, ...(input.excludedLocationIds?.length ? { id: { notIn: input.excludedLocationIds } } : {}) }, orderBy: [{ name: "asc" }, { id: "asc" }], select: { id: true, code: true, name: true } });
+        const openGroups = scope === "open" ? groups : scope === "closed" ? [] : await tx.inventoryUnit.groupBy({ by: ["locationId", "operatingState"], where: { ...where, closedAt: null }, _count: { _all: true } });
+        const countState = (state: InventoryUnitOperatingState, locationId?: string) => openGroups.filter(group => group.operatingState === state && (!locationId || group.locationId === locationId)).reduce((sum, group) => sum + group._count._all, 0);
         const summary = {
           asOf: input.now.toISOString(), total,
           active: countState("ACTIVE"), waiting: countState("WAITING"), blocked: countState("BLOCKED"),
@@ -85,6 +89,22 @@ export function createInventoryUnitRepository(database: PrismaClient = prisma) {
       if (!unit) return null;
       const { vehicleUseBookings, ...vehicle } = unit.vehicle;
       return { ...unit, vehicle, custodyLabel: describeVehicleCustodySelection(vehicleUseBookings ?? [])?.label ?? null };
+    },
+    getWorklistFacts(organizationId: string, ids: string[], now: Date) {
+      return database.inventoryUnit.findMany({ where: { organizationId, id: { in: ids } }, select: {
+        id: true, locationId: true, closedAt: true,
+        titleReadiness: { orderBy: { version: "desc" }, take: 1, select: { status: true } },
+        vehicle: { select: { color: true, specificationSnapshot: true, odometerObservations: {
+          where: { organizationId, status: "ACCEPTED", observedAt: { lte: now } },
+          orderBy: [{ observedAt: "desc" }, { id: "desc" }], take: 1,
+          select: { reading: true, unit: true, observedAt: true },
+        } } },
+      } });
+    },
+    getWorklistPrices(organizationId: string, units: { id: string; locationId: string }[]) {
+      return database.inventoryUnit.findMany({ where: { organizationId, closedAt: null, OR: units.map(({ id, locationId }) => ({ id, locationId })) }, select: {
+        id: true, merchandisingPackage: { select: { priceCents: true } },
+      } });
     },
     getCostDetail(organizationId: string, vehicleId: string) {
       return database.inventoryUnit.findFirst({ where: { organizationId, vehicleId, closedAt: null }, include: { vehicle: { select: { id: true, vehicleNumber: true, year: true, make: true, model: true } }, costEntries: { orderBy: [{ createdAt: "desc" }, { id: "desc" }] } } });

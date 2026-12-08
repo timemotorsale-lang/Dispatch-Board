@@ -40,6 +40,21 @@ describe("compact parts parent integration", () => {
     expect(partsEntryRecoveryGuidance(blocked(), { status: "DRAFT" })).toContain("needs approval");
     expect(partsEntryRecoveryGuidance(blocked(), { status: "RECEIVED" })).toContain("saved receipts");
   });
+  it.each([["USED", "recording installation"], ["RETURN", "opening the return follow-up"]] as const)("distinguishes the saved receipt from a paused %s outcome", (usage, outcome) => {
+    const prior = blocked();
+    const saved = { ...prior, message: "Parts Operations mutations are not enabled. This workflow is paused or not configured in Settings > Vehicle Operations.",
+      progress: { ...prior.progress, input: { ...prior.progress.input, usage }, steps: {
+        ...prior.progress.steps, receipt: { path: "/api/service-close-parts", body: {}, result: { id: "receipt-1" } }, outcome: { path: "/api/service-close-parts", body: {} },
+      } },
+    };
+    const guidance = partsEntryRecoveryGuidance(saved, { status: "RECEIVED" });
+    expect(guidance).toContain("receipt is already saved");
+    expect(guidance).toContain(outcome);
+    expect(guidance).toContain("Parts Operations is off or not configured for this store");
+    expect(guidance).toContain("Do not add or receive the part again.");
+    expect(partsEntryRecoveryGuidance({ ...saved, message: "Parts Operations mutations are not enabled. Vehicle operations are paused or not configured." })).toContain("Vehicle Operations is off");
+  });
+
   it("archives only confirmed blocked entries while retaining their complete request history", () => {
     const saved = blocked();
     storage.setItem(compactEntryStorageKey(entry), JSON.stringify(saved));

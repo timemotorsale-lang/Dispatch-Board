@@ -4,7 +4,7 @@ import { PrismaClient } from "@prisma/client";
 
 test.skip(process.env.PLAYWRIGHT_CAMERA_PREVIEW !== "isolated" || process.env.PLAYWRIGHT_BASE_URL !== "http://127.0.0.1:3212", "Requires the isolated local preview.");
 test.use({ actionTimeout: 15000 });
-test("an issued order survives a blocked new bin and receives once into an existing bin", async ({ page, playwright, baseURL }) => {
+test("an issued order resumes a previously blocked entry and receives once into the new bin with rollout off", async ({ page, playwright, baseURL }) => {
   const dbUrl = new URL(process.env.DATABASE_URL!);
   if (dbUrl.hostname !== "127.0.0.1" || dbUrl.port !== "55435" || dbUrl.pathname !== "/camera_preview") throw new Error("Isolated database required.");
   const db = new PrismaClient();
@@ -29,7 +29,6 @@ test("an issued order survives a blocked new bin and receives once into an exist
     const ro = await db.repairOrder.create({ data: { organizationId, locationId, vehicleId: vehicle.id, customerId: customer.id, serviceVisitId: visit.id,
       repairOrderNumber: tag, origin: "CUSTOMER_REPAIR", intakeSource: "WALK_IN", openedAt: new Date(), stageStartedAt: new Date(), targetAt: new Date(),
       ownerUserId: owner.id, nextAction: "Synthetic parts recovery" } });
-    const bin = await db.partStockLocation.create({ data: { organizationId, locationId, code: tag, name: "Synthetic existing receiving bin", type: "BIN" } });
     const part = await db.part.create({ data: { organizationId, partNumber: tag, description: "Synthetic spindle", standardCostCents: 500 } });
     const demand = await db.repairPartDemand.create({ data: { organizationId, repairOrderId: ro.id, partId: part.id, quantityRequired: 2, requiredAt: new Date(), createdByUserId } });
     const req = await db.partRequisition.create({ data: { organizationId, demandId: demand.id, requiredAt: new Date(), quantity: 2, comparisonSnapshot: [], createdByUserId, reason: "Synthetic receipt fixture" } });
@@ -49,6 +48,8 @@ test("an issued order survives a blocked new bin and receives once into an exist
     await binSelect.selectOption("__new__");
     await entry.getByLabel("Actual physical bin or shelf name").fill(tag + " new shelf");
     await entry.getByLabel("Packing reference", { exact: true }).fill(tag);
+    // Mimic an unfinished entry saved before receiving-bin creation was unblocked.
+    await page.route("**/api/parts/locations", route => route.fulfill({ status: 400, json: { error: "Parts Operations mutations are not enabled. This workflow is paused or not configured." } }), { times: 1 });
     const denied = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/api/parts/locations"));
     await entry.getByRole("button", { name: /Record receipt$/ }).click();
     expect((await denied).status()).toBe(400);
@@ -58,22 +59,19 @@ test("an issued order survives a blocked new bin and receives once into an exist
       expect((await sales.post("/api/auth/login", { data: { email: "jordan.sales@local.test", password: "dispatch123!" } })).ok()).toBe(true);
       const unauthorized = await sales.post("/api/service-close-parts", { data: { action: "RECEIVE_PURCHASE_ORDER",
         subjectId: po.id, idempotencyKey: randomUUID(), packingSource: tag, receivedAt: new Date().toISOString(),
-        strictRemaining: true, stockLocationId: bin.id, lines: [{ partId: part.id, quantity: 1, unitCostCents: 500, damagedQuantity: 0 }], reason: "Synthetic role check" } });
+        strictRemaining: true, stockLocationId: "unauthorized-bin", lines: [{ partId: part.id, quantity: 1, unitCostCents: 500, damagedQuantity: 0 }], reason: "Synthetic role check" } });
       expect(unauthorized.status()).toBe(403);
     } finally { await sales.dispose(); }
     const recovery = page.getByRole("region", { name: "Unfinished parts entries" });
-    await expect(recovery.getByText(/Creating a new receiving bin is paused/)).toBeVisible();
+    await expect(recovery.getByText(/The purchase order is still saved/)).toBeVisible();
     await page.reload();
-    await recovery.getByLabel("Existing receiving bin").selectOption(bin.id);
-    await db.partStockLocation.update({ where: { id: bin.id }, data: { isActive: false } });
-    await recovery.getByRole("button", { name: "Save receipt to this bin" }).click();
-    await expect(page.getByText(/That receiving bin is no longer available/)).toBeVisible();
-    expect(await db.partReceipt.count({ where: { purchaseOrderId: po.id } })).toBe(0);
-    await db.partStockLocation.update({ where: { id: bin.id }, data: { isActive: true } });
-    await page.reload();
-    await recovery.getByLabel("Existing receiving bin").selectOption(bin.id);
-    await recovery.getByRole("button", { name: "Save receipt to this bin" }).click();
-    await expect.poll(async () => db.partReceipt.count({ where: { purchaseOrderId: po.id, stockLocationId: bin.id } })).toBe(1);
+    const saved = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/api/parts/locations"));
+    await recovery.getByRole("button", { name: "Add storage location and receive" }).click();
+    expect((await saved).status()).toBe(201);
+    await expect.poll(async () => db.partReceipt.count({ where: { purchaseOrderId: po.id } })).toBe(1);
+    const receipt = await db.partReceipt.findFirstOrThrow({ where: { purchaseOrderId: po.id }, include: { stockLocation: true } });
+    expect(receipt.stockLocation).toMatchObject({ name: tag + " new shelf", locationId, type: "BIN" });
+    expect(await db.partStockLocation.count({ where: { locationId, name: tag + " new shelf" } })).toBe(1);
     expect(await db.partPurchaseOrder.count({ where: { requisitionId: req.id } })).toBe(1);
     await page.reload();
     await expect(recovery).toHaveCount(0);

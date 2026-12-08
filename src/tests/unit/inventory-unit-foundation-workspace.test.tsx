@@ -35,14 +35,28 @@ describe("inventory unit foundation workspace", () => {
       version: 2
     };
     const options = { locations: [item.location], users: [], vehicles: [] };
-    const initial = { items: [item], page: 1, pageSize: 25, total: 1, totalPages: 1 };
+    const initial = {
+      items: [item], page: 2, pageSize: 25, total: 36, totalPages: 2,
+      filters: { query: "Toyota", locationId: "loc-1", overdue: true },
+      summary: {
+        asOf: "2026-07-13T23:00:00.000Z", blocked: 12, overdue: 36, waiting: 4,
+        oldestOverdue: { inventoryNumber: "TMS-PAGE-ONE", targetAt: item.targetAt, vehicle: item.vehicle },
+        locations: [{ ...item.location, total: 36, active: 20, blocked: 12, overdue: 36, waiting: 4 }],
+        stages: [{ stage: "INSPECTION", total: 36 }],
+      },
+    };
     const locationHtml = renderToStaticMarkup(<InventoryUnitFoundationWorkspace initial={initial} initialView="locations" options={options} />);
     const agingHtml = renderToStaticMarkup(<InventoryUnitFoundationWorkspace initial={initial} initialView="aging" options={options} />);
 
     expect(locationHtml).toContain("Inventory location health");
     expect(locationHtml).toContain("Main Lot");
     expect(agingHtml).toContain("Aging risk");
-    expect(agingHtml).toContain("1 overdue units");
-    expect(agingHtml).toContain("TMS-1001 - 2019 Toyota Camry");
+    expect(agingHtml).toContain("36 overdue units");
+    expect(agingHtml).toContain("TMS-PAGE-ONE - 2019 Toyota Camry");
+    expect(agingHtml).toContain("1 shown of 36");
+    expect(agingHtml).toContain("Waiting");
+    expect(agingHtml).toContain('name="overdue" checked');
+    expect(agingHtml).toContain('href="/vehicles/inventory/units?view=aging&amp;query=Toyota&amp;locationId=loc-1&amp;overdue=true"');
+    expect(agingHtml).not.toContain('aria-label="Next page"');
   });
 });

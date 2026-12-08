@@ -46,3 +46,4 @@ deploy/docker/import-release-approval.json
 deploy/docker/website-review.env
 deploy/docker/.deployment-storage.lock
 tmp/autobody/browser-fixture.json
+/.next-local-review-*/

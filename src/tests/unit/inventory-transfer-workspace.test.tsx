@@ -27,3 +27,18 @@ it("gives a paused import an actionable recovery path without an apply action", 
   expect(markup).toContain("Review import");
   expect(markup).not.toContain("Import ready rows");
 });
+
+it("offers mapped export files without advertising live publishing", () => {
+  const locations = [{ id: "lot", code: "TMS", name: "Lot" }];
+  const exportMarkup = renderToStaticMarkup(<InventoryTransferWorkspace locations={locations} />);
+  for (const label of ["Inventory report", "Application handoff", "TSV spreadsheet", "JSON records", "Customize columns and headings"]) expect(exportMarkup).toContain(label);
+  const website = renderToStaticMarkup(<InventoryTransferWorkspace locations={locations} initialDestination="website" />);
+  expect(website).toContain("Choose approved snapshot");
+  expect(website).toContain("Download website JSON");
+  expect(website).not.toContain("Download CSV");
+  for (const destination of ["google", "meta"] as const) {
+    const markup = renderToStaticMarkup(<InventoryTransferWorkspace locations={locations} initialDestination={destination} />);
+    expect(markup).toContain("Not connected");
+    expect(markup).not.toContain("Download CSV");
+  }
+});

@@ -58,6 +58,15 @@ export const generateCompactStockLocationCode = (seed = crypto.randomUUID()) => 
 const copy = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
 export const partsRolloutDenied = (message?: string) => Boolean(message?.startsWith("Parts Operations mutations are not enabled."));
 
+export function partsRolloutRecovery(message?: string) {
+  if (!partsRolloutDenied(message)) return null;
+  if (message!.includes("Vehicle operations are paused")) return { setting: "VEHICLE_OPERATIONS_MASTER", explanation: "Vehicle Operations is off or not configured for this store." };
+  if (message!.includes("outside this workflow's pilot")) return { setting: "PARTS_OPERATIONS", explanation: "This account is outside the Parts Operations or Vehicle Operations pilot for this store." };
+  if (message!.includes("preview mode")) return { setting: "PARTS_OPERATIONS", explanation: "Parts Operations or Vehicle Operations is in preview-only mode for this store." };
+  if (message!.includes("This workflow is paused or not configured")) return { setting: "PARTS_OPERATIONS", explanation: "Parts Operations is off or not configured for this store." };
+  return { setting: "PARTS_OPERATIONS", explanation: "A rollout setting blocked the last save at this store." };
+}
+
 export function canReplaceBlockedReceivingBin(progress: CompactPartsEntryProgress, message?: string) {
   const bin = progress.steps.stockLocation;
   return partsRolloutDenied(message) && bin?.path === "/api/parts/locations" && !bin.result

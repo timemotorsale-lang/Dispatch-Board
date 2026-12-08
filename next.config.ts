@@ -5,7 +5,8 @@ const previewOrigins = (process.env.NEXT_DEV_ALLOWED_ORIGINS ?? "").split(",").m
 const nextConfig: NextConfig = {
   allowedDevOrigins: ["127.0.0.1", "localhost", ...previewOrigins],
   distDir: process.env.NEXT_DIST_DIR?.trim() || ".next",
-  serverExternalPackages: ["@prisma/client", "prisma", "tesseract.js"],
+  // ExcelJS is server-only. Let Node load it without bundling unzipper’s optional S3 integration.
+  serverExternalPackages: ["@prisma/client", "exceljs", "prisma", "tesseract.js"],
   outputFileTracingIncludes: {
     "/api/crm/v1/contract-packets": ["./docs/sales-signing-package/final/forms/**/*.pdf", "./public/brand/time-motor-sales-horizontal.png", "./public/forms/minnesota-retail-sale/*.pdf"],
     "/api/crm/v1/cash-sale-forms": ["./docs/sales-signing-package/final/forms/**/*.pdf"],

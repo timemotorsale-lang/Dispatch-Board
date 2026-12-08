@@ -1,17 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { InventoryUnitLifecycleStage, InventoryUnitOperatingState } from "@prisma/client";
+import { inventoryAcquiredDateRange, inventoryAgeBands, inventoryWorklistSorts } from "@/lib/inventory-worklist";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
 import { hashEnterpriseCommand, normalizeEnterpriseCommand } from "@/server/enterprise-command/domain";
 import { createEnterpriseCommandRepository, type EnterpriseCommandRepository } from "@/server/enterprise-command/repository";
 import { describeVehicleOperationsBlock, evaluateVehicleOperationsFeature, type VehicleOperationsFeatureCode } from "@/server/enterprise-command/service";
-import { assertVehicleCapability, type VehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
+import { assertVehicleCapability, evaluateVehicleCapability, type VehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
 import { assertAuthenticatedUser } from "@/server/policies/access";
 import { inventoryUnitAge, normalizeInventoryUnitControlUpdate, normalizeInventoryUnitCreate } from "./domain";
 import { createInventoryUnitRepository, type InventoryUnitRepository } from "./repository";
 import { normalizeCostRecord, summarizeRecordedCosts } from "./cost-domain";
 import { normalizePricing, comparePricing } from "./pricing-domain";
-import { assertPricingAccess } from "./pricing-access";
+import { evaluateIntakeAccess } from "./intake-access";
+import type { InventoryDeskFacts } from "@/lib/inventory-desk";
+import { assertPricingAccess, evaluatePricingAccess } from "./pricing-access";
 
 type Dependencies = { enforceRollout?: boolean; foundationRepository?: EnterpriseCommandRepository; now?: () => Date; organizationId?: string; repository?: InventoryUnitRepository };
 function deps(input: Dependencies) { return { enforceRollout: input.enforceRollout ?? true, foundationRepository: input.foundationRepository ?? createEnterpriseCommandRepository(), now: input.now ?? (() => new Date()), organizationId: input.organizationId ?? INITIAL_ORGANIZATION.id, repository: input.repository ?? createInventoryUnitRepository() }; }
@@ -67,9 +70,11 @@ export async function recordInventoryCost(actor: AuthenticatedUser | null, id: s
   return context.repository.recordCost(command({ actorUserId: user.id, commandType: normalized.action === "RECORD_COST" ? "RECORD_INVENTORY_COST" : "VOID_INVENTORY_COST", expectedVersion: normalized.expectedVersion, idempotencyKey: normalized.idempotencyKey, locationId: unit.locationId, organizationId: context.organizationId, payload, reason: normalized.reason, subjectId: id }), normalized);
 }
 
-export type InventoryUnitSearchQuery = { page?: unknown; pageSize?: unknown; query?: unknown; stage?: unknown; state?: unknown; locationId?: unknown; overdue?: unknown; sort?: unknown };
+export type InventoryUnitSearchQuery = { page?: unknown; pageSize?: unknown; query?: unknown; stage?: unknown; state?: unknown; locationId?: unknown; overdue?: unknown; sort?: unknown; scope?: unknown; age?: unknown };
 export async function listInventoryUnits(actor: AuthenticatedUser | null, query: InventoryUnitSearchQuery, input: Dependencies = {}) {
-  const context = deps(input); await authorize(actor, "INVENTORY_UNIT_VIEW", null, context);
+  const context = deps(input);
+  const viewer = assertAuthenticatedUser(actor);
+  const grants = await context.foundationRepository.listCapabilityGrants(viewer.id, context.organizationId);
   const integer = (value: unknown, fallback: number, maximum: number) => {
     if (value == null || value === "") return fallback;
     const number = Number(value);
@@ -82,22 +87,59 @@ export async function listInventoryUnits(actor: AuthenticatedUser | null, query:
     return value as T;
   };
   const now = context.now();
+  const scope = enumFilter(query.scope, ["open", "all", "closed"] as const, "scope") ?? "open";
+  const locationId = typeof query.locationId === "string" && query.locationId.trim() ? query.locationId.trim() : undefined;
+  const access = { actor: viewer, grants, capability: "INVENTORY_UNIT_VIEW" as const, now };
+  assertVehicleCapability({ ...access, locationId: locationId ?? null });
+  const excludedLocationIds = [...new Set(grants.flatMap(grant => grant.locationId ? [grant.locationId] : []))].filter(id => !evaluateVehicleCapability({ ...access, locationId: id }).allowed);
   const filters = {
     query: typeof query.query === "string" ? query.query.trim().slice(0, 500) : "",
     stage: enumFilter(query.stage, Object.values(InventoryUnitLifecycleStage), "stage"),
-    state: enumFilter(query.state, Object.values(InventoryUnitOperatingState), "state"),
-    locationId: typeof query.locationId === "string" && query.locationId.trim() ? query.locationId.trim() : undefined,
-    overdue: query.overdue === true || query.overdue === "true",
-    sort: enumFilter(query.sort, ["target", "location"] as const, "sort") ?? "target"
+    state: scope === "open" ? enumFilter(query.state, Object.values(InventoryUnitOperatingState), "state") : undefined,
+    locationId,
+    age: scope === "open" ? enumFilter(query.age, inventoryAgeBands.map(band => band.id), "age") : undefined,
+    overdue: scope === "open" && (query.overdue === true || query.overdue === "true"),
+    sort: enumFilter(query.sort, inventoryWorklistSorts, "sort") ?? "target"
   };
   const overdueValues: readonly unknown[] = [undefined, null, "", false, true, "false", "true"];
   if (!overdueValues.includes(query.overdue)) throw new Error("Inventory overdue filter is invalid.");
-  const result = await context.repository.search(context.organizationId, { ...filters, page: integer(query.page, 1, 1_000_000), pageSize: integer(query.pageSize, 25, 100), now });
-  return { ...result, filters, items: result.items.map((item) => ({ ...item, age: inventoryUnitAge({ financialAcquiredAt: item.financialAcquiredAt, now, stageStartedAt: item.stageStartedAt, targetAt: item.targetAt }) })) };
+  const result = await context.repository.search(context.organizationId, { ...filters, scope, excludedLocationIds, acquiredRange: inventoryAcquiredDateRange(filters.age, now), page: integer(query.page, 1, 1_000_000), pageSize: integer(query.pageSize, 25, 100), now });
+  const facts = await worklistFacts(viewer, result.items, grants, context, now);
+  return { ...result, filters, items: result.items.map((item) => ({ ...item, ...(facts.get(item.id) ?? {}), age: listItemAge(item, now) })) };
+}
+
+type ServerDeskFacts = Omit<InventoryDeskFacts, "odometer"> & { odometer: { reading: number; unit: string; observedAt: Date } | null };
+async function worklistFacts(viewer: AuthenticatedUser, units: { id: string; locationId: string; closedAt?: Date | null }[], grants: Awaited<ReturnType<EnterpriseCommandRepository["listCapabilityGrants"]>>, context: ReturnType<typeof deps>, now: Date): Promise<Map<string, { desk: ServerDeskFacts }>> {
+  if (!units.length) return new Map();
+  const fieldAccess = (locationId: string, field: string) => [null, locationId].every(scope => evaluateVehicleCapability({ actor: viewer, grants, locationId: scope, capability: "INVENTORY_UNIT_VIEW", requestedFields: [field], now }).allowed);
+  const pricingAccess = (locationId: string | null) => evaluatePricingAccess({ actor: viewer, grants, locationId, now, requestedFields: ["priceCents"] }).allowed;
+  const allowedPairs = pricingAccess(null) ? units.filter(unit => !unit.closedAt && pricingAccess(unit.locationId)) : [];
+  const [facts, priceRows] = await Promise.all([
+    context.repository.getWorklistFacts(context.organizationId, units.filter(unit => !unit.closedAt).map(unit => unit.id), now),
+    allowedPairs.length ? context.repository.getWorklistPrices(context.organizationId, allowedPairs) : [],
+  ]);
+  const priceByUnit = new Map(priceRows.map(row => [row.id, row.merchandisingPackage?.priceCents ?? null]));
+  const locations = new Map(units.map(unit => [unit.id, unit.locationId]));
+  return new Map(facts.flatMap(fact => {
+    if (locations.get(fact.id) !== fact.locationId || fact.closedAt) return [];
+    const snapshot = fact.vehicle.specificationSnapshot as { specifications?: { trim?: unknown } } | null;
+    const value = snapshot?.specifications?.trim;
+    return [[fact.id, { desk: { trim: typeof value === "string" && fieldAccess(fact.locationId, "trim") ? value.trim().slice(0, 100) : null,
+      color: fieldAccess(fact.locationId, "color") ? fact.vehicle.color : null, odometer: fieldAccess(fact.locationId, "odometer") ? fact.vehicle.odometerObservations[0] ?? null : null,
+      titleStatus: fieldAccess(fact.locationId, "titleStatus") ? fact.titleReadiness[0]?.status ?? null : null,
+      canViewMedia: [null, fact.locationId].every(locationId => evaluateVehicleCapability({ actor: viewer, grants, locationId, capability: "VEHICLE_EVIDENCE_VIEW", now }).allowed),
+      canOpenIntake: [null, fact.locationId].every(locationId => evaluateIntakeAccess({ actor: viewer, grants, locationId, now }).allowed),
+      ...(priceByUnit.has(fact.id) ? { merchandisingPriceCents: priceByUnit.get(fact.id), canOpenPricing: true } : {}),
+    } }]] as const;
+  }));
+}
+function listItemAge(item: {closedAt?: Date | null; financialAcquiredAt: Date; stageStartedAt: Date; targetAt: Date}, now: Date) {
+  const age = inventoryUnitAge({ ...item, now: item.closedAt ?? now });
+  return item.closedAt ? { ...age, overdue: false } : age;
 }
 
 export async function getInventoryUnitDetail(actor: AuthenticatedUser | null, id: string, input: Dependencies = {}) {
-  const context = deps(input); await authorize(actor, "INVENTORY_UNIT_VIEW", null, context); const unit = await context.repository.getDetail(context.organizationId, id); if (!unit) throw new Error("Inventory unit was not found."); return { ...unit, age: inventoryUnitAge({ financialAcquiredAt: unit.financialAcquiredAt, now: context.now(), stageStartedAt: unit.stageStartedAt, targetAt: unit.targetAt }) };
+  const context = deps(input); const viewer = assertAuthenticatedUser(actor); const unit = await context.repository.getDetail(context.organizationId, id); if (!unit) throw new Error("Inventory unit was not found."); await authorize(viewer, "INVENTORY_UNIT_VIEW", unit.locationId, context); const now = context.now(); const grants = await context.foundationRepository.listCapabilityGrants(viewer.id, context.organizationId); const facts = await worklistFacts(viewer, [unit], grants, context, now); return { ...unit, ...(facts.get(unit.id) ?? {}), age: listItemAge(unit, now) };
 }
 
 export async function getInventoryUnitCreateOptions(actor: AuthenticatedUser | null, input: Dependencies = {}) { const context = deps(input); await authorize(actor, "INVENTORY_UNIT_VIEW", null, context); return context.repository.getCreateOptions(context.organizationId); }

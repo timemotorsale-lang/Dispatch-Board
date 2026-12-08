@@ -3,6 +3,7 @@ import path from "node:path";
 import { samplePolicy } from "../../config/sample-policy.mjs";
 import { previewEnabled, projectSnapshot, type PublicSnapshot } from "../lib/domain";
 import { samplePhoto } from "../lib/sample-media";
+import { loadInventoryFeed } from "./inventory-feed";
 
 export async function getListings(): Promise<PublicSnapshot> {
   const policy = samplePolicy(process.env);
@@ -18,9 +19,11 @@ export async function getListings(): Promise<PublicSnapshot> {
       return { source: "UNAVAILABLE", listings: [], error: "Sample inventory is unavailable. No live inventory has been substituted." };
     }
   }
-  if (!process.env.DEALERSHIP_LISTINGS_PATH) return { source: "UNCONFIGURED", listings: [] };
+  if (!process.env.DEALERSHIP_LISTINGS_PATH && !process.env.DEALERSHIP_LISTINGS_FEED_URL) return { source: "UNCONFIGURED", listings: [] };
   try {
-    const source = await fs.readFile(process.env.DEALERSHIP_LISTINGS_PATH, "utf8");
+    const source = process.env.DEALERSHIP_LISTINGS_FEED_URL
+      ? await loadInventoryFeed(process.env.DEALERSHIP_LISTINGS_FEED_URL, process.env.DEALERSHIP_LISTINGS_FEED_KEY)
+      : await fs.readFile(process.env.DEALERSHIP_LISTINGS_PATH!, "utf8");
     if (source.length > 5_000_000) throw new Error("Snapshot is too large.");
     return { source: "PUBLISHED", listings: projectSnapshot(JSON.parse(source), new Date(), { requireLive: true }) };
   } catch {
