@@ -1,6 +1,6 @@
 // This preload runs in both the local Next CLI and its forked dev worker.
 // The owning review launcher refreshes a unique lease while it is running.
-const fs = require("node:fs");
+const fs = process.getBuiltinModule("node:fs");
 const lease = process.env.DISPATCH_LOCAL_REVIEW_LEASE;
 
 if (lease) {
