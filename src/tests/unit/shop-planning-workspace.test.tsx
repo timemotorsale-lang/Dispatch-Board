@@ -267,6 +267,32 @@ describe("Shop Planning diagnostic release workspace", () => {
     expect(markup).not.toContain("Add line to release");
   });
 
+  it.each(["empty", "draft"] as const)("shows a same-order estimate recovery link instead of a decision form for %s estimates", (state) => {
+    const order = {
+      id: "ro-needs-estimate", repairOrderNumber: "RO-TEST", version: 2, stage: "AUTHORIZATION", updatedAt: "2026-12-05T12:00:00.000Z",
+      vehicle: { id: "vehicle-test", vehicleNumber: "VEH-TEST", vin: "TEST-VIN", year: 2020, make: "Example", model: "Vehicle" },
+      customer: null, inventoryUnit: null,
+      serviceVisit: { arrivedAt: "2026-12-05T10:00:00.000Z", concernSummary: "Repair test scope." },
+      advisorUpdates: [], vendorWorks: [], inspectionVersions: [], diagnosisVersions: [],
+      estimateVersions: state === "draft" ? [{ id: "est-draft", version: 1, status: "DRAFT", totalCents: 12500, expiresAt: "2026-12-12T12:00:00.000Z", lineItems: [], authorizations: [] }] : [],
+      repairJobs: [], partDemands: [],
+    };
+    const markup = renderToStaticMarkup(<ShopPlanningWorkspace
+      initial={{ repairOrders: [order], users: [] }}
+      reviewOrderId={order.id}
+      focusStep={4}
+      authorizationEstimateHref="/vehicles/repair-workbench?repairOrderId=ro-needs-estimate&step=estimate&workflow=shop#repair-workflow-action"
+    />);
+    expect(markup).toContain("No presented estimate");
+    expect(markup).toContain("Present estimate version");
+    expect(markup).toContain('href="/vehicles/repair-workbench?repairOrderId=ro-needs-estimate&amp;step=estimate&amp;workflow=shop#repair-workflow-action"');
+    expect(markup).not.toContain("Record authorization decision");
+    expect(markup).not.toContain("Decision actor");
+    expect(markup).not.toContain("Revise current estimate");
+    expect(markup).not.toContain("Update this stage");
+    expect(markup).not.toContain('id="repair-planning-step-3"');
+  });
+
   it("makes accepted authorization approve the exact estimate lines instead of relying on manual line entry", () => {
     const order = {
       id: "ro-auth", repairOrderNumber: "RO-700", version: 5, stage: "AUTHORIZATION", updatedAt: "2026-08-25T12:00:00.000Z",
@@ -276,16 +302,22 @@ describe("Shop Planning diagnostic release workspace", () => {
       advisorUpdates: [], vendorWorks: [],
       inspectionVersions: [{ id: "insp-7", version: 1, summary: "inspected", completedAt: "2026-08-24T21:30:00.000Z" }],
       diagnosisVersions: [{ id: "diag-7", version: 1, cause: "Brake noise confirmed.", proposedCorrection: "Replace brake pads and inspect rotors.", uncertainty: "LOW", technicianUser: { name: "Walter Mechanic" } }],
-      estimateVersions: [{ id: "est-7", version: 1, status: "PRESENTED", totalCents: 32500, expiresAt: "2026-09-08T22:00:00.000Z", lineItems: [
+      estimateVersions: [{ id: "est-7", version: 2, status: "PRESENTED", totalCents: 32500, expiresAt: "2026-09-08T22:00:00.000Z", lineItems: [
         { key: "LINE-1", type: "LABOR", description: "Brake labor", quantity: 1, unitPriceCents: 22500, taxable: false, workTypeCode: "BRAKE", laborGuideMinutes: 90, plannedCorrection: "Replace brake pads" },
         { key: "LINE-2", type: "PART", description: "Brake pads", quantity: 1, unitPriceCents: 10000, taxable: true, workTypeCode: "PARTS", laborGuideMinutes: 0, plannedCorrection: "Install brake pads" },
-      ], authorizations: [] }],
+      ], authorizations: [] }, { id: "est-old", version: 1, status: "SUPERSEDED", totalCents: 10000, expiresAt: "2026-09-08T22:00:00.000Z", lineItems: [], authorizations: [] }],
       repairJobs: [], partDemands: [],
     };
 
-    const markup = renderToStaticMarkup(<ShopPlanningWorkspace initial={{ repairOrders: [order], users: [{ id: "tech-1", name: "Walter Mechanic" }] }} returnTo="/vehicles/repair-workbench?repairOrderId=ro-auth" />);
+    const markup = renderToStaticMarkup(<ShopPlanningWorkspace initial={{ repairOrders: [order], users: [{ id: "tech-1", name: "Walter Mechanic" }] }} focusStep={4} reviewOrderId={order.id} />);
 
     expect(markup).toContain("Attributable authorization");
+    expect(markup).toContain("Current estimate version");
+    expect(markup).toContain("v2");
+    expect(markup).toContain("$325.00");
+    expect(markup).toContain("Revise current estimate");
+    expect(markup).not.toContain("No presented estimate");
+    expect(markup).not.toContain('value="est-old"');
     expect(markup).toContain("Accepted will approve all 2 estimate lines on this exact version.");
     expect(markup).toContain('value="LINE-1, LINE-2"');
     expect(markup).toContain("Enter who made the authorization decision before continuing.");

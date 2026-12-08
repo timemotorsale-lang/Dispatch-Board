@@ -475,11 +475,12 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
     } else {
       const [planning, rate] = await Promise.all([getShopPlanningWorkspace(user), getActiveLaborRate(user)]);
       const focusStep = { inspection: 1, diagnosis: 2, estimate: 3, authorization: 4 }[selected as "inspection" | "diagnosis" | "estimate" | "authorization"];
-      const estimate = params.estimateId ? order.estimateVersions.find(estimate => estimate.id === params.estimateId) : null;
+      const presentedEstimate = order.estimateVersions[0];
+      const estimate = presentedEstimate?.status === "PRESENTED" && presentedEstimate.id === params.estimateId ? presentedEstimate : null;
       const guidedPath = selected === "diagnosis" && chosenPath
         ? ({ MECHANICAL: "DIAGNOSTIC", BODYWORK: "DIRECT_BODY", OUTSIDE_VENDOR: "VENDOR", DETAIL_PREP: undefined, INSPECTION_ONLY: undefined } as const)[chosenPath.value]
         : undefined;
-      tool = <>{estimate && selected !== "estimate" && <EstimateWorkflowNextStep reviewWorkflow repairOrderId={order.id} estimateId={estimate.id} />}{selected === "estimate" && <p><Link href={`/prototype/repair-explorer?${new URLSearchParams({ repairOrderId: order.id, workflow: "review", returnTo: repairReviewHref(order.id, "estimate", context) })}`}>Build estimate in simplified Labor Guide</Link></p>}<ShopPlanningWorkspace key={guidedPath} guidedPath={guidedPath} compactStage={shopView} initial={serialized({ ...planning, repairOrders: [order] })} reviewOrderId={order.id} focusStep={focusStep} estimateNextHref={selected === "estimate" && !closed && (current === "estimate" || current === "authorization") ? `${repairReviewHref(order.id, "authorization", context)}#repair-workflow-action` : undefined} returnTo={home} defaultLaborRate={rate.laborRate} canOverrideLaborRate={canManageSettings(user)} /></>;
+      tool = <>{estimate && selected !== "estimate" && <EstimateWorkflowNextStep reviewWorkflow repairOrderId={order.id} estimateId={estimate.id} />}{selected === "estimate" && <p><Link href={`/prototype/repair-explorer?${new URLSearchParams({ repairOrderId: order.id, workflow: "review", returnTo: repairReviewHref(order.id, "estimate", context) })}`}>Build estimate in simplified Labor Guide</Link></p>}<ShopPlanningWorkspace key={guidedPath} guidedPath={guidedPath} compactStage={shopView} initial={serialized({ ...planning, repairOrders: [order] })} reviewOrderId={order.id} focusStep={focusStep} authorizationEstimateHref={selected === "authorization" ? `${repairReviewHref(order.id, "estimate", context)}#repair-workflow-action` : undefined} estimateNextHref={selected === "estimate" && !closed && (current === "estimate" || current === "authorization") ? `${repairReviewHref(order.id, "authorization", context)}#repair-workflow-action` : undefined} returnTo={home} defaultLaborRate={rate.laborRate} canOverrideLaborRate={canManageSettings(user)} /></>;
     }
     return tool;
   }
