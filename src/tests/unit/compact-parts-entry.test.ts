@@ -142,9 +142,9 @@ describe("compact parts orchestration", () => {
     expect(h.request.mock.calls.some(([path]) => path === "/api/parts/locations")).toBe(false);
     expect(h.request.mock.calls.at(-1)?.[1]).toMatchObject({ stockLocationId: "right-bin" });
   });
-  it("records atomic use after new receipt and resumes only the lost outcome request", async () => {
+  it.each(["Lost outcome response", "Parts Operations mutations are not enabled. This workflow is paused or not configured in Settings > Vehicle Operations."])("resumes only the installation after the receipt is saved: %s", async failure => {
     const h = harness(); const base = h.request.getMockImplementation()!; let fail = true;
-    h.request.mockImplementation(async (path, body) => { if (body.action === "RECORD_RECEIVED_PART_OUTCOME" && fail) { fail = false; throw new Error("Lost outcome response"); } return base(path, body); });
+    h.request.mockImplementation(async (path, body) => { if (body.action === "RECORD_RECEIVED_PART_OUTCOME" && fail) { fail = false; throw new Error(failure); } return base(path, body); });
     const value = { ...input, usage: "USED" as const, usageOccurredAt: "2026-01-03T12:00:00Z", repairJobId: "job", evidence: ["Verified installed pads"] };
     const context = { ...model, repairJobs: [{ id: "job", repairOrderId: "ro", status: "IN_PROGRESS" }] };
     const first = await runCompactPartsEntry(value, context, h); expect(first.status).toBe("RETRY");

@@ -12,7 +12,7 @@ import { useRouter } from "next/navigation";
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
 
 import { CompactPartsEntry, type CompactPartsEntryInput as FormEntry, type CompactPartsEntryResult as FormResult, type CompactPartsPurchaseOrder, type CompactPartsSelection, type CompactPartsReceivedPart, type CompactPartsUsage } from "./compact-parts-entry";
-import { runCompactPartsEntry, compactReceiptRemaining, canReplaceBlockedReceivingBin, partsRolloutDenied, recoveryReceivingBins, replaceBlockedReceivingBin, type CompactPartsEntryInput, type CompactPartsEntryModel, type CompactPartsEntryProgress } from "@/lib/compact-parts-entry";
+import { runCompactPartsEntry, compactReceiptRemaining, canReplaceBlockedReceivingBin, partsRolloutDenied, partsRolloutRecovery, recoveryReceivingBins, replaceBlockedReceivingBin, type CompactPartsEntryInput, type CompactPartsEntryModel, type CompactPartsEntryProgress } from "@/lib/compact-parts-entry";
 import { repairCloseGuidance } from "@/lib/repair-close-guidance";
 import compactStyles from "./service-close-parts-workspace.module.css";
 
@@ -126,7 +126,14 @@ export function resolvePartsEntry(storage: Pick<Storage, "getItem" | "setItem">,
 }
 export function partsEntryRecoveryGuidance(saved: SavedCompactEntry, purchaseOrder?: { status?: string }) {
   if (canReplaceBlockedReceivingBin(saved.progress, saved.message)) return "The purchase order is still saved. Retry to add the storage location you entered, or choose an existing bin at this store.";
-  if (partsRolloutDenied(saved.message)) return "This step is paused by the parts rollout setting. Ask a rollout administrator to review Parts Operations, then retry this saved entry.";
+  const pause = partsRolloutRecovery(saved.message);
+  if (pause) {
+    const receiptSaved = Boolean(saved.progress.input.receiptId || saved.progress.steps.receipt?.result?.id || purchaseOrder?.status === "RECEIVED");
+    const pendingOutcome = saved.progress.steps.outcome && !saved.progress.steps.outcome.result
+      ? saved.progress.input.usage === "USED" ? "recording installation" : saved.progress.input.usage === "RETURN" ? "opening the return follow-up" : null : null;
+    if (receiptSaved && pendingOutcome) return `The receipt is already saved. The last attempt stopped before ${pendingOutcome}. ${pause.explanation} After a rollout administrator checks the setting, retry this saved entry. Do not add or receive the part again.`;
+    return `${pause.explanation} Ask a rollout administrator to check the effective store setting, then retry this saved entry.`;
+  }
   if (saved.message?.includes("PARTS_MANAGE") && saved.message.includes("CAPABILITY_REQUIRED")) return "A staff member with parts access for this store needs to resume this saved entry.";
   if (Object.values(saved.progress.steps).some(step => !step.result?.id)) return saved.message || "The last save was not confirmed. Resume this entry using the details already entered.";
   if (purchaseOrder?.status === "DRAFT") return "This purchase order is a draft and needs approval before receiving. After approval, resume this entry to check the latest status.";
@@ -1415,7 +1422,7 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
           <button type="submit" disabled={busy || resumingParts || refreshNeeded}>Save receipt to this bin</button>
         </form>}
         {binBlocked && item.progress.input.stockLocationName && <p>New storage location: {item.progress.input.stockLocationName}</p>}
-        {!binBlocked && partsRolloutDenied(item.message) && <Link href="/settings/vehicle-operations">Review Parts Operations rollout settings</Link>}
+        {!binBlocked && partsRolloutDenied(item.message) && <Link href={`/settings/vehicle-operations#rollout-${partsRolloutRecovery(item.message)?.setting ?? "PARTS_OPERATIONS"}`}>Review vehicle rollout settings</Link>}
         <button type="button" onClick={() => { setDetailsOpen(true); setMode("order"); }}>Review saved parts records</button>
         {po && <a href={`#parts-po-${encodeURIComponent(po.id)}`} onClick={() => { setDetailsOpen(true); setMode("order"); }}>Review purchase order {po.purchaseOrderNumber}</a>}
         {canResolvePartsEntry(item) && existingOptions.length === 1 && <button type="button" disabled={busy} onClick={() => void selectExistingOrder(existingOptions[0].id, existingOptions[0].partId, item)}>Use existing order</button>}
