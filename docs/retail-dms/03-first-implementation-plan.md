@@ -18,6 +18,8 @@ The [boundaries](01-workspace-boundaries.md) and [route map](02-current-to-targe
 | **R3. Verify with staff roles** | Use a separate test database and synthetic fixtures. Eli and Ancilla test first using appropriate existing capabilities on fixture accounts. Cover authorized cross-trained staff, manager-only exceptions, a mechanic-only or otherwise unauthorized role, and a non-pilot control. Test desktop and mobile. | The workflow and failure tests below pass, or the blocker, evidence and owner are recorded. Legacy links and default landings behave the same with the Retail gate off. |
 | **R4. Opt-in production pilot** | After explicit release approval, deploy with a server-side rollout switch off by default. Enable it for the approved store/group only after normal release checks. Keep the existing workflow available. | Record deployed revision, rollout owner, pilot users/store, before/after health and first-use feedback. Expand only after signed-off pilot results. |
 
+The R milestones above cover the initial workspace and rollout. The [product and delivery blueprint](05-product-and-delivery-blueprint.md#enhancement-milestones) covers the next enhancement. Review E1, the isolated cash-sale continuity proof, before approving E2 screens or activating a live pilot.
+
 ## Cash-retail pilot acceptance
 
 | Case | Expected result |
