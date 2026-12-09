@@ -1,0 +1,13 @@
+.workbench { max-width: 64rem; margin: 0 auto; padding: clamp(1rem, 3vw, 2.25rem); overflow-wrap: anywhere; }
+.workbench header, .workbench details, .next { margin-block: .8rem; padding: 1rem; border: 1px solid var(--border, #a5b0bd); border-radius: .6rem; }
+.workbench h1, .workbench h2, .workbench p { margin-block: .4rem; }
+.workbench summary { cursor: pointer; font-weight: 650; padding-block: .35rem; }
+.workbench li { padding-block: .3rem; }
+.workbench button, .next a { display: inline-block; padding: .55rem .8rem; border: 1px solid currentColor; border-radius: .4rem; margin-block: .3rem; }
+.workbench textarea { display: block; width: 100%; padding: .6rem; margin-block: .4rem; font: inherit; }
+.workbench label { display: block; }
+.workbench :focus-visible { outline: 3px solid currentColor; outline-offset: 2px; }
+.facts { display: grid; gap: .65rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); }
+.facts dt { font-size: .9rem; }
+.facts dd { margin: .2rem 0 0; font-weight: 650; }
+.next { border-inline-start-width: .3rem; }

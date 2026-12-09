@@ -1712,7 +1712,7 @@ const sharedExecutionRecords: CrmNextSharedExecutionRecord[] = [
     crmNextSurface: "Customer workbench CRM task and handoff controls",
     dispatchSurface: "Dispatch Board / My Tasks",
     safety: "The bridge only creates Dispatch work for explicit handoff actions; ordinary CRM tasks remain inside the customer record.",
-    href: "/crm-next/work/attn-michael-overdue-follow-up#dispatch-preview"
+    href: "/crm-next/needs-attention"
   },
   {
     id: "dispatch-context",

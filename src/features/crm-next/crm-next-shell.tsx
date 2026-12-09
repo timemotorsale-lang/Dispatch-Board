@@ -604,7 +604,7 @@ export function CrmNextFrame({ active, children, userName }: { active: "command"
   const links = [
     { id: "command", href: "/crm-next", label: "Command Center", icon: LayoutDashboard },
     { id: "attention", href: "/crm-next/needs-attention", label: "Needs Attention", icon: Bell },
-    { id: "work", href: "/crm-next/work/attn-michael-overdue-follow-up", label: "Work Customer", icon: ClipboardCheck },
+    { id: "work", href: "/crm-next/needs-attention", label: "Work Customer", icon: ClipboardCheck },
     { id: "search", href: "/crm-next/search", label: "Search", icon: Search },
     { id: "pipeline", href: "/crm-next/pipeline", label: "Pipeline", icon: Target },
     { id: "timeline", href: "/crm-next/timeline", label: "Timeline", icon: FileSearch },
@@ -1691,8 +1691,8 @@ export function CrmNextOwnershipSupportView({ model }: { model: CrmNextCommandCe
           <p>Vehicle, finance, payment, case, title, service, rental, issue, and insurance context grouped by customer need.</p>
         </div>
         <div className={styles.quickActions}>
-          <Link className={styles.primaryButton} href="/crm-next/customers/michael-johnson">Customer 360</Link>
-          <Link className={styles.secondaryButton} href="/crm-next/work/attn-michael-overdue-follow-up">Attend Customer</Link>
+          <Link className={styles.primaryButton} href="/crm-next/customers">Find customer</Link>
+          <Link className={styles.secondaryButton} href="/crm-next/needs-attention">Find customer work</Link>
         </div>
       </section>
 
@@ -1734,8 +1734,7 @@ export function CrmNextSharedExecutionView({ model }: { model: CrmNextCommandCen
           <p>Keep customer tasks inside CRM, then create a Dispatch handoff only when operations must execute the work.</p>
         </div>
         <div className={styles.quickActions}>
-          <Link className={styles.primaryButton} href="/crm-next/work/attn-michael-overdue-follow-up#dispatch-task">Create Dispatch handoff</Link>
-          <Link className={styles.secondaryButton} href="/crm-next/needs-attention">Needs Attention</Link>
+          <Link className={styles.primaryButton} href="/crm-next/needs-attention">Find work for Dispatch</Link>
         </div>
       </section>
 
@@ -1865,7 +1864,6 @@ export function CrmNextIntelligenceFoundationView({ model }: { model: CrmNextCom
         </div>
         <div className={styles.quickActions}>
           <Link className={styles.primaryButton} href="/crm-next/needs-attention">Open queue</Link>
-          <Link className={styles.secondaryButton} href="/crm-next/work/attn-michael-overdue-follow-up">Attend customer</Link>
         </div>
       </section>
 

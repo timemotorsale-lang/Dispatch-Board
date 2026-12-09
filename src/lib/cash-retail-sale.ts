@@ -106,6 +106,14 @@ export function cashSaleTotals(price: string, facts: CashSaleFacts) {
   const total = sale + accessories - rebate - trade + payoff + fees + tax, paid = cashCents(facts.paymentReceived);
   return { sale, accessories, rebate, trade, payoff, fees, taxable, tax, total, paid, balance: total - paid };
 }
+export function cashSaleAmountError(total: ReturnType<typeof cashSaleTotals>, facts: CashSaleFacts) {
+  if (total.sale <= 0) return "Enter the agreed vehicle sale price.";
+  if (total.total < 0 || total.balance < 0) return "Review the allowances and payment: the cash sale cannot have a negative price or an overpayment in this packet.";
+  if (total.rebate + total.trade > total.sale + total.accessories) return "Review the trade allowance and rebate; they exceed the sale price.";
+  if (total.trade && !/^[A-HJ-NPR-Z0-9]{17}$/.test(facts.tradeVin)) return "Enter the trade-in vehicle's VIN before using a motor-vehicle trade allowance.";
+  if (total.payoff && !total.trade) return "Record the trade-in allowance before adding its payoff.";
+  return null;
+}
 export function cashSaleError(customer: string, vin: string, price: string, facts: CashSaleFacts, ids: string[]): string | null {
   if (!customer.trim() || /^(Customer not selected|Customer not captured)$/i.test(customer)) return "Select the buyer for this existing deal.";
   if (!/^[A-HJ-NPR-Z0-9]{17}$/.test(vin)) return "Select the inventory vehicle with a valid 17-character VIN.";
@@ -115,11 +123,8 @@ export function cashSaleError(customer: string, vin: string, price: string, fact
   for (const [label, value] of [["delivery", facts.deliveryDate], ["payment", facts.paymentDate], ["insurance expiration", facts.insuranceExpiration], ["promised repair", facts.promiseDue]]) if (value && !date(value)) return `Enter a valid ${label} date.`;
   try {
     const total = cashSaleTotals(price, facts);
-    if (total.sale <= 0) return "Enter the agreed vehicle sale price.";
-    if (total.total < 0 || total.balance < 0) return "Review the allowances and payment: the cash sale cannot have a negative price or an overpayment in this packet.";
-    if (total.rebate + total.trade > total.sale + total.accessories) return "Review the trade allowance and rebate; they exceed the sale price.";
-    if (total.trade && !/^[A-HJ-NPR-Z0-9]{17}$/.test(facts.tradeVin)) return "Enter the trade-in vehicle's VIN before using a motor-vehicle trade allowance.";
-    if (total.payoff && !total.trade) return "Record the trade-in allowance before adding its payoff.";
+    const amountError = cashSaleAmountError(total, facts);
+    if (amountError) return amountError;
     if (facts.taxOverride !== "" && !facts.taxReason) return "Explain the tax override or exemption before generating.";
     if (cashCents(facts.otherFee) && !facts.otherFeeLabel) return "Describe the additional fee.";
     if (total.paid && (!facts.paymentMethod || !facts.paymentReference || !date(facts.paymentDate))) return "Enter the payment method, reference and date for the recorded payment.";

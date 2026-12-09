@@ -20,6 +20,7 @@ export function getAppBreadcrumb(
     return [{ label: "Technician Workspace" }, { label: "My Work" }];
   }
 
+  if (pathname === "/retail") return [{ label: "Retail DMS" }];
   if (pathname === "/command-center") return [{ label: "Command Control Center" }];
   if (pathname === "/manager-workspace") return [{ label: "Manager Workspace" }];
   if (pathname === "/board") return [{ label: "Command Control Center", href: "/command-center" }, { label: "Dispatch", href: "/board" }, { label: dispatchView === "live" ? "Live Board" : "Overview" }];

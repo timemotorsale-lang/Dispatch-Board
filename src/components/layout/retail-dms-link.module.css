@@ -1,0 +1,2 @@
+.desktop { display: inline-flex; }
+@media (max-width: 900px) { .desktop.desktop { display: none; } }

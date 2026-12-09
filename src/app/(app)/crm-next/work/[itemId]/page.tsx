@@ -1,3 +1,4 @@
+import { redirect } from "next/navigation";
 import { CrmNextUnavailable, CrmNextWorkCustomerView } from "@/features/crm-next/crm-next-shell";
 import { normalizeCrmWorkPathId } from "@/features/crm-next/crm-next-work-paths";
 import { requireCurrentUser } from "@/server/auth/current-user";
@@ -45,6 +46,9 @@ export default async function CrmNextWorkPage({ params, searchParams }: CrmNextW
   const initialWorkPath = normalizeCrmWorkPathId(query.workPath);
   let model = await getCrmNextOperationalCommandCenter(user);
   let item = model.attention.find((attentionItem) => attentionItem.id === itemId);
+
+  // Retire the old sidebar bookmark when its sample record is absent from the staff queue.
+  if (!item && itemId === "attn-michael-overdue-follow-up") redirect("/crm-next/needs-attention");
 
   if (!item && itemId.startsWith("customer-read-")) {
     const customerId = decodeURIComponent(itemId.slice("customer-read-".length));

@@ -4,9 +4,23 @@ Retail DMS adds a navigation layer at `/retail`. It does not write inventory, de
 
 ## Open the isolated preview from Windows
 
-If a preview started by automation is not reachable from Edge, start it from a regular Windows PowerShell session using `scripts/start-retail-dms-preview.ps1`. The launcher uses the existing compiled `.next-e2e-retail-build`, creates a fresh loopback-only PostgreSQL cluster, seeds synthetic accounts and a cash draft, and verifies a signed-in request before printing the link. Keep that PowerShell window open while using `http://127.0.0.1:3332/retail`. No production configuration or data is used. Use `-VerifyOnly` for a startup check that stops the preview afterward.
+From Windows PowerShell 5.1 or PowerShell 7 run the following command. The preview requires the project dependencies and local PostgreSQL 18 binaries.
+
+```powershell
+node "C:\workspace\dispatch-retail-dms\scripts\start-retail-dms-preview.mjs" --open
+```
+
+The `--open` option opens Needs Attention using the address of the newly verified preview. Use `--build` when the preview build is missing or needs refreshing. Use `--verify-only` for a disposable two-account save, reload and stale-revision check that stops the server afterward. Keep the terminal open and use the URL printed after the signed-in page check. The launcher prefers web port 3334 and allocates an available loopback port for the synthetic database. Each launch seeds a fresh buyer, unit, cash draft and linked workflow context. The preview manager is `morgan.manager@local.test` and the coordinator is `avery.ops@local.test`. Both synthetic accounts use `dispatch123!`. See the [local walkthrough](14-local-build-review.md).
+
+The server-side `RETAIL_DMS_SHARED_CASH_TERMS` switch enables the approved two-account cash worksheet in the isolated preview. Both accounts must have active access at the same store. Editing keeps the deal owner and records the actual editor. Signed or reviewed evidence and advanced sale states direct staff to the source correction process.
 
 A working navigation preview does not establish cash-sale continuity or authorize a live pilot. Use the [E1 walkthrough and acceptance checks](05-product-and-delivery-blueprint.md#e1-walkthrough-and-acceptance) to prove the deal, active jacket, and physical handoff on the same transaction before activation.
+
+## If several consoles fail to open
+
+An older preview can exhaust its local PostgreSQL connections and show “Couldn't open this console” across otherwise working pages. Launch the updated script in PowerShell and open the URL it prints. It starts a fresh synthetic database with a bounded connection pool, so the new session starts with the original demo fixture. The current launcher prefers port 3334 so it is easier to distinguish from the older preview on 3332. If 3334 is occupied, use the printed URL and sign in again.
+
+Every launch checks Ownership & Support, Customer Timeline, Forms Library, Needs Attention and Search before printing the review address. Verification mode also exercises the core Retail destinations concurrently and tests a shared deal edit.
 
 ## Governed pilot switch
 

@@ -1,3 +1,4 @@
+import { isRetailReceiptMethod } from "@/lib/retail-payment-receipts";
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/client";
@@ -64,7 +65,9 @@ async function resolveDeal(actor: AuthenticatedUser, input: Record<string, unkno
   const draft = draftId ? await db.dealDeskDraft.findFirst({ where: { id: draftId, organizationId, ...(!canManageDeals(actor) ? { ownerUserId: actor.id } : {}) } }) : null;
   if (draftId && !draft) throw new SalesDocumentsError("This deal is not available to your account.", 404);
   const snapshot = record(draft?.snapshot), linked = record(snapshot.jackets)[draft?.pathway || ""], refs = Object.values(record(snapshot.references)).filter((value): value is string => typeof value === "string");
-  const jacket = jacketId || linked || refs.length ? await db.salesDocumentJacket.findFirst({ where: { organizationId, ...(draft ? { pathway: draft.pathway, OR: [...(typeof linked === "string" ? [{ id: linked }] : []), ...(refs.length ? [{ dealReference: { in: refs } }] : [])] } : {}), ...(jacketId ? { id: jacketId } : {}) } }) : null;
+  const jacket = draft?.pathway === "retail-sale"
+    ? await resolveSoldPaperworkPacket(db, organizationId, draft, jacketId || undefined)
+    : jacketId || linked || refs.length ? await db.salesDocumentJacket.findFirst({ where: { organizationId, ...(draft ? { pathway: draft.pathway, OR: [...(typeof linked === "string" ? [{ id: linked }] : []), ...(refs.length ? [{ dealReference: { in: refs } }] : [])] } : {}), ...(jacketId ? { id: jacketId } : {}) } }) : null;
   if (jacketId && !jacket) throw new SalesDocumentsError("This packet is not linked to the selected deal.", 404);
   if (input.expectedCustomerId !== undefined && (
     !text(input.expectedCustomerId) || draft?.customerId !== input.expectedCustomerId || (jacket?.customerId && jacket.customerId !== input.expectedCustomerId)
@@ -322,6 +325,12 @@ export async function manageDealOperations(actor: AuthenticatedUser | null, inpu
         result = { saved: true, receiptId, receiptNumber };
       }
       details = { ...details, ...proposed, businessDate: date, reference, evidence, reason, actorName: user.name };
+      if (input.receiptMethod !== undefined) {
+        if (draft?.pathway !== "retail-sale" || proposed.kind !== "PAYMENT" || !isRetailReceiptMethod(input.receiptMethod)) {
+          throw new SalesDocumentsError("Choose a cash, Zelle, credit card or debit card receipt for this retail payment.");
+        }
+        details.receiptMethod = input.receiptMethod;
+      }
       auditAction = financialAction;
       // Provider references may only identify one original payment/refund per deal.
       if (["PAYMENT", "REFUND"].includes(proposed.kind) && entries.some(entry => entry.kind === proposed.kind && entry.reference.toLowerCase() === String(details.reference).toLowerCase())) throw new SalesDocumentsError("This payment or refund reference is already recorded on this deal.", 409);
