@@ -9,7 +9,7 @@ import { TimeMotorSalesLogo } from "@/components/brand/time-motor-sales-logo";
 import { requireCurrentUser } from "@/server/auth/current-user";
 import { getDefaultLandingRoute, getPermittedWorkspaces } from "@/server/auth/navigation";
 import { WebsiteLaunchLinks } from "@/features/website-console/launch-links";
-import { RetailScorecardLink } from "@/features/retail-dms/retail-scorecard-link";
+import { getRetailIntelligenceScope } from "@/server/retail-dms/intelligence";
 import { getWebsiteDestinations } from "@/features/website-console/destinations";
 
 export default async function CommandCenterHomePage() {
@@ -18,6 +18,7 @@ export default async function CommandCenterHomePage() {
   const retail: NavigationItem | null = await getRetailDmsAccess(user) ? {
     href: RETAIL_DMS_HREF, title: "Retail DMS", description: "Inventory, customers, deals, and sales paperwork.", icon: Store
   } : null;
+  const showRetailScorecard = retail !== null && Boolean(await getRetailIntelligenceScope(user));
   const groups = getNavigationGroups(user)
     .map((group) => ({
       ...group,
@@ -38,7 +39,7 @@ export default async function CommandCenterHomePage() {
         </div>
         <div>
           <span className="ccc-home-status"><i aria-hidden="true" />Enterprise shell active</span>
-          <RetailScorecardLink user={user} />
+          {showRetailScorecard && <Link className="ccc-home-status" href="/command-center/retail">Retail performance</Link>}
           <WebsiteLaunchLinks destinations={getWebsiteDestinations(process.env)} />
         </div>
       </header>
