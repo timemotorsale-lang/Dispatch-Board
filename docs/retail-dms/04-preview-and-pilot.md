@@ -32,13 +32,13 @@ The existing switch cannot enforce observation-only access. Before production ac
 - These server-only settings gate the workspace, not the records. They do not turn on CRM Next, grant paperwork access, or expand inventory, customer, deal, or location permissions. Do not enable a wider module or grant a new role just to make a launcher available.
 - Deploy first with the switch off, verify the existing application, and activate the exact approved accounts only after pilot authorization. Reload or restart using the deployment's configuration mechanism as needed. After disabling, verify direct access and both entry points are gated. Existing transactions remain in their source records.
 
-For the usual GitHub rollout, set the `RETAIL_DMS_PILOT_CONFIG` Actions variable in the `production` environment, then run **Deploy Production** from `main`. Use actual verified IDs for the approved store and accounts. Example shape:
+For the usual GitHub rollout, set the `RETAIL_DMS_PILOT_CONFIG` Actions secret in the `production` environment, then run **Deploy Production** from `main`. Use compact, single-line JSON with verified IDs for the approved store and accounts. Do not store production staff IDs in a repository variable or commit. Example shape:
 
 ```json
 {"mode":"on","organizationId":"org-id","locationId":"store-id","userIds":["eli-id","ancilla-id","brock-id"],"cashEditorIds":["eli-id","ancilla-id"]}
 ```
 
-Use `{"mode":"off"}` and run the same workflow to turn access off. Deleting the variable instead defers to the existing server configuration. The workflow verifies the app container received the requested settings. Test the signed-in entry separately for all three accounts. Brock's inventory approvals still require his existing release authority, including a different requester and approver.
+Use `{"mode":"off"}` and run the same workflow to turn access off. Deleting the secret instead defers to the existing server configuration. The workflow verifies the app container received the requested settings. Test the signed-in entry separately for all three accounts. Brock's inventory approvals still require his existing release authority, including a different requester and approver.
 
 ## Source trace
 
