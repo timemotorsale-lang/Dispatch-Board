@@ -9,6 +9,7 @@ import { canUseOwnDeals } from "@/server/policies/access";
 import { SalesDocumentsError } from "@/server/sales-documents/domain";
 import { resolveSoldPaperworkPacket } from "@/server/sales-documents/sold-paperwork-packet";
 import { getRetailDmsAccess } from "./access";
+import { resolveRetailSharedCashParticipants } from "./pilot-policy";
 
 const termKeys = ["sellingPrice", "accessories", "rebate", "tradeAllowance", "tradePayoff", "docFee", "registrationFee"] as const;
 export type CashTermKey = typeof termKeys[number];
@@ -19,8 +20,11 @@ const factsKey = "retail-sale:cashSaleFacts";
 export async function getRetailSharedCashDraftIds(actor: AuthenticatedUser, database: Database = prisma, draftId?: string) {
   if (process.env.RETAIL_DMS_SHARED_CASH_TERMS !== "on" || !canUseOwnDeals(actor) || !resolveCrmNextAccess(actor, { ownDeals: true }).allowed) return [];
   const scope = await getRetailDmsAccess(actor);
-  const participants = process.env.RETAIL_DMS_USER_IDS?.split(",").map(id => id.trim());
-  if (!scope || participants?.length !== 2 || participants[0] === participants[1] || !participants.includes(actor.id)) return [];
+  const participants = resolveRetailSharedCashParticipants({
+    RETAIL_DMS_USER_IDS: process.env.RETAIL_DMS_USER_IDS,
+    RETAIL_DMS_SHARED_CASH_USER_IDS: process.env.RETAIL_DMS_SHARED_CASH_USER_IDS
+  });
+  if (!scope || !participants?.includes(actor.id)) return [];
   const customerScope = await dealCustomerReadScope(actor, database);
   const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Chicago" }).format(new Date());
   const found = await database.$queryRaw<Array<{ id: string }>>(Prisma.sql`

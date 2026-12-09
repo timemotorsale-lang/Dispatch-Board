@@ -27,9 +27,18 @@ Every launch checks Ownership & Support, Customer Timeline, Forms Library, Needs
 The existing switch cannot enforce observation-only access. Before production activation, prove the [Version 2.0 pilot controls](11-acceptance-and-pilot.md) in isolation. A link into a writable editor leaves the observation boundary. Keep the switch off if that boundary cannot be enforced.
 
 - `RETAIL_DMS_PILOT=on` enables evaluation of the pilot allowlist. Unset or set it to `off` to turn off all entry points and block the route.
-- Set `RETAIL_DMS_ORGANIZATION_ID` to the active deal organization and `RETAIL_DMS_LOCATION_ID` to the approved store. Use up to two exact existing account IDs in `RETAIL_DMS_USER_IDS`, comma-separated. Verify both users have active membership at that store and an eligible retail workspace already.
+- Set `RETAIL_DMS_ORGANIZATION_ID` to the active deal organization and `RETAIL_DMS_LOCATION_ID` to the approved store. Use up to three exact existing account IDs in `RETAIL_DMS_USER_IDS`, comma-separated. Verify every user has active membership at that store and an eligible CRM or Inventory workspace already.
+- For the three-person entry, set `RETAIL_DMS_SHARED_CASH_USER_IDS` to the two approved cash worksheet editors, separate from the three entry accounts. A two-person entry can continue using its original configuration. Inventory access does not turn on shared cash editing or change release authority.
 - These server-only settings gate the workspace, not the records. They do not turn on CRM Next, grant paperwork access, or expand inventory, customer, deal, or location permissions. Do not enable a wider module or grant a new role just to make a launcher available.
 - Deploy first with the switch off, verify the existing application, and activate the exact approved accounts only after pilot authorization. Reload or restart using the deployment's configuration mechanism as needed. After disabling, verify direct access and both entry points are gated. Existing transactions remain in their source records.
+
+For the usual GitHub rollout, set the `RETAIL_DMS_PILOT_CONFIG` Actions variable in the `production` environment, then run **Deploy Production** from `main`. Use actual verified IDs for the approved store and accounts. Example shape:
+
+```json
+{"mode":"on","organizationId":"org-id","locationId":"store-id","userIds":["eli-id","ancilla-id","brock-id"],"cashEditorIds":["eli-id","ancilla-id"]}
+```
+
+Use `{"mode":"off"}` and run the same workflow to turn access off. Deleting the variable instead defers to the existing server configuration. The workflow verifies the app container received the requested settings. Test the signed-in entry separately for all three accounts. Brock's inventory approvals still require his existing release authority, including a different requester and approver.
 
 ## Source trace
 
