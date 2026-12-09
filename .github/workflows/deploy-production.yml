@@ -86,15 +86,17 @@ jobs:
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           RELEASE_REF: ${{ github.ref_name }}
           RELEASE_SHA: ${{ github.sha }}
+          RETAIL_DMS_PILOT_CONFIG: ${{ vars.RETAIL_DMS_PILOT_CONFIG }}
           PRODUCTION_HEALTH_URL: https://dispatch-board.tail0d2437.ts.net/api/health
         run: |
           set -euo pipefail
+          retail_pilot_config_b64="$(printf '%s' "$RETAIL_DMS_PILOT_CONFIG" | base64 -w0)"
 
           ssh -i ~/.ssh/deploy_key \
             -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes \
             "${DEPLOY_USER}@${DEPLOY_HOST}" \
-            "DEPLOY_PATH='${DEPLOY_PATH}' RELEASE_REF='${RELEASE_REF}' RELEASE_SHA='${RELEASE_SHA}' bash -s" <<'REMOTE'
+            "DEPLOY_PATH='${DEPLOY_PATH}' RELEASE_REF='${RELEASE_REF}' RELEASE_SHA='${RELEASE_SHA}' RETAIL_PILOT_CONFIG_B64='${retail_pilot_config_b64}' bash -s" <<'REMOTE'
           set -euo pipefail
 
           fail_preflight() {
@@ -126,6 +128,37 @@ jobs:
           exec 9>"$DEPLOY_PATH/deploy/docker/.deployment-storage.lock"
           flock -n 9 || fail_preflight "another deployment holds the storage lock."
           require_file deploy/docker/.env "production environment file"
+
+          # An unset variable leaves existing server configuration untouched.
+          if [ -n "$RETAIL_PILOT_CONFIG_B64" ]; then
+            pilot_config="$(python3 - "$RETAIL_PILOT_CONFIG_B64" 2>/dev/null <<'PY'
+          import base64, json, re, sys
+
+          def valid_id(value):
+              return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value) is not None
+
+          def valid_ids(values, sizes):
+              return isinstance(values, list) and len(values) in sizes and all(map(valid_id, values)) and len(set(values)) == len(values)
+
+          cfg = json.loads(base64.b64decode(sys.argv[1], validate=True))
+          enabled = (isinstance(cfg, dict) and set(cfg) == {"mode", "organizationId", "locationId", "userIds", "cashEditorIds"}
+                     and cfg["mode"] == "on" and valid_id(cfg["organizationId"]) and valid_id(cfg["locationId"])
+                     and valid_ids(cfg["userIds"], (1, 2, 3)) and valid_ids(cfg["cashEditorIds"], (0, 2))
+                     and set(cfg["cashEditorIds"]).issubset(cfg["userIds"]))
+          if cfg != {"mode": "off"} and not enabled:
+              sys.exit(1)
+          print(json.dumps(cfg))
+          PY
+            )" || fail_preflight "RETAIL_DMS_PILOT_CONFIG is invalid."
+            RETAIL_DMS_PILOT="$(jq -r '.mode' <<< "$pilot_config")"
+            RETAIL_DMS_ORGANIZATION_ID="$(jq -r '.organizationId // ""' <<< "$pilot_config")"
+            RETAIL_DMS_LOCATION_ID="$(jq -r '.locationId // ""' <<< "$pilot_config")"
+            RETAIL_DMS_USER_IDS="$(jq -r '(.userIds // []) | join(",")' <<< "$pilot_config")"
+            RETAIL_DMS_SHARED_CASH_USER_IDS="$(jq -r '(.cashEditorIds // []) | join(",")' <<< "$pilot_config")"
+            RETAIL_DMS_SHARED_CASH_TERMS="$(jq -r 'if (.cashEditorIds // [] | length) == 2 then "on" else "off" end' <<< "$pilot_config")"
+            export RETAIL_DMS_PILOT RETAIL_DMS_ORGANIZATION_ID RETAIL_DMS_LOCATION_ID RETAIL_DMS_USER_IDS
+            export RETAIL_DMS_SHARED_CASH_USER_IDS RETAIL_DMS_SHARED_CASH_TERMS
+          fi
 
           purchase_import_release_enabled=false
           if grep -Eq '^[[:space:]]*PURCHASE_IMPORT_RELEASE_ENABLED[[:space:]]*=[[:space:]]*true[[:space:]]*($|#)' deploy/docker/.env; then
@@ -178,6 +211,10 @@ jobs:
           fi
           compose up -d --remove-orphans
           compose ps
+          if [ -n "$RETAIL_PILOT_CONFIG_B64" ]; then
+            compose exec -T app node -e 'const e=process.env; const p=JSON.parse(Buffer.from(process.argv[1],"base64")); if (e.RETAIL_DMS_PILOT!==p.mode || e.RETAIL_DMS_ORGANIZATION_ID!==(p.organizationId||"") || e.RETAIL_DMS_LOCATION_ID!==(p.locationId||"") || e.RETAIL_DMS_USER_IDS!==(p.userIds||[]).join(",") || e.RETAIL_DMS_SHARED_CASH_USER_IDS!==(p.cashEditorIds||[]).join(",") || e.RETAIL_DMS_SHARED_CASH_TERMS!==((p.cashEditorIds||[]).length===2?"on":"off")) process.exit(1);' "$RETAIL_PILOT_CONFIG_B64" </dev/null
+            echo "Retail DMS pilot settings verified in production app container."
+          fi
           compose exec -T document-reader node deploy/docker/scripts/verify-document-reader.mjs </dev/null
           review_container="$(compose ps -q website-preview)"
           test -n "$review_container" || fail_preflight "private website preview container is missing."

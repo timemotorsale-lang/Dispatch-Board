@@ -84,6 +84,7 @@ services:
       RETAIL_DMS_ORGANIZATION_ID: ${RETAIL_DMS_ORGANIZATION_ID:-}
       RETAIL_DMS_LOCATION_ID: ${RETAIL_DMS_LOCATION_ID:-}
       RETAIL_DMS_USER_IDS: ${RETAIL_DMS_USER_IDS:-}
+      RETAIL_DMS_SHARED_CASH_USER_IDS: ${RETAIL_DMS_SHARED_CASH_USER_IDS-${RETAIL_DMS_USER_IDS:-}}
       # Collections module. OFF hides it completely. REVIEW shows it to the owner and General
       # Manager only and forces every text and email to a dry run.
       COLLECTIONS_MODULE: ${COLLECTIONS_MODULE:-OFF}
