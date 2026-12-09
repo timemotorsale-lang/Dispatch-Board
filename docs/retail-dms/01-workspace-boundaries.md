@@ -11,7 +11,7 @@ Build one dealership platform with three separately navigable workspaces. Start 
 
 The [current-to-target route map](02-current-to-target-route-map.md) identifies what is already present. The [first implementation plan](03-first-implementation-plan.md) defines what to test before opting staff in. Neither this document nor code presence establishes production readiness.
 
-The [product and delivery blueprint](05-product-and-delivery-blueprint.md) applies these boundaries to the next Retail DMS enhancement. Its first proposal is to prove a cash sale across the existing records and actions before adding new staff screens.
+The [product and delivery blueprint](05-product-and-delivery-blueprint.md) applies these boundaries to the next Retail DMS enhancement. Version 2.0 begins with E0 mapping of authorities and permissions. E1 then proves a cash sale across the existing records and actions before adding new staff screens.
 
 ## Workspace responsibilities
 

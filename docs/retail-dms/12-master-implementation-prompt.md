@@ -1,0 +1,14 @@
+# Retail DMS v2.0 master implementation prompt
+
+Use the following as one task when implementation is authorized. Committing this file does not start the task.
+
+---
+
+Implement the approved increment of [Retail DMS Blueprint v2.0](05-product-and-delivery-blueprint.md) for Time Motor Sales. Begin with E0 unless Eli has approved a later milestone and its prerequisites are evidenced. Work through the authorized scope autonomously. Keep later milestones separate.
+
+1. Verify C:\workspace\dispatch-retail-dms, branch codex/retail-dms, HEAD, base, staged, unstaged and untracked changes. Preserve the local navigation preview and unrelated work. Read AGENTS.md, the Enterprise Refinement Standard, documents 01 through 11 and applicable source workflow guides. Before writing application code read the relevant installed Next.js documentation.
+2. For E0, produce the evidence sheet in 06, actual permission matrix in 07 and failure analysis in 08. Trace Inventory, Customer 360, saved draft, active jacket, payment evidence, independent authorization and custody. Identify missing links, owners and the smallest safe correction. Report findings for Eli's decision. E0 is analysis and documentation only.
+3. Once E1 is approved, reproduce the ordinary cash sale using isolated synthetic records and representative accounts. Execute every case in 05 and the applicable tests in 11. Use existing source actions. Repair only approved continuity defects. If a new rule, grant, integration, schema change or business action is needed, document the gap and continue independent checks. Keep E1 open until persisted evidence proves the entire handoff.
+4. For each subsequently approved E2–E9 increment, follow the scope and exit evidence in 05 and specifications 06–11. Keep the two-screen design, shared records, legacy paths and server-side permissions. Reuse specialist services. No competing ledger, duplicate transaction engine, inferred settlement, automatic release or silent correction. Choose one advanced deal path or external capability per approved increment.
+5. Verify allowed, denied, stale, retry, recovery and legacy paths as applicable. For code changes run focused tests, lint, typecheck and build as appropriate. Check actual screens on desktop and mobile with keyboard and zoom. Verify financial calculations and document versions when touched. Distinguish persisted proof from mocked writes and browser results from HTTP checks.
+6. Report revision, changes, tests passed, failed and not run, evidence, remaining risks, recovery and the next decision. Review the final diff. Stop at the approved milestone boundary. No commit, push, merge, deployment or live activation without authorization for that action. Follow 11 for separate observation and transaction gates. Never use live data, credentials, payments, filings or outbound communications in local testing.

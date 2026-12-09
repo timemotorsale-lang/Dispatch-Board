@@ -21,7 +21,7 @@ Add a home at the proposed `/retail` route with four primary links: **Inventory*
 | **Optional tools** | `/vehicles/recon-repair-advisor`, `/vehicles/repair-workbench`, `/vehicles/coo-workbook`, `/collections` | Show each only when the destination is available to the actor under existing rules. Carry vehicle, repair order or customer context only through supported links. No new Collections outreach or eligibility changes. |
 | **Outside Retail** | `/legal-accounting/accounting`, `/board`, `/my-tasks`, `/manager-review` | Keep in Back Office or Dispatch. Link across when needed for an authorized action. Do not expose a privileged document, account or approval via a navigation shortcut. |
 
-For the next enhancement, use the [E1 walkthrough](05-product-and-delivery-blueprint.md#e1-walkthrough-and-acceptance) to verify these routes against one isolated cash transaction. The [preview source trace](04-preview-and-pilot.md#source-trace) distinguishes links found in code from handoffs still requiring runtime proof.
+During E0, map each route to its authoritative identifiers and permissions using the [identity specification](06-transaction-identity.md). Then use the [E1 walkthrough](05-product-and-delivery-blueprint.md#e1-walkthrough-and-acceptance) to verify these routes against one isolated cash transaction. The [preview source trace](04-preview-and-pilot.md#source-trace) distinguishes links found in code from handoffs still requiring runtime proof.
 
 ## How to resolve overlap before coding
 
