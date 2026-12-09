@@ -23,7 +23,11 @@ describe("general production deployment safeguards", () => {
     expect(existsSync(".github/workflows/labor-catalog-staging.yml")).toBe(true);
   });
   it("passes explicit production Retail DMS configuration to the app without replacing host defaults when unset", () => {
-    expect(workflow).toContain("vars.RETAIL_DMS_PILOT_CONFIG");
+    expect(workflow).toContain("secrets.RETAIL_DMS_PILOT_CONFIG");
+    expect(workflow).not.toContain("vars.RETAIL_DMS_PILOT_CONFIG");
+    const mask = workflow.indexOf("::add-mask::");
+    expect(mask).toBeGreaterThan(-1);
+    expect(mask).toBeLessThan(workflow.indexOf("ssh -i"));
     expect(workflow).toContain('if [ -n "$RETAIL_PILOT_CONFIG_B64" ]; then');
     expect(workflow.indexOf("RETAIL_DMS_PILOT_CONFIG is invalid")).toBeLessThan(workflow.indexOf("git checkout --detach"));
     expect(workflow).toContain("Retail DMS pilot settings verified in production app container.");

@@ -86,11 +86,14 @@ jobs:
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           RELEASE_REF: ${{ github.ref_name }}
           RELEASE_SHA: ${{ github.sha }}
-          RETAIL_DMS_PILOT_CONFIG: ${{ vars.RETAIL_DMS_PILOT_CONFIG }}
+          RETAIL_DMS_PILOT_CONFIG: ${{ secrets.RETAIL_DMS_PILOT_CONFIG }}
           PRODUCTION_HEALTH_URL: https://dispatch-board.tail0d2437.ts.net/api/health
         run: |
           set -euo pipefail
           retail_pilot_config_b64="$(printf '%s' "$RETAIL_DMS_PILOT_CONFIG" | base64 -w0)"
+          if [ -n "$retail_pilot_config_b64" ]; then
+            printf '::add-mask::%s\n' "$retail_pilot_config_b64"
+          fi
 
           ssh -i ~/.ssh/deploy_key \
             -o IdentitiesOnly=yes \
