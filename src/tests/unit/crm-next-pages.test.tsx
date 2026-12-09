@@ -84,6 +84,13 @@ describe("CRM Next pages", () => {
     else process.env.CRM_NEXT = originalFlag;
   });
 
+  it("returns the retired sample work bookmark to the staff queue", async () => {
+    process.env.CRM_NEXT = "on";
+    mocks.requireCurrentUser.mockResolvedValue(user(["General Manager"]));
+    await expect(CrmNextWorkPage({ params: Promise.resolve({ itemId: "attn-michael-overdue-follow-up" }) }))
+      .rejects.toMatchObject({ digest: expect.stringContaining("/crm-next/needs-attention") });
+  }, 60000);
+
   it("fails closed when CRM_NEXT is off and preserves fallback routes", async () => {
     process.env.CRM_NEXT = "OFF";
     mocks.requireCurrentUser.mockResolvedValue(user(["General Manager"]));
@@ -107,9 +114,9 @@ describe("CRM Next pages", () => {
     const command = renderToStaticMarkup(await CrmNextPage());
     const attention = renderToStaticMarkup(await CrmNextNeedsAttentionPage());
     const customer = renderToStaticMarkup(await CrmNextCustomerPage({ params: Promise.resolve({ customerId: "michael-johnson" }) }));
-    const work = renderToStaticMarkup(await CrmNextWorkPage({ params: Promise.resolve({ itemId: "attn-michael-overdue-follow-up" }) }));
+    const work = renderToStaticMarkup(await CrmNextWorkPage({ params: Promise.resolve({ itemId: "stale-follow-up" }) }));
     const deliveryWork = renderToStaticMarkup(await CrmNextWorkPage({
-      params: Promise.resolve({ itemId: "attn-michael-overdue-follow-up" }),
+      params: Promise.resolve({ itemId: "stale-follow-up" }),
       searchParams: Promise.resolve({ workPath: "delivery-transport" })
     }));
     const ownershipSupport = renderToStaticMarkup(await CrmNextOwnershipSupportPage());
@@ -181,8 +188,10 @@ describe("CRM Next pages", () => {
     expect(customer).not.toContain("Scan ID front / back");
     expect(customer).not.toContain("Preferred Customer");
     expect(work).toContain("Customer record unavailable");
+    expect(command).toContain('href="/crm-next/needs-attention"');
+    expect(command).not.toContain('href="/crm-next/work/attn-michael-overdue-follow-up"');
     expect(work).toContain("Find a customer");
-    expect(work).not.toContain('href="/crm-next/customers/attn-michael-overdue-follow-up"');
+    expect(work).not.toContain('href="/crm-next/customers/stale-follow-up"');
     expect(work).toContain("Customer file");
     expect(work).toContain("Execution funnel");
     expect(work).toContain("What has happened, what is missing, and what to do next");
@@ -213,7 +222,7 @@ describe("CRM Next pages", () => {
     expect(work).toContain("Attach customer files to this workbench");
     expect(work).toContain("Choose files");
     expect(work).toContain("Open document workflow");
-    expect(work).toContain('href="/crm-next/actions/upload-document?customerId=attn-michael-overdue-follow-up"');
+    expect(work).toContain('href="/crm-next/actions/upload-document?customerId=stale-follow-up"');
     expect(work).toContain("Next Appt.");
     expect(work).toContain("Last Contacted");
     expect(work).toContain("Days Since Activity");

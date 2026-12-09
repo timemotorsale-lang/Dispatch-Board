@@ -45,7 +45,7 @@ export async function dealIdentityOptions(actor: AuthenticatedUser | null, recor
   return { locations: allowed };
 }
 // Shared intake identities are distinct from permission to edit another owner's CRM record.
-async function dealCustomerReadScope(actor: AuthenticatedUser | null, database: Prisma.TransactionClient = prisma) {
+export async function dealCustomerReadScope(actor: AuthenticatedUser | null, database: Prisma.TransactionClient = prisma) {
   const user = requireDealIdentityUser(actor);
   const scope = evaluateUnifiedCrmCustomerReadPolicy(user).recordScope ?? { kind: "OWNER" as const, ownerUserId: user.id };
   if (scope.kind === "ORGANIZATION" || !getPermittedWorkspaces(user).some(workspace => workspace.key === "OPERATIONS_COORDINATOR")) return scope;

@@ -1,0 +1,44 @@
+async function run() {
+  const endpoint = new URL(process.env.DATABASE_URL);
+  if (endpoint.hostname !== "127.0.0.1" || endpoint.port !== process.env.RETAIL_DMS_PREVIEW_DATABASE_PORT || endpoint.pathname !== "/dispatch_retail_browser") {
+    throw new Error("Unexpected fixture database");
+  }
+  const { PrismaClient } = await import("@prisma/client");
+  const db = new PrismaClient();
+  try {
+    const org = "org-time-motor-sales";
+    const manager = await db.user.findUniqueOrThrow({ where: { email: "morgan.manager@local.test" } });
+    const coordinator = await db.user.findUniqueOrThrow({ where: { email: "avery.ops@local.test" } });
+    const customer = await db.customer.upsert({ where: { id: "retail-dms-preview-buyer" },
+      create: { id: "retail-dms-preview-buyer", organizationId: org, customerNumber: "RETAIL-SYN-01", displayName: "Synthetic Retail Preview Buyer", ownerUserId: coordinator.id },
+      update: {} });
+    const vehicle = await db.vehicle.upsert({ where: { id: "retail-dms-preview-vehicle" },
+      create: { id: "retail-dms-preview-vehicle", organizationId: org, vehicleNumber: "RETAIL-SYN-01", stockNumber: "RETAIL-SYN-01", year: 2003, make: "Honda", model: "Accord" },
+      update: {} });
+    const now = new Date();
+    const unit = await db.inventoryUnit.create({ data: {
+      id: "retail-dms-preview-unit", organizationId: org, locationId: process.env.RETAIL_DMS_LOCATION_ID,
+      inventoryNumber: vehicle.stockNumber, vehicleId: vehicle.id, ownerUserId: manager.id,
+      lifecycleStage: "FRONTLINE_READY", financialAcquiredAt: new Date(now.getTime() - 16 * 86400000),
+      stageStartedAt: now, targetAt: now, nextAction: "Review the synthetic cash sale"
+    } });
+    const draft = await db.dealDeskDraft.upsert({ where: { id: "retail-dms-preview-cash" }, create: {
+      id: "retail-dms-preview-cash", organizationId: org, ownerUserId: manager.id, customerId: customer.id, customerName: customer.displayName,
+      pathway: "retail-sale", vehicleReference: vehicle.stockNumber, snapshot: {
+        "retail:previewFixture": process.env.RETAIL_DMS_PREVIEW_FIXTURE_ID,
+        "desk:workflowId": "retail-sale", "desk:selectedPresetId": "retail-cash-one-pay",
+        "desk:identity": { customerId: customer.id, vehicleId: vehicle.id, inventoryUnitId: unit.id },
+        "desk:form": { customerId: customer.id, vehicle: vehicle.stockNumber, amount: "5000" }
+      }
+    }, update: {} });
+    const context = await db.dealWorkflowContext.create({ data: {
+      id: "retail-dms-preview-context", draftId: draft.id, organizationId: org,
+      vehicleId: vehicle.id, inventoryUnitId: unit.id, customerId: customer.id, createdByUserId: manager.id
+    }, include: { draft: true, inventoryUnit: true } });
+    if (context.draft.organizationId !== context.organizationId || context.inventoryUnit.locationId !== process.env.RETAIL_DMS_LOCATION_ID) {
+      throw new Error("Synthetic transaction references did not persist in the selected store");
+    }
+    process.stdout.write("Synthetic cash draft: retail-dms-preview-cash\n");
+  } finally { await db.$disconnect(); }
+}
+run().catch(e => { console.error(e); process.exitCode = 1; });

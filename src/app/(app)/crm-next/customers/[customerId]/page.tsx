@@ -1,3 +1,4 @@
+import { RelatedWorkbenches } from "@/features/retail-dms/related-workbenches";
 import { assertCrmFeatureEnabled } from "@/server/services/crm-rollout-service";
 import { canManageAssignments, canUseOwnDeals } from "@/server/policies/access";
 import { readCustomerWishlist } from "@/server/crm-next/customer-wishlist";
@@ -64,7 +65,7 @@ export default async function CrmNextCustomerPage({ params, searchParams }: CrmN
     canOpenReturningRepair(user),
     canManageAssignments(user) ? assertCrmFeatureEnabled(user, "CRM_CASES").then(() => true, () => false) : Promise.resolve(false),
   ]);
-  return (
+  const view = (
     <CrmNextCustomer360View
       key={JSON.stringify([customer.id, query?.opportunity])}
       canLinkVehicle={canLinkVehicle}
@@ -83,5 +84,6 @@ export default async function CrmNextCustomerPage({ params, searchParams }: CrmN
       initialOpportunityId={typeof query?.opportunity === "string" ? query.opportunity : undefined}
     />
   );
+  return process.env.RETAIL_DMS_PILOT === "on" ? <><RelatedWorkbenches user={user} context={{ customerId: customer.id }} />{view}</> : view;
 }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Bell, Building2, CalendarDays, Columns3, House, Moon, Search, Sun } from "lucide-react";
+import { ArrowLeft, Bell, Building2, CalendarDays, Columns3, Store, House, Moon, Search, Sun } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -27,6 +27,8 @@ import { useAppearance } from "./appearance";
 import inventoryStatusStyles from "./inventory-status.module.css";
 import crmHeaderStyles from "./crm-topbar.module.css";
 import { WorkspaceNavigationToggle } from "./workspace-navigation";
+import { RETAIL_DMS_HREF } from "@/features/retail-dms/routes";
+import retailLinkStyles from "./retail-dms-link.module.css";
 
 type AppTopbarProps = {
   collectionsNavigation?: boolean;
@@ -36,6 +38,7 @@ type AppTopbarProps = {
   navigationId?: string;
   navigationExpanded?: boolean;
   preferredWorkspace?: WorkspaceKey | null;
+  retailDmsNavigation?: boolean;
   showNavigationMenu: boolean;
   user: AuthenticatedUser;
 };
@@ -97,7 +100,7 @@ function formatBusinessDate() {
   }).format(new Date());
 }
 
-export function AppTopbar({ collectionsNavigation = false, commandCenterHome, containedWorkspace = false, onMenuOpen, navigationId, navigationExpanded = false, preferredWorkspace, showNavigationMenu, user }: AppTopbarProps) {
+export function AppTopbar({ collectionsNavigation = false, commandCenterHome, containedWorkspace = false, onMenuOpen, navigationId, navigationExpanded = false, preferredWorkspace, retailDmsNavigation = false, showNavigationMenu, user }: AppTopbarProps) {
   const { appearance, setAppearance } = useAppearance();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -291,6 +294,12 @@ export function AppTopbar({ collectionsNavigation = false, commandCenterHome, co
     </nav>
   );
 
+  const retailLink = retailDmsNavigation && (
+    <Link className={`ccc-home-link ${retailLinkStyles.desktop}`} href={RETAIL_DMS_HREF} aria-current={pathname === RETAIL_DMS_HREF ? "page" : undefined} prefetch={false}>
+      <Store size={15} aria-hidden="true" /><span>Retail DMS</span>
+    </Link>
+  );
+
   return (
     <header className={`app-topbar ccc-topbar${compactDispatch ? " ccc-topbar-dispatch" : ""}${showInventoryStatus ? ` ${inventoryStatusStyles.inventoryHeader}` : ""}${showCrmModeSwitch ? ` ${crmHeaderStyles.header}` : ""}`}>
       {showNavigationMenu ? (
@@ -302,6 +311,7 @@ export function AppTopbar({ collectionsNavigation = false, commandCenterHome, co
             <House size={16} aria-hidden="true" /><span>CCC Home</span>
           </Link>
         ) : null}
+        {retailLink}
         <Link aria-label="Back to My Workspace" title="Back to My Workspace" className="ccc-home-link" href={dispatchBoardReturnHref(user, sourceReturnTo, preferredWorkspace)}>
           <ArrowLeft size={16} aria-hidden="true" /><span>My Workspace</span>
         </Link>
@@ -321,6 +331,7 @@ export function AppTopbar({ collectionsNavigation = false, commandCenterHome, co
           <House size={15} /><span>CCC Home</span>
         </Link>
       ) : null}
+      {retailLink}
       {showDispatchBoardSwitch ? (
         <Link aria-label="Open Dispatch Board console" className="ccc-home-link ccc-dispatch-link ccc-global-exit-link" href={withDispatchBoardReturn("/board", roleWorkspace ? workspaceHome : null)}>
           <Columns3 size={15} /><span>Dispatch Board</span>
@@ -358,7 +369,7 @@ export function AppTopbar({ collectionsNavigation = false, commandCenterHome, co
 
       {showCrmModeSwitch ? <CrmModeSwitch /> : null}
 
-      <MobileToolsNavigation key={pathname} showHome={!compactDispatch} />
+      <MobileToolsNavigation key={pathname} retailDmsNavigation={retailDmsNavigation} showHome={!compactDispatch} />
       <div className="topbar-actions" ref={actionsRef}>
         <div aria-label="Application appearance" className="app-appearance-switch" role="group">
           <button aria-label="Use light appearance" aria-pressed={appearance === "light"} className={appearance === "light" ? "active" : ""} onClick={() => setAppearance("light")} title="Light appearance" type="button"><Sun size={14} /><span>Light</span></button>

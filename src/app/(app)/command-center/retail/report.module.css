@@ -1,0 +1,10 @@
+.report { max-width: 68rem; width: 100%; margin-inline: auto; padding: clamp(.8rem, 3vw, 2rem); overflow-wrap: anywhere; }
+.report h1, .report h2 { margin-block: 1.2rem .55rem; }
+.report p { margin-block: .5rem; }
+.report section { margin-block: 1.5rem; }
+.report details { padding: .7rem .35rem; border-bottom: 1px solid currentColor; }
+.report summary { cursor: pointer; }
+.report strong { margin-inline-start: .4rem; }
+.report li { margin-block: .4rem; }
+.report a { text-decoration: underline; }
+.report :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }

@@ -35,6 +35,7 @@ type AppShellProps = {
   /** Server-decided: show the Collections menu entry (COLLECTIONS_MODULE on + permission). */
   collectionsNavigation?: boolean;
   preferredWorkspace?: WorkspaceKey | null;
+  retailDmsNavigation?: boolean;
   user: AuthenticatedUser;
 };
 
@@ -42,7 +43,7 @@ export function isTasksSidebarCompact(pathname: string, mode: WorkspaceMode) {
   return pathname === "/tasks" && mode !== "standard";
 }
 
-function AppShellContent({ children, collectionsNavigation = false, preferredWorkspace, user }: AppShellProps) {
+function AppShellContent({ children, collectionsNavigation = false, preferredWorkspace, retailDmsNavigation = false, user }: AppShellProps) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -182,10 +183,10 @@ function AppShellContent({ children, collectionsNavigation = false, preferredWor
         </div>
       </>}
       <div className="app-workspace" inert={drawerOpen}>
-        {salesConsole ? <MobileToolsNavigation standalone /> : null}
+        {salesConsole ? <MobileToolsNavigation retailDmsNavigation={retailDmsNavigation} standalone /> : null}
         {!openRepairOrder && <OperatingRhythmReminder />}
         {salesConsole ? null : (
-          <AppTopbar collectionsNavigation={collectionsNavigation} commandCenterHome={commandCenterHome} containedWorkspace={Boolean(managerContext)} onMenuOpen={navigation.openDrawer} navigationId={navigation.id} navigationExpanded={drawerOpen} preferredWorkspace={preferredWorkspace} showNavigationMenu={hasSidebar || focusedNavigation} user={user} />
+          <AppTopbar collectionsNavigation={collectionsNavigation} commandCenterHome={commandCenterHome} containedWorkspace={Boolean(managerContext)} onMenuOpen={navigation.openDrawer} navigationId={navigation.id} navigationExpanded={drawerOpen} preferredWorkspace={preferredWorkspace} retailDmsNavigation={retailDmsNavigation} showNavigationMenu={hasSidebar || focusedNavigation} user={user} />
         )}
         {openRepairOrder && <OperatingRhythmReminder />}
         {dispatchConsole && !tasksConsoleHome && !diagnosticVehicleWorkspace && !openRepairOrder ? <DispatchConsoleHeader preferredWorkspace={preferredWorkspace} user={user} /> : null}

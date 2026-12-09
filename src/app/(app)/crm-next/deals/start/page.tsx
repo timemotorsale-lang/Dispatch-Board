@@ -1,3 +1,4 @@
+import { RelatedWorkbenches } from "@/features/retail-dms/related-workbenches";
 import { CrmNextDealStartView, CrmNextUnavailable } from "@/features/crm-next/crm-next-shell";
 import { requireCurrentUser } from "@/server/auth/current-user";
 import { resolveCrmNextAccess } from "@/server/crm-next/access";
@@ -34,5 +35,8 @@ export default async function CrmNextDealStartPage({ searchParams }: CrmNextDeal
       items: [], nextCursor: null, error: "The customer list could not be loaded. Choose Find customer to retry; your deal entries are retained."
     }))
   ]);
-  return <CrmNextDealStartView canChangeStatus={canChangeDealStatus(user)} captureEnabled={canOpenDocumentLibrary(user)} initialCustomerList={initialCustomerList} reviewTestDrive={resolvedSearchParams?.review === "test-drive"} initialCustomerId={resolvedSearchParams?.customerId} initialWorkflowId={resolvedSearchParams?.pathway} initialVehicleReference={initialVehicleReference} initialVehicleFacts={initialVehicleFacts} model={model} backToCustomerId={resolvedSearchParams?.fromCustomer === "1" ? resolvedSearchParams.customerId : undefined} />;
+  const view = <CrmNextDealStartView canChangeStatus={canChangeDealStatus(user)} captureEnabled={canOpenDocumentLibrary(user)} initialCustomerList={initialCustomerList} reviewTestDrive={resolvedSearchParams?.review === "test-drive"} initialCustomerId={resolvedSearchParams?.customerId} initialWorkflowId={resolvedSearchParams?.pathway} initialVehicleReference={initialVehicleReference} initialVehicleFacts={initialVehicleFacts} model={model} backToCustomerId={resolvedSearchParams?.fromCustomer === "1" ? resolvedSearchParams.customerId : undefined} />;
+  return process.env.RETAIL_DMS_PILOT === "on" && vehicleId && journey?.access.inventory && journey.unit
+    ? <><RelatedWorkbenches user={user} context={{ vehicleId, inventoryUnitId: journey.unit.id }} />{view}</>
+    : view;
 }

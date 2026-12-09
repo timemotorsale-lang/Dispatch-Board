@@ -3,14 +3,15 @@
 import Link from "next/link";
 import { useEffect, useRef } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
-import { Camera, ChevronDown, FileText, House, IdCard, ScanBarcode } from "lucide-react";
+import { Camera, ChevronDown, FileText, House, IdCard, ScanBarcode, Store } from "lucide-react";
 import { captureIntakeHref, captureToolHref, captureTools, MOBILE_HOME_HREF } from "@/features/mobile-capture/capture-navigation";
 import { rememberMobileScroll } from "./mobile-scroll";
+import { RETAIL_DMS_HREF } from "@/features/retail-dms/routes";
 import styles from "./mobile-tools-navigation.module.css";
 
 const toolIcons = { photo: Camera, barcode: ScanBarcode, "id-front": IdCard, "id-barcode": IdCard, document: FileText, "business-card": IdCard };
 
-export function MobileToolsNavigation({ showHome = true, standalone = false }: { showHome?: boolean; standalone?: boolean }) {
+export function MobileToolsNavigation({ showHome = true, standalone = false, retailDmsNavigation = false }: { showHome?: boolean; standalone?: boolean; retailDmsNavigation?: boolean }) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const detailsRef = useRef<HTMLDetailsElement>(null);
@@ -37,6 +38,7 @@ export function MobileToolsNavigation({ showHome = true, standalone = false }: {
 
   return <nav className={`${styles.toolbar} ${standalone ? styles.standalone : ""}`} aria-label="Mobile home and capture tools">
     {showHome ? <Link aria-label="Mobile home" className={styles.home} href={MOBILE_HOME_HREF} prefetch={false}><House aria-hidden="true" size={19} /><span>Home</span></Link> : null}
+    {retailDmsNavigation && <Link aria-label="Retail DMS" aria-current={pathname === RETAIL_DMS_HREF ? "page" : undefined} className={styles.home} href={RETAIL_DMS_HREF} prefetch={false}><Store aria-hidden="true" size={19} /><span>Retail DMS</span></Link>}
     <details className={styles.launcher} ref={detailsRef}>
       <summary aria-label="Scan and capture"><Camera aria-hidden="true" size={19} /><span>Capture</span><ChevronDown aria-hidden="true" size={16} /></summary>
       <div className={styles.panel}>

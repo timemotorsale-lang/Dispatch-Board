@@ -19,7 +19,7 @@ export function soldDealPaperworkHref(draftId: string, requirementId?: string) {
 }
 export const FINANCIAL_KINDS = { AGREED_AMOUNT: "Agreed amount", PAYMENT: "Verified payment", REFUND: "Verified refund", REVERSAL: "Verified reversal" } as const;
 export type DealFinancialKind = keyof typeof FINANCIAL_KINDS;
-export type DealFinancialEntry = { id: string; kind: DealFinancialKind; amountCents: number; businessDate: string; reference: string; evidence: string; reason: string; originalId: string | null; actorName: string; recordedAt: string };
+export type DealFinancialEntry = { receiptMethod?: string; id: string; kind: DealFinancialKind; amountCents: number; businessDate: string; reference: string; evidence: string; reason: string; originalId: string | null; actorName: string; recordedAt: string };
 export function financialEntry(id: string, value: unknown, recordedAt: string): DealFinancialEntry | null {
   const entry = record(value);
   if (!Object.hasOwn(FINANCIAL_KINDS, String(entry.kind)) || !Number.isSafeInteger(entry.amountCents) || Number(entry.amountCents) < (entry.kind === "AGREED_AMOUNT" ? 0 : 1) || !/^\d{4}-\d{2}-\d{2}$/.test(String(entry.businessDate))) return null;
