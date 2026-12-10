@@ -2,7 +2,7 @@ import { requireCurrentUser } from "@/server/auth/current-user";
 import { SalesDocumentsWorkspace } from "@/features/sales-documents/sales-documents-workspace";
 import { listSalesDocumentJackets, getSalesDocumentJacket, requireSalesDocumentsUser } from "@/server/sales-documents/service";
 import { phoneAppOrigin } from "@/lib/phone-document-handoff";
-import { readSoldDealPaperwork } from "@/server/sales-documents/dashboard-operations";
+import { findSoldPaperworkForJacket, readSoldDealPaperwork } from "@/server/sales-documents/dashboard-operations";
 
 export default async function SalesDocumentsPage({ searchParams }: { searchParams: Promise<{ draftId?: string; jacketId?: string; customerId?: string; q?: string; requirementId?: string; scan?: string }> }) {
   const params = await searchParams;
@@ -19,7 +19,11 @@ export default async function SalesDocumentsPage({ searchParams }: { searchParam
       const deal = await readSoldDealPaperwork(actor, params.draftId);
       if (deal.jacketId) selected = await getSalesDocumentJacket(actor, deal.jacketId);
       soldDeal = deal;
-    } else if (params.jacketId) selected = await getSalesDocumentJacket(actor, params.jacketId);
+    } else if (params.jacketId) {
+      const jacket = await getSalesDocumentJacket(actor, params.jacketId);
+      soldDeal = await findSoldPaperworkForJacket(actor, jacket.id);
+      selected = jacket;
+    }
     else jackets = await listSalesDocumentJackets(actor, params.q, "", params.customerId);
     try { requireSalesDocumentsUser(actor, true); canWaive = true; } catch { /* Staff can review; exceptions require elevated access. */ }
   } catch (caught) { error = caught instanceof Error ? caught.message : "Sales Documents is unavailable."; }

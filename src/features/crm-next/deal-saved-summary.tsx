@@ -50,6 +50,7 @@ export function DealSavedSummary({ record, dirty, busy, viewer, viewerId, onNavi
   const inactive = ["ARCHIVED","LOST","CANCELLED"].includes(record.status ?? "");
   const finalized = jacket?.state === "CLOSED";
   const sale = ["SALES","LEASING"].includes(dealGroup(record.pathway));
+  const soldPaperwork = sale && record.status === "SOLD";
   const owner = operations?.staff?.find(person=>person.id === operations.ownerId)?.name || ((operations?.ownerId || summary.ownerId) === viewerId ? viewer : "Assigned staff on record");
   const blockers = jacket?.checklist.filter(item=>item.blocker) ?? [];
   const pendingTasks = operations?.tasks?.filter(task=>!["COMPLETED","CANCELLED"].includes(task.status)) ?? [];
@@ -82,8 +83,8 @@ export function DealSavedSummary({ record, dirty, busy, viewer, viewerId, onNavi
     <div className={styles.summaryLayout}>
       <aside className={styles.summaryTools} aria-label="Saved deal actions"><h2>Next steps</h2>
         <button type="button" disabled={guarded || missingIdentity || summary.pathway === "repairs"} onClick={onPreparePacket}><Printer size={17}/>{record.status === "SOLD" || finalized ? "Prepare / print signing packet" : "Prepare signing packet"}</button>
-        {jacketId && !dirty ? <Link href={record.status === "SOLD" && sale ? `/sales-documents?draftId=${encodeURIComponent(record.id)}` : `/sales-documents?jacketId=${encodeURIComponent(jacketId)}`}><Upload size={17}/>Upload / review signed documents</Link> : <button type="button" disabled={guarded} onClick={()=>onNavigate("documents")}><Upload size={17}/>Documents &amp; uploads</button>}
-        <button type="button" disabled={guarded || missingIdentity} onClick={()=>finalized ? onNavigate("documents") : sale ? onComplete() : onNavigate("completion")}><ClipboardCheck size={17}/>{inactive ? "Deal inactive" : finalized ? "Review final paperwork" : record.status === "SOLD" ? "Complete paperwork" : sale ? "Mark deal sold"  : record.pathway === "daily-rental" ? "Rental checkout & return" : "Assignment / service handoff"}</button>
+        {!soldPaperwork && (jacketId && !dirty ? <Link href={`/sales-documents?jacketId=${encodeURIComponent(jacketId)}`}><Upload size={17}/>Upload / review signed documents</Link> : <button type="button" disabled={guarded} onClick={()=>onNavigate("documents")}><Upload size={17}/>Documents &amp; uploads</button>)}
+        {soldPaperwork && !guarded ? <Link href={"/sales-documents?draftId=" + encodeURIComponent(record.id)}><ClipboardCheck size={17}/>{finalized ? "Review final paperwork" : "Complete paperwork"}</Link> : <button type="button" disabled={guarded || missingIdentity} onClick={()=>finalized ? onNavigate("documents") : sale ? onComplete() : onNavigate("completion")}><ClipboardCheck size={17}/>{inactive ? "Deal inactive" : finalized ? "Review final paperwork" : record.status === "SOLD" ? "Complete paperwork" : sale ? "Mark deal sold"  : record.pathway === "daily-rental" ? "Rental checkout & return" : "Assignment / service handoff"}</button>}
         <button type="button" onClick={()=>onNavigate("terms")}><Pencil size={17}/>{finalized ? "Review saved terms" : "Review / edit terms"}</button>
         <button type="button" onClick={()=>onNavigate("activity")}><History size={17}/>Activity &amp; follow-up</button>
         <button type="button" disabled={remote.loading} onClick={()=>setRefresh(value=>value+1)}><RefreshCw size={17}/>Refresh checklist</button>

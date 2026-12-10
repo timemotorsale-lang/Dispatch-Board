@@ -45,7 +45,7 @@ export async function PATCH(request: Request) {
     if (!body) throw new SalesDocumentsError("Choose a deal action.");
     if (body.action === "CHANGE_PATHWAY") return NextResponse.json(await changeDealPathway(await getCurrentUser(), body));
     if (["DEAL_REMINDER", "DEAL_REASSIGN", "DEAL_FINANCIAL", "DEAL_RENTAL_PAYMENT", "DEAL_MILESTONE"].includes(body.action)) return NextResponse.json(await manageDealOperations(await getCurrentUser(), body));
-    if (["MARK_SOLD", "PREPARE_PAPERWORK", "FINISH", "REOPEN", "MOVE_PENDING", "REQUEST_UNWIND", "CORRECT_DEAL_DATE"].includes(body.action)) return NextResponse.json(await manageDealLifecycle(await getCurrentUser(), body));
+    if (["MARK_SOLD", "PREPARE_PAPERWORK", "FINISH", "REOPEN", "MOVE_PENDING", "REQUEST_UNWIND", "CORRECT_DEAL_DATE", "CHECK_AFTER_SALE_THANK_YOU"].includes(body.action)) return NextResponse.json(await manageDealLifecycle(await getCurrentUser(), body));
     if (body.action !== "ARCHIVE_DUPLICATE") throw new SalesDocumentsError("Choose the archive duplicate action.");
     return NextResponse.json(await archiveDuplicateDealDraft(await getCurrentUser(), body));
   } catch (error) { return failure(error); }

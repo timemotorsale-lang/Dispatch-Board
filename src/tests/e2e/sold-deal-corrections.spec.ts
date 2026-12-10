@@ -133,8 +133,10 @@ test("reopen finalized paperwork, revise the assigned deal and record it sold ag
   await mark.getByRole("button", { name: "Mark deal sold", exact: true }).click();
   await expect.poll(async () => (await prisma.dealDeskDraft.findUniqueOrThrow({ where: { id } })).status).toBe("SOLD");
   await staff.goto(paperwork);
-  await staff.getByRole("button", { name: "Complete sold deal", exact: true }).click();
-  await expect(staff.getByRole("heading", { name: "Sold · finalized" })).toBeVisible();
+  const finalize = staff.getByRole("region", { name: "Finalize sold paperwork" });
+  await finalize.getByRole("button", { name: "Finalize paperwork", exact: true }).click();
+  await finalize.getByRole("button", { name: "Finalize with follow-ups open", exact: true }).click();
+  await expect(staff.getByRole("heading", { name: "Sold · packet finalized" })).toBeVisible();
   await expect(staff.getByRole("button", { name: "Final Packets (2)" })).toBeVisible();
   const saved = await prisma.dealDeskDraft.findUniqueOrThrow({ where: { id } });
   expect(saved).toMatchObject({ dealNumber: draft.dealNumber, status: "SOLD",

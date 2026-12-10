@@ -37,6 +37,12 @@
 }
 .checklistHeading { padding: 8px 0; border-block-end: 1px solid #b8c5ce; font-size: 12px; font-weight: 700; }
 .checklistRows { list-style: none; margin: 0; padding: 0; }
+.soldChecklist { padding: 12px; border: 1px solid #c6d5e5; border-radius: 8px; }
+.soldChecklist > header { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; }
+.soldChecklist > p { margin: 6px 0; }
+.soldChecklist .checklistRow { padding-block: 8px; }
+.soldChecklist .checklistDocument details { font-size: 13px; }
+.soldChecklist summary { cursor: pointer; }
 .checklistRow { padding: 12px 0; border-block-end: 1px solid #dce3e9; }
 .checklistDocument, .checklistActions { display: grid; justify-items: start; gap: 4px; min-width: 0; }
 .checklistDocument small { font-size: 12px; overflow-wrap: anywhere; }
@@ -53,3 +59,16 @@
 .workNote { border-inline-start: 2px solid #c4a457; padding-inline-start: 7px; }
 @media(max-width:600px) { .requirements > li { flex-direction: column; }.workspace header { align-items: start; }.workspace input[type="file"] { width: 100%; } }
 @media(max-width:600px) { .checklistHeading { display: none; } .checklistRow { grid-template-columns: minmax(0, 1fr); gap: 7px; } }
+
+.rowCheck { display: flex; align-items: center; gap: .5rem; }
+.rowCheck input { flex: 0 0 auto; margin: 0; width: 1rem; height: 1rem; accent-color: #277552; }
+.rowEditor { grid-column: 1 / -1; min-width: 0; }
+
+.checklistHeading[hidden] { display: none; }
+.soldChecklist .checklistRow { grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 16px; padding-block: 6px; }
+.soldChecklist .checklistActions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+.soldChecklist .checklistActions :is(button, summary) { padding: .28em .55em; min-height: 32px; }
+.workspace .soldChecklist .rowCheck { display: flex; align-items: center; gap: .5rem; }
+.soldChecklist .rowOptions[open] { flex-basis: 100%; text-align: end; }
+.optionalRows, .supporting { margin-block-start: 6px; }
+@media (max-width: 600px) { .soldChecklist .checklistRow { grid-template-columns: minmax(0, 1fr); } .soldChecklist .checklistActions { justify-content: flex-start; } .soldChecklist .rowOptions[open] { text-align: start; } }

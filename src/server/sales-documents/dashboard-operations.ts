@@ -85,12 +85,34 @@ export async function readSoldDealPaperwork(actor: AuthenticatedUser | null, dra
   if (draft.status === "PENDING" && !isDealCorrectionPending(draft.status, draft.statusHistory) && jacket?.state !== "UNWIND_PENDING") {
     throw new SalesDocumentsError("The selected deal is not available for sold paperwork.", 404);
   }
+  const thankYouReview = await prisma.documentLibraryAuditEvent.findFirst({ where: { organizationId, subjectType: "DEAL", subjectId: draft.id, action: "AFTER_SALE_THANK_YOU_CHECKED" }, orderBy: [{ occurredAt: "desc" }, { id: "desc" }], select: { metadata: true } });
   return {
+    thankYouSent: record(thankYouReview?.metadata).checked === true,
     id: draft.id, revision: draft.revision, dealNumber: String(draft.dealNumber), pathway: draft.pathway,
     customerName: draft.customerName, vehicleReference: draft.vehicleReference, jacketId: jacket?.id ?? null,
     status: draft.status, correctionsSaved: hasSavedDealCorrection(draft.statusHistory), canManage: canManageDeals(user), canEdit: draft.ownerUserId === user.id,
     canChangeStatus: canChangeDealStatus(user), dates: await readDealDates(prisma, organizationId, draft.statusHistory, jacket),
   };
+}
+
+export async function findSoldPaperworkForJacket(actor: AuthenticatedUser, jacketId: string) {
+  if (actor.dealsRestricted) return undefined;
+  const organizationId = org();
+  const jacket = await prisma.salesDocumentJacket.findFirst({ where: { id: jacketId, organizationId }, select: { pathway: true, dealReference: true, dealNumber: true } });
+  if (!jacket || !["SALES", "LEASING"].includes(dealGroup(jacket.pathway))) return undefined;
+  const dealNumber = Number(jacket.dealNumber);
+  const candidates = await prisma.dealDeskDraft.findMany({ where: { organizationId, pathway: jacket.pathway, status: { in: ["SOLD", "PENDING"] },
+    ...(!canManageDeals(actor) ? { ownerUserId: actor.id } : {}), OR: [
+      { id: jacket.dealReference }, { snapshot: { path: ["jackets", jacket.pathway], equals: jacketId } },
+      ...(Number.isInteger(dealNumber) && dealNumber > 0 && dealNumber <= 2147483647 ? [{ dealNumber }] : []),
+    ] }, select: { id: true } });
+  const matches = [];
+  for (const { id } of candidates) {
+    try { const deal = await readSoldDealPaperwork(actor, id); if (deal.jacketId === jacketId) matches.push(deal); }
+    catch (error) { if (!(error instanceof SalesDocumentsError) || ![404, 409].includes(error.status)) throw error; }
+  }
+  if (matches.length > 1) throw new SalesDocumentsError("Multiple saved deals match this packet. Ask a manager to verify the link.", 409);
+  return matches[0];
 }
 
 export async function readDealOperations(actor: AuthenticatedUser | null, input: Record<string, unknown>) {
