@@ -54,7 +54,20 @@ describe("post-sale paperwork checklist", () => {
     expect(html).toContain("Attach receipt (optional)");
     expect(html).toMatch(/aria-label="Mark Title proof done"(?![^>]*disabled)[^>]*>/);
     expect(html).toContain("Upload / scan Title proof");
-    expect(render("CLOSED", true, true, "sold-draft")).toMatch(/aria-label="Payment reviewed"[^>]*disabled/);
+    expect(render("CLOSED", true, true, "sold-draft")).toMatch(/aria-label="Payment reviewed"(?![^>]*disabled)[^>]*>/);
+  });
+
+  it("offers direct upload and notes on a finalized sold deal without the manager correction permission", () => {
+    const html = render("CLOSED", false, false, "sold-draft");
+    expect(html).toContain("Upload / scan Title proof");
+    expect(html).toContain("Add note for Title proof");
+    expect(html).toContain("The final packet stays unchanged");
+    expect(html).not.toContain("Open addendum");
+    expect(html).not.toContain("Upload needed");
+    expect(html).not.toContain("More options");
+    const held = render("UNWIND_PENDING", false, false, "sold-draft");
+    expect(held).not.toContain("Upload / scan Title proof");
+    expect(held).not.toContain("Add note for Title proof");
   });
 
   it("keeps the checklist readable but disallows addenda during unwind", () => {

@@ -12,6 +12,12 @@ describe("optional sales document scanning", () => {
     expect(markup).not.toContain('role="dialog"');
     expect(markup).not.toContain("Save scan to this deal");
   });
+  it("opens the scanner directly for a linked finalized sold deal", () => {
+    const markup = renderToStaticMarkup(<SalesDocumentScan jacket={{ ...jacket, state: "CLOSED" }} soldDraftId="draft-1" initialScan onSaved={vi.fn()} onBusyChange={vi.fn()} />);
+    expect(markup).not.toContain("This jacket is finalized");
+    expect(markup).toContain("Scan paper documents");
+    expect(markup).not.toContain('role="dialog"');
+  });
   it("keeps closed jackets locked even when a phone link requests scanning", () => {
     const markup = renderToStaticMarkup(<SalesDocumentScan jacket={{ ...jacket, state: "CLOSED" }} initialScan onSaved={vi.fn()} onBusyChange={vi.fn()} />);
     expect(markup).toContain("This jacket is finalized");

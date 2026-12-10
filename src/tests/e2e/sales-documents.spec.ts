@@ -63,21 +63,34 @@ test("keeps lease funding separate from a no-charge warranty repair", async ({ p
   console.log(`[warranty-paperwork-preview] ${leasePage} | ${repairPage}`);
 });
 
-test("a sold deal without a packet opens paperwork for that exact deal", async ({ page }) => {
-  test.skip(process.env.PLAYWRIGHT_CAMERA_PREVIEW !== "isolated" || process.env.PLAYWRIGHT_BASE_URL !== "http://127.0.0.1:3212", "Requires the isolated local preview.");
-  test.setTimeout(90000);
+test("a sold deal opens its own checklist and accepts late paperwork without reopening it", async ({ page }) => {
+  const previewUrl = process.env.PLAYWRIGHT_BASE_URL;
+  const expectedDatabase = previewUrl === "http://127.0.0.1:3212" ? "127.0.0.1:55435/camera_preview"
+    : previewUrl === "http://127.0.0.1:3214" ? "127.0.0.1:55436/paperwork_test" : "";
+  test.skip(process.env.PLAYWRIGHT_CAMERA_PREVIEW !== "isolated" || !expectedDatabase, "Requires the isolated local preview.");
+  test.setTimeout(120000);
   const endpoint = "/api/crm/v1/deal-drafts";
   const connection = new URL(process.env.DATABASE_URL!);
-  if (connection.hostname !== "127.0.0.1" || connection.port !== "55435" || connection.pathname !== "/camera_preview") throw new Error("Isolated database required.");
+  if (connection.host + connection.pathname !== expectedDatabase) throw new Error("Isolated database required.");
   expect((await page.request.post("/api/auth/login", { data: { email: "morgan.manager@local.test", password: "dispatch123!" } })).ok()).toBe(true);
   const customerName = `Sold Paperwork Preview ${Date.now()}`;
+  const organizationId = "org-time-motor-sales";
+  const fixture = new PrismaClient();
+  const customer = await (async () => {
+    try {
+      const owner = await fixture.user.findUniqueOrThrow({ where: { email: "morgan.manager@local.test" } });
+      return await fixture.customer.create({ data: { organizationId, customerNumber: randomUUID(), displayName: customerName, ownerUserId: owner.id } });
+    } finally { await fixture.$disconnect(); }
+  })();
   async function soldDeal(vehicleReference: string) {
     const id = randomUUID();
     const db = new PrismaClient();
-    try {
-      await db.vehicle.create({ data: { organizationId: "org-time-motor-sales", vehicleNumber: vehicleReference, make: "Synthetic" } });
-    } finally { await db.$disconnect(); }
-    const created = await page.request.post(endpoint, { data: { id, revision: 0, pathway: "lease-to-own", customerName, vehicleReference, snapshot: { "desk:form": { vehicle: vehicleReference } } } });
+    const vehicle = await (async () => {
+      try {
+        return await db.vehicle.create({ data: { organizationId, vehicleNumber: vehicleReference, make: "Synthetic" } });
+      } finally { await db.$disconnect(); }
+    })();
+    const created = await page.request.post(endpoint, { data: { id, revision: 0, pathway: "lease-to-own", customerId: customer.id, customerName, vehicleReference, snapshot: { "desk:identity": { vehicleId: vehicle.id }, "desk:form": { customerId: customer.id, vehicle: vehicleReference } } } });
     expect(created.ok(), await created.text()).toBe(true);
     const draft = await created.json();
     const marked = await page.request.patch(endpoint, { data: { id, revision: draft.revision, action: "MARK_SOLD" } });
@@ -108,7 +121,7 @@ test("a sold deal without a packet opens paperwork for that exact deal", async (
   await page.getByRole("button", { name: "Open paperwork checklist", exact: true }).click();
   const checklist = page.getByRole("region", { name: "Post-sale paperwork checklist" });
   await expect(checklist).toBeVisible();
-  await expect(checklist.locator("#paperwork-item-lease-agreement")).toContainText("Upload needed");
+  await expect(checklist.locator("#paperwork-item-lease-agreement").getByRole("button", { name: "Upload / scan Signed lease agreement" })).toBeVisible();
   await expect(page).toHaveURL(url => url.pathname + url.search === target);
   await expect(page.getByRole("button", { name: "Camera / scan", exact: true })).toHaveCount(0);
   await page.getByText("Add supporting files", { exact: true }).click();
@@ -174,7 +187,7 @@ test("a sold deal without a packet opens paperwork for that exact deal", async (
   const fundingRow = page.locator("#paperwork-item-funding-proof");
   await expect(fundingRow).toBeVisible();
   const titleRow = page.locator("#paperwork-item-title-assignment");
-  await expect(titleRow).toContainText("Review needed");
+  await expect(titleRow.getByRole("button", { name: "Review & accept DMV / title transfer paperwork" })).toBeVisible();
   await expect(fundingRow).toContainText("No upload required");
   const complete = completion.getByRole("button", { name: "Finalize paperwork", exact: true });
   await expect(complete).toBeEnabled();
@@ -191,29 +204,40 @@ test("a sold deal without a packet opens paperwork for that exact deal", async (
   const closedPacket = await (await page.request.get(packetUrl)).json();
   expect(closedPacket.checklist.find((item: { id: string }) => item.id === "funding-proof").ready).toBe(false);
   expect((await read(first.id)).milestones?.FUNDING?.state).not.toBe("VERIFIED");
-  await expect(fundingRow.getByRole("checkbox", { name: "Payment reviewed" })).toBeDisabled();
-  await titleRow.getByRole("button", { name: "Open addendum", exact: true }).click();
-  await page.getByLabel("Addendum reason").fill("Synthetic correction");
-  await page.getByRole("button", { name: "Open paperwork addendum", exact: true }).click();
-  await expect(page.getByRole("heading", { name: /paperwork addendum open/ })).toBeVisible();
+  await expect(fundingRow.getByRole("checkbox", { name: "Payment reviewed" })).toBeEnabled();
+  await expect(checklist.getByRole("button", { name: "Open addendum", exact: true })).toHaveCount(0);
+  const note = "Waiting on the signed title copy.";
+  await titleRow.getByRole("button", { name: "Add note for DMV / title transfer paperwork" }).click();
+  await titleRow.getByLabel("Brief explanation").fill(note);
+  await titleRow.getByRole("button", { name: "Save note" }).click();
+  await expect(titleRow.getByText(note, { exact: true })).toBeVisible();
+  const latePdf = await PDFDocument.create();
+  latePdf.addPage().drawText("Synthetic additional title proof");
+  await titleRow.getByRole("button", { name: "Upload / scan DMV / title transfer paperwork" }).click();
+  const lateUpload = titleRow.getByRole("region", { name: "Upload deal proof" });
+  await lateUpload.getByLabel("Proof file").setInputFiles({ name: "additional-title.pdf", mimeType: "application/pdf", buffer: Buffer.from(await latePdf.save()) });
+  await lateUpload.getByRole("button", { name: "Upload proof", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Uploaded documents" }).getByText("additional-title.pdf", { exact: true })).toBeVisible();
   await titleRow.getByRole("button", { name: "Review & accept DMV / title transfer paperwork" }).click();
   const review = titleRow.getByRole("form", { name: "Accept deal document" });
   await review.getByRole("checkbox", { name: /I checked the correct/ }).check();
   await review.getByRole("button", { name: "Accept reviewed document" }).click();
-  await expect(titleRow.getByText("Done", { exact: true })).toBeVisible();
+  await expect(titleRow.getByRole("checkbox", { name: "Mark DMV / title transfer paperwork done" })).toBeChecked();
   await fundingRow.getByRole("checkbox", { name: "Payment reviewed" }).click();
   await expect(fundingRow.getByRole("checkbox", { name: "Payment reviewed" })).toBeChecked();
   await page.reload();
-  await expect(titleRow.getByText("Done", { exact: true })).toBeVisible();
+  await expect(titleRow.getByRole("checkbox", { name: "Mark DMV / title transfer paperwork done" })).toBeChecked();
   await expect(fundingRow.getByRole("checkbox", { name: "Payment reviewed" })).toBeChecked();
   expect((await read(first.id)).milestones?.FUNDING?.state).not.toBe("VERIFIED");
-  await complete.click();
-  await expect(page.getByRole("button", { name: "Final Packets (2)", exact: true })).toBeVisible();
+  await expect(titleRow.getByText(note, { exact: true })).toBeVisible();
+  const after = await (await page.request.get(packetUrl)).json();
+  expect(after).toMatchObject({ state: "CLOSED", versions: closedPacket.versions, preservedDocumentIds: closedPacket.preservedDocumentIds });
+  expect(after.documents).toEqual(expect.arrayContaining([expect.objectContaining({ fileName: "additional-title.pdf", reviewed: true })]));
   await page.getByRole("checkbox", { name: "Thank-you sent" }).check();
   await expect(page.getByRole("checkbox", { name: "Thank-you sent" })).toBeChecked();
   await page.reload();
   await expect(page.getByRole("checkbox", { name: "Thank-you sent" })).toBeChecked();
-  await expect(page.getByRole("button", { name: "Final Packets (2)", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Final Packets (1)", exact: true })).toBeVisible();
   await expect(page).toHaveURL(url => url.pathname + url.search === target);
   await expect(page.getByRole("heading", { name: customerName, exact: true })).toBeVisible();
   expect(await read(other.id)).toMatchObject({ jacketId: null, draftRevision: other.revision });

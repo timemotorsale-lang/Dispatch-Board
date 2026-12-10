@@ -72,3 +72,7 @@
 .soldChecklist .rowOptions[open] { flex-basis: 100%; text-align: end; }
 .optionalRows, .supporting { margin-block-start: 6px; }
 @media (max-width: 600px) { .soldChecklist .checklistRow { grid-template-columns: minmax(0, 1fr); } .soldChecklist .checklistActions { justify-content: flex-start; } .soldChecklist .rowOptions[open] { text-align: start; } }
+
+.workspace .noteEditor { display: flex; flex-wrap: wrap; align-items: end; gap: 6px 10px; max-width: 42rem; }
+.noteEditor label { display: grid; gap: 3px; flex: 1 1 16rem; min-width: 0; }
+.soldChecklist .correction { font-size: .85em; margin-block: 6px; }
