@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/client";
 import type { AuthenticatedUser } from "@/server/auth/store";
@@ -17,9 +18,9 @@ import { readDealDates } from "./deal-dates";
 const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 export async function manageDealLifecycle(actor: AuthenticatedUser | null, raw: Record<string, unknown>) {
   const action = String(raw.action || "");
-  if (!["MARK_SOLD", "PREPARE_PAPERWORK", "FINISH", "REOPEN", "MOVE_PENDING", "REQUEST_UNWIND", "CORRECT_DEAL_DATE"].includes(action)) throw new SalesDocumentsError("Choose a supported deal action.");
+  if (!["MARK_SOLD", "PREPARE_PAPERWORK", "FINISH", "REOPEN", "MOVE_PENDING", "REQUEST_UNWIND", "CORRECT_DEAL_DATE", "CHECK_AFTER_SALE_THANK_YOU"].includes(action)) throw new SalesDocumentsError("Choose a supported deal action.");
   const user = requireOwnDealUser(actor);
-  if (action !== "PREPARE_PAPERWORK" && !canChangeDealStatus(user)) throw new SalesDocumentsError("A General Manager has turned off your deal status changes. You can still open and edit your assigned deal.", 403);
+  if (!["PREPARE_PAPERWORK", "CHECK_AFTER_SALE_THANK_YOU"].includes(action) && !canChangeDealStatus(user)) throw new SalesDocumentsError("A General Manager has turned off your deal status changes. You can still open and edit your assigned deal.", 403);
   if (["REOPEN", "REQUEST_UNWIND"].includes(action)) requireSalesDocumentsUser(user, true);
   if (action === "REQUEST_UNWIND" && !canManageDeals(user)) throw new SalesDocumentsError("A deal manager must start unwind review.", 403);
   if (typeof raw.id !== "string" || !Number.isInteger(raw.revision)) throw new SalesDocumentsError("Refresh this deal before continuing.", 409);
@@ -39,7 +40,7 @@ export async function manageDealLifecycle(actor: AuthenticatedUser | null, raw: 
     if (isDealUnwindPending(draft.status, draft.statusHistory) && action !== "REQUEST_UNWIND") {
       throw new SalesDocumentsError("An unwind review is pending. No refund or funds reversal has been confirmed.", 409);
     }
-    const checkPaperworkIdentity = ["PREPARE_PAPERWORK", "FINISH", "MOVE_PENDING", "REQUEST_UNWIND", "CORRECT_DEAL_DATE"].includes(action) || (action === "MARK_SOLD" && correctionPending);
+    const checkPaperworkIdentity = ["PREPARE_PAPERWORK", "FINISH", "MOVE_PENDING", "REQUEST_UNWIND", "CORRECT_DEAL_DATE", "CHECK_AFTER_SALE_THANK_YOU"].includes(action) || (action === "MARK_SOLD" && correctionPending);
     const jacket = checkPaperworkIdentity
       ? await resolveSoldPaperworkPacket(database, organizationId, draft, typeof raw.jacketId === "string" ? raw.jacketId : undefined)
       : linkedId || references.length ? await database.salesDocumentJacket.findFirst({ where: { organizationId, pathway: draft.pathway, ...(typeof linkedId === "string" ? { id: linkedId } : { dealReference: { in: references.filter((value): value is string => typeof value === "string") } }) }, include: { versions: { orderBy: { version: "asc" }, select: { disposition: true, finalizedAt: true } } } }) : null;
@@ -50,6 +51,16 @@ export async function manageDealLifecycle(actor: AuthenticatedUser | null, raw: 
     if (action === "PREPARE_PAPERWORK" && jacket && jacketIds[draft.pathway] === jacket.id) return { id: draft.id, jacketId: jacket.id, revision: draft.revision, status: draft.status, state: jacket.state };
     if ((action === "FINISH" && jacket?.state === "CLOSED" && jacketIds[draft.pathway] === jacket.id) || (action === "REQUEST_UNWIND" && jacket?.state === "UNWIND_PENDING")) return { id: draft.id, jacketId: jacket.id, revision: draft.revision, status: draft.status, state: jacket.state };
     if (draft.revision !== raw.revision) throw new SalesDocumentsError("This deal changed in another window. Refresh this panel before continuing.", 409);
+    if (action === "CHECK_AFTER_SALE_THANK_YOU") {
+      requireSalesDocumentsUser(user);
+      if (draft.status !== "SOLD" || !jacket || typeof raw.checked !== "boolean") throw new SalesDocumentsError("Open the paperwork checklist on a sold deal first.", 409);
+      const changed = await database.dealDeskDraft.updateMany({ where: { id: draft.id, organizationId, status: "SOLD", revision: draft.revision }, data: { revision: { increment: 1 } } });
+      if (changed.count !== 1) throw new SalesDocumentsError("This deal changed. Reload before checking off the follow-up.", 409);
+      await database.documentLibraryAuditEvent.create({ data: { organizationId, subjectType: "DEAL", subjectId: draft.id,
+        action: "AFTER_SALE_THANK_YOU_CHECKED", note: raw.checked ? "Staff confirmed a thank-you was sent outside this checklist." : "Staff reopened the thank-you task.",
+        actorUserId: user.id, idempotencyKey: randomUUID(), metadata: { checked: raw.checked } } });
+      return { id: draft.id, revision: draft.revision + 1, checked: raw.checked };
+    }
     if (action === "CORRECT_DEAL_DATE") {
       requireSalesDocumentsUser(user);
       const field = raw.field;

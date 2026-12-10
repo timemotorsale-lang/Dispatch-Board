@@ -206,7 +206,7 @@ export function DealDraftWorkspace({ canChangeStatus = true, initialCustomerId, 
     changes.current += 1; setHasUnsaved(true); setMessage("Unsaved changes"); clearTimeout(timer.current);
     if (!blocked.current) timer.current = setTimeout(() => { void save(); }, 1000);
   }, [save]);
-  const openLifecycle = useCallback(async (action: DealLifecycleAction) => {
+  const openLifecycle = useCallback(async (action: DealLifecycleAction | "FINISH") => {
     if (!canChangeStatus || !await save()) return;
     if (action === "FINISH") {
       router.push(`/sales-documents?${new URLSearchParams({ draftId: id.current })}`);

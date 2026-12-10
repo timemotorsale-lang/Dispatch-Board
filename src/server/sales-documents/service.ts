@@ -18,6 +18,8 @@ import { prepareClosingReview } from "./closing-review";
 import { MAX_SALES_SCAN_PAGES } from "@/features/mobile-capture/document-pdf";
 import { assessSalesDocument, isExcludedSalesDocument } from "@/lib/sales-document-audit";
 import { dealOrganization } from "@/server/deal-continuity/identities";
+import { canManageAssignments } from "@/server/policies/access";
+import { resolveSoldPaperworkPacket } from "./sold-paperwork-packet";
 import { dealGroup } from "@/lib/deal-dashboard";
 import { isRentalPathway } from "@/lib/rental-operations";
 
@@ -102,6 +104,7 @@ function view(jacket: Jacket) {
     customerId: jacket.customerId, customerName: jacket.customerName, vehicleReference: jacket.vehicleReference, vin: jacket.vin, stockNumber: jacket.stockNumber,
     state: jacket.state, revision: jacket.revision, phase, requirements: requirements(jacket), checklist,
     closingReview, closingReadiness: closingReviewSummary(closingReview, jacket.revision),
+    preservedDocumentIds: [...new Set(jacket.versions.flatMap(version => (version.snapshot as unknown as { documents?: JacketDocument[] }).documents?.map(doc => doc.id) ?? []))],
     documents: docs, updatedAt: jacket.updatedAt.toISOString(),
     excludedDocumentCount: jacket.packet.documents.filter(({ document }) => isExcludedSalesDocument(document.classificationSnapshot)).length,
     versions: jacket.versions.map((item) => ({ id: item.id, version: item.version, phase: item.phase, disposition: item.disposition, finalizedAt: item.finalizedAt.toISOString(), finalizedBy: text(metadata(item.snapshot).finalizedByName) || item.finalizedByUserId })),
@@ -292,7 +295,25 @@ export async function updateSalesDocumentJacket(actor: AuthenticatedUser | null,
       await audit(db, jacket, user, "UNWIND_REQUESTED", `${note} Review pending. Original final packets preserved. Customer refunds, lender funding, title, vehicle return and tax corrections must be reconciled separately. No funds were reversed.`);
     } else {
       if (["CLOSED", "UNWIND_PENDING"].includes(jacket.state) || (jacket.state === "DELIVERED_FUNDING_PENDING" && !completingSale)) throw new SalesDocumentsError("Finalized documents are preserved. A manager must open an addendum before corrections. Unwind requests require financial review.", 409);
-      if (raw.action === "EXCLUDE_DOCUMENT") {
+      if (raw.action === "REVIEW_PAPERWORK_PAYMENT" || raw.action === "CHECK_SOLD_PAPERWORK_ITEM") {
+        if (user.dealsRestricted || typeof raw.checked !== "boolean" || !["SALES", "LEASING"].includes(dealGroup(jacket.pathway))) throw new SalesDocumentsError("Use the paperwork checklist on an accessible sold deal.", 403);
+        const draft = await db.dealDeskDraft.findFirst({ where: { id: text(raw.draftId), organizationId: jacket.organizationId, status: "SOLD", pathway: jacket.pathway,
+          ...(!canManageAssignments(user) || !resolveDocumentLibraryPermission({ actor: user, action: "waiveRequirement", linkedRecordAccess: true }).allowed ? { ownerUserId: user.id } : {}),
+        } });
+        if (!draft) throw new SalesDocumentsError("This sold deal is not available to your account.", 404);
+        await resolveSoldPaperworkPacket(db, jacket.organizationId, draft, jacket.id);
+        const payment = raw.action === "REVIEW_PAPERWORK_PAYMENT";
+        const requirementId = payment ? "funding-proof" : raw.requirementId;
+        const reqs = requirements(jacket), item = reqs.find(item => item.id === requirementId && item.phase === "CLOSING");
+        if (!item || (!payment && item.id === "funding-proof") || item.notNeeded) throw new SalesDocumentsError("Choose an applicable item on this sold deal.", 409);
+        const field = payment ? "paymentPaperworkReview" : "staffPaperworkCheck";
+        if (raw.checked) { item[field] = { by: user.id, at: new Date().toISOString() }; delete item.workStatus; }
+        else delete item[field];
+        await db.salesDocumentJacket.update({ where: { id }, data: { requirements: json(reqs) } });
+        await audit(db, jacket, user, payment ? (raw.checked ? "PAPERWORK_PAYMENT_REVIEWED" : "PAPERWORK_PAYMENT_REOPENED") : (raw.checked ? "PAPERWORK_ITEM_CHECKED" : "PAPERWORK_ITEM_REOPENED"),
+          payment ? (raw.checked ? "Payment reviewed for paperwork only. No payment posted or funding verified." : "Payment checklist reopened. Payment and funding records are unchanged.")
+            : item.label + (raw.checked ? ": staff marked task complete. No document was accepted by this action." : ": staff reopened the task."), { requirementId: item.id });
+      } else if (raw.action === "EXCLUDE_DOCUMENT") {
         const document = jacket.packet.documents.find(item => item.documentId === raw.documentId)?.document;
         if (!document) throw new SalesDocumentsError("Document is not part of this jacket.", 404);
         if (!note) throw new SalesDocumentsError("Record why this attachment was uploaded by mistake.");
