@@ -77,6 +77,33 @@ describe("existing-deal lifecycle transaction", () => {
     await expect(manageDealLifecycle(actor(["Sales"]), request())).resolves.toMatchObject({ state: "CLOSED", status: "SOLD" });
     expect(jacket.versions.map(version => version.disposition)).toEqual(["CLOSED", "DELIVERED_FUNDING_PENDING"]);
   });
+  it("lets the owner record a short explanation on closed paperwork without reopening the packet", async () => {
+    jacket.state = "CLOSED";
+    jacket.requirements = [{ id: "lease-agreement", label: "Signed lease", phase: "CLOSING", required: true, signed: true }];
+    const saved = await updateSalesDocumentJacket(actor(["Sales"]), jacket.id, {
+      action: "SAVE_SOLD_PAPERWORK_NOTE", draftId: draft.id, requirementId: "lease-agreement", revision: 5, note: "  Waiting for the original.  ",
+    });
+    expect(saved).toMatchObject({ state: "CLOSED", revision: 6, checklist: expect.arrayContaining([
+      expect.objectContaining({ id: "lease-agreement", ready: false, paperworkNote: { by: "staff-1", at: expect.any(String), note: "Waiting for the original." } }),
+    ]) });
+    expect(mocks.draft.mock.calls[0][0].where).toMatchObject({ organizationId: "test-org", ownerUserId: "staff-1", status: "SOLD" });
+    expect(mocks.version).not.toHaveBeenCalled();
+    expect(mocks.draftUpdate).not.toHaveBeenCalled();
+    expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ action: "PAPERWORK_NOTE_SAVED" }) }));
+  });
+  it("rejects late paperwork actions on another deal, a stale revision, or an unwind hold", async () => {
+    jacket.state = "CLOSED";
+    jacket.requirements = [{ id: "funding-proof", label: "Payment proof", phase: "CLOSING", required: true, signed: false }];
+    const body = { action: "REVIEW_PAPERWORK_PAYMENT", draftId: draft.id, checked: true, revision: 5 };
+    await expect(updateSalesDocumentJacket(actor(["Sales"]), jacket.id, { ...body, revision: 4 })).rejects.toMatchObject({ status: 409 });
+    const mismatch = { ...draft, snapshot: { jackets: { "lease-to-own": "other-packet" } } };
+    mocks.draft.mockResolvedValueOnce(mismatch);
+    await expect(updateSalesDocumentJacket(actor(["Sales"]), jacket.id, body)).rejects.toMatchObject({ status: 409 });
+    jacket.state = "UNWIND_PENDING";
+    await expect(updateSalesDocumentJacket(actor(["Sales"]), jacket.id, body)).rejects.toMatchObject({ status: 409 });
+    expect(mocks.jacketUpdate).not.toHaveBeenCalled();
+    expect(mocks.audit).not.toHaveBeenCalled();
+  });
   it("creates and closes one jacket in the same action when the recorded sale has none", async () => {
     draft.snapshot = {};
     const action = { action: "FINISH", id: draft.id, revision: 3 };

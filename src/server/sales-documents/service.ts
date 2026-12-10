@@ -189,14 +189,40 @@ async function storedBytes(reference: string, checksum: string) {
   return bytes;
 }
 
-export async function saveSalesDocument(actor: AuthenticatedUser | null, id: string, input: { bytes: Uint8Array; fileName: string; contentType: string; documentType: string; generated?: boolean; generationFingerprint?: string; signed?: boolean; expectedRevision?: number; captureMethod?: "DOCUMENT_SCAN" }) {
+async function requireLinkedSoldPaperwork(db: Transaction, jacket: Jacket, user: AuthenticatedUser, draftId: unknown) {
+  if (!text(draftId) || user.dealsRestricted || !["SALES", "LEASING"].includes(dealGroup(jacket.pathway))) {
+    throw new SalesDocumentsError("Open the checklist on an accessible sold deal.", 403);
+  }
+  const draft = await db.dealDeskDraft.findFirst({ where: { id: text(draftId), organizationId: jacket.organizationId, status: "SOLD", pathway: jacket.pathway,
+    ...(!canManageAssignments(user) || !resolveDocumentLibraryPermission({ actor: user, action: "waiveRequirement", linkedRecordAccess: true }).allowed ? { ownerUserId: user.id } : {}),
+  } });
+  if (!draft) throw new SalesDocumentsError("This sold deal is not available to your account.", 404);
+  await resolveSoldPaperworkPacket(db, jacket.organizationId, draft, jacket.id);
+}
+
+function soldPaperworkTypeAllowed(jacket: Jacket, type: string) {
+  return type === "supplemental" || requirements(jacket).some(item => item.id === type && item.phase === "CLOSING");
+}
+
+export async function saveSalesDocument(actor: AuthenticatedUser | null, id: string, input: { bytes: Uint8Array; fileName: string; contentType: string; documentType: string; generated?: boolean; generationFingerprint?: string; signed?: boolean; expectedRevision?: number; soldDraftId?: string; captureMethod?: "DOCUMENT_SCAN" }) {
   const user = requireSalesDocumentsUser(actor);
   const jacket = await findJacket(id);
   const documentType = normalizeSalesDocumentType(text(input.documentType)) || "supplemental";
   if (documentType === SECURE_POA_ID && (input.generated || !jacket.customerId || !jacket.vin || !requirements(jacket).some(item => item.id === SECURE_POA_ID))) {
     throw new SalesDocumentsError("Attach the completed official Secure POA to a sales or lease jacket with a linked customer and VIN.");
   }
-  if (["CLOSED", "DELIVERED_FUNDING_PENDING", "UNWIND_PENDING"].includes(jacket.state)) throw new SalesDocumentsError("This packet is preserved. A manager must reopen finalized paperwork for corrections; pending unwind reviews remain locked.", 409);
+  async function checkUploadScope(db: Transaction, current: Jacket) {
+    if (current.state === "CLOSED" && !input.generated && input.soldDraftId && Number.isInteger(input.expectedRevision)) {
+      await requireLinkedSoldPaperwork(db, current, user, input.soldDraftId);
+      if (!soldPaperworkTypeAllowed(current, documentType)) throw new SalesDocumentsError("Choose a document type on this sold deal's checklist.");
+      return true;
+    }
+    if (["CLOSED", "DELIVERED_FUNDING_PENDING", "UNWIND_PENDING"].includes(current.state)) {
+      throw new SalesDocumentsError("Open the linked sold deal to add paperwork. Funding and unwind holds remain locked.", 409);
+    }
+    return false;
+  }
+  const lateUpload = await checkUploadScope(prisma, jacket);
   if (!input.bytes.length || input.bytes.length > 25 * 1024 * 1024) throw new SalesDocumentsError("Choose a file up to 25 MB.");
   if (input.captureMethod && (input.generated || input.contentType !== "application/pdf")) throw new SalesDocumentsError("Save document scans as a reviewed PDF.");
   if (!input.generated) {
@@ -217,7 +243,7 @@ export async function saveSalesDocument(actor: AuthenticatedUser | null, id: str
     await storedBytes(prepared.storageReference, prepared.checksumSha256 ?? "");
     return view(jacket);
   }
-  if (input.captureMethod) {
+  if (input.captureMethod || lateUpload) {
     const checksum = createHash("sha256").update(input.bytes).digest("hex");
     const existing = jacket.packet.documents.find(({ document }) =>
       !isExcludedSalesDocument(document.classificationSnapshot) && document.source === "MANUAL_UPLOAD" && document.documentType === documentType && document.checksumSha256 === checksum);
@@ -233,13 +259,13 @@ export async function saveSalesDocument(actor: AuthenticatedUser | null, id: str
   const adapter = runtime.adapter;
   await prisma.$transaction(async (db) => {
     const current = await findJacket(id, db);
-    if (["CLOSED", "DELIVERED_FUNDING_PENDING", "UNWIND_PENDING"].includes(current.state)) throw new SalesDocumentsError("This packet is preserved. A manager must reopen finalized paperwork for corrections; pending unwind reviews remain locked.", 409);
+    const appended = await checkUploadScope(db, current);
     await lock(db, current, input.expectedRevision ?? jacket.revision);
     const object = await adapter.writeObject({ bytes: input.bytes, fileName: input.fileName, contentType: input.contentType, documentId, organizationId: jacket.organizationId, owner: { type: "SALE", id: jacket.id, label: jacket.customerName }, version });
     await storedBytes(object.reference, object.checksumSha256);
     await clearPaperworkStatusForProof(db, current, user, documentType);
     const file = { storageProvider: "INTERNAL" as const, storageReference: object.reference, checksumSha256: object.checksumSha256, sizeBytes: object.sizeBytes, contentType: object.contentType, fileName: input.fileName };
-    const classificationSnapshot = json({ jacketId: id, signed: !input.generated && input.signed === true, ...(input.captureMethod ? { captureMethod: input.captureMethod } : {}), ...(input.generationFingerprint ? { generationFingerprint: input.generationFingerprint } : {}) });
+    const classificationSnapshot = json({ jacketId: id, ...(appended ? { addedAfterFinalization: true } : {}), signed: !input.generated && input.signed === true, ...(input.captureMethod ? { captureMethod: input.captureMethod } : {}), ...(input.generationFingerprint ? { generationFingerprint: input.generationFingerprint } : {}) });
     const versionRecord = { ...file, id: versionId, organizationId: jacket.organizationId, version, createdByUserId: user.id };
     if (prepared) {
       await db.documentLibraryDocument.update({ where: { id: documentId }, data: { ...file, currentVersionId: versionId, status: "PENDING_REVIEW", classificationSnapshot, versions: { create: versionRecord } } });
@@ -247,7 +273,7 @@ export async function saveSalesDocument(actor: AuthenticatedUser | null, id: str
       return;
     }
     await db.documentLibraryDocument.create({ data: { ...file, id: documentId, organizationId: jacket.organizationId, ownerType: "SALE", ownerId: id, ownerLabel: jacket.customerName, documentType, status: "PENDING_REVIEW", sensitivity: "CONFIDENTIAL", source: input.generated ? "GENERATED" : "MANUAL_UPLOAD", retentionCategory: "SALE_DEAL_PACKET", currentVersionId: versionId, classificationSnapshot, createdByUserId: user.id, versions: { create: versionRecord }, packetLinks: { create: { organizationId: jacket.organizationId, packetId: jacket.packetId, linkedByUserId: user.id } } } });
-    await audit(db, jacket, user, "DOCUMENT_SAVED", `${input.fileName} saved as ${input.generated ? "working form" : input.captureMethod ? "scanned PDF pending review" : "uploaded document"}.`);
+    await audit(db, current, user, appended ? "DOCUMENT_ADDED_AFTER_FINALIZATION" : "DOCUMENT_SAVED", `${input.fileName} saved as ${input.generated ? "working form" : input.captureMethod ? "scanned PDF pending review" : "uploaded document"}.`);
   });
   return getSalesDocumentJacket(user, id);
 }
@@ -304,14 +330,24 @@ export async function updateSalesDocumentJacket(actor: AuthenticatedUser | null,
       await db.salesDocumentJacket.update({ where: { id }, data: { state: "UNWIND_PENDING" } });
       await audit(db, jacket, user, "UNWIND_REQUESTED", `${note} Review pending. Original final packets preserved. Customer refunds, lender funding, title, vehicle return and tax corrections must be reconciled separately. No funds were reversed.`);
     } else {
-      if (["CLOSED", "UNWIND_PENDING"].includes(jacket.state) || (jacket.state === "DELIVERED_FUNDING_PENDING" && !completingSale)) throw new SalesDocumentsError("Finalized documents are preserved. A manager must open an addendum before corrections. Unwind requests require financial review.", 409);
-      if (raw.action === "REVIEW_PAPERWORK_PAYMENT" || raw.action === "CHECK_SOLD_PAPERWORK_ITEM") {
-        if (user.dealsRestricted || typeof raw.checked !== "boolean" || !["SALES", "LEASING"].includes(dealGroup(jacket.pathway))) throw new SalesDocumentsError("Use the paperwork checklist on an accessible sold deal.", 403);
-        const draft = await db.dealDeskDraft.findFirst({ where: { id: text(raw.draftId), organizationId: jacket.organizationId, status: "SOLD", pathway: jacket.pathway,
-          ...(!canManageAssignments(user) || !resolveDocumentLibraryPermission({ actor: user, action: "waiveRequirement", linkedRecordAccess: true }).allowed ? { ownerUserId: user.id } : {}),
-        } });
-        if (!draft) throw new SalesDocumentsError("This sold deal is not available to your account.", 404);
-        await resolveSoldPaperworkPacket(db, jacket.organizationId, draft, jacket.id);
+      const checklistAction = raw.action === "REVIEW_PAPERWORK_PAYMENT" || raw.action === "CHECK_SOLD_PAPERWORK_ITEM" || raw.action === "SAVE_SOLD_PAPERWORK_NOTE";
+      const lateReview = jacket.state === "CLOSED" && raw.action === "REVIEW" && Boolean(raw.draftId);
+      if (jacket.state === "UNWIND_PENDING" || (jacket.state === "DELIVERED_FUNDING_PENDING" && !completingSale) ||
+        (jacket.state === "CLOSED" && !checklistAction && !lateReview)) {
+        throw new SalesDocumentsError("This packet is locked. A manager must open a correction to change finalized documents.", 409);
+      }
+      if (checklistAction) {
+        await requireLinkedSoldPaperwork(db, jacket, user, raw.draftId);
+        if (raw.action === "SAVE_SOLD_PAPERWORK_NOTE") {
+          const reqs = requirements(jacket), item = reqs.find(item => item.id === raw.requirementId && item.phase === "CLOSING");
+          const explanation = typeof raw.note === "string" ? raw.note.trim() : "";
+          if (!item || !explanation || explanation.length > 240) throw new SalesDocumentsError("Choose a checklist item and enter a note of up to 240 characters.");
+          item.paperworkNote = { by: user.id, at: new Date().toISOString(), note: explanation };
+          await db.salesDocumentJacket.update({ where: { id }, data: { requirements: json(reqs) } });
+          await audit(db, jacket, user, "PAPERWORK_NOTE_SAVED", `${item.label}: ${explanation}`, { requirementId: item.id });
+          return view(await findJacket(id, db));
+        }
+        if (typeof raw.checked !== "boolean") throw new SalesDocumentsError("Choose whether the paperwork item is complete.");
         const payment = raw.action === "REVIEW_PAPERWORK_PAYMENT";
         const requirementId = payment ? "funding-proof" : raw.requirementId;
         const reqs = requirements(jacket), item = reqs.find(item => item.id === requirementId && item.phase === "CLOSING");
@@ -336,6 +372,14 @@ export async function updateSalesDocumentJacket(actor: AuthenticatedUser | null,
         const link = jacket.packet.documents.find((item) => item.documentId === raw.documentId);
         if (!link) throw new SalesDocumentsError("Document is not part of this jacket.", 404);
         if (isExcludedSalesDocument(link.document.classificationSnapshot)) throw new SalesDocumentsError("This attachment was excluded from the deal. Upload the correct document instead.", 409);
+        if (lateReview) {
+          await requireLinkedSoldPaperwork(db, jacket, user, raw.draftId);
+          if (link.document.source !== "MANUAL_UPLOAD" || link.document.status !== "PENDING_REVIEW" ||
+            !soldPaperworkTypeAllowed(jacket, link.document.documentType) ||
+            (raw.documentType !== undefined && raw.documentType !== link.document.documentType)) {
+            throw new SalesDocumentsError("Only an unreviewed upload can be accepted here. To change an original, ask a manager to correct the packet.", 409);
+          }
+        }
         const referenced = preservedDocumentIds(jacket).has(link.documentId);
         if (referenced) throw new SalesDocumentsError("This document is preserved in a final packet. Upload a corrected copy instead.", 409);
         await storedBytes(link.document.storageReference, link.document.checksumSha256 ?? "");

@@ -2,8 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
+import dynamic from "next/dynamic";
 import { Camera, Smartphone } from "lucide-react";
-import { DocumentScanner } from "@/features/mobile-capture/document-scanner";
 import { PurchasePdfPreview } from "@/features/inventory/purchase-pdf-preview";
 import { MAX_SCAN_BYTES, MAX_SALES_SCAN_PAGES } from "@/features/mobile-capture/document-pdf";
 import { phoneDocumentHandoff } from "@/lib/phone-document-handoff";
@@ -11,11 +11,13 @@ import { SECURE_POA_ID, SECURE_POA_GUIDANCE } from "@/lib/sales-document-pathway
 import type { SalesDocumentJacketView } from "@/server/sales-documents/service";
 import styles from "./sales-documents-workspace.module.css";
 
-export function SalesDocumentScan({ jacket, initialScan = false, initialRequirementId = "", phoneOrigin = "", onSaved, onRefresh, onBusyChange, onPendingChange }: {
-  jacket: SalesDocumentJacketView; initialScan?: boolean; initialRequirementId?: string; phoneOrigin?: string;
+const DocumentScanner = dynamic(() => import("@/features/mobile-capture/document-scanner").then(module => module.DocumentScanner), { ssr: false });
+
+export function SalesDocumentScan({ jacket, initialScan = false, initialRequirementId = "", phoneOrigin = "", soldDraftId, onSaved, onRefresh, onBusyChange, onPendingChange }: {
+  jacket: SalesDocumentJacketView; initialScan?: boolean; initialRequirementId?: string; phoneOrigin?: string; soldDraftId?: string;
   onSaved: (jacket: SalesDocumentJacketView) => void; onRefresh?: (jacket: SalesDocumentJacketView) => void; onBusyChange: (busy: boolean) => void; onPendingChange?: (pending: boolean) => void;
 }) {
-  const locked = ["CLOSED", "DELIVERED_FUNDING_PENDING", "UNWIND_PENDING"].includes(jacket.state);
+  const locked = (jacket.state === "CLOSED" && !soldDraftId) || ["DELIVERED_FUNDING_PENDING", "UNWIND_PENDING"].includes(jacket.state);
   const [scanner, setScanner] = useState(initialScan && !locked);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState("");
@@ -61,6 +63,7 @@ export function SalesDocumentScan({ jacket, initialScan = false, initialRequirem
     form.set("documentType", documentType);
     form.set("revision", String(jacket.revision));
     form.set("captureMethod", "DOCUMENT_SCAN");
+    if (soldDraftId) form.set("soldDraftId", soldDraftId);
     if (signed) form.set("signed", "true");
     try {
       const response = await fetch(`/api/sales-documents/${encodeURIComponent(jacket.id)}/documents`, { method: "POST", body: form });
