@@ -8,7 +8,7 @@ import { manageDealLifecycle } from "@/server/sales-documents/deal-lifecycle";
 const actor = (roles = ["Manager"]): AuthenticatedUser => ({ id: "staff-1", name: "Staff", email: "staff@test.local", isActive: true, roles, duties: { direct: [], roleDefaults: [], all: [] } });
 const request = (action = "FINISH") => ({ action, id: "draft-1", jacketId: "jacket-1", revision: 3, jacketRevision: 5, note: "Reviewed with the customer." });
 let draft: { id: string; dealNumber: number; status: string; revision: number; pathway: string; customerId: string; customerName: string; vehicleReference: string; snapshot: unknown; statusHistory: unknown[] };
-let jacket: { id: string; organizationId: string; packetId: string; pathway: string; customerId: string; customerName: string; vehicleReference: string; state: string; revision: number; requirements: unknown[]; versions: Array<{ version: number; disposition: string; phase: string; finalizedAt: Date }>; packet: { documents: unknown[]; auditEvents: unknown[] }; updatedAt: Date };
+let jacket: { id: string; organizationId: string; packetId: string; pathway: string; customerId: string; customerName: string; vehicleReference: string; state: string; revision: number; requirements: unknown[]; versions: Array<{ version: number; disposition: string; phase: string; finalizedAt: Date; snapshot?: unknown }>; packet: { documents: unknown[]; auditEvents: unknown[] }; updatedAt: Date };
 describe("existing-deal lifecycle transaction", () => {
   it("keeps a saved vehicle-only draft from being marked sold until its shared customer is linked", async () => {
     Object.assign(draft, { status: "IN_PROGRESS", customerId: null, customerName: "Typed customer", snapshot: { "desk:identity": { vehicleId: "vehicle-1" } } });
@@ -55,6 +55,18 @@ describe("existing-deal lifecycle transaction", () => {
       checklist: expect.arrayContaining([expect.objectContaining({ id: "lease-agreement", ready: false }), expect.objectContaining({ id: "funding-proof", ready: false })])
     });
     expect(mocks.audit.mock.calls.some(([arg]) => arg.data.action === "DEAL_MILESTONE_RECORDED")).toBe(false);
+  });
+  it("retains valid preserved document IDs even when older snapshots lack a documents list", async () => {
+    jacket.state = "CLOSED";
+    const version = { disposition: "CLOSED", phase: "CLOSING", finalizedAt: new Date() };
+    jacket.versions = [
+      { ...version, version: 3, snapshot: { documents: [{ id: "preserved-proof" }, null, { id: "preserved-proof" }] } },
+      { ...version, version: 2, snapshot: null },
+      { ...version, version: 1 },
+    ];
+    await expect(updateSalesDocumentJacket(actor(), jacket.id, { action: "NOTE", revision: 5, note: "Paperwork checked." }))
+      .resolves.toMatchObject({ state: "CLOSED", preservedDocumentIds: ["preserved-proof"] });
+    expect(mocks.version).not.toHaveBeenCalled();
   });
   it("completes an existing funding-pending sale without verifying funds or replacing the original version", async () => {
     draft.pathway = jacket.pathway = "finance";

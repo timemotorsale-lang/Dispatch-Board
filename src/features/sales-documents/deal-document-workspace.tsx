@@ -137,6 +137,31 @@ export function DealDocumentWorkspace({ jacket, canManage, canOpenAddendum = tru
         const canReview = proof && !preserved && !(proof.source === "GENERATED" && item.signed);
         const detail = item.waiver?.reason || (item.noChargeInvoiceId ? "Reviewed $0 repair document. No payment was recorded." : notNeeded ? item.notNeeded?.reason : item.ready ? "Proof accepted" : !proof ? optionalChecklist ? "No document attached" : item.required ? "Missing" : "Only needed if it applies to this deal" : preserved && !item.ready ? "Earlier copy is locked in a final packet. Upload a new copy." : !canReview ? "Signed copy missing" : proof.reviewed ? "Signature verification needed" : "Uploaded — review needed");
         const repairPayment = jacket.pathway === "repairs" && item.id === "payment-proof";
+        const statusControl = !paymentCheck && !locked && !item.ready ? <select className={styles.statusSelect} value="" disabled={attachmentBlocked} aria-label={`Update status for ${item.label}`} onChange={event => {
+              const choice = event.currentTarget.value;
+              if (choice === "DONE" && canReview) { setStatusEdit(null); startReview(proof); }
+              else if (choice === "APPLICABLE") {
+                setStatusEdit(null);
+                void run(async () => { await update({ action: "APPLICABILITY", requirementId: item.id, required: true }); setMessage(`${item.label} is now required.`); });
+              } else if (choice === "CLEAR") {
+                setStatusEdit(null);
+                void run(async () => { await update({ action: "SET_PAPERWORK_WORK_STATUS", requirementId: item.id, workStatus: "CLEAR" }); setMessage("Staff status cleared."); });
+              } else if (choice === "NOT_NEEDED" || choice === "WAITING" || choice === "CORRECTION") {
+                setReviewing(null);
+                setStatusEdit({ id: item.id, label: item.label, status: choice, note: item.workStatus?.status === choice ? item.workStatus.note : "" });
+                requestAnimationFrame(() => optionalForm.current?.focus());
+              }
+            }}>
+              <option value="">Update status…</option>
+              {!notNeeded && <>
+                {(!optionalChecklist || canReview) && <option value="DONE" disabled={!canReview}>{canReview ? "Done — review proof" : "Done — upload proof first"}</option>}
+                <option value="WAITING">Waiting on documents</option>
+                <option value="CORRECTION">Needs correction</option>
+                {item.workStatus && <option value="CLEAR">Clear staff status</option>}
+                {!item.required && !proof && canManage && item.id !== SECURE_POA_ID && <option value="NOT_NEEDED">Not needed</option>}
+              </>}
+              {!item.required && <option value="APPLICABLE">{notNeeded ? "Reopen as applicable" : "Mark applicable"}</option>}
+            </select> : null;
         return <li key={item.id} id={fullPage ? `paperwork-item-${item.id}` : undefined} tabIndex={fullPage ? -1 : undefined} className={styles.checklistRow}>
           <div className={styles.checklistDocument}>
             {optionalChecklist ? <label className={styles.rowCheck}><input type="checkbox" aria-label={paymentCheck ? "Payment reviewed" : "Mark " + item.label + " done"} checked={paymentCheck ? Boolean(item.paymentPaperworkReview) : manuallyDone || item.ready || notNeeded} disabled={locked || attachmentBlocked || (!paymentCheck && (item.ready || notNeeded || !soldDraftId && !canReview))} onChange={event => { if (paymentCheck) { const checked = event.currentTarget.checked; void run(async () => { await update({ action: "REVIEW_PAPERWORK_PAYMENT", draftId: soldDraftId, checked }); setMessage(checked ? "Payment check saved. Funding status is unchanged." : "Payment check reopened."); }); } else if (soldDraftId) { const checked = event.currentTarget.checked; void run(async () => { await update({ action: "CHECK_SOLD_PAPERWORK_ITEM", draftId: soldDraftId, requirementId: item.id, checked }); setMessage(checked ? "Item checked off." : "Item reopened."); }); } else if (canReview) startReview(proof); }} /><strong>{paymentCheck ? "Payment reviewed" : item.label}</strong></label> : <strong>{item.label}</strong>}
@@ -163,31 +188,7 @@ export function DealDocumentWorkspace({ jacket, canManage, canOpenAddendum = tru
               {proof && !fullPage && fileActions(proof)}
               {proof && fullPage && !optionalChecklist && !item.ready && proof.source !== "GENERATED" && <a href="#uploaded-deal-documents">File details</a>}
             </div>
-            {!paymentCheck && !locked && !item.ready && (() => { const statusControl = <select className={styles.statusSelect} value="" disabled={attachmentBlocked} aria-label={`Update status for ${item.label}`} onChange={event => {
-              const choice = event.currentTarget.value;
-              if (choice === "DONE" && canReview) { setStatusEdit(null); startReview(proof); }
-              else if (choice === "APPLICABLE") {
-                setStatusEdit(null);
-                void run(async () => { await update({ action: "APPLICABILITY", requirementId: item.id, required: true }); setMessage(`${item.label} is now required.`); });
-              } else if (choice === "CLEAR") {
-                setStatusEdit(null);
-                void run(async () => { await update({ action: "SET_PAPERWORK_WORK_STATUS", requirementId: item.id, workStatus: "CLEAR" }); setMessage("Staff status cleared."); });
-              } else if (choice === "NOT_NEEDED" || choice === "WAITING" || choice === "CORRECTION") {
-                setReviewing(null);
-                setStatusEdit({ id: item.id, label: item.label, status: choice, note: item.workStatus?.status === choice ? item.workStatus.note : "" });
-                requestAnimationFrame(() => optionalForm.current?.focus());
-              }
-            }}>
-              <option value="">Update status…</option>
-              {!notNeeded && <>
-                {(!optionalChecklist || canReview) && <option value="DONE" disabled={!canReview}>{canReview ? "Done — review proof" : "Done — upload proof first"}</option>}
-                <option value="WAITING">Waiting on documents</option>
-                <option value="CORRECTION">Needs correction</option>
-                {item.workStatus && <option value="CLEAR">Clear staff status</option>}
-                {!item.required && !proof && canManage && item.id !== SECURE_POA_ID && <option value="NOT_NEEDED">Not needed</option>}
-              </>}
-              {!item.required && <option value="APPLICABLE">{notNeeded ? "Reopen as applicable" : "Mark applicable"}</option>}
-            </select>; return optionalChecklist ? <details className={styles.rowOptions}><summary aria-label={"More options for " + item.label}>More</summary>{statusControl}</details> : statusControl; })()}
+            {statusControl && (optionalChecklist ? <details className={styles.rowOptions}><summary aria-label={"More options for " + item.label}>More</summary>{statusControl}</details> : statusControl)}
           </div>
           {inlineUpload && target === item.id && <div className={styles.rowEditor}>{uploadEditor}</div>}
           {inlineReview && reviewing?.id === proof?.id && <div className={styles.rowEditor}>{reviewEditor}</div>}

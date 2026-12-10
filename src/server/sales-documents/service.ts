@@ -93,6 +93,16 @@ async function repairChargeRecorded(db: Transaction, jacket: Jacket) {
   }));
 }
 
+function preservedDocumentIds(jacket: Jacket) {
+  return new Set(jacket.versions.flatMap(version => {
+    const entries = metadata(version.snapshot).documents;
+    return Array.isArray(entries) ? entries.flatMap(entry => {
+      const id = metadata(entry).id;
+      return typeof id === "string" && id ? [id] : [];
+    }) : [];
+  }));
+}
+
 function view(jacket: Jacket) {
   const phase: PacketPhase = ["daily-rental", "vehicle-loaner", "test-drive"].includes(jacket.pathway) ? (jacket.versions.some((version) => version.phase === "CHECKOUT") ? "RETURN" : "CHECKOUT") : "CLOSING";
   const docs = documents(jacket);
@@ -104,7 +114,7 @@ function view(jacket: Jacket) {
     customerId: jacket.customerId, customerName: jacket.customerName, vehicleReference: jacket.vehicleReference, vin: jacket.vin, stockNumber: jacket.stockNumber,
     state: jacket.state, revision: jacket.revision, phase, requirements: requirements(jacket), checklist,
     closingReview, closingReadiness: closingReviewSummary(closingReview, jacket.revision),
-    preservedDocumentIds: [...new Set(jacket.versions.flatMap(version => (version.snapshot as unknown as { documents?: JacketDocument[] }).documents?.map(doc => doc.id) ?? []))],
+    preservedDocumentIds: [...preservedDocumentIds(jacket)],
     documents: docs, updatedAt: jacket.updatedAt.toISOString(),
     excludedDocumentCount: jacket.packet.documents.filter(({ document }) => isExcludedSalesDocument(document.classificationSnapshot)).length,
     versions: jacket.versions.map((item) => ({ id: item.id, version: item.version, phase: item.phase, disposition: item.disposition, finalizedAt: item.finalizedAt.toISOString(), finalizedBy: text(metadata(item.snapshot).finalizedByName) || item.finalizedByUserId })),
@@ -318,7 +328,7 @@ export async function updateSalesDocumentJacket(actor: AuthenticatedUser | null,
         if (!document) throw new SalesDocumentsError("Document is not part of this jacket.", 404);
         if (!note) throw new SalesDocumentsError("Record why this attachment was uploaded by mistake.");
         if (isExcludedSalesDocument(document.classificationSnapshot)) throw new SalesDocumentsError("This attachment is already excluded. Refresh the Documents section.", 409);
-        const preserved = jacket.versions.some(version => (version.snapshot as unknown as { documents?: JacketDocument[] }).documents?.some(doc => doc.id === document.id));
+        const preserved = preservedDocumentIds(jacket).has(document.id);
         if (preserved) requireSalesDocumentsUser(user, true);
         await db.documentLibraryDocument.update({ where: { id: document.id }, data: { status: "REJECTED", sensitivity: "RESTRICTED", updatedByUserId: user.id, classificationSnapshot: json({ ...metadata(document.classificationSnapshot), excludedFromDeal: true, excludedAt: new Date().toISOString(), excludedBy: user.id, exclusionReason: note }) } });
         await audit(db, jacket, user, "DOCUMENT_EXCLUDED", `${document.fileName}: uploaded by mistake. ${note} Excluded from current requirements and future packets; earlier final versions preserved.`, { documentId: document.id, preserved });
@@ -326,10 +336,7 @@ export async function updateSalesDocumentJacket(actor: AuthenticatedUser | null,
         const link = jacket.packet.documents.find((item) => item.documentId === raw.documentId);
         if (!link) throw new SalesDocumentsError("Document is not part of this jacket.", 404);
         if (isExcludedSalesDocument(link.document.classificationSnapshot)) throw new SalesDocumentsError("This attachment was excluded from the deal. Upload the correct document instead.", 409);
-        const referenced = jacket.versions.some((version) => {
-          const snapshot = version.snapshot as unknown as { documents?: JacketDocument[] };
-          return snapshot.documents?.some((document) => document.id === link.documentId);
-        });
+        const referenced = preservedDocumentIds(jacket).has(link.documentId);
         if (referenced) throw new SalesDocumentsError("This document is preserved in a final packet. Upload a corrected copy instead.", 409);
         await storedBytes(link.document.storageReference, link.document.checksumSha256 ?? "");
         if (raw.signed === true && link.document.source === "GENERATED") throw new SalesDocumentsError("Upload the signed copy before marking signatures verified.");
