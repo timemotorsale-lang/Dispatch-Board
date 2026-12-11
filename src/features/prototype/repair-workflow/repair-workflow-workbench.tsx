@@ -1,3 +1,5 @@
+import { RepairPartsInvoice } from "./repair-parts-invoice";
+import { canViewRepairPartsInvoice, getRepairPartsInvoice } from "@/server/repair-parts-invoice/service";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import type { AuthenticatedUser } from "@/server/auth/store";
@@ -40,7 +42,7 @@ import { findReconRepairPath, recordedReconPath, reconRouteChangeBlocker } from 
 import { getRepairOrderAttachments } from "@/server/vehicle-360/service";
 import { RepairOrderAttachments } from "./repair-order-attachments";
 import { createEnterpriseCommandRepository } from "@/server/enterprise-command/repository";
-import { evaluateVehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
+import { evaluateVehicleCapability, type VehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
 import styles from "./repair-workflow.module.css";
 
 const serialized = (value: unknown) => JSON.parse(JSON.stringify(value));
@@ -103,7 +105,8 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
   const shopView = !supportingTool && (params.workflow === "shop" || rapid);
   const attachmentsOpen = params.tool === "attachments";
   const partsOperationsOpen = params.tool === "partsOperations";
-  const stageOpen = !shopView || rapid || attachmentsOpen || partsOperationsOpen || repairWorkflowSteps.includes(params.step as RepairWorkflowStep);
+  const partsInvoiceOpen = params.tool === "partsInvoice";
+  const stageOpen = !shopView || rapid || attachmentsOpen || partsOperationsOpen || partsInvoiceOpen || repairWorkflowSteps.includes(params.step as RepairWorkflowStep);
   const compactDiagnosis = Boolean(diagnosisWork && !findings && selected === "diagnosis" && !supportingTool &&
     (diagnosisWork.request || !chosenPath || ["MECHANICAL", "OUTSIDE_VENDOR"].includes(chosenPath.value)));
   const context = { returnTo, returnLabel, reconPath: chosenPath?.value, workflow: rapid ? "rapid" as const : shopView ? "shop" as const : undefined };
@@ -487,23 +490,27 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
   const repairJobId = order.repairJobs.find(job => job.id === params.repairJobId)?.id;
   const repairAction = params.repairAction === "progress" ? "progress" as const : undefined;
   const [tool, customerOwned, attachments, partsAccess] = await Promise.all([
-    stageOpen && !attachmentsOpen && !partsOperationsOpen ? renderTool().catch(() => <p role="alert">This tool could not load for the selected RO. Check your role, location access and application setup, then retry. No other vehicle was substituted.</p>) : null,
+    stageOpen && !attachmentsOpen && !partsOperationsOpen && !partsInvoiceOpen ? renderTool().catch(() => <p role="alert">This tool could not load for the selected RO. Check your role, location access and application setup, then retry. No other vehicle was substituted.</p>) : null,
     order.origin === "INVENTORY_RECON" ? isCustomerOwnedForInventoryLifecycle(order.vehicle.id, order.organizationId) : false,
     getRepairOrderAttachments(user, order, attachmentsOpen).catch(() => null),
     createEnterpriseCommandRepository().listCapabilityGrants(user.id, order.organizationId).then(grants => {
-      const can = (capability: "PARTS_VIEW" | "REPAIR_ORDER_VIEW", locationId: string | null) =>
+      const can = (capability: VehicleCapability, locationId: string | null) =>
         evaluateVehicleCapability({ actor: user, capability, grants, locationId }).allowed;
-      return can("PARTS_VIEW", null) && can("PARTS_VIEW", order.locationId) && can("REPAIR_ORDER_VIEW", null);
-    }).catch(() => false),
+      return { parts: can("PARTS_VIEW", null) && can("PARTS_VIEW", order.locationId) && can("REPAIR_ORDER_VIEW", null), invoice: canViewRepairPartsInvoice(can, order.locationId) };
+    }).catch(() => ({ parts: false, invoice: false })),
   ]);
   const partsHub = repairReviewHref(order.id, params.step ? selected : undefined, { ...context, tool: "partsOperations", repairJobId, repairAction });
   const purchaseUrl = `/vehicles/service-close-parts?${new URLSearchParams({ repairOrderId: order.id, view: "recon-task", returnTo: partsHub, returnLabel: "Back to repair parts tools" })}`;
-  const content = attachmentsOpen
+  const invoice = partsInvoiceOpen && partsAccess.invoice ? await getRepairPartsInvoice(user, order.id).catch(() => null) : null;
+  const content = partsInvoiceOpen
+    ? invoice ? <RepairPartsInvoice repairOrderId={order.id} repairOrderNumber={order.repairOrderNumber} {...invoice} partsHref={partsHub} />
+      : <p role="status">Parts invoices are unavailable for this repair order. <Link href={home}>Back to repair task</Link></p>
+    : attachmentsOpen
     ? !attachments ? <p role="alert">Attachments could not be loaded. Try opening this repair order again.</p>
       : attachments.canView ? <RepairOrderAttachments repairOrderId={order.id} repairOrderNumber={order.repairOrderNumber} canUpload={attachments.canUpload} canGovern={attachments.canGovern} items={attachments.items} backHref={repairReviewHref(order.id, selected, { ...context, repairJobId, repairAction })} />
         : <p role="status">You don’t have access to attachments for this repair order.</p>
     : partsOperationsOpen
-      ? partsAccess && !closed ? <section className={styles.recordSummary}>
+      ? partsAccess.parts && !closed ? <section className={styles.recordSummary}>
         <p>Use parts tools for {order.repairOrderNumber}. Parts work does not complete a repair stage.</p>
         <div className="form-actions">
           <Link className="button button-primary" href={purchaseUrl}>Order or receive parts</Link>
@@ -547,11 +554,12 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
     closed={closed}
     returnTo={returnTo}
     returnLabel={returnLabel}
-    auxiliary={Boolean(supportingTool) || attachmentsOpen || partsOperationsOpen}
+    auxiliary={Boolean(supportingTool) || attachmentsOpen || partsOperationsOpen || partsInvoiceOpen}
     activeTool={params.tool}
     canCompose={canCompose}
     canViewAttachments={attachments?.canView}
-    canViewParts={partsAccess && !closed}
+    canViewParts={partsAccess.parts && !closed}
+    canViewPartsInvoice={partsAccess.invoice}
     repairJobId={repairJobId}
     repairAction={repairAction}
     key={`${order.id}:${selected}:${stageOpen}:${params.workflow ?? ""}:${params.tool ?? ""}:${order.version}`}

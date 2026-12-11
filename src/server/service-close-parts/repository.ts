@@ -58,7 +58,7 @@ async function purchaseApprovalRequired(database: Pick<AggregateTx, "vehicleOper
   return policy?.mode === "GENERAL";
 }
 
-export function createServiceClosePartsRepository(database: PrismaClient = prisma) {
+export function createServiceClosePartsRepository(database: PrismaClient | AggregateTx = prisma) {
   return {
     purchaseApprovalRequired(organizationId: string) {
       return purchaseApprovalRequired(database, organizationId);
