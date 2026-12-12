@@ -35,16 +35,15 @@ describe("claims workspace review", () => {
     expect(html).toContain("Save claim");
     expect(html).toContain("Execute Next Tasks");
     expect(html).toContain("Extra Action Tools");
-    expect(html).toContain("Add progress note / view timeline");
-    expect(html).toContain("Keep progress recording and audit history close");
     expect(html).toContain("Claim Snapshot");
     expect(html).toContain("What We Need");
     expect(html).toContain("Carrier Tracker");
     expect(html).toContain("Activity Timeline");
     expect(html).toContain("Next Action");
     expect(html).toContain("Money &amp; Recovery");
-    expect(html).toContain("Open recovery workspace");
-    expect(html).toContain("Edit approved repairs");
+    expect(html).toContain('href="#claim-documents"');
+    expect(html).not.toContain("<h2>Carrier Tracker</h2>");
+    expect(html).not.toContain("Edit approved repairs");
     expect(html).toContain("Handoff Readiness");
     expect(html).toContain("Contact adjuster");
     expect(html).toContain("Repair order handoff");
@@ -75,6 +74,8 @@ describe("claims workspace review", () => {
 
     expect(html).toContain("Carrier Estimate");
     expect(html).toContain("Uploaded Files");
+    expect(html).toContain("Add documents");
+    expect(html).toContain('multiple=""');
     expect(html).toContain("$5,344.16");
     expect(html).toContain("Review estimate");
     expect(html).toContain("View document");

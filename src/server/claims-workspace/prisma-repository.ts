@@ -163,9 +163,10 @@ export function createPrismaClaimsWorkspaceRepository(input: {
         });
       });
     },
-    async addEvidence(claimId, evidence, claimUpdate) {
+    async addEvidence(claimId, evidence, claimUpdate, activity) {
       return withTx(async (tx) => {
-        await findRequired(claimId, tx);
+        const claim = await findRequired(claimId, tx);
+        if (activity && claim.evidence.some(item => item.id === evidence.id)) return toAggregate(claim);
         await tx.insuranceClaimEvidence.create({
           data: {
             category: evidence.category,
@@ -185,6 +186,8 @@ export function createPrismaClaimsWorkspaceRepository(input: {
         });
         return toAggregate(await tx.insuranceClaim.update({
           data: {
+            ...(activity && { activities: { create: { organizationId, id: activity.id, action: activity.action,
+              actorUserId: activity.actorUserId, at: new Date(activity.at), detail: activity.detail } } }),
             approvedAmountCents: claimUpdate?.approvedAmountCents,
             approvedAmountConfidence: claimUpdate?.approvedAmountConfidence,
             approvedAmountRecordedAt: claimUpdate?.approvedAmountRecordedAt ? new Date(claimUpdate.approvedAmountRecordedAt) : undefined,
@@ -194,7 +197,7 @@ export function createPrismaClaimsWorkspaceRepository(input: {
             version: { increment: 1 }
           },
           include: includeAggregate,
-          where: { id: claimId }
+          where: { id: claimId, ...(activity && { organizationId, status: "OPEN" }) }
         }));
       });
     },

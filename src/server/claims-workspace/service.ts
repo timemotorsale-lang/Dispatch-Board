@@ -19,6 +19,7 @@ export type ClaimStage =
   | "CLOSED";
 
 export type ClaimEvidenceCategory =
+  | "GENERAL_DOCUMENT"
   | "CLAIM_COMMUNICATION"
   | "CLAIM_DIRECT_PAY"
   | "AUTHORIZATION"
@@ -361,7 +362,7 @@ export type ClaimDuplicateWarning = {
 
 export type ClaimsWorkspaceRepository = {
   addActivity(claimId: string, activity: ClaimActivityRecord): Promise<void>;
-  addEvidence(claimId: string, evidence: ClaimEvidenceRecord, claimUpdate?: Partial<InsuranceClaimRecord>): Promise<ClaimWorkspaceAggregate>;
+  addEvidence(claimId: string, evidence: ClaimEvidenceRecord, claimUpdate?: Partial<InsuranceClaimRecord>, activity?: ClaimActivityRecord): Promise<ClaimWorkspaceAggregate>;
   createClaim(claim: InsuranceClaimRecord, activity?: ClaimActivityRecord): Promise<ClaimWorkspaceAggregate>;
   findAssociatedRepairTask?(aggregate: ClaimWorkspaceAggregate): Promise<ClaimAssociatedRepairTask | null>;
   findClaimById(claimId: string): Promise<ClaimWorkspaceAggregate | null>;
@@ -633,10 +634,12 @@ export function createInMemoryClaimsWorkspaceRepository(seed = seededAggregates(
       aggregate.claim.lastActivityAt = activity.at;
       aggregate.claim.version += 1;
     },
-    async addEvidence(claimId, evidence, claimUpdate) {
+    async addEvidence(claimId, evidence, claimUpdate, activity) {
       const aggregate = claims.get(claimId);
       if (!aggregate) throw new ClaimsWorkspaceError("CLAIM_NOT_FOUND", "Insurance claim was not found.");
+      if (activity && aggregate.evidence.some(item => item.id === evidence.id)) return structuredClone(aggregate);
       aggregate.evidence.push(evidence);
+      if (activity) aggregate.activities.unshift(activity);
       aggregate.claim = {
         ...aggregate.claim,
         ...claimUpdate,
@@ -987,30 +990,44 @@ export async function attachClaimEvidence(
   actor: AuthenticatedUser | null,
   claimId: string,
   raw: ClaimEvidenceInput,
-  input: Dependencies = {}
+  input: Dependencies & { storedBatchEvidenceId?: string } = {}
 ) {
   const user = assertUser(actor);
   const context = deps(input);
   const now = context.now().toISOString();
-  const normalized = normalizeEvidence(raw);
+  const normalized = normalizeEvidence(raw, Boolean(input.storedBatchEvidenceId));
   const existingClaim = await context.repository.findClaimById(claimId);
   if (!existingClaim) throw new ClaimsWorkspaceError("CLAIM_NOT_FOUND", "Insurance claim was not found.");
   assertNotExternalClaim(existingClaim.claim);
+  if (input.storedBatchEvidenceId && existingClaim.claim.status !== "OPEN") throw new ClaimsWorkspaceError("CLAIM_INVALID", "This claim is closed.");
+  if (input.storedBatchEvidenceId && existingClaim.evidence.some(item => item.id === input.storedBatchEvidenceId)) return toClaimReadModel(existingClaim);
   const evidence: ClaimEvidenceRecord = {
     ...normalized,
     createdAt: now,
     createdByUserId: user.id,
-    id: `claim-evidence-${randomUUID()}`
+    id: input.storedBatchEvidenceId ?? `claim-evidence-${randomUUID()}`
   };
-  const aggregate = await context.repository.addEvidence(claimId, evidence);
-  await context.repository.addActivity(claimId, {
+  const activity: ClaimActivityRecord = {
     action: "CLAIM_EVIDENCE_ATTACHED",
     actorUserId: user.id,
     actorUserName: user.name,
     at: now,
     detail: `${evidence.title} attached as ${evidence.category.toLowerCase().replaceAll("_", " ")}. Extracted amounts require staff approval before billing use.`,
     id: `claim-activity-${randomUUID()}`
-  });
+  };
+  if (input.storedBatchEvidenceId) {
+    try {
+      return toClaimReadModel(await context.repository.addEvidence(claimId, evidence, undefined, activity));
+    } catch (error) {
+      if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
+        const replay = await context.repository.findClaimById(claimId);
+        if (replay?.evidence.some(item => item.id === evidence.id)) return toClaimReadModel(replay);
+      }
+      throw error;
+    }
+  }
+  const aggregate = await context.repository.addEvidence(claimId, evidence);
+  await context.repository.addActivity(claimId, activity);
   return toClaimReadModel(aggregate);
 }
 
@@ -1492,6 +1509,7 @@ function buildEstimateReview(aggregate: ClaimWorkspaceAggregate): ClaimEstimateR
 }
 
 function isEstimateEvidence(item: ClaimEvidenceRecord) {
+  if (item.category === "GENERAL_DOCUMENT" || item.id.startsWith("claim-batch-evidence-")) return item.category === "ESTIMATE";
   if (item.category === "ESTIMATE") return true;
   return /estimate|supplement|approved repair|repair amount|authorized amount|amount authorized|carrier total|net claim|preliminary/i.test(evidenceSearchText(item));
 }
@@ -1774,12 +1792,12 @@ function normalizeClaimCreate(raw: ClaimCreateInput): Omit<InsuranceClaimRecord,
   };
 }
 
-function normalizeEvidence(raw: ClaimEvidenceInput): Omit<ClaimEvidenceRecord, "createdAt" | "createdByUserId" | "id"> {
-  const selectedCategory = choice(raw.category, ["CLAIM_COMMUNICATION", "CLAIM_DIRECT_PAY", "AUTHORIZATION", "CLAIM_IDENTITY", "DAMAGE_PHOTO", "VIN_PHOTO", "ODOMETER_PHOTO", "INSURANCE_CARD", "ESTIMATE", "RENTAL", "TOW_STORAGE", "PAYMENT", "REPAIR_HANDOFF", "CLOSEOUT"] as const, "Evidence category");
+function normalizeEvidence(raw: ClaimEvidenceInput, retainCategory = false): Omit<ClaimEvidenceRecord, "createdAt" | "createdByUserId" | "id"> {
+  const selectedCategory = choice(raw.category, ["GENERAL_DOCUMENT", "CLAIM_COMMUNICATION", "CLAIM_DIRECT_PAY", "AUTHORIZATION", "CLAIM_IDENTITY", "DAMAGE_PHOTO", "VIN_PHOTO", "ODOMETER_PHOTO", "INSURANCE_CARD", "ESTIMATE", "RENTAL", "TOW_STORAGE", "PAYMENT", "REPAIR_HANDOFF", "CLOSEOUT"] as const, "Evidence category");
   const title = text(raw.title);
   if (!title) throw new ClaimsWorkspaceError("CLAIM_INVALID", "Evidence title is required.");
   const status = choice(raw.status ?? "RECEIVED", ["RECEIVED", "NOT_APPLICABLE", "BLOCKED", "EXCEPTION_ACCEPTED"] as const, "Evidence status");
-  const inferredCategory = inferEvidenceCategory(selectedCategory, {
+  const inferredCategory = retainCategory || selectedCategory === "GENERAL_DOCUMENT" ? selectedCategory : inferEvidenceCategory(selectedCategory, {
     extractedText: text(raw.extractedText, 60_000),
     fileName: text(raw.fileName),
     notes: text(raw.notes),

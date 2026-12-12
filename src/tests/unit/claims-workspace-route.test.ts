@@ -100,6 +100,44 @@ describe("claims workspace API routes", () => {
     const invalid = await ATTACH_EVIDENCE(formFor("fake.png", new Uint8Array([1, 2, 3])), { params: Promise.resolve({ claimId: "claim-demo-1" }) });
     expect(invalid.status).toBe(400);
   });
+  it("keeps batch documents in their chosen category and resumes a saved original after a failed evidence link", async () => {
+    const repo = createInMemoryClaimsWorkspaceRepository();
+    const add = repo.addEvidence;
+    let failFirst = true;
+    repo.addEvidence = async (...args) => {
+      if (failFirst) { failFirst = false; throw new Error("Synthetic first link failure"); }
+      return add(...args);
+    };
+    setClaimsWorkspaceRepositoryForTesting(repo);
+    const params = { params: Promise.resolve({ claimId: "claim-demo-1" }) };
+    const pdf = await PDFDocument.create();
+    const page = pdf.addPage();
+    page.drawText("Paid deductible. Signed authorization. Estimate total $582.10.");
+    const bytes = await pdf.save();
+    const upload = (name = "paid-estimate-and-authorization.pdf", category = "GENERAL_DOCUMENT", data = bytes) => {
+      const body = new FormData();
+      body.set("file", new File([data as BlobPart], name, { type: "application/pdf" }));
+      body.set("batchDocument", "1");
+      body.set("category", category);
+      return ATTACH_EVIDENCE(new Request("http://local/evidence", { method: "POST", body }), params);
+    };
+    expect((await upload()).status).toBe(500);
+    const retry = await upload();
+    expect(retry.status).toBe(201);
+    const saved = await retry.json();
+    const files = saved.evidence.filter((item: { id: string }) => item.id.startsWith("claim-batch-evidence-"));
+    expect(files).toEqual([expect.objectContaining({ category: "GENERAL_DOCUMENT", fileName: "paid-estimate-and-authorization.pdf" })]);
+    expect(saved.estimateReview.approvedAmountCents).toBeNull();
+    expect(saved.estimateReview.proposedAmountCents ?? null).toBeNull();
+    expect(saved.checklist.find((item: { category: string }) => item.category === "ESTIMATE").state).not.toBe("RECEIVED");
+    expect((await upload("different-name.pdf")).status).toBe(200);
+    expect((await repo.findClaimById("claim-demo-1"))?.activities.filter(item => item.detail.includes("paid-estimate-and-authorization"))).toHaveLength(1);
+    expect((await upload("permission.pdf", "CLAIM_COMMUNICATION")).status).toBe(400);
+    expect((await upload("disguised.pdf", "GENERAL_DOCUMENT", Uint8Array.of(1, 2, 3))).status).toBe(400);
+    mocks.getCurrentUser.mockResolvedValueOnce(null);
+    const originalContext = { params: Promise.resolve({ claimId: "claim-demo-1", evidenceId: files[0].id }) };
+    expect((await OPEN_EVIDENCE_CONTENT(new Request("http://local/original"), originalContext)).status).toBe(401);
+  });
   beforeEach(() => {
     vi.clearAllMocks();
     resetDocumentLibraryDemoState();

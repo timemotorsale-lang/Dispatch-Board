@@ -6,13 +6,13 @@ import { Prisma } from "@prisma/client";
 
 import { getCurrentUser } from "@/server/auth/current-user";
 import { claimsWorkspaceDependencies } from "@/server/claims-workspace/repository-factory";
-import { CLAIMS_WORKSPACE_ERROR_CONTRACT_VERSION, ClaimsWorkspaceError } from "@/server/claims-workspace/service";
+import { CLAIMS_WORKSPACE_ERROR_CONTRACT_VERSION, ClaimsWorkspaceError, canWorkInsuranceClaims } from "@/server/claims-workspace/service";
 import { prisma } from "@/server/db/client";
 import { buildDocumentObjectKey } from "@/server/document-library/storage-adapter";
 import { resolveDocumentStorageRuntimeFromEnv } from "@/server/document-library/storage-config";
 
 function safeName(value: string | null | undefined) {
-  return (value || "claim-evidence").replace(/["\r\n]/g, "_");
+  return (value || "claim-evidence").replace(/[^\x20-\x7e]|["\\]/g, "_");
 }
 
 function escapeHtml(value: string) {
@@ -122,7 +122,9 @@ function fallbackLocalDocument(input: {
 export async function GET(request: Request, context: { params: Promise<{ claimId: string; evidenceId: string }> }) {
   const { claimId, evidenceId } = await context.params;
   try {
-    await getCurrentUser();
+    const actor = await getCurrentUser();
+    if (!actor) throw new ClaimsWorkspaceError("AUTHENTICATION_REQUIRED", "Sign in to open claim evidence.");
+    if (!canWorkInsuranceClaims(actor)) return NextResponse.json({ error: "This user is not authorized to view claim evidence." }, { status: 403 });
     const dependencies = await claimsWorkspaceDependencies();
     const aggregate = await dependencies.repository.findClaimById(claimId);
     const evidence = aggregate?.evidence.find((item) => item.id === evidenceId);
@@ -187,12 +189,15 @@ export async function GET(request: Request, context: { params: Promise<{ claimId
 
     const bytes = await readFile(resolveInsideRoot(localRoot, objectKey));
     const fileName = safeName(document.fileName || evidence.fileName || basename(objectKey));
+    const contentType = displayContentType(document.contentType, fileName);
+    const disposition = ["application/pdf", "image/png", "image/jpeg", "text/plain; charset=utf-8"].includes(contentType) ? "inline" : "attachment";
     return new NextResponse(bytes, {
       headers: {
         "cache-control": "private, no-store",
-        "content-disposition": `inline; filename="${fileName}"`,
+        "content-disposition": `${disposition}; filename="${fileName}"`,
         "content-length": String(bytes.byteLength),
-        "content-type": displayContentType(document.contentType, fileName),
+        "content-type": contentType,
+        "content-security-policy": "sandbox; default-src 'none'",
         "x-content-type-options": "nosniff"
       }
     });
