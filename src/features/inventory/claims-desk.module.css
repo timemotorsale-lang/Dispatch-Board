@@ -665,6 +665,7 @@
 }
 
 .intakeForm input,
+.intakeForm select,
 .intakeForm textarea {
   width: 100%;
   min-height: 40px;
@@ -679,6 +680,17 @@
 
 .intakeForm textarea {
   resize: vertical;
+}
+
+label.externalComplete {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+}
+.externalComplete input[type="checkbox"] {
+  width: 1rem;
+  min-height: auto;
 }
 
 .fullField,
@@ -919,6 +931,7 @@
 :global(html[data-app-theme="dark"]) .claimRow,
 :global(html[data-app-theme="dark"]) .intakeForm fieldset,
 :global(html[data-app-theme="dark"]) .intakeForm input,
+:global(html[data-app-theme="dark"]) .intakeForm select,
 :global(html[data-app-theme="dark"]) .intakeForm textarea,
 :global(html[data-app-theme="dark"]) .metric,
 :global(html[data-app-theme="dark"]) .lane,

@@ -4,6 +4,7 @@ import Link from "next/link";
 import type { FormEvent, ReactNode } from "react";
 import { useRef, useState } from "react";
 
+import { externalClaimAccess, externalClaimBoundary, externalClaimRoles } from "@/lib/claim-external-follow-up";
 import { INSURANCE_CLAIM_INTAKE_FORM_PACKET } from "@/lib/insurance-claim-intake-form-packet";
 import type { ClaimsDeskReadModel } from "@/server/claims-workspace/service";
 
@@ -131,6 +132,8 @@ export function ClaimsDesk({ initialTool = "start", model, returningCustomer }: 
   const [commandSearchInput, setCommandSearchInput] = useState("");
   const [commandSearchQuery, setCommandSearchQuery] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [externalRole, setExternalRole] = useState("");
+  const intakeKey = useRef("");
   const customerNameRef = useRef<HTMLInputElement>(null);
   const intakeRef = useRef<HTMLElement>(null);
   const workbenchRef = useRef<HTMLElement>(null);
@@ -151,11 +154,11 @@ export function ClaimsDesk({ initialTool = "start", model, returningCustomer }: 
     { count: 0, id: "paymentWatch", label: "Payment watch" },
     { count: 0, id: "aging", label: "Aging" }
   ] satisfies ClaimsDeskReadModel["filters"];
-  const needsActionCount = candidates.filter((candidate) => candidate.blocker !== "Ready for repair order" && !candidate.queueTags.includes("readyHandoff")).length;
+  const needsActionCount = candidates.filter((candidate) => candidate.blocker !== "Ready for repair order" && candidate.blocker !== "Follow-up complete" && !candidate.queueTags.includes("readyHandoff")).length;
   const queueCandidates = activeFilter === "all"
     ? candidates
     : activeFilter === "needsAction"
-      ? candidates.filter((candidate) => candidate.blocker !== "Ready for repair order" && !candidate.queueTags.includes("readyHandoff"))
+      ? candidates.filter((candidate) => candidate.blocker !== "Ready for repair order" && candidate.blocker !== "Follow-up complete" && !candidate.queueTags.includes("readyHandoff"))
       : candidates.filter((candidate) => candidate.queueTags.includes(activeFilter));
   const visibleCandidates = claimSearchQuery
     ? queueCandidates.filter((candidate) => claimCandidateMatches(candidate, claimSearchQuery))
@@ -219,7 +222,7 @@ export function ClaimsDesk({ initialTool = "start", model, returningCustomer }: 
     setIsSubmitting(true);
     try {
       const response = await fetch("/api/claims-workspace/claims", {
-        body: JSON.stringify({ ...Object.fromEntries(formData.entries()), ...(returningCustomer ? {
+        body: JSON.stringify({ ...Object.fromEntries(formData.entries()), ...(externalRole ? { idempotencyKey: intakeKey.current || (intakeKey.current = crypto.randomUUID()) } : {}), ...(returningCustomer ? {
           afterSaleCustomerId: returningCustomer.customerId, afterSaleVehicleId: returningCustomer.vehicle?.id,
         } : {}) }),
         headers: { "Content-Type": "application/json" },
@@ -228,7 +231,8 @@ export function ClaimsDesk({ initialTool = "start", model, returningCustomer }: 
       const payload = await response.json().catch(() => null);
       if (!response.ok) throw new Error(payload?.error ?? "Claim could not be started.");
       const claimId = payload?.readModel?.claim?.id;
-      window.location.assign(claimId ? `/vehicles/claims-workspace?claimId=${encodeURIComponent(claimId)}&authorization=1` : "/vehicles/claims-workspace");
+      const standardClaim = !payload?.readModel?.claim?.externalFollowUp;
+      window.location.assign(claimId ? `/vehicles/claims-workspace?claimId=${encodeURIComponent(claimId)}${standardClaim ? "&authorization=1" : ""}` : "/vehicles/claims-workspace");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Claim could not be started.");
     } finally {
@@ -495,12 +499,20 @@ export function ClaimsDesk({ initialTool = "start", model, returningCustomer }: 
                   <Badge>Focused intake</Badge>
                 </div>
                 {returningCustomer && <a href={returningCustomer.returnTo}>Back to after-sale support</a>}
-                <form action={startClaim} className={styles.intakeForm}>
+                <form onSubmit={event => { event.preventDefault(); void startClaim(new FormData(event.currentTarget)); }} className={styles.intakeForm}>
+                  <fieldset>
+                    <legend>How are we involved?</legend>
+                    <label><span>Intake type</span><select name="externalRole" value={externalRole} onChange={event => setExternalRole(event.target.value)}>
+                      <option value="">Standard claim intake</option>
+                      {Object.entries(externalClaimRoles).map(([value, label]) => <option value={value} key={value}>{label} · External follow-up</option>)}
+                    </select></label>
+                    {externalRole && <p className={styles.fullField}>{externalClaimBoundary} Use this even if the carrier has not shared the claim number.</p>}
+                  </fieldset>
                   <fieldset>
                     <legend>Customer</legend>
                     <label>
-                      <span>Customer name</span>
-                      <input name="customerName" defaultValue={returningCustomer?.customerName} readOnly={Boolean(returningCustomer)} placeholder="Customer full name" ref={customerNameRef} required />
+                      <span>Customer name{externalRole ? " (if known)" : ""}</span>
+                      <input name="customerName" defaultValue={returningCustomer?.customerName} readOnly={Boolean(returningCustomer)} placeholder="Customer full name" ref={customerNameRef} required={!externalRole} />
                     </label>
                     <label>
                       <span>Phone</span>
@@ -534,8 +546,8 @@ export function ClaimsDesk({ initialTool = "start", model, returningCustomer }: 
                   <fieldset>
                     <legend>Vehicle</legend>
                     <label>
-                      <span>VIN</span>
-                      <input name="vehicleVin" defaultValue={returningCustomer?.vehicle?.vin ?? undefined} readOnly={Boolean(returningCustomer?.vehicle?.vin)} placeholder="VIN" required />
+                      <span>VIN{externalRole ? " (if known)" : ""}</span>
+                      <input name="vehicleVin" defaultValue={returningCustomer?.vehicle?.vin ?? undefined} readOnly={Boolean(returningCustomer?.vehicle?.vin)} placeholder="VIN" required={!externalRole} />
                     </label>
                     <label>
                       <span>Year</span>
@@ -574,12 +586,15 @@ export function ClaimsDesk({ initialTool = "start", model, returningCustomer }: 
                     </label>
                     <label>
                       <span>Claim number</span>
-                      <input name="claimNumber" placeholder="Claim number or leave draft" />
+                      <input name="claimNumber" placeholder="If known" maxLength={150} />
                     </label>
                     <label>
                       <span>Policy #</span>
                       <input name="policyNumber" placeholder="Policy number" />
                     </label>
+                    <label><span>Adjuster name</span><input name="adjusterName" autoComplete="off" maxLength={150} /></label>
+                    <label><span>Adjuster email</span><input name="adjusterEmail" type="email" autoComplete="off" maxLength={254} /></label>
+                    <label><span>Adjuster phone</span><input name="adjusterPhone" type="tel" autoComplete="off" maxLength={80} /></label>
                     <label>
                       <span>Deductible</span>
                       <input name="deductible" placeholder="Deductible" />
@@ -597,9 +612,17 @@ export function ClaimsDesk({ initialTool = "start", model, returningCustomer }: 
                       <textarea name="description" placeholder="Short description of loss, damage, drivability, tow/storage, and customer needs" rows={3} />
                     </label>
                   </fieldset>
+                  {externalRole && <fieldset>
+                    <legend>Next follow-up</legend>
+                    <label><span>Carrier access</span><select name="followUpAccess">
+                      {Object.entries(externalClaimAccess).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                    </select></label>
+                    <label><span>Follow-up date</span><input name="followUpDate" type="date" required /></label>
+                    <label><span>Next action</span><input name="followUpAction" maxLength={240} placeholder="e.g., Ask carrier for claim number" required /></label>
+                  </fieldset>}
                   <div className={styles.formFooter}>
-                    {error ? <strong>{error}</strong> : <span>Creates a controlled claim record and opens the workspace.</span>}
-                    <button disabled={isSubmitting} type="submit">{isSubmitting ? "Starting..." : "Start claim workspace"}</button>
+                    {error ? <strong>{error}</strong> : <span>{externalRole ? "Saves this follow-up inside Dispatch Board." : "Creates a controlled claim record and opens the workspace."}</span>}
+                    <button disabled={isSubmitting} type="submit">{isSubmitting ? "Saving..." : externalRole ? "Save follow-up" : "Start claim workspace"}</button>
                   </div>
                 </form>
               </section>

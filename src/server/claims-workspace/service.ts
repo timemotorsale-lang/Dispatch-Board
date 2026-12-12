@@ -1,4 +1,5 @@
-import { randomUUID } from "crypto";
+import { externalClaimAccess, externalClaimBoundary, isClaimFollowUpDate, isExternalClaimAccess, isExternalClaimRole, type ExternalClaimFollowUp } from "@/lib/claim-external-follow-up";
+import { createHash, randomUUID } from "node:crypto";
 
 import { INSURANCE_CLAIM_INTAKE_FORM_PACKET } from "@/lib/insurance-claim-intake-form-packet";
 import type { AuthenticatedUser } from "@/server/auth/store";
@@ -37,6 +38,7 @@ export type ClaimEvidenceStatus = "MISSING" | "RECEIVED" | "NOT_APPLICABLE" | "B
 export type ClaimReadinessStatus = "ready" | "not_ready" | "blocked" | "exception_ready";
 
 export type InsuranceClaimRecord = {
+  externalFollowUp?: ExternalClaimFollowUp;
   approvedAmountCents?: number;
   approvedAmountConfidence?: "HIGH" | "MEDIUM";
   approvedAmountRecordedAt?: string;
@@ -281,7 +283,7 @@ export type ClaimsDeskReadModel = {
     detail: string;
     href: string;
     provider: string;
-    queueTags: Array<"blocked" | "waitingCarrier" | "readyHandoff" | "paymentWatch" | "aging">;
+    queueTags: Array<"blocked" | "waitingCarrier" | "readyHandoff" | "paymentWatch" | "aging" | "externalFollowUp">;
   }>;
   commandCenter: {
     indexedRecords: number;
@@ -306,7 +308,7 @@ export type ClaimsDeskReadModel = {
   }>;
   filters: Array<{
     count: number;
-    id: "all" | "blocked" | "waitingCarrier" | "readyHandoff" | "paymentWatch" | "aging";
+    id: "all" | "blocked" | "waitingCarrier" | "readyHandoff" | "paymentWatch" | "aging" | "externalFollowUp";
     label: string;
   }>;
   financialExceptions: Array<{
@@ -360,14 +362,18 @@ export type ClaimDuplicateWarning = {
 export type ClaimsWorkspaceRepository = {
   addActivity(claimId: string, activity: ClaimActivityRecord): Promise<void>;
   addEvidence(claimId: string, evidence: ClaimEvidenceRecord, claimUpdate?: Partial<InsuranceClaimRecord>): Promise<ClaimWorkspaceAggregate>;
-  createClaim(claim: InsuranceClaimRecord): Promise<ClaimWorkspaceAggregate>;
+  createClaim(claim: InsuranceClaimRecord, activity?: ClaimActivityRecord): Promise<ClaimWorkspaceAggregate>;
   findAssociatedRepairTask?(aggregate: ClaimWorkspaceAggregate): Promise<ClaimAssociatedRepairTask | null>;
   findClaimById(claimId: string): Promise<ClaimWorkspaceAggregate | null>;
   listClaims(): Promise<ClaimWorkspaceAggregate[]>;
-  updateClaim(claimId: string, update: Partial<InsuranceClaimRecord>): Promise<ClaimWorkspaceAggregate>;
+  updateClaim(claimId: string, update: Partial<InsuranceClaimRecord>, audit?: { activity: ClaimActivityRecord; expectedVersion: number }): Promise<ClaimWorkspaceAggregate>;
 };
 
 export type ClaimCreateInput = {
+  externalRole?: unknown;
+  followUpAccess?: unknown;
+  followUpDate?: unknown;
+  followUpAction?: unknown;
   adjusterEmail?: unknown;
   adjusterName?: unknown;
   adjusterPhone?: unknown;
@@ -416,6 +422,11 @@ export type ClaimHandoffInput = {
 };
 
 export type ClaimExecutionUpdateInput = {
+  followUpAccess?: unknown;
+  followUpDate?: unknown;
+  followUpAction?: unknown;
+  followUpCompleted?: unknown;
+  expectedVersion?: unknown;
   approvedRepairAmount?: unknown;
   approvalEvidenceId?: unknown;
   adjusterEmail?: unknown;
@@ -634,8 +645,9 @@ export function createInMemoryClaimsWorkspaceRepository(seed = seededAggregates(
       };
       return structuredClone(aggregate);
     },
-    async createClaim(claim) {
-      const aggregate = { activities: [], claim, evidence: [] };
+    async createClaim(claim, activity) {
+      if (claims.has(claim.id)) throw Object.assign(new Error("Duplicate claim ID"), { code: "P2002" });
+      const aggregate = { activities: activity ? [activity] : [], claim, evidence: [] };
       claims.set(claim.id, structuredClone(aggregate));
       return structuredClone(aggregate);
     },
@@ -646,9 +658,11 @@ export function createInMemoryClaimsWorkspaceRepository(seed = seededAggregates(
     async listClaims() {
       return [...claims.values()].map((aggregate) => structuredClone(aggregate));
     },
-    async updateClaim(claimId, update) {
+    async updateClaim(claimId, update, audit) {
       const aggregate = claims.get(claimId);
       if (!aggregate) throw new ClaimsWorkspaceError("CLAIM_NOT_FOUND", "Insurance claim was not found.");
+      if (audit && aggregate.claim.version !== audit.expectedVersion) throw new ClaimsWorkspaceError("CLAIM_INVALID", "This claim changed. Reload it before saving.");
+      if (audit) aggregate.activities.unshift(audit.activity);
       aggregate.claim = { ...aggregate.claim, ...update, version: aggregate.claim.version + 1 };
       claims.set(claimId, aggregate);
       return structuredClone(aggregate);
@@ -675,6 +689,8 @@ export async function getClaimsDeskReadModel(actor: AuthenticatedUser | null, in
   const repository = deps(input).repository;
   const aggregates = await repository.listClaims();
   const readModels = aggregates.map((aggregate) => toClaimReadModel(aggregate, aggregates));
+  const repairModels = readModels.filter(model => !model.claim.externalFollowUp);
+  const external = readModels.filter(model => queueTags(model).includes("externalFollowUp"));
   const blocked = readModels.filter((model) => queueTags(model).includes("blocked"));
   const waitingCarrier = readModels.filter((model) => queueTags(model).includes("waitingCarrier"));
   const readyHandoff = readModels.filter((model) => queueTags(model).includes("readyHandoff"));
@@ -686,7 +702,7 @@ export async function getClaimsDeskReadModel(actor: AuthenticatedUser | null, in
       blocker: model.primaryBlocker,
       blockerTone: blockerTone(model.primaryBlocker),
       claim: model.claim.claimNumber || "Draft",
-      customer: model.claim.customerName,
+      customer: model.claim.customerName || "Customer not yet known",
       detail: vehicleSummary(model.claim),
       href: `/vehicles/claims-workspace?claimId=${encodeURIComponent(model.claim.id)}`,
       provider: model.claim.carrierName || "Carrier unknown",
@@ -698,18 +714,19 @@ export async function getClaimsDeskReadModel(actor: AuthenticatedUser | null, in
       scopes: ["Claims", "Vehicles", "Documents", "Money", "Tasks", "Timeline"]
     },
     contractVersion: CLAIMS_WORKSPACE_CONTRACT_VERSION,
-    documentShortcuts: buildDeskDocumentShortcuts(readModels),
+    documentShortcuts: buildDeskDocumentShortcuts(repairModels),
     executionCards: buildDeskExecutionCards(readModels),
     filters: [
       { count: readModels.length, id: "all", label: "All" },
       { count: blocked.length, id: "blocked", label: "Blocked" },
+      ...(external.length ? [{ count: external.length, id: "externalFollowUp" as const, label: "External follow-up" }] : []),
       { count: waitingCarrier.length, id: "waitingCarrier", label: "Waiting carrier" },
       { count: readyHandoff.length, id: "readyHandoff", label: "Ready handoff" },
       { count: paymentWatch.length, id: "paymentWatch", label: "Payment watch" },
       { count: aging.length, id: "aging", label: "Aging" }
     ],
-    financialExceptions: buildDeskFinancialExceptions(readModels),
-    guardrails: buildDeskGuardrails(readModels),
+    financialExceptions: buildDeskFinancialExceptions(repairModels),
+    guardrails: buildDeskGuardrails(repairModels),
     intakeForms: INSURANCE_CLAIM_INTAKE_FORM_PACKET,
     metrics: {
       agingClaims: aging.length,
@@ -719,19 +736,19 @@ export async function getClaimsDeskReadModel(actor: AuthenticatedUser | null, in
       readyHandoff: readyHandoff.length,
       waitingCarrier: waitingCarrier.length
     },
-    statusSignals: buildDeskStatusSignals(readModels),
+    statusSignals: buildDeskStatusSignals(repairModels),
     templates: buildDeskTemplates(readModels),
     timeline: buildDeskTimeline(readModels)
   };
 }
 
 function buildDeskExecutionCards(readModels: ClaimReadModel[]): ClaimsDeskReadModel["executionCards"] {
-  const recommended = [...readModels]
+  const recommended = readModels.filter(model => !model.claim.externalFollowUp?.completed)
     .sort((left, right) => executionPriority(right) - executionPriority(left))
     .slice(0, 4);
   return recommended.map((model) => ({
     actionLabel: model.nextAction.label,
-    detail: `${model.claim.customerName} - ${model.nextAction.reason}`,
+    detail: `${model.claim.customerName || model.claim.claimNumber || vehicleSummary(model.claim)} - ${model.nextAction.reason}`,
     id: model.claim.id,
     ownerRole: model.nextAction.ownerRole,
     title: model.primaryBlocker,
@@ -740,6 +757,7 @@ function buildDeskExecutionCards(readModels: ClaimReadModel[]): ClaimsDeskReadMo
 }
 
 function executionPriority(model: ClaimReadModel) {
+  if (model.claim.externalFollowUp) return 4;
   if (!model.claim.ownerUserId) return 7;
   if (model.primaryBlocker.includes("authorization")) return 6;
   if (model.primaryBlocker.includes("photo")) return 5;
@@ -849,7 +867,7 @@ function buildDeskTimeline(readModels: ClaimReadModel[]): ClaimsDeskReadModel["t
       return [
         {
           atLabel: model.summary.ageLabel,
-          detail: `${model.claim.customerName} - ${model.nextAction.reason}`,
+          detail: `${model.claim.customerName || model.claim.claimNumber || vehicleSummary(model.claim)} - ${model.nextAction.reason}`,
           label: model.nextAction.label,
           tone: (model.handoff.allowed ? "good" : model.primaryBlocker.startsWith("Missing") ? "warning" : "info") as "info" | "good" | "warning" | "danger"
         },
@@ -864,8 +882,9 @@ function buildDeskTimeline(readModels: ClaimReadModel[]): ClaimsDeskReadModel["t
     .slice(0, 6);
 }
 
-function queueTags(model: ClaimReadModel): Array<"blocked" | "waitingCarrier" | "readyHandoff" | "paymentWatch" | "aging"> {
-  const tags: Array<"blocked" | "waitingCarrier" | "readyHandoff" | "paymentWatch" | "aging"> = [];
+function queueTags(model: ClaimReadModel): Array<"blocked" | "waitingCarrier" | "readyHandoff" | "paymentWatch" | "aging" | "externalFollowUp"> {
+  if (model.claim.externalFollowUp) return model.claim.externalFollowUp.completed ? [] : ["externalFollowUp"];
+  const tags: Array<"blocked" | "waitingCarrier" | "readyHandoff" | "paymentWatch" | "aging" | "externalFollowUp"> = [];
   if (model.primaryBlocker.startsWith("Missing") || model.primaryBlocker.includes("blocked")) tags.push("blocked");
   if (model.primaryBlocker.includes("carrier") || model.primaryBlocker.includes("adjuster") || model.carrierTracker.approvalStatus === "needs_adjuster") tags.push("waitingCarrier");
   if (model.handoff.allowed) tags.push("readyHandoff");
@@ -891,7 +910,7 @@ export async function getClaimWorkspaceReadModel(
     : (await repository.listClaims())[0] ?? null;
   if (!aggregate) throw new ClaimsWorkspaceError("CLAIM_NOT_FOUND", "Insurance claim was not found.");
   return toClaimReadModel(aggregate, await repository.listClaims(), {
-    associatedRepairTask: await repository.findAssociatedRepairTask?.(aggregate) ?? undefined
+    associatedRepairTask: aggregate.claim.externalFollowUp ? undefined : await repository.findAssociatedRepairTask?.(aggregate) ?? undefined
   });
 }
 
@@ -904,7 +923,24 @@ export async function createInsuranceClaim(
   const context = deps(input);
   const now = context.now().toISOString();
   const normalized = normalizeClaimCreate(raw);
+  if (normalized.externalFollowUp && input.rentalIncident) throw new ClaimsWorkspaceError("CLAIM_INVALID", "Use the Claims Desk to track an external claim separately from a rental incident.");
+  const requestKey = text(raw.idempotencyKey, 100);
+  const externalId = normalized.externalFollowUp && requestKey ?
+    `claim-external-${createHash("sha256").update(JSON.stringify([user.id, requestKey])).digest("hex").slice(0, 36)}` : undefined;
+  const fingerprint = externalId ? createHash("sha256").update(JSON.stringify([normalized, input.afterSaleSubject ?? null])).digest("hex") : undefined;
+  const replayResult = (aggregate: ClaimWorkspaceAggregate | null) => {
+    if (!aggregate?.claim.externalFollowUp) return null;
+    if (aggregate.claim.externalFollowUp.intakeFingerprint !== fingerprint) {
+      throw new ClaimsWorkspaceError("CLAIM_INVALID", "This attempt already created a follow-up with different details. Open that record in Claim Desk before trying again.");
+    }
+    return { duplicateWarnings: [], readModel: toClaimReadModel(aggregate) };
+  };
+  const replay = replayResult(externalId ? await context.repository.findClaimById(externalId) : null);
+  if (replay) return replay;
+  if (normalized.externalFollowUp && fingerprint) normalized.externalFollowUp.intakeFingerprint = fingerprint;
   const existingClaims = await context.repository.listClaims();
+  const parallelReplay = replayResult(externalId ? existingClaims.find(({ claim }) => claim.id === externalId) ?? null : null);
+  if (parallelReplay) return parallelReplay;
   const duplicateWarnings = detectDuplicates(normalized, existingClaims);
   if (duplicateWarnings.some((warning) => warning.level === "exact_claim_number_duplicate") && !normalized.duplicateExceptionReason) {
     throw new ClaimsWorkspaceError("CLAIM_INVALID", "A claim with this claim number is already open. Review the existing claim or record a duplicate exception reason.");
@@ -915,24 +951,35 @@ export async function createInsuranceClaim(
     ...(input.afterSaleSubject ?? {}),
     ...(input.rentalIncident && { customerId: input.rentalIncident.customerId, vehicleId: input.rentalIncident.vehicleId }),
     createdByUserId: user.id,
-    id: `claim-${randomUUID()}`,
+    id: externalId ?? `claim-${randomUUID()}`,
     lastActivityAt: now,
     openedAt: now,
-    ownerUserId: normalized.ownerUserId || user.id,
+    ownerUserId: normalized.externalFollowUp ? user.id : normalized.ownerUserId || user.id,
     stage: "INTAKE",
     status: "OPEN",
     version: 1
   };
 
-  const aggregate = await context.repository.createClaim(claim);
-  await context.repository.addActivity(claim.id, {
+  const activity: ClaimActivityRecord = {
     action: "CLAIM_CREATED",
     actorUserId: user.id,
     actorUserName: user.name,
     at: now,
-    detail: input.rentalIncident ? `Internal intake started from rental incident ${input.rentalIncident.id}.` : input.afterSaleSubject ? "Insurance claim created from verified after-sale customer context." : "Insurance claim created from Claims Desk intake.",
+    detail: claim.externalFollowUp ? "External claim follow-up started. No claim was filed with the carrier." : input.rentalIncident ? `Internal intake started from rental incident ${input.rentalIncident.id}.` : input.afterSaleSubject ? "Insurance claim created from verified after-sale customer context." : "Insurance claim created from Claims Desk intake.",
     id: `claim-activity-${randomUUID()}`
-  });
+  };
+  let aggregate: ClaimWorkspaceAggregate;
+  try {
+    aggregate = await context.repository.createClaim(claim, claim.externalFollowUp ? activity : undefined);
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
+      const committed = replayResult(externalId ? await context.repository.findClaimById(externalId) : null);
+      if (committed) return committed;
+      throw new ClaimsWorkspaceError("CLAIM_INVALID", "That claim number is already recorded. Open it in Claim Desk.");
+    }
+    throw error;
+  }
+  if (!claim.externalFollowUp) await context.repository.addActivity(claim.id, activity);
   return { duplicateWarnings, readModel: toClaimReadModel(aggregate, existingClaims) };
 }
 
@@ -946,6 +993,9 @@ export async function attachClaimEvidence(
   const context = deps(input);
   const now = context.now().toISOString();
   const normalized = normalizeEvidence(raw);
+  const existingClaim = await context.repository.findClaimById(claimId);
+  if (!existingClaim) throw new ClaimsWorkspaceError("CLAIM_NOT_FOUND", "Insurance claim was not found.");
+  assertNotExternalClaim(existingClaim.claim);
   const evidence: ClaimEvidenceRecord = {
     ...normalized,
     createdAt: now,
@@ -975,6 +1025,45 @@ export async function updateClaimExecutionDetails(
   const prior = await context.repository.findClaimById(claimId);
   if (!prior) throw new ClaimsWorkspaceError("CLAIM_NOT_FOUND", "Insurance claim was not found.");
   const now = context.now().toISOString();
+  if (prior.claim.externalFollowUp) {
+    if (raw.updateType !== "EXTERNAL_FOLLOW_UP" || raw.approvedRepairAmount !== undefined || prior.claim.status !== "OPEN") {
+      throw new ClaimsWorkspaceError("CLAIM_INVALID", externalClaimBoundary);
+    }
+    if (raw.expectedVersion !== prior.claim.version) throw new ClaimsWorkspaceError("CLAIM_INVALID", "This claim changed. Reload it before saving.");
+    const incomingClaimNumber = text(raw.claimNumber, 150);
+    if (incomingClaimNumber && incomingClaimNumber.toLowerCase() !== prior.claim.claimNumber?.toLowerCase()) {
+      const all = await context.repository.listClaims();
+      if (all.some(({claim}) => claim.id !== claimId && claim.claimNumber?.toLowerCase() === incomingClaimNumber.toLowerCase())) {
+        throw new ClaimsWorkspaceError("CLAIM_INVALID", "That claim number is already recorded. Open it in Claim Desk.");
+      }
+    }
+    const completed = raw.followUpCompleted === true;
+    const followUp = normalizeExternalFollowUp(prior.claim.externalFollowUp.role, raw.followUpAccess, raw.followUpDate, raw.followUpAction, completed);
+    if (!prior.claim.vehicleVin && !prior.claim.vehiclePlate && !prior.claim.vehicleStockNumber && !(text(raw.carrierName) && incomingClaimNumber)) {
+      throw new ClaimsWorkspaceError("CLAIM_INVALID", "Keep both carrier and claim number on this record so staff can identify the claim.");
+    }
+    const fields = {
+      adjusterName: text(raw.adjusterName, 150), adjusterEmail: adjusterEmail(raw.adjusterEmail), adjusterPhone: text(raw.adjusterPhone, 80),
+      carrierName: text(raw.carrierName, 150), claimNumber: incomingClaimNumber,
+    };
+    const note = text(raw.note, 2000);
+    try {
+      return toClaimReadModel(await context.repository.updateClaim(claimId, {
+        ...fields, externalFollowUp: { ...followUp.metadata, ...(prior.claim.externalFollowUp.intakeFingerprint && { intakeFingerprint: prior.claim.externalFollowUp.intakeFingerprint }) }, lastActivityAt: now, nextAction: followUp.action,
+      }, { expectedVersion: prior.claim.version, activity: {
+        action: "EXTERNAL_CLAIM_FOLLOW_UP_UPDATED", actorUserId: user.id, actorUserName: user.name, at: now, id: `claim-activity-${randomUUID()}`,
+        detail: [completed ? "Internal follow-up marked complete." : `Next follow-up ${followUp.metadata.dueDate}: ${followUp.action}.`,
+          `Access: ${externalClaimAccess[followUp.metadata.access]}.`, note].filter(Boolean).join(" "),
+      } }));
+    } catch (error) {
+      if (error && typeof error === "object" && "code" in error) {
+        if (error.code === "P2002") throw new ClaimsWorkspaceError("CLAIM_INVALID", "That claim number is already recorded. Open it in Claim Desk.");
+        if (error.code === "P2025") throw new ClaimsWorkspaceError("CLAIM_INVALID", "This claim changed. Reload it before saving.");
+      }
+      throw error;
+    }
+  }
+  if (raw.updateType === "EXTERNAL_FOLLOW_UP") throw new ClaimsWorkspaceError("CLAIM_INVALID", "This is not an external follow-up record.");
   const normalized = normalizeExecutionUpdate(raw);
   if (normalized.approvedAmountCents !== undefined) {
     const sourceId = text(raw.approvalEvidenceId) || prior.claim.approvedAmountSourceEvidenceId;
@@ -1016,6 +1105,7 @@ export async function requestClaimHandoff(
   const aggregate = await context.repository.findClaimById(claimId);
   if (!aggregate) throw new ClaimsWorkspaceError("CLAIM_NOT_FOUND", "Insurance claim was not found.");
   const readModel = toClaimReadModel(aggregate);
+  assertNotExternalClaim(aggregate.claim);
   const exceptionReason = text(raw.exceptionReason);
   if (!readModel.handoff.allowed && !exceptionReason) {
     throw new ClaimsWorkspaceError("CLAIM_HANDOFF_BLOCKED", `Repair handoff is blocked: ${readModel.handoff.blockers.join("; ")}.`);
@@ -1049,10 +1139,10 @@ function toClaimReadModel(
   allClaims: ClaimWorkspaceAggregate[] = [aggregate],
   options: { associatedRepairTask?: ClaimAssociatedRepairTask } = {}
 ): ClaimReadModel {
-  const checklist = buildChecklist(aggregate);
+  const checklist = aggregate.claim.externalFollowUp ? [] : buildChecklist(aggregate);
   const handoffBlockers = repairHandoffBlockers(aggregate, checklist);
   const primaryBlocker = classifyPrimaryBlocker(aggregate, checklist, handoffBlockers);
-  const readiness = buildReadiness(aggregate, checklist, handoffBlockers);
+  const readiness = aggregate.claim.externalFollowUp ? [] : buildReadiness(aggregate, checklist, handoffBlockers);
   const documentPlan = buildDocumentPlan(checklist);
   const photoPlan = buildPhotoPlan(checklist);
   const estimateReview = buildEstimateReview(aggregate);
@@ -1064,21 +1154,21 @@ function toClaimReadModel(
     checklist,
     claim: {...aggregate.claim,approvedAmountCents:estimateReview.approvedAmountCents??undefined},
     contractVersion: CLAIMS_WORKSPACE_CONTRACT_VERSION,
-    documentPlan,
+    documentPlan: aggregate.claim.externalFollowUp ? [] : documentPlan,
     documentStorageReady: resolveDocumentStorageRuntimeFromEnv().readiness.readyForByteStorage,
     duplicateWarnings: detectDuplicates(aggregate.claim, allClaims.filter((item) => item.claim.id !== aggregate.claim.id)),
     estimateReview,
     evidence: aggregate.evidence,
-    executionTasks: buildExecutionTasks(aggregate, checklist, handoffBlockers, primaryBlocker),
+    executionTasks: aggregate.claim.externalFollowUp ? [] : buildExecutionTasks(aggregate, checklist, handoffBlockers, primaryBlocker),
     handoff: {
       allowed: handoffBlockers.length === 0,
       blockers: handoffBlockers,
-      exceptionAllowed: handoffBlockers.length > 0,
+      exceptionAllowed: !aggregate.claim.externalFollowUp && handoffBlockers.length > 0,
       managerApprovalRequired: handoffBlockers.some((blocker) => blocker.includes("authorization") || blocker.includes("photo"))
     },
     intakeForms: INSURANCE_CLAIM_INTAKE_FORM_PACKET,
     nextAction: nextBestAction(aggregate, checklist, primaryBlocker),
-    photoPlan,
+    photoPlan: aggregate.claim.externalFollowUp ? [] : photoPlan,
     primaryBlocker,
     readiness,
     summary: buildWorkspaceSummary(aggregate)
@@ -1225,6 +1315,14 @@ function moneyStatus(ready: boolean, paid: boolean): "PENDING" | "READY" | "BILL
 function buildBillingRecovery(aggregate: ClaimWorkspaceAggregate, checklist: ClaimChecklistItem[], estimateReview: ClaimEstimateReview): ClaimBillingRecovery {
   const claim = aggregate.claim;
   const evidence = aggregate.evidence;
+  if (claim.externalFollowUp) return {
+    blockers: [externalClaimBoundary],
+    invoicePacket: { missing: [], required: [], ready: false, status: "BLOCKED", title: "Not a billing record" },
+    nextAction: nextBestAction(aggregate, checklist, ""), payerSplit: [],
+    rental: { status: "NOT_STARTED", payer: "INTERNAL", overageRisk: "NONE", approvedDaysLabel: "Not tracked", summary: "External follow-up only.", usedDaysLabel: "Not tracked" },
+    shortPayWatch: { active: false, reason: externalClaimBoundary },
+    summary: { approvedAmountLabel: "Not tracked", balanceLabel: "Not tracked", billedAmountLabel: "Not tracked", deductibleLabel: "Not tracked", paidAmountLabel: "Not tracked" },
+  };
   const hasAuthorization = checklist.some((item) => item.category === "AUTHORIZATION" && (item.state === "RECEIVED" || item.state === "EXCEPTION_ACCEPTED"));
   const hasEstimate = checklist.some((item) => item.category === "ESTIMATE" && (item.state === "RECEIVED" || item.state === "EXCEPTION_ACCEPTED"));
   const hasPayment = evidence.some((item) => item.category === "PAYMENT" && item.status === "RECEIVED");
@@ -1528,6 +1626,7 @@ function checklistItem(
 }
 
 function repairHandoffBlockers(aggregate: ClaimWorkspaceAggregate, checklist: ClaimChecklistItem[]) {
+  if (aggregate.claim.externalFollowUp) return [externalClaimBoundary];
   const blockers: string[] = [];
   const claim = aggregate.claim;
   if (!claim.customerName) blockers.push("customer information missing");
@@ -1566,6 +1665,13 @@ function readiness(category: ClaimReadiness["category"], title: string, status: 
 }
 
 function nextBestAction(aggregate: ClaimWorkspaceAggregate, checklist: ClaimChecklistItem[], primaryBlocker: string): ClaimReadModel["nextAction"] {
+  const external = aggregate.claim.externalFollowUp;
+  if (external) return {
+    dueLabel: external.completed ? "Complete" : external.dueDate,
+    label: external.completed ? "Follow-up complete" : aggregate.claim.nextAction || "Follow up with the carrier",
+    ownerRole: "Assigned claim owner",
+    reason: externalClaimAccess[external.access],
+  };
   const missingAuthorization = checklist.find((item) => item.category === "AUTHORIZATION" && item.state === "MISSING");
   const missingPhoto = checklist.find((item) => item.category === "DAMAGE_PHOTO" && item.state === "MISSING");
   if (!aggregate.claim.ownerUserId) return { dueLabel: "Today", label: "Assign claim owner", ownerRole: "Manager", reason: "Claim has no accountable owner." };
@@ -1578,6 +1684,7 @@ function nextBestAction(aggregate: ClaimWorkspaceAggregate, checklist: ClaimChec
 }
 
 function classifyPrimaryBlocker(aggregate: ClaimWorkspaceAggregate, checklist: ClaimChecklistItem[], handoffBlockers: string[]) {
+  if (aggregate.claim.externalFollowUp) return aggregate.claim.externalFollowUp.completed ? "Follow-up complete" : `External follow-up · ${aggregate.claim.externalFollowUp.dueDate}`;
   if (!aggregate.claim.ownerUserId) return "Missing owner";
   if (!aggregate.claim.customerName) return "Missing customer information";
   if (!aggregate.claim.vehicleVin && !aggregate.claim.vehicleMake) return "Missing vehicle information";
@@ -1604,13 +1711,39 @@ function detectDuplicates(candidate: Pick<InsuranceClaimRecord, "claimNumber" | 
   });
 }
 
+export function assertNotExternalClaim(claim: Pick<InsuranceClaimRecord, "externalFollowUp">) {
+  if (claim.externalFollowUp) throw new ClaimsWorkspaceError("CLAIM_HANDOFF_BLOCKED", externalClaimBoundary);
+}
+
+function normalizeExternalFollowUp(role: ExternalClaimFollowUp["role"], access: unknown, date: unknown, nextAction: unknown, completed: boolean) {
+  const dueDate = typeof date === "string" ? date.trim() : "";
+  const action = text(nextAction, 240);
+  if (!isExternalClaimAccess(access)) throw new ClaimsWorkspaceError("CLAIM_INVALID", "Select the current carrier access status.");
+  if ((!completed || dueDate) && !isClaimFollowUpDate(dueDate)) throw new ClaimsWorkspaceError("CLAIM_INVALID", "Enter a valid next follow-up date.");
+  if (!completed && !action) throw new ClaimsWorkspaceError("CLAIM_INVALID", "Enter the next follow-up action.");
+  return { metadata: { role, access, dueDate, completed }, action };
+}
+
+function adjusterEmail(value: unknown) {
+  const email = text(value, 254);
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ClaimsWorkspaceError("CLAIM_INVALID", "Enter a valid adjuster email.");
+  return email;
+}
+
 function normalizeClaimCreate(raw: ClaimCreateInput): Omit<InsuranceClaimRecord, "createdByUserId" | "id" | "lastActivityAt" | "openedAt" | "stage" | "status" | "version"> {
+  const role = text(raw.externalRole);
+  if (role && !isExternalClaimRole(role)) throw new ClaimsWorkspaceError("CLAIM_INVALID", "Select lienholder or lessor.");
+  const external = isExternalClaimRole(role) ? normalizeExternalFollowUp(role, raw.followUpAccess, raw.followUpDate, raw.followUpAction, false) : undefined;
   const customerName = text(raw.customerName);
-  if (!customerName) throw new ClaimsWorkspaceError("CLAIM_INVALID", "Customer name is required to start an insurance claim.");
+  if (!customerName && !external) throw new ClaimsWorkspaceError("CLAIM_INVALID", "Customer name is required to start an insurance claim.");
   const hasVehicle = text(raw.vehicleVin) || text(raw.vehicleMake) || text(raw.vehicleModel) || text(raw.vehiclePlate);
-  if (!hasVehicle) throw new ClaimsWorkspaceError("CLAIM_INVALID", "Vehicle identity, VIN, plate, or vehicle description is required.");
+  if (external && !text(raw.vehicleVin) && !text(raw.vehiclePlate) && !text(raw.vehicleStockNumber) && !(text(raw.carrierName) && text(raw.claimNumber))) {
+    throw new ClaimsWorkspaceError("CLAIM_INVALID", "Enter a VIN, plate, stock number, or both carrier and claim number to identify this follow-up.");
+  }
+  if (!external && !hasVehicle) throw new ClaimsWorkspaceError("CLAIM_INVALID", "Vehicle identity, VIN, plate, or vehicle description is required.");
   return {
-    adjusterEmail: text(raw.adjusterEmail),
+    ...(external && { externalFollowUp: external.metadata, nextAction: external.action }),
+    adjusterEmail: adjusterEmail(raw.adjusterEmail),
     adjusterName: text(raw.adjusterName),
     adjusterPhone: text(raw.adjusterPhone),
     carrierName: text(raw.carrierName),

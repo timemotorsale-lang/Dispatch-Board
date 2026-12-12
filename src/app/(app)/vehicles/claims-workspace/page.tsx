@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 
+import { ExternalClaimFollowUpWorkspace } from "@/features/inventory/external-claim-follow-up";
 import { ClaimsWorkspaceReview } from "@/features/inventory/claims-workspace-review";
 import { requireCurrentUser } from "@/server/auth/current-user";
 import { claimsWorkspaceDependencies } from "@/server/claims-workspace/repository-factory";
@@ -22,5 +23,12 @@ export default async function ClaimsWorkspacePage({
     return <ClaimsWorkspaceReview loadError="Claim data could not be loaded. The workspace opened in safe mode so staff can continue with general claim tasks." />;
   }
 
+  if (model.claim.externalFollowUp) {
+    const { prisma } = await import("@/server/db/client");
+    const owner = model.claim.ownerUserId === user.id ? user : await prisma.user.findUnique({
+      where: { id: model.claim.ownerUserId }, select: { name: true },
+    }).catch(() => null);
+    return <ExternalClaimFollowUpWorkspace initial={model} ownerName={owner?.name} />;
+  }
   return <ClaimsWorkspaceReview model={model} authorizationRequested={params.authorization === "1"} />;
 }

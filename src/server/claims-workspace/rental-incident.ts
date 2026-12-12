@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { SalesDocumentsError } from "@/server/sales-documents/domain";
@@ -30,13 +30,13 @@ export async function connectRentalIncidentClaim(db: Prisma.TransactionClient, a
   ];
   if (claimId) {
     const claim = await db.insuranceClaim.findFirst({
-      where: { id: claimId, organizationId, status: "OPEN", OR: vehicleMatch, AND: [{ OR: [{ customerId }, { customerId: null, customerName: { equals: customerName, mode: "insensitive" } }] }] },
+      where: { id: claimId, organizationId, status: "OPEN", externalFollowUp: { equals: Prisma.DbNull }, OR: vehicleMatch, AND: [{ OR: [{ customerId }, { customerId: null, customerName: { equals: customerName, mode: "insensitive" } }] }] },
       select: { id: true, version: true }
     });
     if (!claim) throw new SalesDocumentsError("Choose an open Claims Desk record for this rental's verified vehicle and customer.", 409);
     const now = new Date();
     const updated = await db.insuranceClaim.updateMany({
-      where: { id: claim.id, organizationId, version: claim.version, status: "OPEN" },
+      where: { id: claim.id, organizationId, version: claim.version, status: "OPEN", externalFollowUp: { equals: Prisma.DbNull } },
       data: { lastActivityAt: now, version: { increment: 1 } }
     });
     if (updated.count !== 1) throw new SalesDocumentsError("The claim changed. Review it in Claims Desk before retrying.", 409);
@@ -48,7 +48,7 @@ export async function connectRentalIncidentClaim(db: Prisma.TransactionClient, a
   }
 
   await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${organizationId + ":rental-claim:" + vehicle.id}, 0))`;
-  if (await db.insuranceClaim.findFirst({ where: { organizationId, status: "OPEN", OR: vehicleMatch }, select: { id: true } })) {
+  if (await db.insuranceClaim.findFirst({ where: { organizationId, status: "OPEN", externalFollowUp: { equals: Prisma.DbNull }, OR: vehicleMatch }, select: { id: true } })) {
     throw new SalesDocumentsError("This vehicle already has an open claim. Review it in Claims Desk and link it if it covers this incident.", 409);
   }
   if (!(vehicle.vin || vehicle.make || vehicle.model)) throw new SalesDocumentsError("Complete the verified rental vehicle's identity before starting claim intake.", 409);

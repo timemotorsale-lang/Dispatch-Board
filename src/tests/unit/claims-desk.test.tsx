@@ -31,6 +31,12 @@ describe("claims desk", () => {
     expect(html).toContain("Vehicle");
     expect(html).toContain("Mileage");
     expect(html).toContain("Policy #");
+    expect(html).toContain('name="claimNumber"');
+    expect(html).toContain('name="adjusterName"');
+    expect(html).toContain('name="adjusterEmail"');
+    expect(html).toContain('name="adjusterPhone"');
+    expect(html).toContain("Lienholder · External follow-up");
+    expect(html).not.toContain('name="followUpDate"');
     expect(html).not.toContain("Workbench guide");
     expect(html).not.toContain("Desk signals");
     expect(html).not.toContain("Handoff lanes");

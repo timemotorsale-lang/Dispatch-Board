@@ -8,7 +8,9 @@ import { matchesClaimPhotoBytes, validateClaimPhoto } from "@/lib/claim-photo-up
 import { CLAIM_PERMISSION_CATEGORIES, validateClaimAuthorizationUpload } from "@/lib/claim-customer-authorization";
 import { claimsWorkspaceDependencies } from "@/server/claims-workspace/repository-factory";
 import {
+  assertNotExternalClaim,
   attachClaimEvidence,
+  canWorkInsuranceClaims,
   getClaimWorkspaceReadModel,
   CLAIMS_WORKSPACE_ERROR_CONTRACT_VERSION,
   ClaimsWorkspaceError
@@ -23,6 +25,7 @@ function statusForCode(code: string | undefined) {
   if (code === "AUTHENTICATION_REQUIRED") return 401;
   if (code === "CLAIM_NOT_FOUND") return 404;
   if (code === "CLAIM_INVALID") return 400;
+  if (code === "CLAIM_HANDOFF_BLOCKED") return 409;
   if (code === "DOCUMENT_LIBRARY_INVALID_ACTION") return 400;
   if (code === "DOCUMENT_LIBRARY_NOT_AUTHORIZED") return 403;
   if (code === "DOCUMENT_LIBRARY_STORAGE_UNAVAILABLE") return 503;
@@ -41,7 +44,7 @@ export async function POST(request: Request, context: { params: Promise<{ claimI
   const { claimId } = await context.params;
   try {
     const user = await getCurrentUser();
-    if (!user) throw new ClaimsWorkspaceError("AUTHENTICATION_REQUIRED", "Sign in before uploading claim evidence.");
+    if (!canWorkInsuranceClaims(user) || !user) throw new ClaimsWorkspaceError("AUTHENTICATION_REQUIRED", "Sign in before uploading claim evidence.");
     const dependencies = await claimsWorkspaceDependencies();
     const contentType = request.headers.get("content-type") ?? "";
     if (contentType.includes("multipart/form-data")) {
@@ -62,6 +65,7 @@ export async function POST(request: Request, context: { params: Promise<{ claimI
       }
       const aggregate = await dependencies.repository.findClaimById(claimId);
       if (!aggregate) throw new ClaimsWorkspaceError("CLAIM_NOT_FOUND", "Insurance claim was not found.");
+      assertNotExternalClaim(aggregate.claim);
       if (isPermission && aggregate.claim.status !== "OPEN") throw new ClaimsWorkspaceError("CLAIM_INVALID", "Closed claim permissions cannot be changed.");
       if (isPermission) await getClaimWorkspaceReadModel(user, claimId, dependencies);
       const buffer = Buffer.from(await file.arrayBuffer());
