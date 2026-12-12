@@ -1863,8 +1863,7 @@
 .claimShortcuts:has(.moreClaimTools[open]) .moreClaimTools { flex-basis: 100%; }
 .detailsEdit { margin: .65rem 0; }
 .sectionCount { font-size: .85em; font-weight: 550; opacity: .75; }
-.claimFiles .panelHeader { margin-bottom: .25rem; align-items: center; flex-wrap: wrap; }
-.claimFiles .photoUploadToolbar { margin: 0; }
+.claimFiles .photoUploadToolbar { margin: .55rem 0 0; }
 .claimFiles .photoUploadToolbar button:first-child { background: transparent; color: inherit; border-color: #9baac2; }
 .claimFiles .claimBatch { margin-block: .45rem; }
 .claimFiles .claimBatch summary { padding-block: .4rem; width: fit-content; }

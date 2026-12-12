@@ -38,7 +38,9 @@ describe("claims workspace review", () => {
     expect(html).toContain("Claim # " + model.claim.claimNumber);
     expect(html.match(/<h2>Next Action<\/h2>/g)).toHaveLength(1);
     expect(html).toContain("Get communication permission");
-    expect(html).toContain('href="#claim-documents"');
+    expect(html).toContain('aria-controls="claim-documents"');
+    expect(html).toMatch(/<details id="claim-documents"[^>]*><summary>Files /);
+    expect(html).not.toMatch(/<details id="claim-documents"[^>]*\sopen(?:=|\s|>)/);
     expect(html).toContain("Add files");
     expect(html).toContain("Add photos");
     expect(html).toContain("Claim details");
@@ -87,7 +89,7 @@ describe("claims workspace review", () => {
     const html = renderToStaticMarkup(<ClaimsWorkspaceReview model={{ ...model, documentStorageReady: true }} />);
 
     expect(html).toContain(">Estimate</button>");
-    expect(html).toContain("<h2>Files ");
+    expect(html).toContain("<summary>Files ");
     expect(html).toContain("Add files");
     expect(html).toContain('multiple=""');
     expect(model.estimateReview.proposedAmountCents).toBe(534416);

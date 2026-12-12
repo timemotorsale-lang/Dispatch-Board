@@ -186,6 +186,7 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
   const [snapshotEditing, setSnapshotEditing] = useState(intakeTool === "snapshot");
   const [photoCategory, setPhotoCategory] = useState<ClaimPhotoCategory | null>(intakeTool === "damage-photo" ? "DAMAGE_PHOTO" : intakeTool === "vin-photo" ? "VIN_PHOTO" : intakeTool === "odometer-photo" ? "ODOMETER_PHOTO" : null);
   const reminderDateInputRef = useRef<HTMLInputElement>(null);
+  const claimFilesRef = useRef<HTMLDetailsElement>(null);
   const communicationPending = !!model && model.claim.status !== "CLOSED" && claimPermissionStatus(model.evidence, "CLAIM_COMMUNICATION") !== "Verified signed copy";
   const snapshotRows = model ? [
     ["Customer", model.claim.customerName],
@@ -572,6 +573,14 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
       ? { ...firstTask, title: "Signed repair authorization needed", actionLabel: "Attach repair authorization" }
       : firstTask;
 
+  function revealClaimFiles() {
+    const panel = claimFilesRef.current;
+    if (!panel) return;
+    panel.open = true;
+    panel.querySelector("summary")?.focus({ preventScroll: true });
+    panel.scrollIntoView({ block: "start" });
+  }
+
   function openIntake() {
     if (!firstTask) return;
     if (firstTask.id === "task-claim-number" || firstTask.id === "task-adjuster") return openExtraTool("call");
@@ -609,7 +618,7 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
       </div>
 
       <nav className={styles.claimShortcuts} aria-label="Claim tools">
-        <a href="#claim-documents">Files ({evidenceRows.length})</a>
+        <button aria-controls="claim-documents" type="button" onClick={revealClaimFiles}>Files ({evidenceRows.length})</button>
         <button ref={carrierTrigger} type="button" onClick={() => setCarrierOpen(true)}>Carrier</button>
         <button type="button" onClick={() => setEstimateDrawerOpen(true)}>Estimate</button>
         <button type="button" onClick={() => setMoneyDrawerOpen(true)}>Payments</button>
@@ -628,11 +637,9 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
       {actionMessage ? <p className={styles.actionMessage} role="status">{actionMessage}</p> : null}
       <div className={styles.workspace}>
         <div className={styles.mainStack}>
-          <section id="claim-documents" tabIndex={-1} className={styles.panel + " " + styles.claimFiles}>
-            <div className={styles.panelHeader}>
-              <h2>Files <span className={styles.sectionCount}>({evidenceRows.length})</span></h2>
-              {!claimClosed && <div className={styles.photoUploadToolbar}><button disabled={isWorking} onClick={() => setPhotoCategory("DAMAGE_PHOTO")} type="button"><Camera size={18} /> Add photos</button></div>}
-            </div>
+          <details id="claim-documents" ref={claimFilesRef} className={styles.panel + " " + styles.claimFiles}>
+            <summary>Files <span className={styles.sectionCount}>({evidenceRows.length})</span></summary>
+            {!claimClosed && <div className={styles.photoUploadToolbar}><button disabled={isWorking} onClick={() => setPhotoCategory("DAMAGE_PHOTO")} type="button"><Camera size={18} /> Add photos</button></div>}
             {!claimClosed && <ClaimDocumentBatch key={claimId} claimId={model.claim.id} disabled={isWorking} storageReady={model.documentStorageReady === true} onSaved={() => router.refresh()} />}
             {claimId && <ClaimPhotoGallery key={claimId} photos={savedPhotos} onSummary={id => {
               const evidence = evidenceRows.find(item => item.id === id);
@@ -664,7 +671,7 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
             ) : !savedPhotos.length ? (
               <p className={styles.emptyEvidence}>No uploaded files yet.</p>
             ) : null}
-          </section>
+          </details>
 
           <details id="claim-snapshot" className={styles.panel + " " + styles.deepLinkSection} open={snapshotEditing || undefined}>
             <summary>Claim details</summary>
@@ -1092,11 +1099,7 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
       {photoCategory && claimId ? <ClaimPhotoUploader claimId={claimId} category={photoCategory} customer={model?.claim.customerName ?? "Claim"} onClose={() => setPhotoCategory(null)} onSaved={() => {
         setPhotoCategory(null);
         router.refresh();
-        requestAnimationFrame(() => {
-          const section = document.getElementById("claim-documents");
-          section?.focus({ preventScroll: true });
-          section?.scrollIntoView({ block: "start" });
-        });
+        requestAnimationFrame(revealClaimFiles);
       }} /> : null}
 
       {extraToolsOpen ? (
