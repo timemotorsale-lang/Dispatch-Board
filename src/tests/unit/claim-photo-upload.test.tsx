@@ -16,6 +16,13 @@ describe("claim photo upload", () => {
     expect(validateClaimPhoto({ type: "image/jpeg", size: CLAIM_PHOTO_MAX_BYTES + 1 })).toBeTruthy();
     expect(validateClaimPhoto({ type: "image/jpeg", size: CLAIM_PHOTO_MAX_BYTES })).toBeNull();
   });
+  it("explains Windows internet shortcuts even if they look like a JPG", () => {
+    const shortcut = validateClaimPhoto({ name: "1000726456.JPG.URL", type: "", size: 100 });
+    expect(shortcut).toContain("internet shortcut");
+    expect(shortcut).toContain("download the actual JPG or PNG");
+    expect(validateClaimPhoto({ name: "1000726456.jpg.url", type: "image/jpeg", size: 100 })).toBe(shortcut);
+    expect(validateClaimPhoto({ name: "1000726456.jpg", type: "image/jpeg", size: 100 })).toBeNull();
+  });
   it("checks image signatures rather than trusting file labels", () => {
     expect(matchesClaimPhotoBytes("image/jpeg", Uint8Array.from([255, 216, 255]))).toBe(true);
     expect(matchesClaimPhotoBytes("image/png", Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]))).toBe(true);
@@ -28,5 +35,7 @@ describe("claim photo upload", () => {
     expect(html).toContain('role="dialog"');
     expect(html).toContain('aria-live="polite"');
     expect(html).toContain("Odometer photos");
+    expect(html).toContain("No photos selected");
+    expect(html).not.toContain("Upload 0 photos");
   });
 });

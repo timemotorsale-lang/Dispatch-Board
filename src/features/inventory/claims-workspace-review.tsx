@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { claimPhotoCategory, type ClaimPhotoCategory } from "@/lib/claim-photo-upload";
 import { ClaimDocumentBatch } from "./claim-document-batch";
+import { ClaimPhotoGallery } from "./claim-photo-gallery";
 import { ClaimPhotoUploader } from "./claim-photo-uploader";
 import { ClaimRepairWorkflow } from "./claim-repair-workflow";
 import { ClaimCustomerAuthorization } from "./claim-customer-authorization";
@@ -485,6 +486,16 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
       : null;
   }
 
+  const savedPhotos = evidenceRows.flatMap(evidence => {
+    const url = originalEvidenceHref(evidence);
+    const name = evidence.fileName || evidence.title;
+    const isPhoto = ["DAMAGE_PHOTO", "ODOMETER_PHOTO", "VIN_PHOTO"].includes(evidence.category) ||
+      /\.(jpe?g|png|webp)$/i.test(evidence.fileName ?? "");
+    return url && isPhoto ? [{ id: evidence.id, url, name, label: evidence.category.replaceAll("_", " ").toLowerCase() }] : [];
+  });
+  const savedPhotoIds = new Set(savedPhotos.map(photo => photo.id));
+  const otherEvidenceRows = evidenceRows.filter(evidence => !savedPhotoIds.has(evidence.id));
+
   function originalEvidenceUnavailableLabel(evidence: ClaimReadModel["evidence"][number]) {
     return evidence.documentLibraryId ? "Original source unavailable" : "Original file not captured";
   }
@@ -761,7 +772,7 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
             </div>
           </details>
 
-          <section id="claim-documents" className={styles.panel}>
+          <section id="claim-documents" tabIndex={-1} className={styles.panel}>
             <div className={styles.panelHeader}>
               <div>
                 <h2>Uploaded Files</h2>
@@ -771,9 +782,13 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
             </div>
             <div className={styles.photoUploadToolbar}><button disabled={!claimId || isWorking} onClick={() => setPhotoCategory("DAMAGE_PHOTO")} type="button"><Camera size={18} /> Add claim photos</button></div>
             {claimId && <ClaimDocumentBatch key={claimId} claimId={claimId} disabled={isWorking || model?.claim.status === "CLOSED"} storageReady={Boolean(model?.documentStorageReady)} onSaved={() => router.refresh()} />}
-            {evidenceRows.length ? (
+            {claimId && <ClaimPhotoGallery key={claimId} photos={savedPhotos} onSummary={id => {
+              const evidence = evidenceRows.find(item => item.id === id);
+              if (evidence) openUploadedEvidenceDocument(evidence);
+            }} />}
+            {otherEvidenceRows.length ? (
               <div className={styles.uploadedEvidenceList}>
-                {evidenceRows.map((evidence) => (
+                {otherEvidenceRows.map((evidence) => (
                   <article className={styles.uploadedEvidenceItem} key={evidence.id}>
                     <div>
                       <span>{evidence.category.replaceAll("_", " ")}</span>
@@ -794,9 +809,9 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
                   </article>
                 ))}
               </div>
-            ) : (
+            ) : !savedPhotos.length ? (
               <p className={styles.emptyEvidence}>No uploaded files yet. Use Add documents or Add claim photos to attach your first file.</p>
-            )}
+            ) : null}
           </section>
 
           {!claimId ? <section className={styles.panel}>
@@ -1209,7 +1224,15 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
         </div>
       ) : null}
 
-      {photoCategory && claimId ? <ClaimPhotoUploader claimId={claimId} category={photoCategory} customer={model?.claim.customerName ?? "Claim"} onClose={() => setPhotoCategory(null)} onSaved={() => window.location.reload()} /> : null}
+      {photoCategory && claimId ? <ClaimPhotoUploader claimId={claimId} category={photoCategory} customer={model?.claim.customerName ?? "Claim"} onClose={() => setPhotoCategory(null)} onSaved={() => {
+        setPhotoCategory(null);
+        router.refresh();
+        requestAnimationFrame(() => {
+          const section = document.getElementById("claim-documents");
+          section?.focus({ preventScroll: true });
+          section?.scrollIntoView({ block: "start" });
+        });
+      }} /> : null}
 
       {extraToolsOpen ? (
         <div className={styles.drawerBackdrop} role="presentation">

@@ -101,6 +101,27 @@ describe("claims workspace review", () => {
     expect(html).toContain(`/api/claims-workspace/claims/${model.claim.id}/evidence/`);
   });
 
+  it("shows stored claim photos as reviewable thumbnails and keeps non-image documents in the file list", async () => {
+    const repository = createInMemoryClaimsWorkspaceRepository();
+    await attachClaimEvidence(actor, "claim-demo-1", {
+      category: "VIN_PHOTO", documentLibraryId: "doc-vin", fileName: "vin.jpg", title: "VIN photo",
+    }, { repository });
+    await attachClaimEvidence(actor, "claim-demo-1", {
+      category: "GENERAL_DOCUMENT", documentLibraryId: "doc-picture", fileName: "support.png", title: "Support photo",
+    }, { repository });
+    const model = await attachClaimEvidence(actor, "claim-demo-1", {
+      category: "GENERAL_DOCUMENT", documentLibraryId: "doc-pdf", fileName: "carrier.pdf", title: "Carrier PDF",
+    }, { repository });
+    const html = renderToStaticMarkup(<ClaimsWorkspaceReview model={model} />);
+    expect(html).toContain('aria-label="Saved claim photos"');
+    expect(html).toContain('aria-label="Review photo: vin.jpg"');
+    expect(html).toContain('aria-label="Review photo: support.png"');
+    expect(html).not.toContain('aria-label="Review photo: carrier.pdf"');
+    expect(html).toContain("View document");
+    const vin = model.evidence.find(item => item.fileName === "vin.jpg");
+    expect(html).toContain(`src="/api/claims-workspace/claims/claim-demo-1/evidence/${vin?.id}/content"`);
+  });
+
   it("opens the associated repair task from a ready claim handoff", async () => {
     const repository = createInMemoryClaimsWorkspaceRepository([]);
     const created = await createInsuranceClaim(actor, {
