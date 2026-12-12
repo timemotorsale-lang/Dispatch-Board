@@ -30,11 +30,11 @@ test.describe("Retail DMS on an isolated, seeded preview", () => {
     await tile.click();
     await expect(page.getByRole("heading", { name: "Retail DMS", exact: true })).toBeVisible();
     const tools = page.getByRole("navigation", { name: "Retail DMS tools" });
-    await expect(tools.getByRole("link", { name: /^Inventory/ })).toHaveAttribute("href", "/vehicles/inventory/units");
+    await expect(tools.getByRole("link", { name: /^Inventory/ })).toHaveAttribute("href", /^\/vehicles\/inventory\/units\?locationId=/);
     await expect(tools.getByRole("link", { name: /^Customers/ })).toHaveAttribute("href", "/crm-next/customers");
     await expect(tools.getByRole("link", { name: /^Deals/ })).toHaveAttribute("href", "/crm-next/deals");
     await expect(tools.getByRole("link", { name: /^Paperwork/ })).toHaveAttribute("href", "/sales-documents");
-    await expect(page.getByRole("link", { name: "Open Leads" })).toHaveAttribute("href", "/crm-next/pipeline");
+    await expect(page.getByRole("link", { name: "Leads" })).toHaveAttribute("href", "/crm-next/pipeline");
     await page.goBack();
     await expect(tile).toBeVisible();
     await page.goto("/board");
@@ -56,6 +56,22 @@ test.describe("Retail DMS on an isolated, seeded preview", () => {
     await page.keyboard.press("Enter");
     await expect(page.getByRole("heading", { name: "Retail DMS", exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+  });
+
+  test("retail home resolves the existing vehicle, deal, and delivery appointment", async ({ page }) => {
+    test.skip(mode !== "on", "Requires enabled pilot.");
+    await signIn(page, manager);
+    await page.goto("/retail");
+    await expect(page.getByRole("heading", { name: "My work", exact: true })).toBeVisible();
+    const delivery = page.getByRole("link", { name: /^Open delivery appointment/ });
+    await expect(delivery).toHaveAttribute("href", /appointment=APT-RETAIL-PREVIEW-01/);
+    await expect(page.getByRole("link", { name: /^Resume deal/ })).toHaveAttribute("href", "/retail/deals/retail-dms-preview-cash");
+    const search = page.getByRole("searchbox", { name: /Search customer/ });
+    await search.fill("RETAIL-SYN-01");
+    await search.press("Enter");
+    await expect(page.getByRole("heading", { name: "Search results", exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: /2003 Honda Accord/ })).toHaveAttribute("href", /inventoryUnitId=retail-dms-preview-unit/);
+    await expect(page.getByRole("link", { name: /Deal #/ })).toHaveAttribute("href", "/retail/deals/retail-dms-preview-cash");
   });
 
   test("sales non-pilot and mechanic cannot enter directly", async ({ browser }) => {

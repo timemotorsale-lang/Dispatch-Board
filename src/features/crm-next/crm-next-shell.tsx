@@ -1586,11 +1586,11 @@ function SalesTable({ records, title, summary }: { records: CrmNextSalesRecord[]
   );
 }
 
-export function CrmNextPipelineView({ model, initialOpportunityId, intakeCustomerId }: { model: CrmNextCommandCenter; initialOpportunityId?: string; intakeCustomerId?: string }) {
+export function CrmNextPipelineView({ model, initialOpportunityId, initialIntake, intakeCustomerId }: { model: CrmNextCommandCenter; initialOpportunityId?: string; initialIntake?: boolean; intakeCustomerId?: string }) {
   return (
     <CrmNextFrame active="pipeline" userName={model.userName}>
       <Topbar />
-      <PipelineDashboard key={JSON.stringify([initialOpportunityId, intakeCustomerId])} initialOpportunityId={initialOpportunityId} intakeCustomerId={intakeCustomerId} />
+      <PipelineDashboard key={JSON.stringify([initialOpportunityId, initialIntake, intakeCustomerId])} initialOpportunityId={initialOpportunityId} initialIntake={initialIntake} intakeCustomerId={intakeCustomerId} />
     </CrmNextFrame>
   );
 }

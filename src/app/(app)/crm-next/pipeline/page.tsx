@@ -13,6 +13,7 @@ export default async function CrmNextPipelinePage({ searchParams }: { searchPara
 
   const query = await searchParams;
   return <CrmNextPipelineView model={getCrmNextCommandCenter(user)}
+    initialIntake={query?.intake === "1"}
     initialOpportunityId={typeof query?.opportunity === "string" ? query.opportunity : undefined}
     intakeCustomerId={query?.intake === "1" && typeof query.customerId === "string" ? query.customerId : undefined} />;
 }

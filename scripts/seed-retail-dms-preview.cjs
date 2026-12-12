@@ -38,6 +38,18 @@ async function run() {
     if (context.draft.organizationId !== context.organizationId || context.inventoryUnit.locationId !== process.env.RETAIL_DMS_LOCATION_ID) {
       throw new Error("Synthetic transaction references did not persist in the selected store");
     }
+    // A scheduled delivery is a calendar appointment, not a custody release.
+    const day = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Chicago" }).format(now);
+    const start = new Date(day + "T19:30:00Z");
+    await db.appointment.create({ data: {
+      id: "retail-dms-preview-delivery", appointmentNumber: "APT-RETAIL-PREVIEW-01",
+      organizationId: org, locationId: process.env.RETAIL_DMS_LOCATION_ID,
+      ownerUserId: manager.id, createdByUserId: manager.id, title: "Synthetic delivery appointment",
+      sourceType: "MANUAL", schedulingTimezone: "America/Chicago", bookingStatus: "SCHEDULED",
+      startsAt: start, endsAt: new Date(start.getTime() + 1_800_000),
+      purposeSnapshot: { purposeCode: "APT-VEHICLE-DELIVERY" },
+      customerSnapshot: { displayName: customer.displayName },
+    } });
     process.stdout.write("Synthetic cash draft: retail-dms-preview-cash\n");
   } finally { await db.$disconnect(); }
 }
