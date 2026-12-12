@@ -1,6 +1,3 @@
-import { savedDealSummary } from "@/lib/deal-saved-summary";
-import { record } from "@/lib/deal-dashboard-enterprise";
-import { tradeWorksheet } from "@/features/retail-dms/workbench-model";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
 import { resolveCrmNextAccess } from "@/server/crm-next/access";
@@ -21,7 +18,7 @@ async function ownActions(user: AuthenticatedUser, scope: Scope) {
     where: { ...retailOwnedDraftWhere(scope), status: "IN_PROGRESS" },
     select: {
       id: true, dealNumber: true, customerId: true, customerName: true, vehicleReference: true,
-      pathway: true, revision: true, updatedAt: true, snapshot: true,
+      updatedAt: true,
       continuity: { select: { customerId: true, vehicleId: true, inventoryUnit: { select: { vehicleId: true } } } }
     },
     orderBy: [{ updatedAt: "desc" }, { id: "asc" }], take: 10
@@ -30,11 +27,8 @@ async function ownActions(user: AuthenticatedUser, scope: Scope) {
     const context = deal.continuity;
     if (!context?.inventoryUnit || deal.customerId !== context.customerId ||
         context.vehicleId !== context.inventoryUnit.vehicleId) return [];
-    const snapshot = record(deal.snapshot);
-    const terms = savedDealSummary({ ...deal, snapshot, updatedAt: deal.updatedAt.toISOString() });
-    const blocker = terms.error || tradeWorksheet(snapshot, deal.pathway)?.blockers[0];
-    return [{ id: deal.id, number: deal.dealNumber, buyer: deal.customerName, vehicle: deal.vehicleReference,
-      label: blocker ? "Review deal terms" : "Resume saved deal", blocker, owner: user.name }];
+    return [{ id: deal.id, number: deal.dealNumber, buyer: deal.customerName,
+      vehicle: deal.vehicleReference, updatedAt: deal.updatedAt, owner: user.name }];
   });
 }
 
@@ -73,12 +67,15 @@ async function sharedActions(user: AuthenticatedUser, scope: Scope) {
   if (process.env.RETAIL_DMS_SHARED_CASH_TERMS !== "on" || !resolveCrmNextAccess(user, { ownDeals: true }).allowed) return null;
   return prisma.$transaction(async db => {
     const ids = await getRetailSharedCashDraftIds(user, db);
-    if (!ids.length) return [];
-    return db.dealDeskDraft.findMany({
+    if (!ids.length) return null;
+    const deals = await db.dealDeskDraft.findMany({
       where: { AND: [retailVisibleDraftWhere(scope, ids), { ownerUserId: { not: user.id } }], status: "IN_PROGRESS" },
-      select: { id: true, dealNumber: true, customerName: true, vehicleReference: true },
+      select: { id: true, dealNumber: true, customerName: true, vehicleReference: true, updatedAt: true, ownerUserId: true },
       orderBy: [{ updatedAt: "desc" }, { id: "asc" }], take: 10
     });
+    const owners = await db.user.findMany({ where: { id: { in: [...new Set(deals.map(deal => deal.ownerUserId))] } }, select: { id: true, name: true } });
+    const names = new Map(owners.map(owner => [owner.id, owner.name]));
+    return deals.map(deal => ({ ...deal, owner: names.get(deal.ownerUserId) }));
   }, { isolationLevel: "RepeatableRead" });
 }
 

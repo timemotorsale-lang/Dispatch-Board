@@ -10,7 +10,10 @@ export function claimPhotoCategory(task: { title: string; actionLabel: string })
   return null;
 }
 
-export function validateClaimPhoto(file: { type: string; size: number }) {
+export function validateClaimPhoto(file: { type: string; size: number; name?: string }) {
+  if (/\.url$/i.test(file.name?.trim() ?? "") || file.type === "application/internet-shortcut") {
+    return "This is an internet shortcut (.url), not a photo. Open it at the source, download the actual JPG or PNG, then select that file. Renaming the shortcut will not convert it.";
+  }
   if (!["image/jpeg", "image/png"].includes(file.type)) return "Select a JPEG or PNG photo.";
   if (!file.size) return "This photo is empty.";
   if (file.size > CLAIM_PHOTO_MAX_BYTES) return "Each photo must be 25 MB or smaller.";

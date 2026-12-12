@@ -4,8 +4,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Camera, Pencil } from "lucide-react";
 import type { ReactNode } from "react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { claimPhotoCategory, type ClaimPhotoCategory } from "@/lib/claim-photo-upload";
+import { ClaimDocumentBatch } from "./claim-document-batch";
+import { ClaimPhotoGallery } from "./claim-photo-gallery";
 import { ClaimPhotoUploader } from "./claim-photo-uploader";
 import { ClaimRepairWorkflow } from "./claim-repair-workflow";
 import { ClaimCustomerAuthorization } from "./claim-customer-authorization";
@@ -15,39 +17,6 @@ import {DocumentReadingPanel} from "@/features/document-library/document-reading
 import type { ClaimChecklistItem, ClaimReadModel } from "@/server/claims-workspace/service";
 
 import styles from "./claims-workspace-review.module.css";
-
-const snapshot = [
-  ["Customer", "Deqo Roble"],
-  ["Vehicle", "2018 Toyota Camry"],
-  ["VIN", "4T1B11HK9JU128441"],
-  ["Owner", "Eli Manager"],
-  ["Carrier", "State Farm"],
-  ["Adjuster", "Needed"],
-  ["Loss date", "Sep 15, 2026"],
-  ["Deductible", "$500 confirmed"],
-];
-
-const needs = [
-  { label: "Claim number", detail: "Captured from customer", state: "done" },
-  { label: "Customer authorization", detail: "Signature required before repair handoff", state: "blocked" },
-  { label: "Carrier and policy", detail: "Insurance card attached", state: "done" },
-  { label: "Adjuster contact", detail: "Call carrier or customer", state: "warning" },
-  { label: "Damage photos", detail: "Need left-front and VIN photo", state: "blocked" },
-  { label: "Deductible", detail: "$500 confirmed", state: "done" },
-] as const;
-
-const readiness = [
-  { label: "Estimate readiness", percent: 88, status: "Ready", tone: "good" },
-  { label: "Repair order handoff", percent: 56, status: "Blocked", tone: "warning" },
-  { label: "Payment follow-up", percent: 32, status: "Later", tone: "info" },
-  { label: "Closeout", percent: 18, status: "Not yet", tone: "info" },
-] as const;
-
-const fallbackTasks = [
-  { actionLabel: "Record carrier call", detail: "Call the carrier, capture adjuster name, phone, email, and approval status.", dueLabel: "Today", id: "fallback-carrier-call", ownerRole: "Service advisor", status: "ready", title: "Find adjuster contact" },
-  { actionLabel: "Send authorization", detail: "Repair handoff is blocked until authorization is complete.", dueLabel: "Today", id: "fallback-authorization", ownerRole: "Service advisor", status: "ready", title: "Get customer authorization" },
-  { actionLabel: "Upload photos", detail: "Visible damage photos and closeups.", dueLabel: "Today", id: "fallback-photos", ownerRole: "Intake staff", status: "ready", title: "Take damage photos" }
-] as const;
 
 const fallbackBillingRecovery: ClaimReadModel["billingRecovery"] = {
   blockers: ["Carrier / adjuster missing", "Signed authorization missing", "Approved estimate or supplement missing"],
@@ -190,51 +159,55 @@ function todayInputDate() {
   return date.toISOString().slice(0, 10);
 }
 
-export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested = false }: { loadError?: string; model?: ClaimReadModel; authorizationRequested?: boolean }) {
+export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested = false, requestedTool }: { loadError?: string; model?: ClaimReadModel; authorizationRequested?: boolean; requestedTool?: string }) {
   const router = useRouter();
   const [actionError, setActionError] = useState("");
+  const intakeTool = model?.claim.status === "OPEN" ? requestedTool : undefined;
+  const [repairAuthorizationRequested, setRepairAuthorizationRequested] = useState(intakeTool === "repair-authorization");
+  const [carrierOpen, setCarrierOpen] = useState(false);
+  const carrierDialog = useRef<HTMLDialogElement>(null);
+  const carrierTrigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (carrierOpen && !carrierDialog.current?.open) carrierDialog.current?.showModal();
+  }, [carrierOpen]);
   const [authorizationOpen, setAuthorizationOpen] = useState(authorizationRequested);
   const [actionMessage, setActionMessage] = useState("");
   const [activityDrawerOpen, setActivityDrawerOpen] = useState(false);
-  const [activeExtraTool, setActiveExtraTool] = useState<ExtraActionTool>("call");
-  const [extraToolsOpen, setExtraToolsOpen] = useState(false);
+  const [activeExtraTool, setActiveExtraTool] = useState<ExtraActionTool>(repairAuthorizationRequested ? "file" : "call");
+  const [extraToolsOpen, setExtraToolsOpen] = useState(repairAuthorizationRequested || intakeTool === "carrier");
   const [estimateDrawerOpen, setEstimateDrawerOpen] = useState(false);
   const [approvedAmountEditorOpen, setApprovedAmountEditorOpen] = useState(false);
   const [isWorking, setIsWorking] = useState(false);
-  const [moneyDrawerOpen, setMoneyDrawerOpen] = useState(false);
+  const [moneyDrawerOpen, setMoneyDrawerOpen] = useState(intakeTool === "recovery");
   const [printDocument, setPrintDocument] = useState<{ html: string; title: string } | null>(null);
   const [reminderDate, setReminderDate] = useState("");
   const [reminderPickerOpen, setReminderPickerOpen] = useState(false);
   const [reminderStatus, setReminderStatus] = useState("");
-  const [snapshotEditing, setSnapshotEditing] = useState(false);
-  const [photoCategory, setPhotoCategory] = useState<ClaimPhotoCategory | null>(null);
+  const [snapshotEditing, setSnapshotEditing] = useState(intakeTool === "snapshot");
+  const [photoCategory, setPhotoCategory] = useState<ClaimPhotoCategory | null>(intakeTool === "damage-photo" ? "DAMAGE_PHOTO" : intakeTool === "vin-photo" ? "VIN_PHOTO" : intakeTool === "odometer-photo" ? "ODOMETER_PHOTO" : null);
   const reminderDateInputRef = useRef<HTMLInputElement>(null);
+  const claimFilesRef = useRef<HTMLDetailsElement>(null);
   const communicationPending = !!model && model.claim.status !== "CLOSED" && claimPermissionStatus(model.evidence, "CLAIM_COMMUNICATION") !== "Verified signed copy";
-  const primaryBlocker = communicationPending ? "Claim communication permission needed" : model?.primaryBlocker;
   const snapshotRows = model ? [
     ["Customer", model.claim.customerName],
-    ["Address", [model.claim.customerAddressLine1, model.claim.customerAddressLine2, model.claim.customerCity, model.claim.customerState, model.claim.customerPostalCode].filter(Boolean).join(", ") || "Pending"],
     ["Vehicle", [model.claim.vehicleYear, model.claim.vehicleMake, model.claim.vehicleModel].filter(Boolean).join(" ") || "Not captured"],
-    ["Color / mileage", [model.claim.vehicleColor, model.claim.vehicleMileage].filter(Boolean).join(" / ") || "Pending"],
-    ["VIN", model.claim.vehicleVin || "Pending"],
-    ["Plate / stock", [model.claim.vehiclePlate, model.claim.vehicleStockNumber].filter(Boolean).join(" / ") || "Pending"],
+    ["VIN", model.claim.vehicleVin],
     ["Owner", claimOwnerName(model.claim.ownerUserId)],
-    ["Carrier", model.claim.carrierName || "Pending"],
-    ["Adjuster", model.claim.adjusterName || "Needed"],
-    ["Loss date", model.claim.lossDate || "Pending"],
-    ["Deductible", model.claim.deductible || "Pending"]
-  ] : snapshot;
+    ["Carrier", model.claim.carrierName],
+    ["Adjuster", model.claim.adjusterName],
+    ["Loss date", model.claim.lossDate],
+  ].filter(([, value]) => Boolean(value)) : [];
   const needRows = model ? model.checklist.map((item) => ({
     detail: item.detail,
     label: item.category === "AUTHORIZATION" ? "Repair authorization" : item.label,
     state: checklistState(item)
-  })) : needs;
+  })) : [];
   const readinessRows: { label: string; percent: number; status: string; tone: "good" | "warning" | "danger" | "info" }[] = model ? model.readiness.map((item) => ({
     label: item.title,
     percent: item.percent,
     status: readinessLabel(item.status),
     tone: readinessTone(item.status)
-  })) : [...readiness];
+  })) : [];
   if (model) {
     const permission = claimPermissionStatus(model.evidence, "CLAIM_COMMUNICATION");
     readinessRows.unshift({ label: "Claim communication permission", percent: permission === "Verified signed copy" ? 100 : 0, status: communicationPending ? "Signature verification needed" : permission, tone: permission === "Verified signed copy" ? "good" : "warning" });
@@ -250,7 +223,7 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
     ])
   );
   const evidenceRows = model ? [...model.evidence].sort((left, right) => new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime()) : [];
-  const taskRows = model?.executionTasks ?? fallbackTasks;
+  const taskRows = model?.executionTasks ?? [];
   const billingRecovery = model?.billingRecovery ?? fallbackBillingRecovery;
   const estimateReview: ClaimReadModel["estimateReview"] = model?.estimateReview ?? {
     approvedAmountCents: null,
@@ -409,13 +382,6 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
     });
   }
 
-  async function saveClaim() {
-    if (!claimId) return;
-    await submitJson(`/api/claims-workspace/claims/${encodeURIComponent(claimId)}`, {
-      note: "Claim workspace reviewed and saved."
-    }, "PATCH");
-  }
-
   async function saveSnapshot(formData: FormData) {
     if (!claimId) return;
     await submitJson(`/api/claims-workspace/claims/${encodeURIComponent(claimId)}`, Object.fromEntries(formData.entries()), "PATCH");
@@ -482,6 +448,16 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
       : null;
   }
 
+  const savedPhotos = evidenceRows.flatMap(evidence => {
+    const url = originalEvidenceHref(evidence);
+    const name = evidence.fileName || evidence.title;
+    const isPhoto = ["DAMAGE_PHOTO", "ODOMETER_PHOTO", "VIN_PHOTO"].includes(evidence.category) ||
+      /\.(jpe?g|png|webp)$/i.test(evidence.fileName ?? "");
+    return url && isPhoto ? [{ id: evidence.id, url, name, label: evidence.category.replaceAll("_", " ").toLowerCase() }] : [];
+  });
+  const savedPhotoIds = new Set(savedPhotos.map(photo => photo.id));
+  const otherEvidenceRows = evidenceRows.filter(evidence => !savedPhotoIds.has(evidence.id));
+
   function originalEvidenceUnavailableLabel(evidence: ClaimReadModel["evidence"][number]) {
     return evidence.documentLibraryId ? "Original source unavailable" : "Original file not captured";
   }
@@ -519,7 +495,8 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
     documentWindow.print();
   }
 
-  function openExtraTool(tool: ExtraActionTool) {
+  function openExtraTool(tool: ExtraActionTool, repairAuthorization = false) {
+    setRepairAuthorizationRequested(repairAuthorization);
     setActiveExtraTool(tool);
     setExtraToolsOpen(true);
   }
@@ -576,98 +553,129 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
     }
   }
 
+  if (!model) return (
+    <section className={styles.page}>
+      <Link className={styles.backToClaims} href="/vehicles/claims-desk">← Back to Claim Desk</Link>
+      <h1>Claim Workbench</h1>
+      <section className={styles.panel} role="status">
+        <h2>{loadError ? "Claim details are temporarily unavailable" : "No claim selected"}</h2>
+        <p>{loadError ? "Retry from Claim Desk. No claim changes were made." : "Open a claim from Claim Desk to get started."}</p>
+      </section>
+    </section>
+  );
+
+  const claimClosed = model.claim.status === "CLOSED";
+  const firstTask = taskRows.find(task => task.id !== "task-repair-handoff");
+  const repairAuthTask = firstTask?.id === "task-authorization";
+  const intakeTask = firstTask?.id === "task-review"
+    ? { ...firstTask, actionLabel: "Review requirements" }
+    : repairAuthTask
+      ? { ...firstTask, title: "Signed repair authorization needed", actionLabel: "Attach repair authorization" }
+      : firstTask;
+
+  function revealClaimFiles() {
+    const panel = claimFilesRef.current;
+    if (!panel) return;
+    panel.open = true;
+    panel.querySelector("summary")?.focus({ preventScroll: true });
+    panel.scrollIntoView({ block: "start" });
+  }
+
+  function openIntake() {
+    if (!firstTask) return;
+    if (firstTask.id === "task-claim-number" || firstTask.id === "task-adjuster") return openExtraTool("call");
+    if (repairAuthTask) return openExtraTool("file", true);
+    if (firstTask.id === "task-review") {
+      const requirements = document.querySelector<HTMLDetailsElement>("#claim-requirements");
+      if (requirements) {
+        requirements.open = true;
+        requirements.querySelector("summary")?.focus({ preventScroll: true });
+        requirements.scrollIntoView({ block: "start" });
+      }
+      return;
+    }
+    const category = claimPhotoCategory(firstTask);
+    if (category) setPhotoCategory(category);
+    else openExtraTool(toolForTask(firstTask));
+  }
+
   return (
     <section className={styles.page}>
-      <div className={styles.topbar}>
-        <span className={styles.eyebrow}>Service Console / Insurance Claim Assistant</span>
-        <div className={styles.topActions}>
-          <Link href="/crm-next/customers">Customer 360</Link>
-          <Link href="/vehicles/360/demo">Vehicle 360</Link>
-          <button disabled={!claimId || isWorking} onClick={saveClaim} type="button">{isWorking ? "Saving..." : "Save claim"}</button>
+      <header className={styles.claimHeader}>
+        <Link className={styles.backToClaims} href="/vehicles/claims-desk">← Back to Claim Desk</Link>
+        <div className={styles.claimIdentity}>
+          <h1>{model.claim.claimNumber ? "Claim # " + model.claim.claimNumber : "Draft claim"}</h1>
+          <StatusBadge tone={claimClosed ? "info" : "good"}>{claimClosed ? "Closed" : "Open"}</StatusBadge>
         </div>
-      </div>
-
-      <header className={styles.hero}>
-        <div>
-          <h1>Claims Workspace</h1>
-          <p>A simple execution desk for moving insurance claims from first contact to repair, payment, or follow-up handoff.</p>
-        </div>
-        <aside className={styles.currentClaim}>
-          <span className={styles.cardEyebrow}>Current claim</span>
-          <div className={styles.statusLine}>
-            <strong>Waiting on adjuster</strong>
-            <StatusBadge tone="warning">{primaryBlocker ?? "2 days open"}</StatusBadge>
-          </div>
-          <p>{communicationPending ? "Verify signed claim communication permission. Repair authorization and the optional direction to pay remain separate." : model?.nextAction.reason ?? "Next action is assigned to service advisor. Repair handoff is blocked until authorization and damage photos are complete."}</p>
-        </aside>
+        <p>{[model.claim.customerName, repairTaskVehicle || "Vehicle not captured", model.claim.carrierName].filter(Boolean).join(" · ")}</p>
       </header>
 
-      {loadError ? (
-        <section className={`${styles.panel} ${styles.safeModeNotice}`}>
+      <div id="claim-next-action" className={styles.deepLinkSection}>
+        <ClaimRepairWorkflow compact claimId={model.claim.id} communicationPending={communicationPending}
+          sourceRevision={JSON.stringify([model.claim, model.checklist, model.evidence.map(item => item.id)])}
+          onAuthorize={() => setAuthorizationOpen(true)} intakeReady={model.handoff.allowed} intakeTask={intakeTask} onIntake={openIntake}
+          taskHref={model.associatedRepairTask ? repairWorkflowTaskHref : undefined} taskTitle={model.associatedRepairTask?.title} />
+      </div>
+
+      <nav className={styles.claimShortcuts} aria-label="Claim tools">
+        <button aria-controls="claim-documents" type="button" onClick={revealClaimFiles}>Files ({evidenceRows.length})</button>
+        <button ref={carrierTrigger} type="button" onClick={() => setCarrierOpen(true)}>Carrier</button>
+        <button type="button" onClick={() => setEstimateDrawerOpen(true)}>Estimate</button>
+        <button type="button" onClick={() => setMoneyDrawerOpen(true)}>Payments</button>
+        <button type="button" onClick={() => setActivityDrawerOpen(true)}>Activity</button>
+        <details className={styles.moreClaimTools}>
+          <summary>More tools</summary>
           <div>
-            <span className={styles.cardEyebrow}>Safe mode</span>
-            <strong>Claim details are temporarily limited</strong>
-            <p>{loadError}</p>
+            <button type="button" onClick={() => setAuthorizationOpen(true)}>Customer permissions</button>
+            {!claimClosed && <button type="button" onClick={() => openExtraTool("call")}>Contact and follow-up</button>}
+            {!claimClosed && <button type="button" onClick={() => openExtraTool("repair")}>Repair handoff tools</button>}
+            <Link href="/crm-next/customers">Customer 360</Link>
           </div>
-          <StatusBadge tone="warning">Retry from Claim Desk</StatusBadge>
-        </section>
-      ) : null}
-
-      {claimId ? <ClaimRepairWorkflow claimId={claimId} onAuthorize={() => setAuthorizationOpen(true)} intakeReady={model?.handoff.allowed} intakeTask={taskRows.find((task) => task.id !== "task-repair-handoff")} onIntake={() => {
-        const task = taskRows.find((item) => item.id !== "task-repair-handoff");
-        if (!task) return;
-        const category = claimPhotoCategory(task);
-        if (category) setPhotoCategory(category);
-        else openExtraTool(toolForTask(task));
-      }} onTools={() => setExtraToolsOpen(true)} taskHref={model?.associatedRepairTask ? repairWorkflowTaskHref : undefined} taskTitle={model?.associatedRepairTask?.title} /> : null}
-      {model ? <ClaimCustomerAuthorization model={model} open={authorizationOpen} onOpen={() => setAuthorizationOpen(true)} onClose={() => setAuthorizationOpen(false)} /> : null}
-
+        </details>
+      </nav>
+      {actionError ? <p className={styles.actionError} role="alert">{actionError}</p> : null}
+      {actionMessage ? <p className={styles.actionMessage} role="status">{actionMessage}</p> : null}
       <div className={styles.workspace}>
         <div className={styles.mainStack}>
-          {!claimId ? <section className={styles.panel}>
-            <div className={styles.panelHeader}>
-              <div>
-                <h2>Execute Next Tasks</h2>
-                <p>The workspace stays simple: do the next task, record the result, and let the claim unfold only when needed.</p>
+          <details id="claim-documents" ref={claimFilesRef} className={styles.panel + " " + styles.claimFiles}>
+            <summary>Files <span className={styles.sectionCount}>({evidenceRows.length})</span></summary>
+            {!claimClosed && <div className={styles.photoUploadToolbar}><button disabled={isWorking} onClick={() => setPhotoCategory("DAMAGE_PHOTO")} type="button"><Camera size={18} /> Add photos</button></div>}
+            {!claimClosed && <ClaimDocumentBatch key={claimId} claimId={model.claim.id} disabled={isWorking} storageReady={model.documentStorageReady === true} onSaved={() => router.refresh()} />}
+            {claimId && <ClaimPhotoGallery key={claimId} photos={savedPhotos} onSummary={id => {
+              const evidence = evidenceRows.find(item => item.id === id);
+              if (evidence) openUploadedEvidenceDocument(evidence);
+            }} />}
+            {otherEvidenceRows.length ? (
+              <div className={styles.uploadedEvidenceList}>
+                {otherEvidenceRows.map((evidence) => (
+                  <article className={styles.uploadedEvidenceItem} key={evidence.id}>
+                    <div>
+                      <span>{evidence.category.replaceAll("_", " ")}</span>
+                      <strong>{evidence.title}</strong>
+                      {evidence.fileName && evidence.fileName !== evidence.title && <small>{evidence.fileName}</small>}
+                    </div>
+                    {originalEvidenceHref(evidence) ? (
+                      <div className={styles.uploadedEvidenceActions}>
+                        <a href={originalEvidenceHref(evidence) ?? "#"} rel="noreferrer" target="_blank">View document</a>
+                        <button onClick={() => openUploadedEvidenceDocument(evidence)} type="button">View summary</button>
+                      </div>
+                    ) : (
+                      <div className={styles.uploadedEvidenceActions}>
+                        <button onClick={() => openUploadedEvidenceDocument(evidence)} type="button">View summary</button>
+                        <span>{originalEvidenceUnavailableLabel(evidence)}</span>
+                      </div>
+                    )}
+                  </article>
+                ))}
               </div>
-              <StatusBadge tone={model?.handoff.allowed ? "good" : "warning"}>{model?.handoff.allowed ? "Ready for handoff" : "Execution active"}</StatusBadge>
-            </div>
-            <div className={styles.taskList}>
-              {taskRows.map((task) => (
-                <article className={styles.taskItem} key={task.title}>
-                  <div>
-                    <strong>{task.title}</strong>
-                    <span>{task.detail}</span>
-                    <small>{task.ownerRole} - {task.dueLabel}</small>
-                  </div>
-                  {task.id === "task-repair-handoff" ? (
-                    <Link href={repairWorkflowTaskHref}>{repairWorkflowTaskActionLabel}</Link>
-                  ) : (
-                    <button disabled={!claimId || isWorking} onClick={() => {
-                      const category = claimPhotoCategory(task);
-                      if (category) setPhotoCategory(category);
-                      else openExtraTool(toolForTask(task));
-                    }} type="button">{task.actionLabel}</button>
-                  )}
-                </article>
-              ))}
-            </div>
-            <div className={styles.actionForms}>
-              <button className={styles.extraToolsButton} onClick={() => setExtraToolsOpen(true)} type="button">Extra Action Tools</button>
-            </div>
-          </section> : null}
+            ) : !savedPhotos.length ? (
+              <p className={styles.emptyEvidence}>No uploaded files yet.</p>
+            ) : null}
+          </details>
 
-          <section className={styles.panel}>
-            <div className={styles.panelHeader}>
-              <div>
-                <h2>Claim Snapshot</h2>
-                <p>Enough context to work the claim without making staff complete every advanced field up front.</p>
-              </div>
-              <div className={styles.snapshotActions}>
-                <StatusBadge>Claim # {model?.claim.claimNumber ?? "MN-48291"}</StatusBadge>
-                {model ? <button onClick={() => setSnapshotEditing((value) => !value)} type="button">{snapshotEditing ? "Close edit" : "Edit snapshot"}</button> : null}
-              </div>
-            </div>
+          <details id="claim-snapshot" className={styles.panel + " " + styles.deepLinkSection} open={snapshotEditing || undefined}>
+            <summary>Claim details</summary>
+            {!snapshotEditing && !claimClosed && <button className={styles.detailsEdit} onClick={() => setSnapshotEditing(true)} type="button">Edit claim details</button>}
             {snapshotEditing && model ? (
               <form action={saveSnapshot} className={styles.snapshotEditForm}>
                 <fieldset>
@@ -704,7 +712,7 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
                   <label className={manualFieldClassName(model.claim.description, { required: true, wide: true })}><span>Incident summary</span><textarea name="description" defaultValue={model.claim.description ?? ""} rows={4} /></label>
                 </fieldset>
                 <div className={styles.snapshotEditFooter}>
-                  <button disabled={!claimId || isWorking} type="submit">{isWorking ? "Saving..." : "Save snapshot"}</button>
+                  <button disabled={!claimId || isWorking} type="submit">{isWorking ? "Saving..." : "Save changes"}</button>
                   <button disabled={isWorking} onClick={() => setSnapshotEditing(false)} type="button">Cancel</button>
                 </div>
               </form>
@@ -718,24 +726,14 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
                 ))}
                 <div className={`${styles.fact} ${styles.wide}`}>
                   <span>Incident summary</span>
-                  <strong>{model?.claim.description ?? "Front bumper and left fender damage. Customer reports vehicle was driveable after loss."}</strong>
-                </div>
-                <div className={`${styles.fact} ${styles.wide}`}>
-                  <span>Current blocker</span>
-                  <strong>{primaryBlocker ?? "Missing adjuster contact and signed repair authorization."}</strong>
+                  <strong>{model ? model.claim.description || "No incident summary recorded." : "No claim selected."}</strong>
                 </div>
               </div>
             )}
-          </section>
+          </details>
 
-          <section className={styles.panel}>
-            <div className={styles.panelHeader}>
-              <div>
-                <h2>What We Need</h2>
-                <p>A focused checklist replaces a long intake form. Staff can mark items complete, blocked, or not applicable.</p>
-              </div>
-              <StatusBadge tone="warning">{completedNeeds ?? 5}/{model?.checklist.length ?? 9} ready</StatusBadge>
-            </div>
+          <details id="claim-requirements" className={styles.panel + " " + styles.deepLinkSection}>
+            <summary>Requirements <span className={styles.sectionCount}>{completedNeeds}/{model.checklist.length} ready</span></summary>
             <div className={styles.needGrid}>
               {needRows.map((item) => (
                 <article className={styles.need} key={item.label}>
@@ -747,53 +745,41 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
                 </article>
               ))}
             </div>
-          </section>
+          </details>
 
-          <section className={styles.panel}>
+          <details className={styles.panel}><summary>Handoff Readiness</summary>
             <div className={styles.panelHeader}>
               <div>
-                <h2>Uploaded Files</h2>
-                <p>Every upload port feeds this same evidence list, so files can be found, reviewed, and used by the claim desk.</p>
+
+                <p>Clear gates prevent premature handoff while allowing approved exceptions.</p>
               </div>
-              <StatusBadge>{evidenceRows.length} file{evidenceRows.length === 1 ? "" : "s"}</StatusBadge>
             </div>
-            <div className={styles.photoUploadToolbar}><button disabled={!claimId || isWorking} onClick={() => setPhotoCategory("DAMAGE_PHOTO")} type="button"><Camera size={18} /> Add claim photos</button></div>
-            {evidenceRows.length ? (
-              <div className={styles.uploadedEvidenceList}>
-                {evidenceRows.map((evidence) => (
-                  <article className={styles.uploadedEvidenceItem} key={evidence.id}>
-                    <div>
-                      <span>{evidence.category.replaceAll("_", " ")}</span>
-                      <strong>{evidence.title}</strong>
-                      <small>{evidence.fileName || "No file name captured"} - {new Date(evidence.createdAt).toLocaleString()}</small>
-                    </div>
-                    {originalEvidenceHref(evidence) ? (
-                      <div className={styles.uploadedEvidenceActions}>
-                        <a href={originalEvidenceHref(evidence) ?? "#"} rel="noreferrer" target="_blank">View document</a>
-                        <button onClick={() => openUploadedEvidenceDocument(evidence)} type="button">View summary</button>
-                      </div>
-                    ) : (
-                      <div className={styles.uploadedEvidenceActions}>
-                        <button onClick={() => openUploadedEvidenceDocument(evidence)} type="button">View summary</button>
-                        <span>{originalEvidenceUnavailableLabel(evidence)}</span>
-                      </div>
-                    )}
-                  </article>
-                ))}
-              </div>
-            ) : (
-              <p className={styles.emptyEvidence}>No uploaded files yet. Attach authorization, photos, estimates, rental support, or payment proof from any action tool.</p>
-            )}
-          </section>
+            <div className={styles.gateList}>
+              {readinessRows.map((gate) => (
+                <article className={styles.gate} key={gate.label}>
+                  <div>
+                    <strong>{gate.label}</strong>
+                    <StatusBadge tone={gate.tone}>{gate.status}</StatusBadge>
+                  </div>
+                  <span className={styles.progress}><i style={{ width: `${gate.percent}%` }} /></span>
+                </article>
+              ))}
+            </div>
+          </details>
+
 
         </div>
+      </div>
 
-        <aside className={styles.sideStack}>
+      <ClaimCustomerAuthorization compact model={model} open={authorizationOpen} onOpen={() => setAuthorizationOpen(true)} onClose={() => setAuthorizationOpen(false)} />
+
+      {carrierOpen && <dialog ref={carrierDialog} aria-label="Carrier Tracker" className={`${styles.timelineDrawer} ${styles.claimCarrierDialog}`} onClose={() => { setCarrierOpen(false); carrierTrigger.current?.focus(); }}>
+          <header><h2>Carrier Tracker</h2><button aria-label="Close Carrier Tracker" autoFocus type="button" onClick={() => carrierDialog.current?.close()}>×</button></header>
           <section className={styles.panel}>
             <div className={styles.panelHeader}>
               <div>
-                <h2>Carrier Tracker</h2>
-                <p>Claim, policy, adjuster, approval, and next contact stay visible.</p>
+                <h3>Carrier details</h3>
+                <p>Claim, policy, adjuster, and next contact.</p>
               </div>
             </div>
             <div className={styles.carrierGrid}>
@@ -813,62 +799,25 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
             </div>
           </section>
 
-          {!claimId ? <section className={styles.panel}>
-            <div className={styles.panelHeader}>
-              <div>
-                <h2>Next Action</h2>
-                <p>Deterministic workflow logic keeps the desk simple.</p>
-              </div>
-            </div>
-            <div className={styles.nextAction}>
-              <span className={styles.cardEyebrow}>Recommended now</span>
-              <strong>{model?.nextAction.label ?? "Contact adjuster"}</strong>
-              <p>{model?.nextAction.reason ?? "Carrier is captured, but adjuster contact and approval status are missing. Repair handoff remains blocked until authorization and required photos are complete."}</p>
-              <button onClick={() => openExtraTool("call")} type="button">Record carrier call</button>
-              <div className={styles.ownerGrid}>
-                <div className={styles.fact}>
-                  <span>Owner</span>
-                  <strong>{model?.nextAction.ownerRole ?? "Service advisor"}</strong>
-                </div>
-                <div className={styles.fact}>
-                  <span>Due</span>
-                  <strong>{model?.nextAction.dueLabel ?? "Today, 4:00 PM"}</strong>
-                </div>
-              </div>
-            </div>
-          </section> : null}
 
-          <section className={styles.panel}>
-            <div className={styles.panelHeader}>
+          <button type="button" disabled={!claimId || isWorking} onClick={() => { setCarrierOpen(false); openExtraTool("call"); }}>Record carrier call</button>
+      </dialog>}
+
+      {moneyDrawerOpen ? (
+        <div className={styles.drawerBackdrop} role="presentation">
+          <aside aria-label="Money and Recovery Workspace" aria-modal="true" className={`${styles.timelineDrawer} ${styles.recoveryDrawer}`} role="dialog">
+            <header>
               <div>
+                <span className={styles.cardEyebrow}>Billing execution</span>
                 <h2>Money & Recovery</h2>
-                <p>One money action stays visible. Open the workspace for invoice, rental, and payment detail.</p>
+                <p>Work the carrier invoice, deductible, rental support, payment proof, and short-pay follow-up from one focused space.</p>
               </div>
+              <button aria-label="Close Money and Recovery" onClick={() => setMoneyDrawerOpen(false)} type="button">x</button>
+            </header>
+            <div className={styles.snapshotActions}>
               <StatusBadge tone={billingRecovery.invoicePacket.ready ? "good" : "warning"}>{billingRecovery.invoicePacket.status.replaceAll("_", " ").toLowerCase()}</StatusBadge>
+              <button aria-expanded={approvedAmountEditorOpen} aria-controls="approved-repairs-editor" disabled={!claimId || isWorking} onClick={() => setApprovedAmountEditorOpen(open => !open)} type="button"><Pencil size={14} aria-hidden="true" /> Edit approved repairs</button>
             </div>
-            <div className={styles.recoveryCompact}>
-              <article className={styles.recoveryAction}>
-                <span className={styles.cardEyebrow}>Money action</span>
-                <strong>{billingRecovery.nextAction.label}</strong>
-                <p>{billingRecovery.nextAction.reason}</p>
-              </article>
-              <div className={styles.recoveryCompactFacts}>
-                <div className={styles.fact}>
-                  <span>Approved repairs</span>
-                  <strong>{estimateReview.approvedAmountLabel}</strong>
-                  <button className={styles.approvedAmountEdit} aria-expanded={approvedAmountEditorOpen} aria-controls="approved-repairs-editor" disabled={!claimId || isWorking} onClick={() => setApprovedAmountEditorOpen((open) => !open)} type="button">
-                    <Pencil size={14} aria-hidden="true" /> Edit approved repairs
-                  </button>
-                </div>
-                <div className={styles.fact}>
-                  <span>Balance</span>
-                  <strong>{billingRecovery.summary.balanceLabel}</strong>
-                </div>
-                <div className={styles.fact}>
-                  <span>Rental</span>
-                  <strong>{billingRecovery.rental.status.replaceAll("_", " ").toLowerCase()}</strong>
-                </div>
-              </div>
               {approvedAmountEditorOpen ? (
                 <form id="approved-repairs-editor" action={saveSnapshot} className={styles.executionForm}>
                   <strong>Record reviewed approval</strong>
@@ -892,99 +841,6 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
                   {actionError ? <p className={styles.actionError} role="alert">{actionError}</p> : null}
                 </form>
               ) : null}
-              <button className={styles.recoveryOpenButton} onClick={() => setMoneyDrawerOpen(true)} type="button">Open recovery workspace</button>
-            </div>
-          </section>
-
-          <section className={styles.panel}>
-            <div className={styles.panelHeader}>
-              <div>
-                <h2>Carrier Estimate</h2>
-                <p>Uploaded estimates provide proposed amounts. Staff must record a reviewed approval before amounts are used for billing.</p>
-              </div>
-              <StatusBadge tone={estimateReview.status === "AMOUNT_FOUND" ? "good" : estimateReview.status === "REVIEW_NEEDED" ? "warning" : "info"}>
-                {estimateReview.status.replaceAll("_", " ").toLowerCase()}
-              </StatusBadge>
-            </div>
-            <article className={styles.estimateCard}>
-              <span className={styles.cardEyebrow}>Approved repairs</span>
-              <strong>{estimateReview.approvedAmountLabel}</strong>
-              <p>{estimateReview.detail}</p>
-              <DocumentReadingPanel purpose="CLAIM_ESTIMATE" disabled={isWorking} onApply={(_reading,fields)=>{const value=fields.estimateTotal||fields.amount;if(!value)throw new Error("No unambiguous estimate total was read. Review the original before entering an approval.");setApprovedAmountEditorOpen(true);requestAnimationFrame(()=>{const input=document.querySelector<HTMLInputElement>('#approved-repairs-editor input[name="approvedRepairAmount"]');if(input&&(!input.value||window.confirm("Replace the prepared amount with the reviewed document proposal?")))input.value=value;});}}/>
-              <div className={styles.estimateFacts}>
-                <div className={styles.fact}>
-                  <span>Source</span>
-                  <strong>{estimateReview.sourceTitle ?? "No estimate uploaded"}</strong>
-                </div>
-                <div className={styles.fact}>
-                  <span>File</span>
-                  {estimateEvidence && originalEvidenceHref(estimateEvidence) ? (
-                    <a className={styles.inlineDocumentLink} href={originalEvidenceHref(estimateEvidence) ?? "#"} rel="noreferrer" target="_blank">
-                      {estimateReview.fileName ?? "Open uploaded estimate"}
-                    </a>
-                  ) : (
-                    <strong>{estimateReview.fileName ?? "No file captured"}</strong>
-                  )}
-                </div>
-                <div className={styles.fact}>
-                  <span>Stored in</span>
-                  <strong>Claim evidence / Document library</strong>
-                </div>
-              </div>
-              <button onClick={() => setEstimateDrawerOpen(true)} type="button">Review estimate</button>
-            </article>
-          </section>
-
-          <section className={styles.panel}>
-            <div className={styles.panelHeader}>
-              <div>
-                <h2>Handoff Readiness</h2>
-                <p>Clear gates prevent premature handoff while allowing approved exceptions.</p>
-              </div>
-            </div>
-            <div className={styles.gateList}>
-              {readinessRows.map((gate) => (
-                <article className={styles.gate} key={gate.label}>
-                  <div>
-                    <strong>{gate.label}</strong>
-                    <StatusBadge tone={gate.tone}>{gate.status}</StatusBadge>
-                  </div>
-                  <span className={styles.progress}><i style={{ width: `${gate.percent}%` }} /></span>
-                </article>
-              ))}
-            </div>
-          </section>
-
-          <section className={styles.panel}>
-            <div className={styles.panelHeader}>
-              <div>
-                <h2>Activity Timeline</h2>
-                <p>Keep progress recording and audit history close without crowding the claim workspace.</p>
-              </div>
-              <StatusBadge>{activityRows.length} update{activityRows.length === 1 ? "" : "s"}</StatusBadge>
-            </div>
-            <div className={styles.activitySummary}>
-              <strong>{activityRows[0]?.action.replaceAll("_", " ") ?? "No activity yet"}</strong>
-              <span>{activityRows[0]?.detail ?? "Record the first claim movement when work starts."}</span>
-              <button onClick={() => setActivityDrawerOpen(true)} type="button">Add progress note / view timeline</button>
-            </div>
-            {actionError ? <p className={styles.actionError}>{actionError}</p> : null}
-            {actionMessage ? <p className={styles.actionMessage}>{actionMessage}</p> : null}
-          </section>
-        </aside>
-      </div>
-
-      {moneyDrawerOpen ? (
-        <div className={styles.drawerBackdrop} role="presentation">
-          <aside aria-label="Money and Recovery Workspace" aria-modal="true" className={`${styles.timelineDrawer} ${styles.recoveryDrawer}`} role="dialog">
-            <header>
-              <div>
-                <span className={styles.cardEyebrow}>Billing execution</span>
-                <h2>Money & Recovery</h2>
-                <p>Work the carrier invoice, deductible, rental support, payment proof, and short-pay follow-up from one focused space.</p>
-              </div>
-              <button aria-label="Close Money and Recovery" onClick={() => setMoneyDrawerOpen(false)} type="button">x</button>
-            </header>
             <section className={styles.recoveryWorkspace} aria-label="Billing and recovery workspace">
               <div className={styles.recoveryCommand}>
                 <article className={styles.recoveryAction}>
@@ -1016,7 +872,7 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
                       <option value="PAYMENT">Payment proof</option>
                       <option value="ESTIMATE">Estimate / supplement</option>
                       <option value="RENTAL">Rental support</option>
-                      <option value="AUTHORIZATION">Authorization</option>
+                      <option value="AUTHORIZATION">Repair authorization</option>
                     </select>
                     <input name="title" placeholder="Evidence title" />
                     <input multiple name="file" type="file" />
@@ -1086,6 +942,7 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
               </div>
               <button aria-label="Close Carrier Estimate Review" onClick={() => setEstimateDrawerOpen(false)} type="button">x</button>
             </header>
+            {!claimClosed && <DocumentReadingPanel purpose="CLAIM_ESTIMATE" disabled={isWorking} onApply={(_reading,fields)=>{const value=fields.estimateTotal||fields.amount;if(!value)throw new Error("No unambiguous estimate total was read. Review the original before entering an approval.");setEstimateDrawerOpen(false);setMoneyDrawerOpen(true);setApprovedAmountEditorOpen(true);requestAnimationFrame(()=>{const input=document.querySelector<HTMLInputElement>('#approved-repairs-editor input[name="approvedRepairAmount"]');if(input&&(!input.value||window.confirm("Replace the prepared amount with the reviewed document proposal?")))input.value=value;});}}/>}
             <section className={styles.estimateReviewGrid}>
               <article className={styles.estimateHeroCard}>
                 <span className={styles.cardEyebrow}>Approved repair amount</span>
@@ -1239,23 +1096,29 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
         </div>
       ) : null}
 
-      {photoCategory && claimId ? <ClaimPhotoUploader claimId={claimId} category={photoCategory} customer={model?.claim.customerName ?? "Claim"} onClose={() => setPhotoCategory(null)} onSaved={() => window.location.reload()} /> : null}
+      {photoCategory && claimId ? <ClaimPhotoUploader claimId={claimId} category={photoCategory} customer={model?.claim.customerName ?? "Claim"} onClose={() => setPhotoCategory(null)} onSaved={() => {
+        setPhotoCategory(null);
+        router.refresh();
+        requestAnimationFrame(revealClaimFiles);
+      }} /> : null}
 
       {extraToolsOpen ? (
         <div className={styles.drawerBackdrop} role="presentation">
-          <aside aria-label="Extra Action Tools" aria-modal="true" className={`${styles.timelineDrawer} ${styles.extraToolsDrawer}`} role="dialog">
+          <aside aria-label="Extra Action Tools" aria-modal="true" className={`${styles.timelineDrawer} ${styles.extraToolsDrawer}`} role="dialog" onKeyDown={event => {
+            if (event.key === "Escape" && !isWorking) setExtraToolsOpen(false);
+          }}>
             <header>
               <div>
                 <span className={styles.cardEyebrow}>Execution support</span>
                 <h2>Extra Action Tools</h2>
                 <p>Pick the tool that matches the task, complete the action, then record the result back to the claim.</p>
               </div>
-              <button aria-label="Close Extra Action Tools" onClick={() => setExtraToolsOpen(false)} type="button">x</button>
+              <button aria-label="Close Extra Action Tools" autoFocus onClick={() => setExtraToolsOpen(false)} type="button">x</button>
             </header>
             <section className={styles.toolWorkbench} aria-label="Extra action tools workbench">
               <nav className={styles.toolGridPanel} aria-label="Communication and execution tools">
                 {extraActionTools.map((tool) => (
-                  <button aria-pressed={activeExtraTool === tool.id} key={tool.id} onClick={() => setActiveExtraTool(tool.id)} type="button">
+                  <button aria-pressed={activeExtraTool === tool.id} key={tool.id} onClick={() => { setRepairAuthorizationRequested(false); setActiveExtraTool(tool.id); }} type="button">
                     <strong>{tool.label}</strong>
                     <span>{tool.detail}</span>
                   </button>
@@ -1277,7 +1140,7 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
                 ) : null}
                 {activeExtraTool === "call" ? (
                   <form action={recordCarrierCall} className={`${styles.executionForm} ${styles.timelineForm}`}>
-                    <strong>Call / carrier follow-up</strong>
+                    <strong>{intakeTool === "carrier" ? "Carrier and claim details" : "Call / carrier follow-up"}</strong>
                     <div>
                       <input name="carrierName" placeholder="Carrier" defaultValue={model?.claim.carrierName ?? ""} />
                       <input name="claimNumber" placeholder="Claim #" defaultValue={model?.claim.claimNumber ?? ""} />
@@ -1290,7 +1153,7 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
                       <span>Call result</span>
                       <textarea name="note" placeholder="Short call note, carrier promise, estimate status, or next follow-up." rows={5} />
                     </label>
-                    <button disabled={!claimId || isWorking} type="submit">Record call result</button>
+                    <button disabled={!claimId || isWorking} type="submit">{intakeTool === "carrier" ? "Save carrier details" : "Record call result"}</button>
                   </form>
                 ) : null}
                 {activeExtraTool === "email" ? (
@@ -1349,10 +1212,10 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
                 ) : null}
                 {activeExtraTool === "file" ? (
                   <form action={recordActivityUpdate} className={`${styles.executionForm} ${styles.timelineForm}`}>
-                    <strong>File upload / evidence</strong>
+                    <strong>{repairAuthorizationRequested ? "Attach signed repair authorization" : "File upload / evidence"}</strong>
                     <div>
-                      <select name="category" defaultValue="AUTHORIZATION">
-                        <option value="AUTHORIZATION">Authorization</option>
+                      {repairAuthorizationRequested ? <input type="hidden" name="category" value="AUTHORIZATION" /> : <select name="category" defaultValue="AUTHORIZATION">
+                        <option value="AUTHORIZATION">Repair authorization</option>
                         <option value="DAMAGE_PHOTO">Damage photos</option>
                         <option value="VIN_PHOTO">VIN photo</option>
                         <option value="ODOMETER_PHOTO">Odometer photo</option>
@@ -1360,16 +1223,18 @@ export function ClaimsWorkspaceReview({ loadError, model, authorizationRequested
                         <option value="RENTAL">Rental support</option>
                         <option value="REPAIR_HANDOFF">Repair handoff evidence</option>
                         <option value="PAYMENT">Payment proof</option>
-                      </select>
-                      <input name="title" placeholder="Evidence title" />
-                      <input name="nextAction" placeholder="Next action after upload" />
-                      <input multiple name="file" type="file" />
+                      </select>}
+                      <input name="title" placeholder="Evidence title (optional)" />
+                      {!repairAuthorizationRequested && <input name="nextAction" placeholder="Next action after upload" />}
+                      <label>{repairAuthorizationRequested ? "Signed repair authorization" : "Files"}
+                        <input multiple={!repairAuthorizationRequested} required={repairAuthorizationRequested} name="file" type="file" />
+                      </label>
                     </div>
                     <label className={styles.noteField}>
                       <span>Evidence note</span>
                       <textarea name="note" placeholder="Explain what was uploaded and how it moves the claim forward. For estimates, include the approved repair amount or paste the estimate total so the workspace can read it." rows={5} />
                     </label>
-                    <button disabled={!claimId || isWorking} type="submit">Attach / record file</button>
+                    <button disabled={!claimId || isWorking} type="submit">{repairAuthorizationRequested ? "Attach signed authorization" : "Attach / record file"}</button>
                   </form>
                 ) : null}
                 {activeExtraTool === "repair" ? (

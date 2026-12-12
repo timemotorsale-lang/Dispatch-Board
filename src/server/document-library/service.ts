@@ -365,6 +365,18 @@ export async function getDocumentLibrary(actor: AuthenticatedUser | null, depend
   };
 }
 
+export async function matchesStagedClaimDocument(actor: AuthenticatedUser | null, input: {
+  documentId: string; claimId: string; storageReference: string;
+}) {
+  const user = requireDocumentLibraryAccess(actor);
+  const state = getCurrentLibraryState();
+  const matches = state.documents.some(document => document.id === input.documentId &&
+    document.owner.type === "CLAIM" && document.owner.id === input.claimId &&
+    document.storage.reference === input.storageReference && document.status !== "ARCHIVED");
+  if (matches) await syncDocumentLibraryDurableRollout({ actor: user, state });
+  return matches;
+}
+
 export async function getDocumentObjectAccess(actor: AuthenticatedUser | null, input: {
   documentId: string;
   linkedRecordAccess?: boolean;

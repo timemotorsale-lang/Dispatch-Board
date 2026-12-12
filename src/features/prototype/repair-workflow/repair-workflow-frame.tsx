@@ -44,6 +44,7 @@ type Props = {
   canCompose?: boolean;
   canViewAttachments?: boolean;
   canViewParts?: boolean;
+  canViewPartsInvoice?: boolean;
   rapid?: boolean;
   repairJobId?: string;
   repairAction?: "progress";
@@ -69,7 +70,7 @@ type Props = {
 
 export function RepairWorkflowFrame({
   repairOrderId, vehicleId, number, vehicle, vin, stock, location, owner, concern, inventoryRecon,
-  current, selected, closed, returnTo, returnLabel, auxiliary, activeTool, canCompose, canViewAttachments, canViewParts, rapid, repairJobId, repairAction,
+  current, selected, closed, returnTo, returnLabel, auxiliary, activeTool, canCompose, canViewAttachments, canViewParts, canViewPartsInvoice, rapid, repairJobId, repairAction,
   inventoryStage, customerOwned, repairPath, workRouting, canChoosePath, chosenPath, shopView, advisorRepairTab, stageOpen = true, custody, target, vendorAmount, nextAction, inlineNextAction, suppressFooterAction, recordedWork, stepStatus, children,
 }: Props) {
   const router = useRouter();
@@ -108,7 +109,7 @@ export function RepairWorkflowFrame({
         else setPathOpen(true);
       }}>{actionLabel}</button>
     : <Link className={styles.primaryAction} href={actionHref}>{actionLabel}</Link>;
-  const activeToolLabel = activeTool === "attachments" ? "Documents & photos" : activeTool === "partsOperations" ? "Parts Operations" : recordTools.find(([tool]) => tool === activeTool)?.[1];
+  const activeToolLabel = activeTool === "attachments" ? "Documents & photos" : activeTool === "partsOperations" ? "Parts Operations" : activeTool === "partsInvoice" ? "Parts receipt / invoice" : recordTools.find(([tool]) => tool === activeTool)?.[1];
   const stageToolHref = (tool: string) => repairReviewHref(repairOrderId, stageOpen ? selected : undefined, { ...context, tool, workflow, ...taskContext });
   const rapidHref = repairReviewHref(repairOrderId, undefined, { ...context, workflow: "rapid" });
   const shortcuts = [
@@ -221,6 +222,7 @@ export function RepairWorkflowFrame({
       }}>
         <summary ref={trigger}>Tools <span aria-hidden="true">⋮</span></summary>
         <nav aria-label="Repair order tools">
+          {canViewPartsInvoice && <Link aria-current={activeTool === "partsInvoice" ? "page" : undefined} href={stageToolHref("partsInvoice")}>Parts receipt / invoice</Link>}
           {shortcutLinks()}
           {!closed && <>
             <Link href={rapidHref}>Rapid Shop Repair</Link>

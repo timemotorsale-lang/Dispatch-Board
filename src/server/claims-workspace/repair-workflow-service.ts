@@ -31,6 +31,7 @@ function estimateLines(value: Prisma.JsonValue): WorkflowEstimate["lines"] {
 async function sourceFor(database: Database, claimId: string): Promise<ClaimWorkflowSource> {
   const organizationId = INITIAL_ORGANIZATION.id;
   const claim = await database.insuranceClaim.findFirst({ where: { id: claimId, organizationId }, include: { evidence: true } });
+  if (claim?.externalFollowUp) throw new ClaimWorkflowError("This record is for external follow-up only.", 409);
   if (!claim) throw new ClaimWorkflowError("Claim not found.", 404);
   const order = claim.linkedRepairOrderId ? await database.repairOrder.findFirst({
     where: { id: claim.linkedRepairOrderId, organizationId },
@@ -104,7 +105,7 @@ export async function getClaimWorkflowTaskContext(actor: AuthenticatedUser, task
   const claim = await database.insuranceClaim.findFirst({ where: { organizationId: INITIAL_ORGANIZATION.id, ...(requestedClaimId ? { id: requestedClaimId } : { claimNumber: reference }) }, select: { id: true } });
   if (!claim) return null;
   const model = await getClaimWorkspaceReadModel(actor, claim.id, await claimsWorkspaceDependencies());
-  if (model.associatedRepairTask?.id !== task.id) return null;
+  if (model.claim?.externalFollowUp || model.associatedRepairTask?.id !== task.id) return null;
   await getClaimRepairWorkflow(actor, claim.id, database);
   return { claimId: claim.id, intakeReady: model.handoff.allowed, intakeTask: model.executionTasks.find((item) => item.id !== "task-repair-handoff"), href: `/vehicles/claims-workspace?${new URLSearchParams({ claimId: claim.id, workflow: "next" })}` };
 }

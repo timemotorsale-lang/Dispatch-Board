@@ -56,7 +56,7 @@ describe("rental incident claim intake", () => {
       id: "existing", organizationId: incident.organizationId, status: "OPEN", OR: expect.arrayContaining([{ vehicleId: incident.vehicle.id }])
     }) }));
     expect(db.insuranceClaim.updateMany).toHaveBeenCalledWith({
-      where: { id: "existing", organizationId: incident.organizationId, version: 3, status: "OPEN" },
+      where: { id: "existing", organizationId: incident.organizationId, version: 3, status: "OPEN", externalFollowUp: { equals: expect.any(Object) } },
       data: { lastActivityAt: expect.any(Date), version: { increment: 1 } }
     });
     expect(db.insuranceClaimActivity.create).toHaveBeenCalledWith({ data: expect.objectContaining({ claimId: "existing", action: "RENTAL_INCIDENT_LINKED", detail: expect.stringContaining(incident.incidentId) }) });

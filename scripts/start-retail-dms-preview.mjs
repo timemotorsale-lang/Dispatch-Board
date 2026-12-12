@@ -60,17 +60,20 @@ function controlDatabase(cwd, env, program, args, temp) {
   } finally { closeSync(fd); }
 }
 
-async function verifyReady(base, server, verifySharedEdit, fixtureId) {
+async function verifyReady(base, server, verifySharedEdit, fixtureId, development = false) {
   const sessions = new Map();
-  let answered = false;
-  for (let i = 0; i < 50; i++) {
+  let answered = false, lastProbe = "not started";
+  for (let i = 0; i < (development ? 30 : 50); i++) {
     if (server.exitCode !== null || server.signalCode) throw new Error("The local Next server exited during startup.");
-    try { answered = (await fetch(base+"/login", { signal: AbortSignal.timeout(2000) })).status === 200; }
-    catch { /* Next may still be starting. */ }
+    try {
+      const response = await fetch(base+"/login", { signal: AbortSignal.timeout(development ? 30000 : 2000) });
+      answered = response.status === 200;
+      lastProbe = "HTTP " + response.status;
+    } catch (error) { lastProbe = error.cause?.code ?? error.name; }
     if (answered) break;
     await delay(500);
   }
-  assert.ok(answered, "Local Next server did not answer.");
+  assert.ok(answered, "Local Next server did not answer at "+base+" ("+lastProbe+").");
   for (const email of [managerEmail, coordinatorEmail]) {
     const signIn = await fetch(base+"/api/auth/login", { method: "POST", headers: {"content-type":"application/json"},
       body: JSON.stringify({email, password: previewPassword}) });
@@ -84,7 +87,7 @@ async function verifyReady(base, server, verifySharedEdit, fixtureId) {
     }
     sessions.set(email, cookie);
     const read = route => fetch(base+route, {headers:{cookie}, redirect:"manual"});
-    const home = await read("/retail");
+    const home = await read(email === managerEmail ? "/retail" : "/retail?view=store");
     const html = await home.text();
     assert.equal(home.status,200);
     assert.ok(html.includes('aria-label="Retail DMS tools"'), "Missing Retail workspace.");
@@ -117,7 +120,7 @@ async function verifyReady(base, server, verifySharedEdit, fixtureId) {
   if (verifySharedEdit) {
     const routes = [
       ...reportedRoutes,
-      ["/retail", "My next actions"],
+      ["/retail", "My work"],
       ["/retail/deals/retail-dms-preview-cash", "Synthetic Retail Preview Buyer"],
       ["/crm-next/customers", null],
       ["/crm-next/customers/retail-dms-preview-buyer", "Synthetic Retail Preview Buyer"],
@@ -182,7 +185,7 @@ async function verifyReady(base, server, verifySharedEdit, fixtureId) {
 }
 
 export async function runPreview(checkout, args) {
-  if (args.some(arg => !["--build","--verify-only","--open"].includes(arg))) throw new Error("Supported options: --build, --verify-only and --open.");
+  if (args.some(arg => !["--build","--dev","--verify-only","--open"].includes(arg))) throw new Error("Supported options: --build, --dev, --verify-only and --open.");
   if (readdirSync(checkout).some(name => name.startsWith(".env") && name !== ".env.example")) {
     throw new Error("Choose the isolated checkout without local dotenv files.");
   }
@@ -190,12 +193,12 @@ export async function runPreview(checkout, args) {
   const pgDir = path.join(process.env.ProgramFiles || "C:/Program Files","PostgreSQL/18/bin");
   const pg = name => path.join(pgDir,name+".exe");
   if (!existsSync(next) || !existsSync(pg("initdb"))) throw new Error("The preview requires this checkout's Node dependencies and PostgreSQL 18.");
-  if (!args.includes("--build") && !existsSync(path.join(checkout,distribution,"BUILD_ID"))) throw new Error("Run the same command with --build to compile the local checkout.");
+  if (!args.includes("--dev") && !args.includes("--build") && !existsSync(path.join(checkout,distribution,"BUILD_ID"))) throw new Error("Run the same command with --build to compile the local checkout.");
   const temp = mkdtempSync(path.join(tmpdir(),"dispatch-retail-preview-"));
   const cluster = path.join(temp,"postgres");
   const passwordFile = path.join(temp,"init-password");
   const dbPassword = randomUUID();
-  const env = {...isolatedEnvironment(), RETAIL_DMS_PREVIEW_FIXTURE_ID:randomUUID(), NEXT_TELEMETRY_DISABLED:"1", NEXT_DIST_DIR:distribution, CRM_NEXT:"REVIEW",
+  const env = {...isolatedEnvironment(), RETAIL_DMS_PREVIEW_FIXTURE_ID:randomUUID(), NEXT_TELEMETRY_DISABLED:"1", NEXT_DIST_DIR:args.includes("--dev") ? ".next-retail-home-preview" : distribution, CRM_NEXT:"REVIEW",
     AUTH_EMAIL_PROVIDER:"console", COLLECTIONS_SMS_SENDING:"OFF", COLLECTIONS_EMAIL_SENDING:"OFF",
     COLLECTIONS_INTEGRATION_PAYMENTS:"OFF", COLLECTIONS_INTEGRATION_MAIL:"OFF", RETAIL_DMS_PILOT:"on", RETAIL_DMS_SHARED_CASH_TERMS:"on",
     RETAIL_DMS_ORGANIZATION_ID:org, RETAIL_DMS_LOCATION_ID:store, DOCUMENT_LIBRARY_ORGANIZATION_ID:org,
@@ -235,9 +238,9 @@ export async function runPreview(checkout, args) {
     const base = "http://127.0.0.1:"+webPort;
     env.AUTH_PUBLIC_BASE_URL=base;
     webLog=openSync(path.join(temp,"web.log"),"a");
-    server=spawn(process.execPath,[next,"start","--hostname","127.0.0.1","--port",String(webPort)],{
+    server=spawn(process.execPath,[next,args.includes("--dev") ? "dev" : "start",...(args.includes("--dev") ? ["--webpack"] : []),"--hostname","127.0.0.1","--port",String(webPort)],{
       cwd:checkout,env,windowsHide:true,stdio:["ignore",webLog,webLog]});
-    await verifyReady(base,server,args.includes("--verify-only"),env.RETAIL_DMS_PREVIEW_FIXTURE_ID);
+    await verifyReady(base,server,args.includes("--verify-only"),env.RETAIL_DMS_PREVIEW_FIXTURE_ID,args.includes("--dev"));
     console.log("Retail DMS is ready at "+base+"/retail");
     console.log("Forms Library: "+base+"/crm-next/forms-library");
     console.log("Synthetic cash workbench: "+base+"/retail/deals/retail-dms-preview-cash");

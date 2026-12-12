@@ -99,7 +99,7 @@ export function ClaimPhotoUploader({ claimId, category, customer, onClose, onSav
         </div>
         <input hidden ref={picker} aria-label="Choose claim photos" accept={CLAIM_PHOTO_ACCEPT} multiple type="file" onChange={(event) => { add(event.target.files); event.target.value = ""; }} />
         <input hidden ref={camera} aria-label="Capture claim photo" accept={CLAIM_PHOTO_ACCEPT} capture="environment" type="file" onChange={(event) => { add(event.target.files); event.target.value = ""; }} />
-        {error ? <p role="alert">{error}</p> : null}
+        {error ? <p role="alert">{error}</p> : <p>Choose the actual JPG or PNG file. Links and shortcuts cannot be uploaded as photos.</p>}
         <div className={styles.photoUploadGrid}>
           {photos.map((photo) => <article className={styles.photoUploadItem} key={photo.id}>
             {/* Local object URLs are retained only while this upload window is open. */}
@@ -113,10 +113,10 @@ export function ClaimPhotoUploader({ claimId, category, customer, onClose, onSav
           </article>)}
         </div>
         <label className={styles.photoUploadNote}>Notes (optional)<textarea disabled={busy} value={notes} onChange={(event) => setNotes(event.target.value)} rows={2} /></label>
-        <p role="status" aria-live="polite">{saved} of {photos.length} photos saved{busy ? " - uploading..." : photos.some((photo) => photo.status === "Failed") ? " - some photos need retry" : ""}</p>
+        <p role="status" aria-live="polite">{photos.length ? `${saved} of ${photos.length} photos saved` : "No photos selected"}{busy ? " - uploading..." : photos.some((photo) => photo.status === "Failed") ? " - some photos need retry" : ""}</p>
         <div className={styles.photoUploadToolbar}>
-          <button disabled={busy || !pending} onClick={() => void upload()} type="button"><Upload size={18} />{busy ? "Uploading..." : photos.some((photo) => photo.status === "Failed") ? "Retry unsaved photos" : `Upload ${pending} photos`}</button>
-          <button disabled={busy} onClick={finish} type="button">{hasSaved ? "Done" : "Cancel"}</button>
+          <button disabled={busy || !pending} onClick={() => void upload()} type="button"><Upload size={18} />{busy ? "Uploading..." : photos.some((photo) => photo.status === "Failed") ? "Retry unsaved photos" : pending ? `Upload ${pending} ${pending === 1 ? "photo" : "photos"}` : "Upload photos"}</button>
+          <button disabled={busy} onClick={finish} type="button">{hasSaved ? "Review saved photos" : "Cancel"}</button>
         </div>
       </aside>
     </div>

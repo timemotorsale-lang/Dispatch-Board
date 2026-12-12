@@ -1,3 +1,5 @@
+import type { ExternalClaimFollowUp } from "@/lib/claim-external-follow-up";
+
 import type {
   ClaimActivityRecord,
   ClaimAssociatedRepairTask,
@@ -35,6 +37,7 @@ type InsuranceClaimRow = {
   deductible: string | null;
   description: string | null;
   duplicateExceptionReason: string | null;
+  externalFollowUp?: ExternalClaimFollowUp | null;
   evidence: InsuranceClaimEvidenceRow[];
   id: string;
   lastActivityAt: Date;
@@ -160,9 +163,10 @@ export function createPrismaClaimsWorkspaceRepository(input: {
         });
       });
     },
-    async addEvidence(claimId, evidence, claimUpdate) {
+    async addEvidence(claimId, evidence, claimUpdate, activity) {
       return withTx(async (tx) => {
-        await findRequired(claimId, tx);
+        const claim = await findRequired(claimId, tx);
+        if (activity && claim.evidence.some(item => item.id === evidence.id)) return toAggregate(claim);
         await tx.insuranceClaimEvidence.create({
           data: {
             category: evidence.category,
@@ -182,6 +186,8 @@ export function createPrismaClaimsWorkspaceRepository(input: {
         });
         return toAggregate(await tx.insuranceClaim.update({
           data: {
+            ...(activity && { activities: { create: { organizationId, id: activity.id, action: activity.action,
+              actorUserId: activity.actorUserId, at: new Date(activity.at), detail: activity.detail } } }),
             approvedAmountCents: claimUpdate?.approvedAmountCents,
             approvedAmountConfidence: claimUpdate?.approvedAmountConfidence,
             approvedAmountRecordedAt: claimUpdate?.approvedAmountRecordedAt ? new Date(claimUpdate.approvedAmountRecordedAt) : undefined,
@@ -191,11 +197,11 @@ export function createPrismaClaimsWorkspaceRepository(input: {
             version: { increment: 1 }
           },
           include: includeAggregate,
-          where: { id: claimId }
+          where: { id: claimId, ...(activity && { organizationId, status: "OPEN" }) }
         }));
       });
     },
-    async createClaim(claim) {
+    async createClaim(claim, activity) {
       return toAggregate(await prisma.insuranceClaim.create({
         data: {
           approvedAmountCents: claim.approvedAmountCents ?? null,
@@ -223,6 +229,9 @@ export function createPrismaClaimsWorkspaceRepository(input: {
           deductible: claim.deductible || null,
           description: claim.description || null,
           duplicateExceptionReason: claim.duplicateExceptionReason || null,
+          externalFollowUp: claim.externalFollowUp,
+          ...(activity && { activities: { create: { organizationId, id: activity.id, action: activity.action,
+            actorUserId: activity.actorUserId, at: new Date(activity.at), detail: activity.detail } } }),
           id: claim.id,
           lastActivityAt: new Date(claim.lastActivityAt),
           linkedRepairOrderId: claim.linkedRepairOrderId || null,
@@ -268,7 +277,7 @@ export function createPrismaClaimsWorkspaceRepository(input: {
       });
       return rows.map(toAggregate);
     },
-    async updateClaim(claimId, update) {
+    async updateClaim(claimId, update, audit) {
       return toAggregate(await prisma.insuranceClaim.update({
         data: {
           approvedAmountCents: update.approvedAmountCents,
@@ -276,12 +285,12 @@ export function createPrismaClaimsWorkspaceRepository(input: {
           approvedAmountRecordedAt: update.approvedAmountRecordedAt ? new Date(update.approvedAmountRecordedAt) : undefined,
           approvedAmountSourceDocumentId: update.approvedAmountSourceDocumentId,
           approvedAmountSourceEvidenceId: update.approvedAmountSourceEvidenceId,
-          adjusterEmail: update.adjusterEmail,
-          adjusterName: update.adjusterName,
-          adjusterPhone: update.adjusterPhone,
+          adjusterEmail: audit && update.adjusterEmail === "" ? null : update.adjusterEmail,
+          adjusterName: audit && update.adjusterName === "" ? null : update.adjusterName,
+          adjusterPhone: audit && update.adjusterPhone === "" ? null : update.adjusterPhone,
           blockerReason: update.blockerReason,
-          carrierName: update.carrierName,
-          claimNumber: update.claimNumber,
+          carrierName: audit && update.carrierName === "" ? null : update.carrierName,
+          claimNumber: audit && update.claimNumber === "" ? null : update.claimNumber,
           customerAddressLine1: update.customerAddressLine1,
           customerAddressLine2: update.customerAddressLine2,
           customerCity: update.customerCity,
@@ -292,6 +301,9 @@ export function createPrismaClaimsWorkspaceRepository(input: {
           customerState: update.customerState,
           deductible: update.deductible,
           description: update.description,
+          externalFollowUp: update.externalFollowUp,
+          ...(audit && { activities: { create: { organizationId, id: audit.activity.id, action: audit.activity.action,
+            actorUserId: audit.activity.actorUserId, at: new Date(audit.activity.at), detail: audit.activity.detail } } }),
           lastActivityAt: update.lastActivityAt ? new Date(update.lastActivityAt) : undefined,
           lossDate: update.lossDate,
           lossLocation: update.lossLocation,
@@ -309,7 +321,7 @@ export function createPrismaClaimsWorkspaceRepository(input: {
           version: { increment: 1 }
         },
         include: includeAggregate,
-        where: { id: claimId }
+        where: { id: claimId, organizationId, ...(audit && { version: audit.expectedVersion }) }
       }));
     }
   };
@@ -415,6 +427,7 @@ function toAggregate(row: InsuranceClaimRow): ClaimWorkspaceAggregate {
       deductible: row.deductible ?? undefined,
       description: row.description ?? undefined,
       duplicateExceptionReason: row.duplicateExceptionReason ?? undefined,
+      ...(row.externalFollowUp && { externalFollowUp: row.externalFollowUp }),
       id: row.id,
       lastActivityAt: row.lastActivityAt.toISOString(),
       linkedRepairOrderId: row.linkedRepairOrderId ?? undefined,

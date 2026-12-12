@@ -10650,6 +10650,7 @@ model InsuranceClaim {
   ownerUserId              String
   createdByUserId          String
   duplicateExceptionReason String?
+  externalFollowUp         Json?
   blockerReason            String?
   nextAction               String?
   openedAt                 DateTime                  @default(now())

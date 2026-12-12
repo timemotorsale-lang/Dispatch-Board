@@ -111,13 +111,12 @@
 
 .workspace {
   display: grid;
-  grid-template-columns: minmax(0, 1.34fr) minmax(360px, 0.78fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   align-items: start;
 }
 
-.mainStack,
-.sideStack {
+.mainStack {
   display: grid;
   gap: 12px;
 }
@@ -1774,3 +1773,101 @@
 .photoUploadItem button { justify-self: end; padding: 8px; display: grid; place-items: center; border: 1px solid #bdcbe4; border-radius: 6px; background: #fff; color: #07132d; cursor: pointer; }
 .photoUploadNote { display: grid; gap: 8px; margin-top: 16px; }
 .photoUploadNote textarea, .photoUploadNote select { box-sizing: border-box; width: 100%; min-width: 0; border: 1px solid #bdcbe4; border-radius: 6px; background: #fff; color: #07132d; padding: 10px; font: inherit; }
+
+
+.claimShortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem;
+}
+.claimShortcuts :is(a, button), .claimBatch button {
+  border: 1px solid #9baac2;
+  border-radius: .4rem;
+  background: transparent;
+  color: inherit;
+  padding: .4rem .65rem;
+  text-decoration: none;
+  cursor: pointer;
+}
+.claimBatch { margin-block: .7rem; }
+.claimBatch summary, .panel > summary { cursor: pointer; font-weight: 650; }
+.claimBatch ul { display: grid; gap: .4rem; padding: 0; list-style: none; }
+.claimBatch li { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; overflow-wrap: anywhere; }
+.claimBatch input { display: block; max-width: 100%; }
+.claimBatch label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .4rem; max-width: 100%; }
+.panel[id] { scroll-margin-top: 6rem; }
+
+.claimCarrierDialog { margin: auto 0 auto auto; max-height: 100dvh; max-width: 100vw; }
+.claimCarrierDialog::backdrop { background: rgb(15 23 42 / .38); }
+
+.savedPhotoGallery { margin-block: 1rem; }
+.savedPhotoGallery h3 { margin-block: 0 .5rem; }
+.savedPhotoGallery h3 span { font-weight: normal; }
+.savedPhotoGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 9rem), 1fr)); gap: .55rem; }
+.savedPhotoGrid button {
+  display: grid;
+  align-content: start;
+  gap: .2rem;
+  text-align: left;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  border: 1px solid #9baac2;
+  border-radius: .5rem;
+  background: transparent;
+  color: inherit;
+  padding: .45rem;
+  cursor: pointer;
+}
+.savedPhotoThumbnail, .savedPhotoUnavailable {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  height: auto;
+  border-radius: .25rem;
+  object-fit: cover;
+  background: rgb(120 135 165 / .14);
+}
+.savedPhotoDialog {
+  width: min(66rem, calc(100vw - 1.5rem));
+  max-height: calc(100dvh - 1.5rem);
+  margin: auto;
+  padding: .85rem;
+  border: 1px solid #9baac2;
+  border-radius: .65rem;
+  background: Canvas;
+  color: CanvasText;
+  overflow: auto;
+}
+.savedPhotoDialog::backdrop { background: rgb(15 23 42 / .68); }
+.savedPhotoDialog :is(header, footer) { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.savedPhotoDialog :is(h3, p) { margin: 0; overflow-wrap: anywhere; }
+.savedPhotoDialog footer { justify-content: flex-start; }
+.savedPhotoDialog :is(button, a) { padding: .4rem .65rem; }
+.savedPhotoOriginal { width: 100%; height: min(65dvh, 46rem); object-fit: contain; margin-block: .6rem; }
+.savedPhotoDialog .savedPhotoUnavailable { aspect-ratio: auto; min-height: 8rem; margin-block: .6rem; text-align: center; }
+
+.deepLinkSection { scroll-margin-top: 6rem; }
+
+.claimHeader { display: grid; gap: .4rem; min-width: 0; }
+.claimHeader h1, .claimHeader p { margin: 0; overflow-wrap: anywhere; }
+.claimHeader h1 { font-size: clamp(1.35rem, 3vw, 1.85rem); line-height: 1.2; }
+.claimHeader p { opacity: .82; }
+.claimIdentity { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .75rem; min-width: 0; }
+.backToClaims { justify-self: start; color: inherit; text-underline-offset: .2em; padding-block: .3rem; }
+.claimShortcuts :is(a, button, summary), .detailsEdit { min-height: 2.5rem; box-sizing: border-box; font: inherit; }
+.claimShortcuts > a { display: inline-flex; align-items: center; }
+.moreClaimTools summary { cursor: pointer; padding: .4rem .65rem; }
+.moreClaimTools > div { display: flex; flex-wrap: wrap; gap: .35rem; margin: .25rem 0; }
+.claimShortcuts:has(.moreClaimTools[open]) .moreClaimTools { flex-basis: 100%; }
+.detailsEdit { margin: .65rem 0; }
+.sectionCount { font-size: .85em; font-weight: 550; opacity: .75; }
+.claimFiles .photoUploadToolbar { margin: .55rem 0 0; }
+.claimFiles .photoUploadToolbar button:first-child { background: transparent; color: inherit; border-color: #9baac2; }
+.claimFiles .claimBatch { margin-block: .45rem; }
+.claimFiles .claimBatch summary { padding-block: .4rem; width: fit-content; }
+.claimFiles .savedPhotoGallery { margin-block: .65rem; }
+.claimFiles .savedPhotoGrid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 7.5rem), 1fr)); }
+.claimFiles .savedPhotoThumbnail, .claimFiles .savedPhotoGrid .savedPhotoUnavailable { height: 4.75rem; aspect-ratio: auto; }
+.claimFiles .uploadedEvidenceItem { padding-block: .5rem; overflow-wrap: anywhere; }
