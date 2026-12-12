@@ -20,6 +20,7 @@ import type { DiagnosisRequest, DiagnosisWorkAction } from "@/lib/repair-diagnos
 import { normalizeDiagnosisWork, RECORD_DIAGNOSIS_FINDINGS, routingCommand, SAVE_DIAGNOSIS_REQUEST } from "./diagnosis-request";
 import { assertAuthenticatedUser } from "@/server/policies/access";
 import { normalizeAuthorization,normalizeDiagnosis,normalizeDirectRepairScope,normalizeEstimate,normalizeInspection,normalizeJob } from "./domain";
+import { normalizeTechnicianInstruction, RECORD_TECHNICIAN_INSTRUCTION, TECHNICIAN_INSTRUCTION_SUBJECT } from "./technician-instruction";
 import { createShopPlanningRepository,type ShopPlanningRepository } from "./repository";
 type Dependencies={enforceRollout?:boolean;foundationRepository?:EnterpriseCommandRepository;now?:()=>Date;organizationId?:string;repository?:ShopPlanningRepository};
 function deps(input:Dependencies){return{enforceRollout:input.enforceRollout??true,foundationRepository:input.foundationRepository??createEnterpriseCommandRepository(),now:input.now??(()=>new Date()),organizationId:input.organizationId??INITIAL_ORGANIZATION.id,repository:input.repository??createShopPlanningRepository()};}
@@ -40,6 +41,37 @@ export async function getTechnicianWorkOrderDetail(actor: AuthenticatedUser | nu
   assertVehicleCapability({ actor: user, grants, locationId: order.locationId, capability: "REPAIR_ORDER_VIEW", now: context.now() });
   return order;
 }
+export async function readTechnicianInstructions(
+  user: AuthenticatedUser,
+  order: Awaited<ReturnType<typeof getTechnicianWorkOrderDetail>>,
+  jobIds: string[],
+  input: Dependencies = {}
+) {
+  const context = deps(input);
+  const grants = await context.foundationRepository.listCapabilityGrants(user.id, order.organizationId);
+  const allowAdvisor = evaluateVehicleCapability({ actor: user, capability: "REPAIR_ORDER_MANAGE", grants, locationId: order.locationId, now: context.now() }).allowed;
+  const visible = order.repairJobs.filter(job => jobIds.includes(job.id) && (allowAdvisor ||
+    job.dispatches.some(dispatch => dispatch.technicianUserId === user.id &&
+      (dispatch.status === "ACTIVE" || dispatch.status === "STAGED" ||
+        (dispatch.status === "COMPLETED" && ["READY_FOR_QC", "QC_PASSED"].includes(job.status))))));
+  return context.repository.listTechnicianInstructions(order.organizationId, order.locationId, order.id, visible.map(job => job.id));
+}
+
+export async function recordAdvisorTechnicianInstruction(actor: AuthenticatedUser | null, repairOrderId: string, value: Record<string, unknown>, input: Dependencies = {}) {
+  const context = deps(input);
+  const order = await getTechnicianWorkOrderDetail(actor, repairOrderId, context);
+  const user = await authorize(actor, true, order.locationId, context);
+  const data = normalizeTechnicianInstruction(value);
+  const entry = normalizeEnterpriseCommand({
+    actorUserId: user.id, commandType: RECORD_TECHNICIAN_INSTRUCTION, domain: "SHOP_OPERATIONS",
+    expectedVersion: 0, idempotencyKey: data.idempotencyKey, locationId: order.locationId,
+    organizationId: order.organizationId, payload: { repairOrderId, jobId: data.jobId, instruction: data.text },
+    reason: "Add internal guidance to the approved technician job.",
+    subjectId: data.jobId, subjectType: TECHNICIAN_INSTRUCTION_SUBJECT
+  });
+  return context.repository.recordTechnicianInstruction(entry, repairOrderId, data.text);
+}
+
 async function diagnosisAccess(user: AuthenticatedUser, locationId: string, context: ReturnType<typeof deps>) {
   const [grants, flags] = await Promise.all([
     context.foundationRepository.listCapabilityGrants(user.id, context.organizationId),

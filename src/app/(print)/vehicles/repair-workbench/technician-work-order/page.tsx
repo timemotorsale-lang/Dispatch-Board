@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { TimeMotorSalesLogo } from "@/components/brand/time-motor-sales-logo";
+import { AdvisorTechnicianInstructionForm } from "@/features/prototype/repair-workflow/advisor-technician-instruction-form";
+import { canAddTechnicianInstruction } from "@/server/shop-planning/technician-instruction";
 import { ApprovedTechnicianWork } from "@/features/prototype/repair-workflow/approved-technician-work";
 import { TechnicianCommentForm } from "@/features/prototype/repair-workflow/technician-comment-form";
 import { savedTechnicianText, technicianExecutionState, type TechnicianExecutionJob } from "@/features/prototype/repair-workflow/technician-execution-state";
@@ -12,7 +15,7 @@ import { safeLaborGuideReturnTo } from "@/lib/repair-explorer-context";
 import { technicianCommentAssignments, technicianCommentJobStatuses } from "@/lib/technician-comment-access";
 import { pendingApprovedLabor, repairReviewHref } from "@/lib/repair-workflow-review";
 import { requireCurrentUser } from "@/server/auth/current-user";
-import { getTechnicianWorkOrderDetail, repairJobCreationRestriction } from "@/server/shop-planning/service";
+import { getTechnicianWorkOrderDetail, readTechnicianInstructions, repairJobCreationRestriction } from "@/server/shop-planning/service";
 
 import styles from "./technician-work-order.module.css";
 
@@ -52,13 +55,13 @@ function savedJobAssignment(job: SavedJob) {
     (["READY_FOR_QC", "QC_PASSED"].includes(job.status) ? job.dispatches.find(row => row.status === "COMPLETED") : undefined);
 }
 
-function technicianPrintFingerprint(order: TechnicianOrder, scope: ReturnType<typeof authorizedTechnicianJobs>) {
+function technicianPrintFingerprint(order: TechnicianOrder, scope: ReturnType<typeof authorizedTechnicianJobs>, instructions: Awaited<ReturnType<typeof readTechnicianInstructions>>) {
   const { estimate, authorization, authorizedKeys, currentJobs } = scope;
   const header = [order.location, order.repairOrderNumber, order.vehicle.year, order.vehicle.make,
     order.vehicle.model, order.vehicle.vehicleNumber, order.vehicle.vin, order.serviceVisit.concernSummary, order.closedAt, order.stage,
     order.releaseAuthorization?.id, order.vendorWorks.some(work => !["CANCELLED", "COMPLETED"].includes(work.status))];
   return createHash("sha256").update(JSON.stringify([header, estimate?.id, estimate?.version, estimate?.lineItems,
-    authorization?.id, authorization?.disposition, authorizedKeys, currentJobs])).digest("hex");
+    authorization?.id, authorization?.disposition, authorizedKeys, currentJobs, instructions])).digest("hex");
 }
 
 export default async function TechnicianWorkOrderPage({ searchParams }: PageProps) {
@@ -80,7 +83,11 @@ export default async function TechnicianWorkOrderPage({ searchParams }: PageProp
   const { estimate, authorization, authorizedKeys, currentJobs } = scope;
   const jobs = currentJobs.filter(job => job.status !== "CANCELLED");
   const cancelled = currentJobs.filter(job => job.status === "CANCELLED");
-  const expectedFingerprint = technicianPrintFingerprint(order, scope);
+  const pendingLabor = pendingApprovedLabor(estimate, order.repairJobs);
+  const permissionError = jobs.length || pendingLabor.length ? await repairJobCreationRestriction(user, order.locationId) : null;
+  const canAdvise = !permissionError;
+  const instructions = jobs.length ? await readTechnicianInstructions(user, order, jobs.map(job => job.id)) : [];
+  const expectedFingerprint = technicianPrintFingerprint(order, scope, instructions);
   const orderId = order.id;
   const userId = user.id;
   const manager = isManager(user);
@@ -88,10 +95,11 @@ export default async function TechnicianWorkOrderPage({ searchParams }: PageProp
     "use server";
     const actor = await requireCurrentUser();
     const current = await getTechnicianWorkOrderDetail(actor, orderId).catch(() => null);
-    return actor.id === userId && isManager(actor) === manager && !!current &&
-      technicianPrintFingerprint(current, authorizedTechnicianJobs(current)) === expectedFingerprint;
+    if (!current || actor.id !== userId || isManager(actor) !== manager) return false;
+    const approved = authorizedTechnicianJobs(current);
+    const notes = await readTechnicianInstructions(actor, current, approved.currentJobs.filter(job => job.status !== "CANCELLED").map(job => job.id));
+    return technicianPrintFingerprint(current, approved, notes) === expectedFingerprint;
   }
-  const pendingLabor = pendingApprovedLabor(estimate, order.repairJobs);
   const closed = Boolean(order.closedAt) || ["CLOSED", "CANCELLED"].includes(order.stage);
   const released = Boolean(order.releaseAuthorization) || order.stage === "HANDOFF";
   const activeVendor = order.vendorWorks.some(work => !["CANCELLED", "COMPLETED"].includes(work.status));
@@ -99,6 +107,19 @@ export default async function TechnicianWorkOrderPage({ searchParams }: PageProp
   const lines = Array.isArray(estimate?.lineItems)
     ? estimate.lineItems as unknown as (Parameters<typeof allocateApprovedJobParts>[0][number] & { quantity?: number })[] : [];
   const canWork = !closed && !released && !activeVendor;
+  const instructionJobs = canAdvise && canWork ? jobs.filter(job => canAddTechnicianInstruction(job.status)) : [];
+  const address = [order.location.addressLine1, order.location.addressLine2, order.location.city, order.location.region, order.location.postalCode].filter(Boolean).join(", ");
+  const documentHeader = <header className={styles.header}>
+    <div className={styles.brand}>
+      <TimeMotorSalesLogo className={styles.logo} priority variant="horizontal" />
+      <div><strong>Service Department</strong><br />{order.location.name}{address && <><br />{address}</>}</div>
+      <div className={styles.contact}><a href="mailto:timemotorsale@gmail.com">timemotorsale@gmail.com</a><a href="https://timemotors.net">timemotors.net</a></div>
+    </div>
+    <p className={styles.internal}>Internal shop copy</p>
+    <h1>Technician Work Order</h1>
+    <p className={styles.vehicle}>{vehicle}</p>
+    <p className={styles.meta}>{[order.repairOrderNumber, order.vehicle.vin ? `VIN ${order.vehicle.vin}` : null].filter(Boolean).join(" · ")}</p>
+  </header>;
   const rows = jobs.map(job => {
     const state = technicianExecutionState(executionJob(job));
     const assignment = savedJobAssignment(job);
@@ -115,7 +136,6 @@ export default async function TechnicianWorkOrderPage({ searchParams }: PageProp
   let prepare = null;
 
   if (estimate && authorization && pendingLabor.length && !closed && !released && !activeVendor) {
-    const permissionError = await repairJobCreationRestriction(user, order.locationId);
     const unmatched = new Set(unmatchedApprovedJobDemands(lines, authorizedKeys, order.partDemands));
     let allocations: ReturnType<typeof allocateApprovedJobParts> | undefined;
     let partsMappingError: string | undefined;
@@ -131,7 +151,7 @@ export default async function TechnicianWorkOrderPage({ searchParams }: PageProp
       <ApprovedTechnicianWork
         key={JSON.stringify([authorization.id, pendingLabor.map(line => line.key)])}
         repairOrderId={order.id} estimateId={estimate.id} authorizationId={authorization.id}
-        permissionError={permissionError} partsMappingError={partsMappingError} partsHref={partsHref} resumeHref={resumeHref}
+        permissionError={permissionError ?? undefined} partsMappingError={partsMappingError} partsHref={partsHref} resumeHref={resumeHref}
         unmatchedParts={order.partDemands.filter(demand => unmatched.has(demand.id)).map(demand => ({
           id: demand.id, label: demand.part.description || demand.part.partNumber, quantity: demand.quantityRequired,
         }))}
@@ -147,7 +167,7 @@ export default async function TechnicianWorkOrderPage({ searchParams }: PageProp
     <nav className={styles.controls} aria-label="Work order actions">
       <Link href={backHref}>Back to Repair Workbench</Link>
     </nav>
-    {jobs.length === 0 && <header className={styles.header}><h1>Technician Work Order</h1><p>{vehicle} · {order.repairOrderNumber}</p></header>}
+    {jobs.length === 0 && documentHeader}
 
     {jobs.length > 0 && prepare ? <details className={styles.controls}>
       <summary>Prepare remaining approved jobs</summary>{prepare}
@@ -164,15 +184,19 @@ export default async function TechnicianWorkOrderPage({ searchParams }: PageProp
         <Link href={repairReviewHref(order.id, "authorization")}>Review repair authorization</Link>}
     </section>}
     {rows.length > 0 && <article className={styles.job}>
-      <header className={styles.header}>
-        <h1>Technician Work Order</h1><p className={styles.vehicle}>{vehicle}</p>
-        <p className={styles.meta}>{[order.repairOrderNumber, ...bays, ...technicians].join(" · ")}</p>
-      </header>
+      {documentHeader}
+      {(bays.length > 0 || technicians.length > 0) && <p className={styles.meta}>{[...bays, ...technicians].join(" · ")}</p>}
       <section className={styles.section}>
         <h2>Customer concern</h2><p className={styles.concern}>{order.serviceVisit.concernSummary || "No concern recorded."}</p>
       </section>
       <section className={styles.section}>
-        <h2>Work instructions</h2>
+        <h2>Approved jobs <span className={styles.count}>({rows.length})</span></h2>
+        <p className={styles.scope}>Perform approved work only. Report additional findings to the advisor before doing more work.</p>
+        {instructionJobs.length > 0 && <details className={`${styles.instructionTool} ${styles.controls}`}>
+          <summary>Add advisor instruction</summary>
+          <AdvisorTechnicianInstructionForm repairOrderId={order.id} jobs={instructionJobs}
+            initialJobId={typeof jobId === "string" ? jobId : undefined} />
+        </details>}
         <ol className={styles.steps}>{rows.map(({ job, state, assignment }) => {
           const assigned = assignment && (bays.length > 1 || technicians.length > 1)
             ? [assignment.technicianUser.name, assignment.bayResource?.name].filter(Boolean).join(" · ") : null;
@@ -188,12 +212,23 @@ export default async function TechnicianWorkOrderPage({ searchParams }: PageProp
           const hasInstruction = instructionVerb.test(job.description.trim()) ||
             Boolean(correction && correction.toLowerCase() !== job.description.trim().toLowerCase()) ||
             savedTechnicianText(job.procedureVersion?.instructions).length > 0;
+          const [latestInstruction, ...priorInstructions] = instructions.filter(instruction => instruction.jobId === job.id);
+          const instructionDate = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short", timeZone: order.location.timezone });
           return <li key={job.id}>
             <div className={styles.stepTitle}>
               <h3>{job.description}</h3>
               <span className={styles.stepMeta}>{job.jobNumber}{status && <span className={state.waitingForParts ? styles.waiting : undefined}>{status}</span>}</span>
             </div>
             {assigned && <p className={styles.meta}>{assigned}</p>}
+            {latestInstruction && <div className={styles.instruction}>
+              <strong>Advisor instruction</strong>
+              <p>{latestInstruction.text}</p>
+              <small>{latestInstruction.author} · <time dateTime={latestInstruction.at}>{instructionDate.format(new Date(latestInstruction.at))}</time></small>
+              {priorInstructions.length > 0 && <details className={styles.controls}>
+                <summary>Earlier instructions</summary>
+                {priorInstructions.map(note => <p key={note.id}>{note.text}<br /><small>{note.author} · {instructionDate.format(new Date(note.at))}</small></p>)}
+              </details>}
+            </div>}
             {rework && <p className={styles.blocker}><strong>Rework:</strong> {rework.reworkInstructions || "Address the failed QC findings."} {savedTechnicianText(rework.failureReasonCodes).map(code => code.replaceAll("_", " ").toLowerCase()).join(", ")}</p>}
             {steps.length > 0 && <ul>{steps.map(step => <li key={step}>{step}</li>)}</ul>}
             {!hasInstruction && !rework && !state.complete && <p className={styles.meta}>Ask the advisor to confirm the exact task.</p>}
