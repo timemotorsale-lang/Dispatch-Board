@@ -73,6 +73,7 @@ function makeIdempotencyKey(actionId: string, customerId: string) {
 export function CrmNextDirectActionForm({
   actionId,
   cancelHref,
+  compact = false,
   children,
   customerId,
   customerName,
@@ -81,10 +82,12 @@ export function CrmNextDirectActionForm({
   nextAction,
   saveLabel,
   successMessage,
+  successHref,
   warranty
 }: {
   actionId: string;
   cancelHref: string;
+  compact?: boolean;
   children?: ReactNode;
   customerId?: string;
   customerName: string;
@@ -93,6 +96,7 @@ export function CrmNextDirectActionForm({
   nextAction: string;
   saveLabel: string;
   successMessage: string;
+  successHref?: string;
   warranty?: { vehicleLabel?: string };
 }) {
   const [values, setValues] = useState(() => fields.map(() => ""));
@@ -103,17 +107,25 @@ export function CrmNextDirectActionForm({
   const [saveFailed, setSaveFailed] = useState(false);
   const requestRef = useRef<{ fingerprint: string; key: string; dueAt: string } | null>(null);
   const isDocumentUpload = actionId === "upload-document";
+  const primaryField = actionId === "new-case" ? "Case summary" : actionId === "new-task" ? "Task" : "Note";
+  const hasSaved = Boolean(savedMessage && !saveFailed);
   const canSave = useMemo(
-    () => values.some((value) => value.trim().length > 2) || dateValues.some((value) => value.trim().length > 0),
-    [dateValues, values]
+    () => compact ? fieldValue(fields, values, primaryField).length >= 3 : values.some((value) => value.trim().length > 2) || dateValues.some((value) => value.trim().length > 0),
+    [compact, dateValues, fields, primaryField, values]
   );
   const needsCustomerContext = disabled || !customerId;
 
   async function saveAction() {
-    if (isSaving) return;
+    if (isSaving || (compact && (!canSave || hasSaved))) return;
     if (needsCustomerContext) {
       setSaveFailed(true);
       setSavedMessage("This action needs a verified Customer 360 record before it can save. Open the customer record, then use Add Note from that customer.");
+      return;
+    }
+    const dueDate = dateFieldValue(fields, dateValues, "Due");
+    if (compact && actionId === "new-task" && dueDate && !reminderDateToIso(`${dueDate}T17:00:00`)) {
+      setSaveFailed(true);
+      setSavedMessage("Choose a date with a future 5 PM deadline, or leave the date blank.");
       return;
     }
     const reminderDueAt = actionId === "set-reminder" ? reminderDateToIso(dateFieldValue(fields, dateValues, "Reminder")) : null;
@@ -128,7 +140,7 @@ export function CrmNextDirectActionForm({
     setSaveFailed(false);
     try {
       const fingerprint = JSON.stringify({ actionId, customerId, values, dateValues });
-      if (requestRef.current?.fingerprint !== fingerprint) requestRef.current = { fingerprint, key: makeIdempotencyKey(actionId, customerId), dueAt: reminderDueAt ?? dueDateToIso(dateFieldValue(fields, dateValues, "Due")) };
+      if (requestRef.current?.fingerprint !== fingerprint) requestRef.current = { fingerprint, key: makeIdempotencyKey(actionId, customerId), dueAt: reminderDueAt ?? dueDateToIso(dueDate) };
       const idempotencyKey = requestRef.current.key;
       let response: Response;
       if (actionId === "add-note") {
@@ -236,8 +248,8 @@ export function CrmNextDirectActionForm({
                 type={isReminderField(field.label) ? "datetime-local" : "date"}
                 value={dateValues[index]}
               />
-              <small>{field.placeholder}</small>
-              <div className={styles.directDateQuickActions}>
+              {!compact && <small>{field.placeholder}</small>}
+              {!compact && <div className={styles.directDateQuickActions}>
                 <button
                   onClick={() => {
                     const nextDateValues = [...dateValues];
@@ -274,7 +286,7 @@ export function CrmNextDirectActionForm({
                 >
                   Next week
                 </button>
-              </div>
+              </div>}
             </div>
           ) : (
             <textarea
@@ -286,7 +298,7 @@ export function CrmNextDirectActionForm({
                 setSavedHref(null);
               }}
               placeholder={field.placeholder}
-              rows={["Owner", "Priority"].includes(field.label) ? 1 : 4}
+              rows={compact && ["Task", "Case summary"].includes(field.label) ? 2 : ["Owner", "Priority"].includes(field.label) ? 1 : 4}
               value={values[index]}
             />
           )}
@@ -296,15 +308,15 @@ export function CrmNextDirectActionForm({
       <div className={styles.directActionFooter}>
         <button
           data-success-message={successMessage}
-          disabled={needsCustomerContext || !canSave || isSaving}
+          disabled={needsCustomerContext || !canSave || isSaving || (compact && hasSaved)}
           onClick={() => void saveAction()}
           type="button"
         >
           {isSaving ? "Saving..." : saveLabel}
         </button>
-        <Link href={cancelHref}>Cancel</Link>
+        <Link href={cancelHref}>{compact && hasSaved ? "Back to after-sale support" : "Cancel"}</Link>
       </div>
-      {savedMessage ? <p className={saveFailed ? styles.inlineActionNotice : styles.directActionSaved} role={saveFailed ? "alert" : "status"}>{savedMessage}{savedHref ? <> <Link href={savedHref}>Open task</Link></> : !saveFailed ? <> <Link href={cancelHref}>Review customer record</Link></> : null}</p> : null}
+      {savedMessage ? <p className={saveFailed ? styles.inlineActionNotice : styles.directActionSaved} role={saveFailed ? "alert" : "status"}>{savedMessage}{savedHref ? <> <Link href={savedHref}>Open task</Link></> : !saveFailed ? <> <Link href={successHref ?? cancelHref}>{successHref ? "View customer activity" : "Review customer record"}</Link></> : null}</p> : null}
     </div>
   );
 }

@@ -21,7 +21,7 @@ function isolatedEnvironment() {
   return Object.fromEntries(Object.entries(process.env).filter(([name]) => allowed.test(name)));
 }
 
-async function freePort(preferred = 0) {
+async function freePort(preferred = 0, allowFallback = true) {
   try {
     return await new Promise((resolve, reject) => {
       const probe = net.createServer();
@@ -32,7 +32,7 @@ async function freePort(preferred = 0) {
       });
     });
   } catch (error) {
-    if (preferred && error.code === "EADDRINUSE") return freePort();
+    if (allowFallback && preferred && error.code === "EADDRINUSE") return freePort();
     throw error;
   }
 }
@@ -185,7 +185,12 @@ async function verifyReady(base, server, verifySharedEdit, fixtureId, developmen
 }
 
 export async function runPreview(checkout, args) {
-  if (args.some(arg => !["--build","--dev","--verify-only","--open"].includes(arg))) throw new Error("Supported options: --build, --dev, --verify-only and --open.");
+  const portOptions = args.filter(arg => arg.startsWith("--port="));
+  if (args.some(arg => !["--build","--dev","--verify-only","--open"].includes(arg) && !arg.startsWith("--port="))) throw new Error("Supported options: --build, --dev, --verify-only, --open and --port=<number>.");
+  const requestedPort = portOptions.length ? Number(portOptions[0].slice("--port=".length)) : undefined;
+  if (portOptions.length > 1 || (requestedPort !== undefined && (!/^--port=\d+$/.test(portOptions[0]) || !Number.isInteger(requestedPort) || requestedPort < 1 || requestedPort > 65535))) {
+    throw new Error("Specify a single preview port between 1 and 65535.");
+  }
   if (readdirSync(checkout).some(name => name.startsWith(".env") && name !== ".env.example")) {
     throw new Error("Choose the isolated checkout without local dotenv files.");
   }
@@ -234,7 +239,7 @@ export async function runPreview(checkout, args) {
       console.log("Compiling this checkout for the isolated preview.");
       runProgram(checkout,env,process.execPath,["--max-old-space-size=8192",next,"build","--webpack"]);
     }
-    const webPort = await freePort(3334);
+    const webPort = await freePort(requestedPort ?? 3334, requestedPort === undefined);
     const base = "http://127.0.0.1:"+webPort;
     env.AUTH_PUBLIC_BASE_URL=base;
     webLog=openSync(path.join(temp,"web.log"),"a");
