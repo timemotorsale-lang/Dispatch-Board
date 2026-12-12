@@ -1186,7 +1186,7 @@ export function TeamManagementPanel({
         </div>
       </details>
 
-      <details className="panel-card team-admin-card team-admin-template-card">
+      <details id="task-templates" className="panel-card team-admin-card team-admin-template-card">
         <summary className="team-admin-setup-summary">
           <span>
             <strong>Task templates</strong>

@@ -7,6 +7,7 @@ export type UnifiedCrmCustomerTaskBridgeCommandInput = {
   dueAt: string;
   idempotencyKey: string;
   title: string;
+  template?: { id: string; version: string };
 };
 
 export type UnifiedCrmCustomerTaskBridgeCommandResult = {
@@ -29,6 +30,7 @@ export type UnifiedCrmCustomerTaskBridgeFailureCode =
   | "CUSTOMER_SOURCE_UNAVAILABLE"
   | "INVALID_TASK_BRIDGE_COMMAND"
   | "IDEMPOTENCY_KEY_REUSED"
+  | "TASK_TEMPLATE_UNAVAILABLE"
   | "TASK_SOURCE_UNAVAILABLE"
   | "ORGANIZATION_SCOPE_AMBIGUOUS"
   | "ORGANIZATION_SCOPE_UNAVAILABLE";
@@ -41,6 +43,7 @@ const FAILURE_STATUS: Record<UnifiedCrmCustomerTaskBridgeFailureCode, number> = 
   CUSTOMER_SOURCE_UNAVAILABLE: 503,
   INVALID_TASK_BRIDGE_COMMAND: 400,
   IDEMPOTENCY_KEY_REUSED: 409,
+  TASK_TEMPLATE_UNAVAILABLE: 409,
   TASK_SOURCE_UNAVAILABLE: 503,
   ORGANIZATION_SCOPE_AMBIGUOUS: 409,
   ORGANIZATION_SCOPE_UNAVAILABLE: 403

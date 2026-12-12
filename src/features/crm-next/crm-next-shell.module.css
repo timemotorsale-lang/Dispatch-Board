@@ -1698,6 +1698,7 @@
   text-transform: uppercase;
 }
 
+.directActionForm select,
 .directActionForm textarea {
   background: #fff;
   border: 1px solid #cbd8ea;
@@ -1710,6 +1711,7 @@
   resize: vertical;
 }
 
+.directActionForm select:focus,
 .directActionForm textarea:focus {
   border-color: #4161f4;
   box-shadow: 0 0 0 3px rgb(65 97 244 / 13%);

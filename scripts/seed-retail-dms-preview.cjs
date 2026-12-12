@@ -15,6 +15,18 @@ async function run() {
     const vehicle = await db.vehicle.upsert({ where: { id: "retail-dms-preview-vehicle" },
       create: { id: "retail-dms-preview-vehicle", organizationId: org, vehicleNumber: "RETAIL-SYN-01", stockNumber: "RETAIL-SYN-01", year: 2003, make: "Honda", model: "Accord" },
       update: {} });
+    await db.taskTemplate.upsert({
+      where: { id: "retail-preview-after-sale-follow-up" },
+      create: {
+        id: "retail-preview-after-sale-follow-up", title: "Post-delivery customer check-in",
+        description: "Confirm the customer received everything promised at delivery.",
+        workflowArea: "SALES", defaultDueTime: "17:00", isActive: true,
+        checklistItems: [{ key: "confirm_outcome", label: "Confirm the customer’s delivery concern", required: true }],
+        requiredUpdateFields: [], completionCriteria: { mode: "checklist", requiredChecklistKeys: ["confirm_outcome"], requiredFieldKeys: [] },
+        defaultStatusRules: {}, approvalRules: { mode: "none" }, intelligenceSignalType: "CUSTOMER_ISSUE", taskCardDisplayHints: {}
+      },
+      update: {}
+    });
     const now = new Date();
     const unit = await db.inventoryUnit.create({ data: {
       id: "retail-dms-preview-unit", organizationId: org, locationId: process.env.RETAIL_DMS_LOCATION_ID,

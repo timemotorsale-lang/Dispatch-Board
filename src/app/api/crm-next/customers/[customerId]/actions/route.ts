@@ -28,7 +28,7 @@ export async function POST(request: Request, context: { params: Promise<{ custom
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return NextResponse.json({ error: "Enter the customer action before saving." }, { status: 400, headers });
   }
-  if (payload.action === "save-wishlist" && !isTrustedAppMutation(request)) {
+  if ((payload.action === "save-wishlist" || (payload.action === "new-task" && payload.template !== undefined)) && !isTrustedAppMutation(request)) {
     return NextResponse.json({ error: "Open the customer record in this app before saving." }, { status: 403, headers });
   }
   const { customerId } = await context.params;

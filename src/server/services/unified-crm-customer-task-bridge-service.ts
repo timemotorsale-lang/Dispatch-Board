@@ -68,7 +68,18 @@ function normalizeCustomerId(value: unknown) {
 }
 
 function normalizeCommand(value: UnifiedCrmCustomerTaskBridgeCommandInput, now: Date) {
+  let template;
+  if (value.template !== undefined) {
+    const id = text(value.template?.id, "Template id", 200);
+    const version = text(value.template?.version, "Template version", 30);
+    const date = new Date(version);
+    if (!Number.isFinite(date.getTime()) || date.toISOString() !== version) {
+      throw new UnifiedCrmCustomerTaskBridgeError("INVALID_TASK_BRIDGE_COMMAND", "Template version is invalid.");
+    }
+    template = { id, version };
+  }
   return {
+    ...(template ? { template } : {}),
     brief: text(value.brief, "Brief", 500, 16),
     dueAt: timestamp(value.dueAt, "Due time", now),
     idempotencyKey: text(value.idempotencyKey, "Idempotency key", 200),
@@ -115,7 +126,8 @@ export async function createUnifiedCrmCustomerTaskBridge(
       payload: {
         brief: normalized.brief,
         dueAt: normalized.dueAt.toISOString(),
-        title: normalized.title
+        title: normalized.title,
+        ...(normalized.template ? { template: normalized.template } : {})
       },
       reason: "Create governed CRM follow-up task.",
       subjectId: customerId,
@@ -136,7 +148,8 @@ export async function createUnifiedCrmCustomerTaskBridge(
         organizationId: organizationIds[0],
         reason: command.reason,
         requestHash: command.requestHash,
-        title: normalized.title
+        title: normalized.title,
+        ...(normalized.template ? { template: normalized.template } : {})
       },
       recordScope: access.recordScope
     });

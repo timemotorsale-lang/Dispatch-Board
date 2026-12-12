@@ -83,6 +83,8 @@ export function CrmNextDirectActionForm({
   saveLabel,
   successMessage,
   successHref,
+  taskTemplates,
+  manageTaskTemplates,
   warranty
 }: {
   actionId: string;
@@ -97,8 +99,12 @@ export function CrmNextDirectActionForm({
   saveLabel: string;
   successMessage: string;
   successHref?: string;
+  taskTemplates?: Array<{ id: string; title: string; version: string }> | null;
+  manageTaskTemplates?: boolean;
   warranty?: { vehicleLabel?: string };
 }) {
+  const [templateId, setTemplateId] = useState("");
+  const selectedTemplate = taskTemplates?.find(template => template.id === templateId);
   const [values, setValues] = useState(() => fields.map(() => ""));
   const [dateValues, setDateValues] = useState(() => fields.map(() => ""));
   const [isSaving, setIsSaving] = useState(false);
@@ -110,8 +116,8 @@ export function CrmNextDirectActionForm({
   const primaryField = actionId === "new-case" ? "Case summary" : actionId === "new-task" ? "Task" : "Note";
   const hasSaved = Boolean(savedMessage && !saveFailed);
   const canSave = useMemo(
-    () => compact ? fieldValue(fields, values, primaryField).length >= 3 : values.some((value) => value.trim().length > 2) || dateValues.some((value) => value.trim().length > 0),
-    [compact, dateValues, fields, primaryField, values]
+    () => compact ? (fieldValue(fields, values, primaryField) || selectedTemplate?.title || "").length >= (actionId === "new-task" ? 8 : 3) : values.some((value) => value.trim().length > 2) || dateValues.some((value) => value.trim().length > 0),
+    [actionId, compact, dateValues, fields, primaryField, selectedTemplate, values]
   );
   const needsCustomerContext = disabled || !customerId;
 
@@ -139,7 +145,7 @@ export function CrmNextDirectActionForm({
     setSavedHref(null);
     setSaveFailed(false);
     try {
-      const fingerprint = JSON.stringify({ actionId, customerId, values, dateValues });
+      const fingerprint = JSON.stringify({ actionId, customerId, values, dateValues, templateId });
       if (requestRef.current?.fingerprint !== fingerprint) requestRef.current = { fingerprint, key: makeIdempotencyKey(actionId, customerId), dueAt: reminderDueAt ?? dueDateToIso(dueDate) };
       const idempotencyKey = requestRef.current.key;
       let response: Response;
@@ -155,14 +161,15 @@ export function CrmNextDirectActionForm({
           method: "POST"
         });
       } else if (actionId === "new-task" || actionId === "set-reminder") {
-        const task = actionId === "set-reminder" ? `Reminder: ${fieldValue(fields, values, "Reminder note")}`.slice(0, 240) : fieldValue(fields, values, "Task") || nextAction;
+        const task = actionId === "set-reminder" ? `Reminder: ${fieldValue(fields, values, "Reminder note")}`.slice(0, 240) : fieldValue(fields, values, "Task") || selectedTemplate?.title || nextAction;
         response = await fetch(`/api/crm-next/customers/${encodeURIComponent(customerId)}/actions`, {
           body: JSON.stringify({
             action: "new-task",
             brief: `${task}\n\nCustomer: ${customerName}\nSource: Customer Console ${actionId === "set-reminder" ? "reminder" : "action"}.`,
             dueAt: requestRef.current.dueAt,
             idempotencyKey,
-            title: task
+            title: task,
+            ...(selectedTemplate ? { template: { id: selectedTemplate.id, version: selectedTemplate.version } } : {})
           }),
           headers: { "content-type": "application/json" },
           method: "POST"
@@ -231,6 +238,25 @@ export function CrmNextDirectActionForm({
 
   return (
     <div className={styles.directActionForm}>
+      {compact && actionId === "new-task" && taskTemplates !== undefined && (
+        <div>
+          {taskTemplates?.length ? (
+            <label>
+              <span>Task template (optional)</span>
+              <select disabled={isSaving || hasSaved} value={templateId} onChange={event => {
+                setTemplateId(event.target.value);
+                setSavedMessage(null);
+                setSavedHref(null);
+              }}>
+                <option value="">No template</option>
+                {taskTemplates.map(template => <option key={template.id} value={template.id}>{template.title}</option>)}
+              </select>
+            </label>
+          ) : <p>{taskTemplates === null ? "Templates could not load. You can still save a task." : "No shared sales templates are available. You can still save a task."}</p>}
+          {selectedTemplate && <small>The saved task uses this template’s checklist and completion rules. The due date stays yours.</small>}
+          {manageTaskTemplates && <div><Link href="/settings/team#task-templates" target="_blank" rel="noopener">Manage task templates</Link></div>}
+        </div>
+      )}
       {fields.map((field, index) => (
         <label key={field.label}>
           <span>{field.label}</span>
@@ -297,7 +323,7 @@ export function CrmNextDirectActionForm({
                 setSavedMessage(null);
                 setSavedHref(null);
               }}
-              placeholder={field.placeholder}
+              placeholder={field.label === "Task" ? selectedTemplate?.title ?? field.placeholder : field.placeholder}
               rows={compact && ["Task", "Case summary"].includes(field.label) ? 2 : ["Owner", "Priority"].includes(field.label) ? 1 : 4}
               value={values[index]}
             />

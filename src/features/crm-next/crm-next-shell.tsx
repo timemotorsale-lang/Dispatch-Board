@@ -2561,7 +2561,7 @@ function CustomerOperatingLedger({
   );
 }
 
-export function CrmNextActionReadinessView({ action, customerId, model, warranty, afterSale }: { action: CrmNextOperatingAction; customerId?: string; model: CrmNextCommandCenter; afterSale?: AfterSaleAction; warranty?: { returnTo: string; vehicleLabel?: string } }) {
+export function CrmNextActionReadinessView({ action, customerId, model, warranty, afterSale, taskTemplates, manageTaskTemplates }: { taskTemplates?: Array<{ id: string; title: string; version: string }> | null; manageTaskTemplates?: boolean; action: CrmNextOperatingAction; customerId?: string; model: CrmNextCommandCenter; afterSale?: AfterSaleAction; warranty?: { returnTo: string; vehicleLabel?: string } }) {
   const customers = model.customers ?? [];
   const attention = model.attention ?? [];
   const requestedCustomer = customerId ? customers.find((customer) => customer.id === customerId) : undefined;
@@ -2646,6 +2646,8 @@ export function CrmNextActionReadinessView({ action, customerId, model, warranty
         <CrmNextDirectActionForm
           compact
           actionId={afterSale}
+          taskTemplates={taskTemplates}
+          manageTaskTemplates={manageTaskTemplates}
           cancelHref={returnTo}
           successHref={afterSale === "add-note" ? returnTo.replace(/#previous-sale$/, "#timeline") : undefined}
           customerId={relatedCustomer.id}

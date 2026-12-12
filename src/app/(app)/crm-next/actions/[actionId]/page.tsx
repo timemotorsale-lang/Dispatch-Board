@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { listAfterSaleTaskTemplates } from "@/server/crm-next/after-sale-task-templates";
+import { canManageTaskTemplates } from "@/server/policies/access";
 import { afterSaleActionId, afterSaleCustomerHref } from "@/features/crm-next/customer-work-categories";
 import { canUseAfterSaleAction } from "@/server/crm-next/after-sale-actions";
 import { readReturningCustomerContext } from "@/server/crm-next/returning-customer-context";
@@ -46,6 +48,9 @@ export default async function CrmNextActionPage({ params, searchParams }: CrmNex
       <Link href={warranty?.returnTo ?? "/crm-next/customers"}>Back to customer</Link>
     </section>;
   }
-  return <CrmNextActionReadinessView action={getCrmNextOperatingAction(user, actionId)} customerId={query?.customerId} model={model} afterSale={afterSale}
+  const taskTemplates = afterSale === "new-task"
+    ? await listAfterSaleTaskTemplates(user).catch(() => null)
+    : undefined;
+  return <CrmNextActionReadinessView taskTemplates={taskTemplates} manageTaskTemplates={afterSale === "new-task" && canManageTaskTemplates(user)} action={getCrmNextOperatingAction(user, actionId)} customerId={query?.customerId} model={model} afterSale={afterSale}
     warranty={warranty ? { returnTo: warranty.returnTo, vehicleLabel: warranty.vehicle ? [warranty.vehicle.vin, warranty.vehicle.label].filter(Boolean).join(" · ").slice(0, 200) : undefined } : undefined} />;
 }
