@@ -28,25 +28,39 @@ describe("claims workspace review", () => {
     expect(html).not.toContain("Adoption review");
     expect(html).not.toContain("Review workflow");
   });
-  it("renders the adopted claims workspace sections and handoff guidance", () => {
-    const html = renderToStaticMarkup(<ClaimsWorkspaceReview />);
+  it("lands on the claim, one primary action, and files, with detailed tools available", async () => {
+    const model = await getClaimWorkspaceReadModel(actor, "claim-demo-1", {
+      repository: createInMemoryClaimsWorkspaceRepository()
+    });
+    const html = renderToStaticMarkup(<ClaimsWorkspaceReview model={model} />);
 
-    expect(html).toContain("Claims Workspace");
-    expect(html).toContain("Save claim");
-    expect(html).toContain("Execute Next Tasks");
-    expect(html).toContain("Extra Action Tools");
-    expect(html).toContain("Claim Snapshot");
-    expect(html).toContain("What We Need");
-    expect(html).toContain("Carrier Tracker");
-    expect(html).toContain("Activity Timeline");
-    expect(html).toContain("Next Action");
-    expect(html).toContain("Money &amp; Recovery");
+    expect(html).toContain("Back to Claim Desk");
+    expect(html).toContain("Claim # " + model.claim.claimNumber);
+    expect(html.match(/<h2>Next Action<\/h2>/g)).toHaveLength(1);
+    expect(html).toContain("Get communication permission");
     expect(html).toContain('href="#claim-documents"');
-    expect(html).not.toContain("<h2>Carrier Tracker</h2>");
-    expect(html).not.toContain("Edit approved repairs");
+    expect(html).toContain("Add files");
+    expect(html).toContain("Add photos");
+    expect(html).toContain("Claim details");
+    expect(html).toContain("Requirements");
     expect(html).toContain("Handoff Readiness");
-    expect(html).toContain("Contact adjuster");
-    expect(html).toContain("Repair order handoff");
+    expect(html).toContain(">Carrier</button>");
+    expect(html).toContain(">Estimate</button>");
+    expect(html).toContain(">Payments</button>");
+    expect(html).toContain(">Activity</button>");
+    expect(html.indexOf('id="claim-documents"')).toBeLessThan(html.indexOf('id="claim-snapshot"'));
+    for (const duplicate of ["Current claim", "Current blocker", "Integration review", "Save claim", "Claim communication permission needed"]) {
+      expect(html).not.toContain(duplicate);
+    }
+  });
+
+  it("opens a scoped detail editor with the save inside the form", async () => {
+    const model = await getClaimWorkspaceReadModel(actor, "claim-demo-1", {
+      repository: createInMemoryClaimsWorkspaceRepository()
+    });
+    const html = renderToStaticMarkup(<ClaimsWorkspaceReview model={model} requestedTool="snapshot" />);
+    expect(html).toMatch(/<details id="claim-snapshot"[^>]+open=""/);
+    expect(html).toMatch(/<form[^>]*>.*type="submit">Save changes<\/button>.*<\/form>/s);
   });
 
   it("shows a staff name instead of the internal owner id", async () => {
@@ -59,7 +73,7 @@ describe("claims workspace review", () => {
     expect(html).not.toContain("advisor-1");
   });
 
-  it("shows uploaded carrier estimates as reviewable approved repair amounts", async () => {
+  it("keeps uploaded estimates reviewable without treating proposals as approved", async () => {
     const repository = createInMemoryClaimsWorkspaceRepository();
     const model = await attachClaimEvidence(actor, "claim-demo-1", {
       category: "ESTIMATE",
@@ -72,15 +86,14 @@ describe("claims workspace review", () => {
     }, { repository });
     const html = renderToStaticMarkup(<ClaimsWorkspaceReview model={{ ...model, documentStorageReady: true }} />);
 
-    expect(html).toContain("Carrier Estimate");
-    expect(html).toContain("Uploaded Files");
-    expect(html).toContain("Add documents");
+    expect(html).toContain(">Estimate</button>");
+    expect(html).toContain("<h2>Files ");
+    expect(html).toContain("Add files");
     expect(html).toContain('multiple=""');
-    expect(html).toContain("$5,344.16");
-    expect(html).toContain("Review estimate");
+    expect(model.estimateReview.proposedAmountCents).toBe(534416);
+    expect(model.estimateReview.approvedAmountCents).toBeNull();
     expect(html).toContain("View document");
     expect(html).toContain(">View summary</button>");
-    expect(html).toContain("Claim evidence / Document library");
     expect(html).toContain("state-farm-estimate.pdf");
   });
 
@@ -169,7 +182,7 @@ describe("claims workspace review", () => {
 
     const model = await getClaimWorkspaceReadModel(actor, created.readModel.claim.id, { repository });
     const createHtml = renderToStaticMarkup(<ClaimsWorkspaceReview model={model} />);
-    expect(createHtml).toContain("Checking claim workflow");
+    expect(createHtml).toContain("Get communication permission");
     expect(createHtml).not.toContain("Execute Next Tasks");
     expect(createHtml).not.toContain("Open associated task");
 
@@ -197,9 +210,8 @@ describe("claims workspace review", () => {
       <ClaimsWorkspaceReview loadError="Claim data could not be loaded. The workspace opened in safe mode." />
     );
 
-    expect(html).toContain("Safe mode");
-    expect(html).toContain("Claim details are temporarily limited");
+    expect(html).toContain("Claim details are temporarily unavailable");
     expect(html).toContain("Retry from Claim Desk");
-    expect(html).toContain("Execute Next Tasks");
+    expect(html).not.toContain("Execute Next Tasks");
   });
 });

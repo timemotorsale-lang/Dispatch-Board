@@ -14,14 +14,14 @@ const label = (value: string) => value.replaceAll("_", " ").toLowerCase();
 const dateLabel = (iso: string) => new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", dateStyle: "medium", timeStyle: "short" }).format(new Date(iso));
 const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 
-type WorkflowProps = { claimId: string; intakeTask?: { title: string; detail: string; actionLabel: string; ownerRole: string; dueLabel: string }; intakeReady?: boolean; onIntake?: () => void; onAuthorize?: () => void; onTools?: () => void; taskHref?: string; taskTitle?: string; continueHref?: string };
+type WorkflowProps = { claimId: string; intakeTask?: { title: string; detail: string; actionLabel: string; ownerRole: string; dueLabel: string }; intakeReady?: boolean; onIntake?: () => void; onAuthorize?: () => void; onTools?: () => void; taskHref?: string; taskTitle?: string; continueHref?: string; compact?: boolean; communicationPending?: boolean; sourceRevision?: string };
 export function ClaimRepairWorkflow(props: WorkflowProps) {
-  return <section className={styles.root} aria-label="Claim repair workflow">
+  return <section className={props.compact ? styles.root + " " + styles.compact : styles.root} aria-label="Claim repair workflow">
     <WorkflowWorkbench key={props.claimId} {...props} />
   </section>;
 }
 
-function WorkflowWorkbench({ claimId, intakeTask, intakeReady = true, onIntake, onAuthorize, onTools, taskHref, taskTitle, continueHref }: WorkflowProps) {
+function WorkflowWorkbench({ claimId, intakeTask, intakeReady = true, onIntake, onAuthorize, onTools, taskHref, taskTitle, continueHref, compact = false, communicationPending, sourceRevision }: WorkflowProps) {
   const [open, setOpen] = useState(false);
   const [model, setModel] = useState<ClaimRepairWorkflowModel | null>(null);
   const [tab, setTab] = useState<Tab>("Overview");
@@ -43,7 +43,7 @@ function WorkflowWorkbench({ claimId, intakeTask, intakeReady = true, onIntake, 
       if (new URLSearchParams(window.location.search).get("workflow") === "next") { setOpen(true); setTab(claimWorkflowNextAction(body.state, body.source).view); }
     }).catch((caught) => { if (!controller.signal.aborted) setError(caught instanceof Error ? caught.message : "Workflow could not be loaded."); }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [endpoint]);
+  }, [endpoint, sourceRevision]);
 
   async function refresh() {
     setError(""); setLoading(true);
@@ -69,6 +69,16 @@ function WorkflowWorkbench({ claimId, intakeTask, intakeReady = true, onIntake, 
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Workflow action failed."); }
     finally { inFlight.current = false; setBusy(false); }
   }
+  const permissionAction = "Get communication permission";
+  const permissionReason = "A signed copy is needed before coordinating with the carrier.";
+  if (!model && compact && communicationPending && onAuthorize) return (
+    <div className={styles.compactAction}>
+      <div><h2>Next Action</h2><p>{permissionReason}</p></div>
+      <button className={styles.primary} onClick={onAuthorize} type="button">{permissionAction}<ArrowRight size={18} /></button>
+      {taskHref ? <a className={styles.secondary} href={taskHref} title={taskTitle}>View assigned task <ExternalLink size={16} /></a> : null}
+      {error ? <div className={styles.actionRecovery}><p role="alert">{error}</p><button onClick={() => void refresh()} type="button">Retry repair workflow</button></div> : null}
+    </div>
+  );
   if (!model) return <div className={styles.notice}><h2>Next Action</h2>{loading ? <p role="status">Checking claim workflow...</p> : <><p role="alert">{error}</p><button onClick={() => void refresh()} type="button"><RefreshCw size={18} /> Retry workflow</button></>}{taskHref ? <a className={styles.secondary} href={taskHref} title={taskTitle}>View assigned task <ExternalLink size={16} /></a> : null}</div>;
   const { source, state } = model;
   const order = source.repairOrder;
@@ -91,7 +101,18 @@ function WorkflowWorkbench({ claimId, intakeTask, intakeReady = true, onIntake, 
     if (next.point) setForm({ action: "CHECKPOINT", point: next.point });
     else if (next.action && (next.action === "DELIVERY" || model?.canDecide)) setForm({ action: next.action });
   }
+  const compactPermission = compact && (communicationPending ?? (next.label === "Get claim authorization signed"));
   return <div>
+    {compact ? <div className={styles.compactAction}>
+      <div><h2>Next Action</h2><p>{compactPermission ? permissionReason : intakePending ? intakeTask.detail : next.reason}</p></div>
+      <div className={styles.compactControls}>
+        <button className={styles.primary} disabled={busy || loading || Boolean(intakePending && !onIntake)}
+          onClick={compactPermission && onAuthorize ? onAuthorize : intakePending ? onIntake : continueWorkflow} type="button">
+          {compactPermission ? permissionAction : intakePending ? intakeTask.actionLabel : next.label}<ArrowRight size={18} />
+        </button>
+        <button className={styles.workflowToggle} aria-expanded={open} aria-controls="claim-repair-details" onClick={() => { setOpen(!open); if (!open) setTab(next.view); }} type="button">{open ? "Hide workflow" : "Repair workflow"}</button>
+      </div>
+    </div> : <>
     <header className={styles.launcher}><div><h2>{continueHref ? "Claim workflow" : "Next Action"}</h2><span className={styles.review}>Integration review</span></div>{!continueHref ? <button aria-expanded={open} onClick={() => { setOpen(!open); if (!open) setTab(next.view); }} type="button"><ClipboardCheck size={18} />{open ? "Hide workflow" : "View workflow"}</button> : null}</header>
     <div className={styles.nextAction}><h3>{intakePending ? intakeTask.title : next.label}</h3><p>{intakePending ? intakeTask.detail : next.reason}</p><div className={styles.actions}>
       {continueHref ? <a className={styles.primary} href={continueHref}>Continue claim workflow <ArrowRight size={18} /></a> : <button className={styles.primary} disabled={busy || loading || Boolean(intakePending && !onIntake)} onClick={intakePending ? onIntake : continueWorkflow} type="button">{intakePending ? intakeTask.actionLabel : next.label}<ArrowRight size={18} /></button>}
@@ -99,9 +120,11 @@ function WorkflowWorkbench({ claimId, intakeTask, intakeReady = true, onIntake, 
       {onTools ? <button onClick={onTools} type="button">Extra Action Tools</button> : null}
       <button aria-label="Refresh claim workflow" title="Refresh workflow" disabled={busy || loading} onClick={() => void refresh()} type="button"><RefreshCw size={18} /></button>
     </div><small>Owner: {intakePending ? intakeTask.ownerRole : order?.owner ?? "Claim advisor"} · Due: {intakePending ? intakeTask.dueLabel : order ? dateLabel(order.targetAt) : "Now"}</small></div>
-    {error ? <p className={styles.error} role="alert">{error}</p> : null}{message ? <p role="status">{message}</p> : null}
-    {open && !continueHref ? <>
-    <div className={styles.summary}><dl><div><dt>Repair order</dt><dd>{order?.number ?? "Not linked"}</dd></div><div><dt>Repair phase</dt><dd>{state.delivery ? "Delivered" : label(order?.stage ?? "Planning")}</dd></div><div><dt>Owner</dt><dd>{order?.owner ?? "Claim advisor"}</dd></div><div><dt>Target</dt><dd>{order ? dateLabel(order.targetAt) : "Not scheduled"}</dd></div><div><dt>Supplements</dt><dd>{awaiting} awaiting action</dd></div><div><dt>Financial close</dt><dd>{state.financialClose ? "Verified settlement recorded" : "Open"}</dd></div></dl></div>
+    </>}
+    {compact && taskHref ? <a className={styles.secondary} href={taskHref} title={taskTitle}>View assigned task <ExternalLink size={16} /></a> : null}
+    {error ? <p className={styles.error} role="alert">{error}{compact && <button onClick={() => void refresh()} disabled={loading || busy} type="button">Refresh workflow</button>}</p> : null}{message ? <p role="status">{message}</p> : null}
+    {!continueHref ? <div hidden={!open} id={compact ? "claim-repair-details" : undefined}>
+    {open && <><div className={styles.summary}><dl><div><dt>Repair order</dt><dd>{order?.number ?? "Not linked"}</dd></div><div><dt>Repair phase</dt><dd>{state.delivery ? "Delivered" : label(order?.stage ?? "Planning")}</dd></div><div><dt>Owner</dt><dd>{order?.owner ?? "Claim advisor"}</dd></div><div><dt>Target</dt><dd>{order ? dateLabel(order.targetAt) : "Not scheduled"}</dd></div><div><dt>Supplements</dt><dd>{awaiting} awaiting action</dd></div><div><dt>Financial close</dt><dd>{state.financialClose ? "Verified settlement recorded" : "Open"}</dd></div></dl></div>
     <nav className={styles.tabs} aria-label="Claim workflow views">{tabs.map((item) => <button aria-pressed={tab === item} key={item} onClick={() => setTab(item)} type="button">{item}{item === "Supplements" && awaiting ? ` (${awaiting})` : ""}</button>)}</nav>
     <div className={styles.content}>
     {tab === "Overview" ? <>
@@ -117,7 +140,7 @@ function WorkflowWorkbench({ claimId, intakeTask, intakeReady = true, onIntake, 
     {tab === "Billing" && state.financialClose && model.canDecide ? <button disabled={busy} onClick={() => setForm({ action: "REOPEN" })} type="button">Reopen settlement review</button> : null}
     {tab === "History" ? <><h3>Workflow audit history</h3>{model.history.length ? <ol className={styles.history}>{model.history.map((event) => <li key={event.id}><strong>{label(event.action)}</strong><small>{event.actor} - {dateLabel(event.at)}</small><p>{event.reason}</p></li>)}</ol> : <p>No workflow actions recorded.</p>}</> : null}
     </div>
-    </> : null}
+    </>}</div> : null}
     {form ? <WorkflowForm key={`${form.action}:${form.point ?? form.supplement?.id ?? "new"}`} form={form} model={model} busy={busy} error={error} onClose={() => setForm(null)} onSave={save} /> : null}
   </div>;
 }

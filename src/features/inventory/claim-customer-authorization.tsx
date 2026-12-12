@@ -6,7 +6,7 @@ import type { ClaimReadModel } from "@/server/claims-workspace/service";
 import styles from "./claim-repair-workflow.module.css";
 import {DocumentReadingPanel,applyReadingToForm} from "@/features/document-library/document-reading-panel";
 
-export function ClaimCustomerAuthorization({ model, open, onOpen, onClose }: { model: ClaimReadModel; open: boolean; onOpen: () => void; onClose: () => void }) {
+export function ClaimCustomerAuthorization({ model, open, onOpen, onClose, compact = false }: { model: ClaimReadModel; open: boolean; onOpen: () => void; onClose: () => void; compact?: boolean }) {
   const [pdf, setPdf] = useState(""); const [busy, setBusy] = useState(false); const [error, setError] = useState(""); const [capacity, setCapacity] = useState("OWNER"); const close = useRef<HTMLButtonElement>(null);
   const signedForm=useRef<HTMLFormElement>(null),[reviewedPdf,setReviewedPdf]=useState<File|null>(null);
   const endpoint = `/api/claims-workspace/claims/${encodeURIComponent(model.claim.id)}/authorization`;
@@ -45,9 +45,11 @@ export function ClaimCustomerAuthorization({ model, open, onOpen, onClose }: { m
   }
   const status = (category: ClaimPermissionCategory) => claimPermissionStatus(model.evidence, category);
   const closed = model.claim.status === "CLOSED";
+  const permissionFacts = <dl className={styles.facts}><div><dt>Claim communication</dt><dd>{status("CLAIM_COMMUNICATION")}</dd></div><div><dt>Direction to pay</dt><dd>{status("CLAIM_DIRECT_PAY")}</dd></div><div><dt>Repair authorization</dt><dd>{model.evidence.some((item) => item.category === "AUTHORIZATION" && item.status === "RECEIVED" && item.documentLibraryId) ? "Separate document received" : "Separate approval required"}</dd></div></dl>;
+  if (compact && !open) return null;
   return <section className={styles.root} aria-label="Customer claim permissions">
-    <header className={styles.launcher}><h2>Customer permissions</h2><button onClick={onOpen} type="button"><FileText size={18} />Authorization packet</button></header>
-    <dl className={styles.facts}><div><dt>Claim communication</dt><dd>{status("CLAIM_COMMUNICATION")}</dd></div><div><dt>Direction to pay</dt><dd>{status("CLAIM_DIRECT_PAY")}</dd></div><div><dt>Repair authorization</dt><dd>{model.evidence.some((item) => item.category === "AUTHORIZATION" && item.status === "RECEIVED" && item.documentLibraryId) ? "Separate document received" : "Separate approval required"}</dd></div></dl>
+    {!compact && <header className={styles.launcher}><h2>Customer permissions</h2><button onClick={onOpen} type="button"><FileText size={18} />Authorization packet</button></header>}
+    {!compact && permissionFacts}
     {open ? <div className={styles.backdrop}><section className={`${styles.dialog} ${styles.packetDialog}`} role="dialog" aria-modal="true" aria-label="Claim customer authorization" onKeyDown={(event) => {
       if (event.key === "Escape" && !busy) onClose();
       if (event.key === "Tab") {
@@ -56,6 +58,7 @@ export function ClaimCustomerAuthorization({ model, open, onOpen, onClose }: { m
         else if (!event.shiftKey && document.activeElement === controls.at(-1)) { event.preventDefault(); controls[0]?.focus(); }
       }
     }}><header><h3>Claim customer authorization</h3><button ref={close} aria-label="Close authorization packet" disabled={busy} onClick={onClose} type="button"><X size={18} /></button></header>
+      {compact && permissionFacts}
       <p>Template review required before operational adoption.</p>
       {error ? <p role="alert" className={styles.error}>{error}</p> : null}
       <div className={styles.actions}><button disabled={busy} onClick={() => void preview()} type="button"><FileText size={16} />{busy ? "Working..." : "Generate / preview"}</button>{pdf ? <><a className={styles.link} href={pdf} target="_blank" rel="noopener noreferrer"><Printer size={16} />Open printable PDF</a><a className={styles.link} href={`${pdf}?download=1`} download="claim-customer-authorization.pdf"><Download size={16} />Download</a></> : null}</div>

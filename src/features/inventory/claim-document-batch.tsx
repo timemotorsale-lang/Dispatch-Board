@@ -52,10 +52,10 @@ export function ClaimDocumentBatch({ claimId, disabled, storageReady, onSaved }:
   }
 
   return <details className={styles.claimBatch}>
-    <summary>Add documents</summary>
-    <p>Choose up to 10 PDFs or photos (JPEG or PNG, 25 MB each). Set a type for each file, or leave it as General document. Use the separate authorization workflow for signed permission.</p>
+    <summary>Add files</summary>
+    <p>Choose up to 10 PDFs, JPEGs, or PNGs (25 MB each). Set a type if needed.</p>
     {!storageReady && <p role="status">Document storage is unavailable. No files can be uploaded right now.</p>}
-    <label>Choose claim documents<input type="file" multiple accept={CLAIM_BATCH_ACCEPT} disabled={disabled || busy || !storageReady} onChange={event => {
+    <label>Choose claim files<input type="file" multiple accept={CLAIM_BATCH_ACCEPT} disabled={disabled || busy || !storageReady} onChange={event => {
       const files = [...(event.currentTarget.files ?? [])];
       event.currentTarget.value = "";
       const available = Math.max(0, CLAIM_BATCH_MAX_FILES - pending);

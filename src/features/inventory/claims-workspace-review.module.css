@@ -1849,3 +1849,26 @@
 .savedPhotoDialog .savedPhotoUnavailable { aspect-ratio: auto; min-height: 8rem; margin-block: .6rem; text-align: center; }
 
 .deepLinkSection { scroll-margin-top: 6rem; }
+
+.claimHeader { display: grid; gap: .4rem; min-width: 0; }
+.claimHeader h1, .claimHeader p { margin: 0; overflow-wrap: anywhere; }
+.claimHeader h1 { font-size: clamp(1.35rem, 3vw, 1.85rem); line-height: 1.2; }
+.claimHeader p { opacity: .82; }
+.claimIdentity { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .75rem; min-width: 0; }
+.backToClaims { justify-self: start; color: inherit; text-underline-offset: .2em; padding-block: .3rem; }
+.claimShortcuts :is(a, button, summary), .detailsEdit { min-height: 2.5rem; box-sizing: border-box; font: inherit; }
+.claimShortcuts > a { display: inline-flex; align-items: center; }
+.moreClaimTools summary { cursor: pointer; padding: .4rem .65rem; }
+.moreClaimTools > div { display: flex; flex-wrap: wrap; gap: .35rem; margin: .25rem 0; }
+.claimShortcuts:has(.moreClaimTools[open]) .moreClaimTools { flex-basis: 100%; }
+.detailsEdit { margin: .65rem 0; }
+.sectionCount { font-size: .85em; font-weight: 550; opacity: .75; }
+.claimFiles .panelHeader { margin-bottom: .25rem; align-items: center; flex-wrap: wrap; }
+.claimFiles .photoUploadToolbar { margin: 0; }
+.claimFiles .photoUploadToolbar button:first-child { background: transparent; color: inherit; border-color: #9baac2; }
+.claimFiles .claimBatch { margin-block: .45rem; }
+.claimFiles .claimBatch summary { padding-block: .4rem; width: fit-content; }
+.claimFiles .savedPhotoGallery { margin-block: .65rem; }
+.claimFiles .savedPhotoGrid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 7.5rem), 1fr)); }
+.claimFiles .savedPhotoThumbnail, .claimFiles .savedPhotoGrid .savedPhotoUnavailable { height: 4.75rem; aspect-ratio: auto; }
+.claimFiles .uploadedEvidenceItem { padding-block: .5rem; overflow-wrap: anywhere; }
