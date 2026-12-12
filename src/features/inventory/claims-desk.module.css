@@ -1081,3 +1081,37 @@ label.externalComplete {
   color: var(--app-text-muted);
   opacity: .92;
 }
+
+/* Staff workbench: search, start, and take the next action. */
+.compactDesk { max-width: 76rem; }
+.deskHeader, .deskSearchBar, .deskSearchForm { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }
+.deskHeader, .deskSearchBar { justify-content: space-between; }
+.deskHeader h1 { margin: 0; font-size: clamp(1.45rem, 3vw, 1.85rem); }
+.compactWorkbench { padding: .8rem; min-width: 0; }
+.deskSearchForm { flex: 1 1 23rem; }
+.deskSearchForm input, .deskFilter select {
+  color: inherit; background: transparent; border: 1px solid #8798b7; border-radius: .45rem;
+  font: inherit; min-height: 40px; padding: .35rem .65rem;
+}
+.deskSearchForm input { flex: 1 1 13rem; min-width: min(100%, 12rem); }
+.deskFilter { display: inline-flex; align-items: center; gap: .45rem; }
+.deskClaimList { display: grid; list-style: none; padding: 0; margin: .65rem 0 0; }
+.deskClaimRow {
+  display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr) max-content;
+  gap: .5rem .85rem; align-items: center; padding: .55rem .15rem; border-top: 1px solid rgb(125 144 178 / .4);
+  overflow-wrap: anywhere;
+}
+.deskClaimIdentity { display: grid; gap: .12rem; min-width: 0; }
+.deskClaimIdentity a { color: inherit; font-weight: 700; text-underline-offset: .15em; }
+.deskClaimIdentity span { font-size: .83rem; opacity: .8; }
+.deskClaimRow > a { justify-self: start; }
+.intakeOptional { grid-column: 1 / -1; }
+.intakeOptional summary { cursor: pointer; font-weight: 650; }
+.intakeOptional > div { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .55rem; margin-top: .55rem; }
+@media (max-width: 790px) {
+  .deskClaimRow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .intakeOptional > div { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 460px) {
+  .intakeOptional > div { grid-template-columns: minmax(0, 1fr); }
+}

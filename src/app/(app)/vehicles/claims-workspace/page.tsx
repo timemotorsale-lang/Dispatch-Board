@@ -9,7 +9,7 @@ import { ClaimsWorkspaceError, getClaimWorkspaceReadModel } from "@/server/claim
 export default async function ClaimsWorkspacePage({
   searchParams
 }: {
-  searchParams?: Promise<{ claimId?: string; authorization?: string }>;
+  searchParams?: Promise<{ claimId?: string; authorization?: string; tool?: string }>;
 }) {
   const user = await requireCurrentUser();
   const params = await searchParams;
@@ -30,5 +30,5 @@ export default async function ClaimsWorkspacePage({
     }).catch(() => null);
     return <ExternalClaimFollowUpWorkspace initial={model} ownerName={owner?.name} />;
   }
-  return <ClaimsWorkspaceReview model={model} authorizationRequested={params.authorization === "1"} />;
+  return <ClaimsWorkspaceReview model={model} authorizationRequested={params.authorization === "1"} requestedTool={params.tool} />;
 }

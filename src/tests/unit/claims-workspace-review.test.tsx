@@ -122,6 +122,21 @@ describe("claims workspace review", () => {
     expect(html).toContain(`src="/api/claims-workspace/claims/claim-demo-1/evidence/${vin?.id}/content"`);
   });
 
+  it("opens exactly the requested claim tool from the staff queue", async () => {
+    const model = await getClaimWorkspaceReadModel(actor, "claim-demo-1", { repository: createInMemoryClaimsWorkspaceRepository() });
+    const authorization = renderToStaticMarkup(<ClaimsWorkspaceReview model={model} requestedTool="repair-authorization" />);
+    expect(authorization).toContain("Attach signed repair authorization");
+    expect(authorization).toContain('name="category" value="AUTHORIZATION"');
+    expect(authorization).not.toContain('aria-label="Claim customer authorization"');
+    const carrier = renderToStaticMarkup(<ClaimsWorkspaceReview model={model} requestedTool="carrier" />);
+    expect(carrier).toContain("Save carrier details");
+    expect(carrier).toContain('name="claimNumber"');
+    const photo = renderToStaticMarkup(<ClaimsWorkspaceReview model={model} requestedTool="vin-photo" />);
+    expect(photo).toContain('aria-label="VIN photos"');
+    const closed = renderToStaticMarkup(<ClaimsWorkspaceReview model={{ ...model, claim: {...model.claim, status: "CLOSED" } }} requestedTool="repair-authorization" />);
+    expect(closed).not.toContain("Attach signed repair authorization");
+  });
+
   it("opens the associated repair task from a ready claim handoff", async () => {
     const repository = createInMemoryClaimsWorkspaceRepository([]);
     const created = await createInsuranceClaim(actor, {

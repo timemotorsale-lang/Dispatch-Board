@@ -284,6 +284,9 @@ export type ClaimsDeskReadModel = {
     detail: string;
     href: string;
     provider: string;
+    nextStep?: { label: string; href: string };
+    needsAction?: boolean;
+    searchReferences?: string[];
     queueTags: Array<"blocked" | "waitingCarrier" | "readyHandoff" | "paymentWatch" | "aging" | "externalFollowUp">;
   }>;
   commandCenter: {
@@ -709,6 +712,11 @@ export async function getClaimsDeskReadModel(actor: AuthenticatedUser | null, in
       detail: vehicleSummary(model.claim),
       href: `/vehicles/claims-workspace?claimId=${encodeURIComponent(model.claim.id)}`,
       provider: model.claim.carrierName || "Carrier unknown",
+      nextStep: claimDeskNextStep(model),
+      needsAction: model.claim.status === "OPEN" && (model.claim.externalFollowUp
+        ? !model.claim.externalFollowUp.completed
+        : !model.handoff.allowed || model.claim.stage === "PAYMENT_FOLLOW_UP"),
+      searchReferences: [model.claim.vehicleVin, model.claim.vehiclePlate, model.claim.vehicleStockNumber].filter((value): value is string => Boolean(value)),
       queueTags: queueTags(model)
     })),
     commandCenter: {
@@ -743,6 +751,27 @@ export async function getClaimsDeskReadModel(actor: AuthenticatedUser | null, in
     templates: buildDeskTemplates(readModels),
     timeline: buildDeskTimeline(readModels)
   };
+}
+
+function claimDeskNextStep(model: ClaimReadModel) {
+  const claim = model.claim;
+  const href = `/vehicles/claims-workspace?claimId=${encodeURIComponent(claim.id)}`;
+  if (claim.status === "CLOSED") return { label: "View claim", href };
+  if (claim.externalFollowUp) return { label: claim.externalFollowUp.completed ? "View follow-up" : "Open follow-up", href };
+
+  const tool = (name: string, label: string, anchor = "") => ({ label, href: `${href}&tool=${name}${anchor}` });
+  if (claim.stage === "PAYMENT_FOLLOW_UP") return tool("recovery", "Open recovery");
+  if (["Missing customer information", "Missing vehicle information"].includes(model.primaryBlocker)) return tool("snapshot", "Edit claim details", "#claim-snapshot");
+  if (model.nextAction.label === "Capture claim number") return tool("carrier", "Enter claim number");
+  if (model.primaryBlocker === "Missing authorization") return tool("repair-authorization", "Attach repair authorization");
+  if (model.primaryBlocker === "Missing photos") {
+    const missing = (category: ClaimEvidenceCategory) => model.checklist.some(item => item.category === category && item.state === "MISSING");
+    if (missing("DAMAGE_PHOTO")) return tool("damage-photo", "Add damage photos");
+    if (missing("VIN_PHOTO")) return tool("vin-photo", "Add VIN photo");
+    if (missing("ODOMETER_PHOTO")) return tool("odometer-photo", "Add odometer photo");
+  }
+  if (model.primaryBlocker === "Waiting on adjuster") return tool("carrier", "Open carrier details");
+  return { label: model.handoff.allowed ? "Open repair handoff" : "Open claim", href: model.handoff.allowed ? href + "#claim-next-action" : href };
 }
 
 function buildDeskExecutionCards(readModels: ClaimReadModel[]): ClaimsDeskReadModel["executionCards"] {

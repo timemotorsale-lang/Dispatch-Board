@@ -1847,3 +1847,5 @@
 .savedPhotoDialog :is(button, a) { padding: .4rem .65rem; }
 .savedPhotoOriginal { width: 100%; height: min(65dvh, 46rem); object-fit: contain; margin-block: .6rem; }
 .savedPhotoDialog .savedPhotoUnavailable { aspect-ratio: auto; min-height: 8rem; margin-block: .6rem; text-align: center; }
+
+.deepLinkSection { scroll-margin-top: 6rem; }
