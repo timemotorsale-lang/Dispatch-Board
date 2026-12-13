@@ -1,5 +1,7 @@
 import { Prisma, TaskSourceType, TaskStatus, TaskTemplatePriority, WorkflowArea } from "@prisma/client";
 
+import { reportBusinessDate } from "@/lib/reporting/calendar";
+import { loadReportingCalendar } from "@/server/reporting/calendar-service";
 import { getStaffExecutionFlags } from "@/lib/staff-execution-flags";
 import { prisma } from "@/server/db/client";
 import { normalizeBoardDate } from "@/server/validation/board-date";
@@ -19,11 +21,17 @@ export async function generateDailyCarryoverForBoardDate(boardDate: string, boar
   if (!flags.enabled || !flags.endOfDayReportEnabled) return { enabled: false, createdCount: 0, skippedCount: 0 };
   const reports = await prisma.staffDailyReport.findMany({
     where: { staffDay: { boardDay: { date: { lt: new Date(`${date}T00:00:00.000Z`) } } } },
-    include: { staffDay: true },
-    orderBy: [{ submittedAt: "desc" }, { version: "desc" }]
+    include: { staffDay: { include: { boardDay: { select: { date: true } } } } },
+    orderBy: [{ staffDay: { boardDay: { date: "desc" } } }, { version: "desc" }, { id: "asc" }]
   });
   const latestByUser = new Map<string, typeof reports[number]>();
-  for (const report of reports) if (!latestByUser.has(report.staffDay.userId)) latestByUser.set(report.staffDay.userId, report);
+  const calendar = await loadReportingCalendar();
+  for (const report of reports) {
+    // A late historical handoff or correction is evidence, not a new instruction to generate tasks.
+    const coveredDate = report.staffDay.boardDay.date.toISOString().slice(0, 10);
+    if (reportBusinessDate(report.submittedAt, calendar.timezone) !== coveredDate) continue;
+    if (!latestByUser.has(report.staffDay.userId)) latestByUser.set(report.staffDay.userId, report);
+  }
   let createdCount = 0;
   let skippedCount = 0;
   for (const report of latestByUser.values()) {

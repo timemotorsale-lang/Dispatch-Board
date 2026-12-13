@@ -186,7 +186,7 @@ async function verifyReady(base, server, verifySharedEdit, fixtureId, developmen
 
 export async function runPreview(checkout, args) {
   const portOptions = args.filter(arg => arg.startsWith("--port="));
-  if (args.some(arg => !["--build","--dev","--verify-only","--open"].includes(arg) && !arg.startsWith("--port="))) throw new Error("Supported options: --build, --dev, --verify-only, --open and --port=<number>.");
+  if (args.some(arg => !["--build","--dev","--verify-only","--open","--reporting-review"].includes(arg) && !arg.startsWith("--port="))) throw new Error("Supported options: --build, --dev, --verify-only, --open, --reporting-review and --port=<number>.");
   const requestedPort = portOptions.length ? Number(portOptions[0].slice("--port=".length)) : undefined;
   if (portOptions.length > 1 || (requestedPort !== undefined && (!/^--port=\d+$/.test(portOptions[0]) || !Number.isInteger(requestedPort) || requestedPort < 1 || requestedPort > 65535))) {
     throw new Error("Specify a single preview port between 1 and 65535.");
@@ -199,15 +199,21 @@ export async function runPreview(checkout, args) {
   const pg = name => path.join(pgDir,name+".exe");
   if (!existsSync(next) || !existsSync(pg("initdb"))) throw new Error("The preview requires this checkout's Node dependencies and PostgreSQL 18.");
   if (!args.includes("--dev") && !args.includes("--build") && !existsSync(path.join(checkout,distribution,"BUILD_ID"))) throw new Error("Run the same command with --build to compile the local checkout.");
+  const reportingReview = args.includes("--reporting-review");
+  if (reportingReview && !args.includes("--dev")) throw new Error("Use --dev with --reporting-review.");
   const temp = mkdtempSync(path.join(tmpdir(),"dispatch-retail-preview-"));
   const cluster = path.join(temp,"postgres");
   const passwordFile = path.join(temp,"init-password");
   const dbPassword = randomUUID();
-  const env = {...isolatedEnvironment(), RETAIL_DMS_PREVIEW_FIXTURE_ID:randomUUID(), NEXT_TELEMETRY_DISABLED:"1", NEXT_DIST_DIR:args.includes("--dev") ? ".next-retail-home-preview" : distribution, CRM_NEXT:"REVIEW",
+  const env = {...isolatedEnvironment(), RETAIL_DMS_PREVIEW_FIXTURE_ID:randomUUID(), NEXT_TELEMETRY_DISABLED:"1", NEXT_DIST_DIR:reportingReview ? ".next-local-review-reporting-" + (requestedPort ?? "auto") : args.includes("--dev") ? ".next-retail-home-preview" : distribution, CRM_NEXT:"REVIEW",
     AUTH_EMAIL_PROVIDER:"console", COLLECTIONS_SMS_SENDING:"OFF", COLLECTIONS_EMAIL_SENDING:"OFF",
     COLLECTIONS_INTEGRATION_PAYMENTS:"OFF", COLLECTIONS_INTEGRATION_MAIL:"OFF", RETAIL_DMS_PILOT:"on", RETAIL_DMS_SHARED_CASH_TERMS:"on",
     RETAIL_DMS_ORGANIZATION_ID:org, RETAIL_DMS_LOCATION_ID:store, DOCUMENT_LIBRARY_ORGANIZATION_ID:org,
     DOCUMENT_LIBRARY_LOCAL_STORAGE_ROOT:path.join(temp,"documents")};
+  if (reportingReview) {
+    Object.assign(env, { DISPATCH_REPORTING_PREVIEW: "true", REPORTING_WRITES_ENABLED: "true",
+      STAFF_EXECUTION_ENABLED: "true", STAFF_EXECUTION_END_OF_DAY_ENABLED: "true" });
+  }
   let dbStarted = false, server, webLog;
   try {
     console.log("Preparing fresh synthetic data. Logs in "+temp);
@@ -247,6 +253,7 @@ export async function runPreview(checkout, args) {
       cwd:checkout,env,windowsHide:true,stdio:["ignore",webLog,webLog]});
     await verifyReady(base,server,args.includes("--verify-only"),env.RETAIL_DMS_PREVIEW_FIXTURE_ID,args.includes("--dev"));
     console.log("Retail DMS is ready at "+base+"/retail");
+    if (reportingReview) console.log("Reporting catch-up: "+base+"/reports?tab=My+Reports");
     console.log("Forms Library: "+base+"/crm-next/forms-library");
     console.log("Synthetic cash workbench: "+base+"/retail/deals/retail-dms-preview-cash");
     console.log("Manager: "+managerEmail+" | Coordinator: "+coordinatorEmail+" | Synthetic password: "+previewPassword);

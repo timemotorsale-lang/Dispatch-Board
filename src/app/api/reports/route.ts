@@ -9,6 +9,7 @@ import { readLiveReport, reportingLocations } from "@/server/reporting/live-serv
 import { reportingLibrary, saveReportingView, saveReportingSchedule, createReportingSnapshot, savedReportingSnapshots, reportingSnapshot, favoriteReportingView } from "@/server/reporting/library-service";
 import { reportingExpectations, saveReportingCalendar, saveReportingAssignment, generateReportingExpectations, excuseReportingExpectation, previewReportingCalendar, loadReportingCalendar } from "@/server/reporting/calendar-service";
 import { changeReportingSchedule, processReportingSchedules, reportingDelivery, recoverReportingJob } from "@/server/reporting/schedule-service";
+import { readReportsToFinish, readTeamReportsToFinish } from "@/server/reporting/catch-up-service";
 import { reportingManagementCoverage } from "@/server/reporting/management-service";
 
 const response = (data: unknown, status = 200) => NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } });
@@ -45,6 +46,7 @@ export async function GET(request: Request) {
     if (!user) return response({ error: "Authentication required." }, 401);
     const p = new URL(request.url).searchParams, view = p.get("view") ?? "live";
     const date = validReportDate(p.get("date") ?? reportBusinessDate(new Date())), frequency = cadence(p.get("cadence") ?? "DAILY");
+    if (view === "catch-up") return response(p.get("team") === "true" ? await readTeamReportsToFinish(user) : await readReportsToFinish(user));
     if (view === "prepare") return response(await preparePeriodReport(user, date, frequency, p.get("subject") ?? undefined));
     if (view === "coverage") return response(await reportingManagementCoverage(user, date, frequency, p.get("subject") ?? undefined));
     if (view === "history") {

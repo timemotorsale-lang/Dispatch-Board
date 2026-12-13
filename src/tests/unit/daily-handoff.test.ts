@@ -4,6 +4,8 @@ import type { AuthenticatedUser } from "@/server/auth/store";
 import type { DailyHandoffRepository } from "@/server/repositories/daily-handoff-repository";
 import { buildDailyHandoffDraft, submitDailyHandoff } from "@/server/services/daily-handoff";
 
+vi.mock("@/server/db/client", () => ({ prisma: {} }));
+
 const staff: AuthenticatedUser = { id: "staff-1", name: "Baraka Sales", email: "staff@example.com", isActive: true, roles: ["Sales"], duties: { all: [], direct: [], roleDefaults: [] } };
 const flags = { enabled: true, startDayGateEnabled: true, taskAcceptanceEnabled: true, availableWorkEnabled: true, endOfDayReportEnabled: true, managerHealthEnabled: false };
 
