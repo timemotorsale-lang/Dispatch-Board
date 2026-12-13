@@ -73,6 +73,7 @@ function makeIdempotencyKey(actionId: string, customerId: string) {
 export function CrmNextDirectActionForm({
   actionId,
   cancelHref,
+  compact = false,
   children,
   customerId,
   customerName,
@@ -81,10 +82,14 @@ export function CrmNextDirectActionForm({
   nextAction,
   saveLabel,
   successMessage,
+  successHref,
+  taskTemplates,
+  manageTaskTemplates,
   warranty
 }: {
   actionId: string;
   cancelHref: string;
+  compact?: boolean;
   children?: ReactNode;
   customerId?: string;
   customerName: string;
@@ -93,8 +98,13 @@ export function CrmNextDirectActionForm({
   nextAction: string;
   saveLabel: string;
   successMessage: string;
+  successHref?: string;
+  taskTemplates?: Array<{ id: string; title: string; version: string }> | null;
+  manageTaskTemplates?: boolean;
   warranty?: { vehicleLabel?: string };
 }) {
+  const [templateId, setTemplateId] = useState("");
+  const selectedTemplate = taskTemplates?.find(template => template.id === templateId);
   const [values, setValues] = useState(() => fields.map(() => ""));
   const [dateValues, setDateValues] = useState(() => fields.map(() => ""));
   const [isSaving, setIsSaving] = useState(false);
@@ -103,17 +113,25 @@ export function CrmNextDirectActionForm({
   const [saveFailed, setSaveFailed] = useState(false);
   const requestRef = useRef<{ fingerprint: string; key: string; dueAt: string } | null>(null);
   const isDocumentUpload = actionId === "upload-document";
+  const primaryField = actionId === "new-case" ? "Case summary" : actionId === "new-task" ? "Task" : "Note";
+  const hasSaved = Boolean(savedMessage && !saveFailed);
   const canSave = useMemo(
-    () => values.some((value) => value.trim().length > 2) || dateValues.some((value) => value.trim().length > 0),
-    [dateValues, values]
+    () => compact ? (fieldValue(fields, values, primaryField) || selectedTemplate?.title || "").length >= (actionId === "new-task" ? 8 : 3) : values.some((value) => value.trim().length > 2) || dateValues.some((value) => value.trim().length > 0),
+    [actionId, compact, dateValues, fields, primaryField, selectedTemplate, values]
   );
   const needsCustomerContext = disabled || !customerId;
 
   async function saveAction() {
-    if (isSaving) return;
+    if (isSaving || (compact && (!canSave || hasSaved))) return;
     if (needsCustomerContext) {
       setSaveFailed(true);
       setSavedMessage("This action needs a verified Customer 360 record before it can save. Open the customer record, then use Add Note from that customer.");
+      return;
+    }
+    const dueDate = dateFieldValue(fields, dateValues, "Due");
+    if (compact && actionId === "new-task" && dueDate && !reminderDateToIso(`${dueDate}T17:00:00`)) {
+      setSaveFailed(true);
+      setSavedMessage("Choose a date with a future 5 PM deadline, or leave the date blank.");
       return;
     }
     const reminderDueAt = actionId === "set-reminder" ? reminderDateToIso(dateFieldValue(fields, dateValues, "Reminder")) : null;
@@ -127,8 +145,8 @@ export function CrmNextDirectActionForm({
     setSavedHref(null);
     setSaveFailed(false);
     try {
-      const fingerprint = JSON.stringify({ actionId, customerId, values, dateValues });
-      if (requestRef.current?.fingerprint !== fingerprint) requestRef.current = { fingerprint, key: makeIdempotencyKey(actionId, customerId), dueAt: reminderDueAt ?? dueDateToIso(dateFieldValue(fields, dateValues, "Due")) };
+      const fingerprint = JSON.stringify({ actionId, customerId, values, dateValues, templateId });
+      if (requestRef.current?.fingerprint !== fingerprint) requestRef.current = { fingerprint, key: makeIdempotencyKey(actionId, customerId), dueAt: reminderDueAt ?? dueDateToIso(dueDate) };
       const idempotencyKey = requestRef.current.key;
       let response: Response;
       if (actionId === "add-note") {
@@ -143,14 +161,15 @@ export function CrmNextDirectActionForm({
           method: "POST"
         });
       } else if (actionId === "new-task" || actionId === "set-reminder") {
-        const task = actionId === "set-reminder" ? `Reminder: ${fieldValue(fields, values, "Reminder note")}`.slice(0, 240) : fieldValue(fields, values, "Task") || nextAction;
+        const task = actionId === "set-reminder" ? `Reminder: ${fieldValue(fields, values, "Reminder note")}`.slice(0, 240) : fieldValue(fields, values, "Task") || selectedTemplate?.title || nextAction;
         response = await fetch(`/api/crm-next/customers/${encodeURIComponent(customerId)}/actions`, {
           body: JSON.stringify({
             action: "new-task",
             brief: `${task}\n\nCustomer: ${customerName}\nSource: Customer Console ${actionId === "set-reminder" ? "reminder" : "action"}.`,
             dueAt: requestRef.current.dueAt,
             idempotencyKey,
-            title: task
+            title: task,
+            ...(selectedTemplate ? { template: { id: selectedTemplate.id, version: selectedTemplate.version } } : {})
           }),
           headers: { "content-type": "application/json" },
           method: "POST"
@@ -219,6 +238,25 @@ export function CrmNextDirectActionForm({
 
   return (
     <div className={styles.directActionForm}>
+      {compact && actionId === "new-task" && taskTemplates !== undefined && (
+        <div>
+          {taskTemplates?.length ? (
+            <label>
+              <span>Task template (optional)</span>
+              <select disabled={isSaving || hasSaved} value={templateId} onChange={event => {
+                setTemplateId(event.target.value);
+                setSavedMessage(null);
+                setSavedHref(null);
+              }}>
+                <option value="">No template</option>
+                {taskTemplates.map(template => <option key={template.id} value={template.id}>{template.title}</option>)}
+              </select>
+            </label>
+          ) : <p>{taskTemplates === null ? "Templates could not load. You can still save a task." : "No shared sales templates are available. You can still save a task."}</p>}
+          {selectedTemplate && <small>The saved task uses this template’s checklist and completion rules. The due date stays yours.</small>}
+          {manageTaskTemplates && <div><Link href="/settings/team#task-templates" target="_blank" rel="noopener">Manage task templates</Link></div>}
+        </div>
+      )}
       {fields.map((field, index) => (
         <label key={field.label}>
           <span>{field.label}</span>
@@ -236,8 +274,8 @@ export function CrmNextDirectActionForm({
                 type={isReminderField(field.label) ? "datetime-local" : "date"}
                 value={dateValues[index]}
               />
-              <small>{field.placeholder}</small>
-              <div className={styles.directDateQuickActions}>
+              {!compact && <small>{field.placeholder}</small>}
+              {!compact && <div className={styles.directDateQuickActions}>
                 <button
                   onClick={() => {
                     const nextDateValues = [...dateValues];
@@ -274,7 +312,7 @@ export function CrmNextDirectActionForm({
                 >
                   Next week
                 </button>
-              </div>
+              </div>}
             </div>
           ) : (
             <textarea
@@ -285,8 +323,8 @@ export function CrmNextDirectActionForm({
                 setSavedMessage(null);
                 setSavedHref(null);
               }}
-              placeholder={field.placeholder}
-              rows={["Owner", "Priority"].includes(field.label) ? 1 : 4}
+              placeholder={field.label === "Task" ? selectedTemplate?.title ?? field.placeholder : field.placeholder}
+              rows={compact && ["Task", "Case summary"].includes(field.label) ? 2 : ["Owner", "Priority"].includes(field.label) ? 1 : 4}
               value={values[index]}
             />
           )}
@@ -296,15 +334,15 @@ export function CrmNextDirectActionForm({
       <div className={styles.directActionFooter}>
         <button
           data-success-message={successMessage}
-          disabled={needsCustomerContext || !canSave || isSaving}
+          disabled={needsCustomerContext || !canSave || isSaving || (compact && hasSaved)}
           onClick={() => void saveAction()}
           type="button"
         >
           {isSaving ? "Saving..." : saveLabel}
         </button>
-        <Link href={cancelHref}>Cancel</Link>
+        <Link href={cancelHref}>{compact && hasSaved ? "Back to after-sale support" : "Cancel"}</Link>
       </div>
-      {savedMessage ? <p className={saveFailed ? styles.inlineActionNotice : styles.directActionSaved} role={saveFailed ? "alert" : "status"}>{savedMessage}{savedHref ? <> <Link href={savedHref}>Open task</Link></> : !saveFailed ? <> <Link href={cancelHref}>Review customer record</Link></> : null}</p> : null}
+      {savedMessage ? <p className={saveFailed ? styles.inlineActionNotice : styles.directActionSaved} role={saveFailed ? "alert" : "status"}>{savedMessage}{savedHref ? <> <Link href={savedHref}>Open task</Link></> : !saveFailed ? <> <Link href={successHref ?? cancelHref}>{successHref ? "View customer activity" : "Review customer record"}</Link></> : null}</p> : null}
     </div>
   );
 }

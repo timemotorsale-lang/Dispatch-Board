@@ -25,6 +25,7 @@ import { AdvisorWorkspaceTabs } from "./advisor-workspace-tabs";
 import { ManagerWorkspaceGuard } from "./manager-workspace-guard";
 import { ManagerWorkspaceSidebar } from "./manager-workspace-sidebar";
 import { TasksWorkspaceSidebar } from "./tasks-workspace-sidebar";
+import { ReportCatchUpReminder } from "@/features/reporting/report-catch-up";
 import { OperatingRhythmReminder } from "./operating-rhythm-reminder";
 import { readManagerWorkspaceContext, withManagerWorkspaceContext } from "@/lib/manager-workspace-context";
 import taskPageStyles from "./tasks-page-shell.module.css";
@@ -210,7 +211,7 @@ function AppShellContent({ children, collectionsNavigation = false, preferredWor
             }
           }
           preserveManagerContextOnLink(event);
-        }} onSubmitCapture={preserveManagerContextOnForm}>{children}</main>
+        }} onSubmitCapture={preserveManagerContextOnForm}><ReportCatchUpReminder userId={user.id} />{children}</main>
       </div>
     </div>
     </FocusedWorkspaceNavigationContext.Provider>

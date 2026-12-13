@@ -1,5 +1,8 @@
 import { Prisma, WorkflowArea, type PrismaClient } from "@prisma/client";
 
+import { readAfterSaleTaskTemplate } from "@/server/crm-next/after-sale-task-templates";
+import { UnifiedCrmCustomerTaskBridgeError } from "@/server/unified-crm/customer-task-bridge-command";
+import type { TaskTemplateChecklistItem } from "@/server/validation/task-template";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { EnterpriseCommandConflictError } from "@/server/enterprise-command/domain";
 import {
@@ -28,6 +31,7 @@ type TaskBridgeCommandInput = {
   reason: string;
   requestHash: string;
   title: string;
+  template?: { id: string; version: string };
 };
 
 type TaskBridgeDatabase = Pick<
@@ -153,13 +157,31 @@ export function createUnifiedCrmCustomerTaskBridgeRepository(
           };
         }
 
+        const template = input.command.template
+          ? await readAfterSaleTaskTemplate(tx, input.actor, input.command.template)
+          : null;
+        if (input.command.template && !template) {
+          throw new UnifiedCrmCustomerTaskBridgeError(
+            "TASK_TEMPLATE_UNAVAILABLE",
+            "This template changed or is no longer available. Reload to choose it again, or select No template and save your task."
+          );
+        }
+        const { id: templateId, updatedAt, ...templateFields } = template ?? {};
+        const checklist = Array.isArray(template?.checklistItems)
+          ? (template.checklistItems as TaskTemplateChecklistItem[]).map(item => ({
+              key: item.key, label: item.label, isRequired: item.required
+            }))
+          : [];
+        const needsApproval = template?.requiresManagerApproval ||
+          (template?.approvalRules as { mode?: string } | null)?.mode === "manager_review";
+
         const task = await createManualTask(
           input.actor,
           {
             assignedUserId: input.actor.id,
             boardDate: boardDateInChicago(input.command.dueAt),
             customerReference: `${customer.displayName} · ${customer.customerNumber}`,
-            description: input.command.brief,
+            description: template ? [input.command.brief, `Task template: ${template.title}`, template.description].filter(Boolean).join("\n\n") : input.command.brief,
             dueAt: input.command.dueAt.toISOString(),
             intakeMetadata: {
               channel: "Unified CRM",
@@ -171,12 +193,18 @@ export function createUnifiedCrmCustomerTaskBridgeRepository(
                 "Close or hand off the follow-up in the source workflow when done."
               ]
             },
-            requiresManagerApproval: false,
+            requiresManagerApproval: needsApproval,
+            ...(template ? { priority: template.priority } : {}),
             status: "NOT_STARTED",
             title: input.command.title,
             workflowArea: WorkflowArea.SALES
           },
-          createTaskCreateRepository(tx)
+          createTaskCreateRepository(tx, template ? {
+            // Manual follow-ups can reuse the same template on the same board day.
+            // The generated-task FK key is reserved for one recurring task per template and assignee.
+            snapshot: { ...templateFields, templateId: templateId!, templateVersion: updatedAt!.toISOString(), version: 1 },
+            checklist
+          } : undefined)
         );
 
         const aggregateKey = {
@@ -209,6 +237,7 @@ export function createUnifiedCrmCustomerTaskBridgeRepository(
 
         const snapshot = {
           customerId: customer.id,
+          ...(templateId ? { templateId } : {}),
           task: {
             dueAt: task.dueAt,
             id: task.id,

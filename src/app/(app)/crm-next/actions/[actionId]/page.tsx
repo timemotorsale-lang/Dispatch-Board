@@ -1,4 +1,8 @@
 import Link from "next/link";
+import { listAfterSaleTaskTemplates } from "@/server/crm-next/after-sale-task-templates";
+import { canManageTaskTemplates } from "@/server/policies/access";
+import { afterSaleActionId, afterSaleCustomerHref } from "@/features/crm-next/customer-work-categories";
+import { canUseAfterSaleAction } from "@/server/crm-next/after-sale-actions";
 import { readReturningCustomerContext } from "@/server/crm-next/returning-customer-context";
 import { CrmNextActionReadinessView, CrmNextUnavailable } from "@/features/crm-next/crm-next-shell";
 import { requireCurrentUser } from "@/server/auth/current-user";
@@ -7,7 +11,7 @@ import { getCrmNextOperatingAction, getCrmNextOperationalCommandCenter, getCrmNe
 
 type CrmNextActionPageProps = {
   params: Promise<{ actionId: string }>;
-  searchParams?: Promise<{ customerId?: string; intent?: string; vehicleId?: string }>;
+  searchParams?: Promise<{ customerId?: string; intent?: string; vehicleId?: string; from?: string }>;
 };
 
 export default async function CrmNextActionPage({ params, searchParams }: CrmNextActionPageProps) {
@@ -23,6 +27,16 @@ export default async function CrmNextActionPage({ params, searchParams }: CrmNex
   const model = query?.customerId
     ? (await getCrmNextOperationalCustomer360(user, query.customerId)).model
     : await getCrmNextOperationalCommandCenter(user);
+  const afterSale = query?.from === "after-sale" && query.intent !== "warranty" ? afterSaleActionId(actionId) : undefined;
+  if (afterSale && (!query?.customerId ||
+      !model.operationalRead.sources.some(source => source.id === "customer-360" && source.state === "LIVE_READ") ||
+      !await canUseAfterSaleAction(user, afterSale))) {
+    return <section className="panel-card page-stack">
+      <h1>After-sale action unavailable</h1>
+      <p>Open a customer you can access and choose an available action.</p>
+      <Link href={query?.customerId ? afterSaleCustomerHref(query.customerId) : "/crm-next/customers"}>Back to after-sale support</Link>
+    </section>;
+  }
   const warrantyRequested = actionId === "new-case" && query?.intent === "warranty";
   const warranty = warrantyRequested && typeof query?.customerId === "string"
     ? await readReturningCustomerContext(user, query.customerId, typeof query.vehicleId === "string" ? query.vehicleId : undefined).catch(() => null)
@@ -34,6 +48,9 @@ export default async function CrmNextActionPage({ params, searchParams }: CrmNex
       <Link href={warranty?.returnTo ?? "/crm-next/customers"}>Back to customer</Link>
     </section>;
   }
-  return <CrmNextActionReadinessView action={getCrmNextOperatingAction(user, actionId)} customerId={query?.customerId} model={model}
+  const taskTemplates = afterSale === "new-task"
+    ? await listAfterSaleTaskTemplates(user).catch(() => null)
+    : undefined;
+  return <CrmNextActionReadinessView taskTemplates={taskTemplates} manageTaskTemplates={afterSale === "new-task" && canManageTaskTemplates(user)} action={getCrmNextOperatingAction(user, actionId)} customerId={query?.customerId} model={model} afterSale={afterSale}
     warranty={warranty ? { returnTo: warranty.returnTo, vehicleLabel: warranty.vehicle ? [warranty.vehicle.vin, warranty.vehicle.label].filter(Boolean).join(" · ").slice(0, 200) : undefined } : undefined} />;
 }

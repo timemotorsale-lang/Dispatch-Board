@@ -1,6 +1,6 @@
 import { RelatedWorkbenches } from "@/features/retail-dms/related-workbenches";
-import { assertCrmFeatureEnabled } from "@/server/services/crm-rollout-service";
-import { canManageAssignments, canUseOwnDeals } from "@/server/policies/access";
+import { canUseAfterSaleAction } from "@/server/crm-next/after-sale-actions";
+import { canUseOwnDeals } from "@/server/policies/access";
 import { readCustomerWishlist } from "@/server/crm-next/customer-wishlist";
 import { customerVehicleToolsEnabled } from "@/server/crm-next/customer-vehicle-tools";
 import { canCreateUnifiedCrmCustomerNote } from "@/server/unified-crm/customer-note-access";
@@ -63,22 +63,24 @@ export default async function CrmNextCustomerPage({ params, searchParams }: CrmN
     getActiveCustomerAccountTypes(user, [customer.id]).catch(() => ({})),
     readUsableLinkedVehicles(customer.vehicles).catch(() => []),
     canOpenReturningRepair(user),
-    canManageAssignments(user) ? assertCrmFeatureEnabled(user, "CRM_CASES").then(() => true, () => false) : Promise.resolve(false),
+    canUseAfterSaleAction(user, "new-case"),
   ]);
+  const noteEnabled = canCreateUnifiedCrmCustomerNote(user, { readMode: "REVIEW", shellMode: "REVIEW", commandMode: "REVIEW" });
+  const taskEnabled = await canUseAfterSaleAction(user, "new-task");
   const view = (
     <CrmNextCustomer360View
       key={JSON.stringify([customer.id, query?.opportunity])}
       canLinkVehicle={canLinkVehicle}
       dealsEnabled={canUseOwnDeals(user)}
       wishlist={wishlist}
-      wishlistEditable={canCreateUnifiedCrmCustomerNote(user, { readMode: "REVIEW", shellMode: "REVIEW", commandMode: "REVIEW" })}
+      wishlistEditable={noteEnabled}
       captureEnabled={captureEnabled}
       customer={customer}
       model={model}
       collections={collections}
       returningSales={returningSales}
       returningVehicles={returningVehicles}
-      afterSaleAccess={{ repair: repairEnabled, warranty: warrantyEnabled, claim: canWorkInsuranceClaims(user) }}
+      afterSaleAccess={{ repair: repairEnabled, warranty: warrantyEnabled, claim: canWorkInsuranceClaims(user), note: noteEnabled, task: taskEnabled, case: warrantyEnabled }}
       activeAccountTypes={(activeAccounts as Awaited<ReturnType<typeof getActiveCustomerAccountTypes>>)[customer.id] ?? []}
       duplicateReview={duplicateReview}
       initialOpportunityId={typeof query?.opportunity === "string" ? query.opportunity : undefined}

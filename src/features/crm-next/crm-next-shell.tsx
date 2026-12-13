@@ -39,7 +39,7 @@ import { SavedDealsLibrary } from "@/features/crm-next/saved-deals-library";
 import { CrmNextDirectActionForm } from "@/features/crm-next/crm-next-direct-action-form";
 import { CrmNextInlineTaskComposer } from "@/features/crm-next/crm-next-inline-task-composer";
 import { CrmNextWorkbenchSections } from "@/features/crm-next/crm-next-workbench-sections";
-import { activeAccountLabels, CRM_DEALERSHIP_WORK_CATEGORIES, categoryRequiresDeals, customerCategoryDestination, normalizeCrmWorkCategoryId, type ActiveCustomerAccountType, type CrmWorkCategoryId } from "./customer-work-categories";
+import { AFTER_SALE_ACTIONS, afterSaleCustomerHref, type AfterSaleAccess, type AfterSaleAction, activeAccountLabels, CRM_DEALERSHIP_WORK_CATEGORIES, categoryRequiresDeals, customerCategoryDestination, normalizeCrmWorkCategoryId, type ActiveCustomerAccountType, type CrmWorkCategoryId } from "./customer-work-categories";
 import { ReturningCustomerWork } from "./returning-customer-work";
 import type { ReturningSale } from "@/server/crm-next/returning-sales";
 import { normalizeCrmWorkPathId, type CrmWorkPathId } from "@/features/crm-next/crm-next-work-paths";
@@ -2200,7 +2200,7 @@ export function CrmNextCustomer360View({ customer, model, collections = [], capt
   initialOpportunityId?: string;
   returningSales?: ReturningSale[];
   returningVehicles?: { id: string; label: string }[];
-  afterSaleAccess?: { repair: boolean; warranty: boolean; claim: boolean };
+  afterSaleAccess?: AfterSaleAccess;
   activeAccountTypes?: ActiveCustomerAccountType[];
 }) {
   const section = useSyncExternalStore(subscribeCustomerTool, currentCustomerTool, () => "overview");
@@ -2561,7 +2561,7 @@ function CustomerOperatingLedger({
   );
 }
 
-export function CrmNextActionReadinessView({ action, customerId, model, warranty }: { action: CrmNextOperatingAction; customerId?: string; model: CrmNextCommandCenter; warranty?: { returnTo: string; vehicleLabel?: string } }) {
+export function CrmNextActionReadinessView({ action, customerId, model, warranty, afterSale, taskTemplates, manageTaskTemplates }: { taskTemplates?: Array<{ id: string; title: string; version: string }> | null; manageTaskTemplates?: boolean; action: CrmNextOperatingAction; customerId?: string; model: CrmNextCommandCenter; afterSale?: AfterSaleAction; warranty?: { returnTo: string; vehicleLabel?: string } }) {
   const customers = model.customers ?? [];
   const attention = model.attention ?? [];
   const requestedCustomer = customerId ? customers.find((customer) => customer.id === customerId) : undefined;
@@ -2624,6 +2624,43 @@ export function CrmNextActionReadinessView({ action, customerId, model, warranty
     : action.state === "SAFE_ROUTE"
       ? styles.levelLow
       : action.state === "PREVIEW_ONLY" ? styles.levelMedium : styles.levelHigh;
+
+  if (afterSale && relatedCustomer) {
+    const returnTo = afterSaleCustomerHref(relatedCustomer.id);
+    const fields = afterSale === "new-case"
+      ? workspace.fields.filter(field => ["Case summary", "Customer note", "Resolution needed"].includes(field.label))
+      : workspace.fields;
+    const done = afterSale === "new-case"
+      ? "Support case saved and routed for manager follow-up."
+      : afterSale === "new-task" ? "Follow-up task saved in your staff task queue." : "Internal note saved to the customer timeline.";
+    return <CrmNextFrame active="work" userName={model.userName}>
+      <section className={styles.afterSaleForm}>
+        <Link href={returnTo}>Back to after-sale support</Link>
+        <header>
+          <h1>{AFTER_SALE_ACTIONS[afterSale].label}</h1>
+          <p>{relatedCustomer.name}</p>
+        </header>
+        <p>{afterSale === "add-note" ? "Internal only. Nothing is sent to the customer."
+          : afterSale === "new-task" ? "Assigned to you. If no date is entered, the task is due at the next 5 PM in your local time."
+            : "The case gets its owner and due dates through the existing support workflow."}</p>
+        <CrmNextDirectActionForm
+          compact
+          actionId={afterSale}
+          taskTemplates={taskTemplates}
+          manageTaskTemplates={manageTaskTemplates}
+          cancelHref={returnTo}
+          successHref={afterSale === "add-note" ? returnTo.replace(/#previous-sale$/, "#timeline") : undefined}
+          customerId={relatedCustomer.id}
+          customerName={relatedCustomer.name}
+          disabled={!canUseDirectAction}
+          fields={fields}
+          nextAction={relatedCustomer.nextAction ?? action.response}
+          saveLabel={workspace.button}
+          successMessage={done}
+        />
+      </section>
+    </CrmNextFrame>;
+  }
 
   return (
     <CrmNextFrame active="work" userName={model.userName}>

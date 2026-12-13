@@ -3,11 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import TechnicianWorkOrderPage from "@/app/(print)/vehicles/repair-workbench/technician-work-order/page";
 import { renderToStaticMarkup } from "@/tests/helpers/render-with-app-router";
 
-const mocks = vi.hoisted(() => ({ currentUser: vi.fn(), readOrder: vi.fn(), restriction: vi.fn(), printCheck: vi.fn() }));
+const mocks = vi.hoisted(() => ({ currentUser: vi.fn(), readOrder: vi.fn(), restriction: vi.fn(), instructions: vi.fn(), printCheck: vi.fn() }));
 vi.mock("@/server/auth/current-user", () => ({ requireCurrentUser: mocks.currentUser }));
 vi.mock("@/server/shop-planning/service", () => ({
   getTechnicianWorkOrderDetail: mocks.readOrder,
   repairJobCreationRestriction: mocks.restriction,
+  readTechnicianInstructions: mocks.instructions,
 }));
 vi.mock("@/features/prototype/repair-workflow/print-technician-work-order", async importOriginal => {
   const { PrintTechnicianWorkOrder } = await importOriginal<typeof import("@/features/prototype/repair-workflow/print-technician-work-order")>();
@@ -49,6 +50,7 @@ describe("Technician work order page", () => {
     vi.resetAllMocks();
     mocks.currentUser.mockResolvedValue(actor);
     mocks.readOrder.mockResolvedValue(order);
+    mocks.instructions.mockResolvedValue([]);
   });
 
   it("prints current saved scope with instructions and omits parts administration, superseded and cancelled jobs", async () => {
@@ -57,7 +59,7 @@ describe("Technician work order page", () => {
       { ...job, id: "cancelled", status: "CANCELLED", jobNumber: "J003", description: "Cancelled instructions" }] });
     const html = await renderPage("/vehicles/repair-workbench?repairOrderId=ro-1&step=parts");
     expect(mocks.readOrder).toHaveBeenCalledWith(actor, order.id);
-    expect(mocks.restriction).not.toHaveBeenCalled();
+    expect(mocks.restriction).toHaveBeenCalledWith(actor, order.locationId);
     expect(html).toContain("Print technician work order");
     expect(html).toContain("Verify torque and fit.");
     expect(html).not.toContain("1 × New bracket");
@@ -65,6 +67,20 @@ describe("Technician work order page", () => {
     expect(html).toContain("repairOrderId=ro-1&amp;step=parts");
     expect(html).not.toContain("Superseded instructions");
     expect(html).not.toContain("Cancelled instructions");
+  });
+
+  it("shows the official header and job-bound internal note, and invalidates stale print", async () => {
+    const saved = { id: "instruction", jobId: job.id, text: "Confirm the fit and report other concerns.", author: "Shop Advisor", at: "2026-12-12T20:00:00Z" };
+    mocks.instructions.mockResolvedValue([saved]);
+    const html = await renderPage();
+    for (const value of ["Time Motor Sales", "Service Department", "timemotors.net", "Internal shop copy",
+      "Add advisor instruction", "Approved work only", saved.text, saved.author]) expect(html).toContain(value);
+    const verify = mocks.printCheck.mock.calls[0][0];
+    await expect(verify()).resolves.toBe(true);
+    mocks.instructions.mockResolvedValue([{ ...saved, text: "New instruction" }]);
+    await expect(verify()).resolves.toBe(false);
+    mocks.restriction.mockResolvedValue("Advisor permission is required");
+    expect(await renderPage()).not.toContain("Save instruction");
   });
 
   it("shows the same approved job and rework details to the assigned technician and manager", async () => {
@@ -84,7 +100,7 @@ describe("Technician work order page", () => {
     mocks.currentUser.mockResolvedValue(technician);
     const html = await renderPage();
     for (const value of ["J001", "Job revision 3", "Morgan Reed", "Bay 3",
-      "Customer concern", "Work instructions", "Technician comments", "Message to advisor", "Send comment",
+      "Customer concern", "Approved jobs", "Technician comments", "Message to advisor", "Send comment",
       "Measure bracket clearance", "Save clearance measurement",
       "Adjust bracket clearance.", "Previous fit reading", "Check clearance again"]) {
       expect(html).toContain(value);
@@ -117,7 +133,7 @@ describe("Technician work order page", () => {
         description: second.description, plannedCorrection: "Check bumper alignment." }],
     });
     const html = await renderPage(undefined, "second");
-    expect(html.match(/<h2>Work instructions<\/h2>/g)).toHaveLength(1);
+    expect(html.match(/<h2>Approved jobs/g)).toHaveLength(1);
     expect(html).toContain("Replace front bumper cover");
     expect(html).toContain("Check bumper alignment.");
     expect(html).toContain("Verify torque and fit.");

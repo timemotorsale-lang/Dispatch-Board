@@ -52,3 +52,23 @@ nav.controls { margin-bottom: 0.65rem; font-size: 0.86rem; }
   .printNotes { display: block; }
   .printNotes p { margin: 0.2rem 0; padding-bottom: 1.1rem; border-bottom: 1px solid #b3becb; }
 }
+
+.brand { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem 1rem; border-bottom: 1px solid #d1dbe8; padding-bottom: .65rem; margin-bottom: .65rem; font-size: .76rem; }
+.logo { display: block; width: 185px; max-width: 100%; height: auto; }
+.contact { display: grid; gap: .12rem; margin-inline-start: auto; }
+.internal { color: #52647d; font-size: .72rem; font-weight: 750; text-transform: uppercase; letter-spacing: .07em; }
+.scope { font-size: .87rem; margin: 0 0 .55rem; }
+.count { color: #52647d; font-size: .82em; }
+.instructionTool { margin: 0 0 .65rem; }
+.instructionTool summary, .instruction summary { cursor: pointer; font-size: .84rem; font-weight: 700; }
+.instructionTool form { margin-top: .5rem; }
+.instruction { margin: .4rem 0; padding: .45rem .6rem; border-inline-start: 3px solid #2d597f; border-radius: 3px; background: #fff; font-size: .87rem; }
+.instruction p { margin: .16rem 0; }
+.instruction small { color: #52647d; }
+.instruction details { margin-top: .3rem; }
+@media (max-width: 560px) { .contact { margin-inline-start: 0; } }
+@media print {
+  .brand { break-inside: avoid; }
+  .brand a { color: black; text-decoration: none; }
+  .instruction { break-inside: avoid; border-color: #555; }
+}

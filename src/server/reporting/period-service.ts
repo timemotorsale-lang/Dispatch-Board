@@ -2,6 +2,7 @@ import { workbookReportHistory } from "./workbook-history";
 import { readDispatchEvidence } from "@/server/dispatch/evidence";
 import { Prisma } from "@prisma/client";
 import { draftReportCalendar, reportBusinessDate, resolveReportPeriod, type ReportCadence } from "@/lib/reporting/calendar";
+import { getStaffExecutionFlags } from "@/lib/staff-execution-flags";
 import { type PeriodContent } from "@/lib/reporting/contracts";
 import { reconcileReportTasks, type TaskObservation } from "@/lib/reporting/reconciliation";
 import type { AuthenticatedUser } from "@/server/auth/store";
@@ -11,6 +12,7 @@ import { prisma } from "@/server/db/client";
 import { hashEnterpriseCommand } from "@/server/enterprise-command/domain";
 import { submitDailyHandoff } from "@/server/services/daily-handoff";
 import { recordReportingCommand } from "./command";
+import { readCatchUpEligibility } from "./catch-up-service";
 import { loadReportingCalendar } from "./calendar-service";
 import { decodeReportingHistoryCursor, encodeReportingHistoryCursor } from "./history-cursor";
 
@@ -44,15 +46,16 @@ function snapshotRows(value: unknown, owner: string, key: "completedTasks" | "ca
 }
 function json(value: unknown) { return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue; }
 async function identity(subjectUserId: string, cadence: ReportCadence, date: string) {
-  const period = resolveReportPeriod(date, cadence, await loadReportingCalendar());
-  return { period, key: { organizationId, subjectUserId, cadence, periodStart: period.startDate } };
+  const calendar = await loadReportingCalendar();
+  const period = resolveReportPeriod(date, cadence, calendar);
+  return { calendar, period, key: { organizationId, subjectUserId, cadence, periodStart: period.startDate } };
 }
 function reviewState(reviews: { action: string }[], accepted: boolean) {
   return accepted ? "APPROVED" : reviews[0]?.action === "RETURN" ? "NEEDS_REVISION" : "SUBMITTED";
 }
 
 export async function preparePeriodReport(actor: AuthenticatedUser | null, date: string, cadence: ReportCadence, subjectUserId?: string, now = new Date()) {
-  const { user, subject } = reportingSubject(actor, subjectUserId), { period, key } = await identity(subject, cadence, date);
+  const { user, subject } = reportingSubject(actor, subjectUserId), { calendar, period, key } = await identity(subject, cadence, date);
   const person = await prisma.user.findUniqueOrThrow({ where: { id: subject }, select: { id: true, name: true } });
   const dispatchEvidence = await readDispatchEvidence(prisma, { userId: subject, personName: person.name, ...period, cutoffAt: now });
   const [days, series, updates, workbookSignals, dealDrafts, expectation] = await Promise.all([
@@ -97,10 +100,17 @@ export async function preparePeriodReport(actor: AuthenticatedUser | null, date:
     sourceCoverage: `${dispatchEvidence.sourceCoverage} ${coverage} of ${days.length} recorded staff days have submitted snapshots. Work is counted by its last observed state; outstanding items remain until a later observed completion. Reopened work is included in carryover, not an additional total. Current-day tasks are current state; earlier unsaved outcomes are not reconstructed. Start Day confirmations, report-relevant workbook signals, and saved deal drafts updated in the covered period are included as activity evidence. ${reconciled.unresolvedLineageCount} task identities have incomplete or conflicting carryover links and may not be fully consolidated. This is not a historical end-of-period certification.${currentTasksTruncated ? " Current-day evidence is limited to 1,000 tasks." : ""}`,
     context: typeof draft.context === "string" ? draft.context : "", priorities: typeof draft.priorities === "string" ? draft.priorities : ""
   };
-  return { subject: person, content, seriesId: series?.id ?? null, draftVersion: series?.version ?? 0,
+  const pastDaily = cadence === "DAILY" && period.startDate < currentDate;
+  const eligibility = pastDaily && !series?.revisions[0]?.legacyDailyId
+    ? await readCatchUpEligibility(prisma, subject, date, calendar) : null;
+  const catchUp = pastDaily ? {
+    missingStart: eligibility?.missingStart ?? false,
+    canSubmit: Boolean(series?.revisions[0] || eligibility?.allowed)
+  } : null;
+  return { subject: person, content, catchUp, seriesId: series?.id ?? null, draftVersion: series?.version ?? 0,
     dueAt: (expectation?.dueAt ?? period.dueAt).toISOString(), calendarVersion: period.calendarVersion,
     expectation: expectation?.disposition ?? "OPTIONAL", calendar: period.calendarVersion.includes("draft") ? "DRAFT" : "ACTIVE",
-    writesEnabled: process.env.REPORTING_WRITES_ENABLED === "true" && subject === user.id,
+    writesEnabled: process.env.REPORTING_WRITES_ENABLED === "true" && subject === user.id && (!pastDaily || getStaffExecutionFlags().endOfDayReportEnabled),
     latest: series?.revisions[0] ? { id: series.revisions[0].id, version: series.revisions[0].version, status: reviewState(series.revisions[0].reviews, series.acceptedRevisionId === series.revisions[0].id) } : null };
 }
 
@@ -121,16 +131,26 @@ export async function submitPeriodReport(actor: AuthenticatedUser | null, input:
   const { user, subject } = reportingSubject(actor);
   if (!input.accuracyConfirmed) throw new Error("Confirm this report is accurate before submitting.");
   if (input.context.length > 10000 || input.priorities.length > 5000 || !/^[a-zA-Z0-9_-]{16,128}$/.test(input.idempotencyKey)) throw new Error("Report submission fields are invalid.");
-  const { key, period } = await identity(subject, input.cadence, input.date);
-  if (period.startDate > reportBusinessDate(new Date())) throw new Error("Future reports cannot be submitted.");
-  if (input.cadence === "DAILY") {
+  const { calendar, key, period } = await identity(subject, input.cadence, input.date);
+  const now = new Date();
+  const today = reportBusinessDate(now, period.timezone);
+  if (period.startDate > today) throw new Error("Future reports cannot be submitted.");
+  const catchUp = input.cadence === "DAILY" && period.startDate < today;
+  if (catchUp && !getStaffExecutionFlags().endOfDayReportEnabled) throw new Error("End-of-day handoff is not enabled.");
+  const linkedLegacy = catchUp ? await prisma.reportingSeries.findUnique({
+    where: { organizationId_subjectUserId_cadence_periodStart: key },
+    select: { revisions: { orderBy: { version: "desc" }, take: 1, select: { legacyDailyId: true } } }
+  }) : null;
+  if (input.cadence === "DAILY" && (!catchUp || linkedLegacy?.revisions[0]?.legacyDailyId)) {
     // Preserve the existing Start Day, rollout, accuracy and carryover policy.
     const report = await submitDailyHandoff(user, input.date, { accuracyConfirmed: true, additionalContext: input.context, tomorrowFollowUp: input.priorities, idempotencyKey: input.idempotencyKey, expectedDraftVersion: input.expectedVersion, correctionReason: input.correctionReason });
     const linked = await prisma.reportingRevision.findUniqueOrThrow({ where: { legacyDailyId: report.id } });
     return { id: linked.id, version: linked.version };
   }
   const prepared = await preparePeriodReport(user, input.date, input.cadence);
-  const content = { ...prepared.content, context: input.context, priorities: input.priorities };
+  const content = { ...prepared.content, context: input.context, priorities: input.priorities,
+    ...(catchUp ? { reportingMode: "CATCH_UP", coveredThrough: period.endsAt.toISOString() } : {})
+  };
   const requestHash = hashEnterpriseCommand({ subject, cadence: input.cadence, startDate: period.startDate, context: input.context, priorities: input.priorities, correctionReason: input.correctionReason ?? "", accuracyConfirmed: input.accuracyConfirmed });
   return prisma.$transaction(async tx => {
     const series = await tx.reportingSeries.upsert({ where: { organizationId_subjectUserId_cadence_periodStart: key }, update: {}, create: { ...key, subjectName: user.name, periodEnd: period.endDate, timezone: period.timezone, calendarVersion: period.calendarVersion } });
@@ -142,12 +162,17 @@ export async function submitPeriodReport(actor: AuthenticatedUser | null, input:
     }
     const current = await tx.reportingSeries.findUniqueOrThrow({ where: { id: series.id } });
     if (current.version !== input.expectedVersion) throw new Error("Report draft changed. Reload before submitting.");
-    const latest = await tx.reportingRevision.aggregate({ where: { seriesId: series.id }, _max: { version: true } });
-    if (latest._max.version && !input.correctionReason?.trim()) throw new Error("A correction requires a short reason.");
+    const latest = await tx.reportingRevision.findFirst({ where: { seriesId: series.id }, orderBy: { version: "desc" }, select: { version: true, legacyDailyId: true } });
+    const eligibility = catchUp ? await readCatchUpEligibility(tx, user.id, input.date, calendar) : null;
+    if (catchUp && latest?.legacyDailyId) throw new Error("The daily report changed. Reload before submitting.");
+    if (eligibility && !latest && !eligibility.allowed) {
+      throw new Error("A prior-day report requires confirmed work or a recorded reporting obligation. Ask your manager to verify this date.");
+    }
+    if (latest?.version && !input.correctionReason?.trim()) throw new Error("A correction requires a short reason.");
     if ((input.correctionReason?.length ?? 0) > 500) throw new Error("Correction reason must be 500 characters or fewer.");
-    const revision = await tx.reportingRevision.create({ data: { seriesId: series.id, version: (latest._max.version ?? 0) + 1, submittedByUserId: user.id, idempotencyKey: input.idempotencyKey, requestHash, correctionReason: input.correctionReason?.trim() || null, content: json(content) } });
+    const revision = await tx.reportingRevision.create({ data: { seriesId: series.id, version: (latest?.version ?? 0) + 1, submittedByUserId: user.id, submittedAt: now, idempotencyKey: input.idempotencyKey, requestHash, correctionReason: input.correctionReason?.trim() || null, content: json({ ...content, ...(eligibility ? { startDayMissing: eligibility.missingStart } : {}) }) } });
     await tx.reportingSeries.update({ where: { id: series.id }, data: { version: { increment: 1 }, draft: Prisma.DbNull } });
-    await recordReportingCommand(tx, { actorUserId: user.id, subjectId: revision.id, action: "PERIOD_SUBMITTED", version: revision.version, key: `${series.id}:${input.idempotencyKey}`, hash: requestHash, reason: "Staff confirmed the covered period report.", result: { reportId: revision.id } });
+    await recordReportingCommand(tx, { actorUserId: user.id, subjectId: revision.id, action: catchUp ? "DAILY_CATCH_UP_SUBMITTED" : "PERIOD_SUBMITTED", version: revision.version, key: `${series.id}:${input.idempotencyKey}`, hash: requestHash, reason: catchUp ? "Staff confirmed a prior-day report. Attendance and task carryover were not changed." : "Staff confirmed the covered period report.", result: { reportId: revision.id } });
     return { id: revision.id, version: revision.version };
   }, { timeout: 15000 });
 }
@@ -223,7 +248,7 @@ export async function reportingRevision(actor: AuthenticatedUser | null, id: str
   const expectation = await prisma.reportingExpectation.findUnique({ where: { organizationId_subjectUserId_cadence_periodStart: { organizationId, subjectUserId: revision.series.subjectUserId, cadence: revision.series.cadence, periodStart: revision.series.periodStart } } });
   return { id, subject: revision.series.subjectName, subjectUserId: revision.series.subjectUserId, cadence: revision.series.cadence, periodStart: revision.series.periodStart, version: revision.version, seriesVersion: revision.series.version,
     status: reviewState(revision.reviews, revision.series.acceptedRevisionId === id),
-    correctionReason: revision.correctionReason,
+    correctionReason: revision.correctionReason, submittedAt: revision.submittedAt.toISOString(),
     content: revision.legacyDaily ? { snapshot: revision.legacyDaily.sourceSnapshot, context: revision.legacyDaily.additionalContext, priorities: revision.legacyDaily.tomorrowFollowUp } : revision.content,
     reviews: revision.reviews.map(review => ({ action: review.action, comment: review.comment, createdAt: review.createdAt.toISOString() })), revisions: revision.series.revisions.map(item => ({ id: item.id, version: item.version, submittedAt: item.submittedAt.toISOString() })),
     canReview: process.env.REPORTING_WRITES_ENABLED === "true" && isGeneralManager(user) && (!expectation || expectation.reviewerUserId === user.id) && user.id !== revision.series.subjectUserId && user.id !== revision.submittedByUserId && !revision.reviews.length && revision.series.revisions[0]?.id === id };

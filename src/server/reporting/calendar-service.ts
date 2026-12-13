@@ -114,6 +114,11 @@ export async function generateReportingExpectations(actor: AuthenticatedUser | n
     return { created };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 30000 });
 }
+export function reportingOverdueAt(dueAt: Date, version: string, calendars: ReportCalendar[]) {
+  const policy = calendars.find(item => item.version === version);
+  return policy ? new Date(dueAt.getTime() + policy.graceMinutes * 60_000) : null;
+}
+
 export async function reportingExpectations(actor: AuthenticatedUser | null, team = false, filter: { from?: string; to?: string; cadence?: ReportCadence; subjectUserId?: string } = {}) {
   const user = assertAuthenticatedUser(actor);
   if (team) manager(actor);
@@ -136,11 +141,10 @@ export async function reportingExpectations(actor: AuthenticatedUser | null, tea
   const byPeriod = new Map(series.map(item => [`${item.subjectUserId}:${item.cadence}:${item.periodStart}`, item]));
   return items.map(item => {
     const report = byPeriod.get(`${item.subjectUserId}:${item.cadence}:${item.periodStart}`);
-    const calendar = calendars.find(value => value.version === item.calendarVersion);
-    const overdueAt = calendar ? new Date(item.dueAt.getTime() + calendar.graceMinutes * 60000) : null;
+    const overdueAt = reportingOverdueAt(item.dueAt, item.calendarVersion, calendars);
     const latest = report?.revisions[0];
-    const status = item.disposition !== "REQUIRED" ? item.disposition : latest ? report?.acceptedRevisionId === latest.id ? "APPROVED" : latest.reviews[0]?.action === "RETURN" ? "NEEDS_REVISION" : "SUBMITTED" : !overdueAt ? "DEADLINE_UNAVAILABLE" : new Date() > overdueAt ? "OVERDUE" : "DUE";
-    return { id: item.id, subjectUserId: item.subjectUserId, subject: byPerson.get(item.subjectUserId) ?? "Former staff", cadence: item.cadence, periodStart: item.periodStart, dueAt: item.dueAt.toISOString(), status, reason: item.reason };
+    const status = item.disposition !== "REQUIRED" ? item.disposition : latest ? report?.acceptedRevisionId === latest.id ? "APPROVED" : latest.reviews[0]?.action === "RETURN" ? "NEEDS_REVISION" : "SUBMITTED" : !overdueAt ? "DEADLINE_UNAVAILABLE" : new Date() > overdueAt ? "OVERDUE" : new Date() < item.dueAt ? "NOT_YET_DUE" : "DUE";
+    return { id: item.id, subjectUserId: item.subjectUserId, subject: byPerson.get(item.subjectUserId) ?? "Former staff", cadence: item.cadence, periodStart: item.periodStart, dueAt: item.dueAt.toISOString(), status, draft: Boolean(report?.draft), reason: item.reason };
   });
 }
 export async function excuseReportingExpectation(actor: AuthenticatedUser | null, id: string, reason: string) {

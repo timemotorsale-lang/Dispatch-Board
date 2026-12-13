@@ -137,7 +137,8 @@ function toBoardDateValue(boardDate: string) {
 }
 
 export function createTaskCreateRepository(
-  database: TaskCreateDatabase = prisma
+  database: TaskCreateDatabase = prisma,
+  template?: { snapshot: Prisma.InputJsonObject; checklist: NonNullable<CreateTaskRecordInput["checklistItems"]> }
 ): TaskCreateRepository {
   return {
     supportsActivityEvents: true,
@@ -147,6 +148,7 @@ export function createTaskCreateRepository(
       });
     },
     async createTask(input) {
+      const checklist = template?.checklist ?? input.checklistItems;
       return database.task.create({
         data: {
           assignedUserId: input.assignedUserId,
@@ -173,7 +175,7 @@ export function createTaskCreateRepository(
           sourceType: input.sourceType,
           status: input.status,
           title: input.title,
-          ...(input.intakeMetadata || input.conversionContract || input.calendarAllDay
+          ...(template ? { templateSnapshot: template.snapshot } : input.intakeMetadata || input.conversionContract || input.calendarAllDay
             ? {
                 templateSnapshot: {
                   ...(input.calendarAllDay ? { calendarAllDay: true } : {}),
@@ -205,11 +207,11 @@ export function createTaskCreateRepository(
             : {}),
           ...(input.vehicleReference ? { vehicleReference: input.vehicleReference } : {}),
           workflowArea: input.workflowArea,
-          ...(input.checklistItems?.length
+          ...(checklist?.length
             ? {
                 checklistItems: {
                   createMany: {
-                    data: input.checklistItems.map((item, index) => ({
+                    data: checklist.map((item, index) => ({
                       kind: item.kind ?? "DEFINITION_OF_DONE",
                       key: item.key,
                       label: item.label,

@@ -19,6 +19,12 @@ describe("management reporting coverage", () => {
     const summary = summarizeReportingCoverage([{ ...row("draft"), draft: true, reportState: "DRAFT", dueAt: "2026-10-29T22:00:00Z" }, { ...row("due"), reportState: "NOT_YET_DUE" }, { ...row("late"), dueAt: "2026-10-29T13:00:00Z" }], now);
     expect(summary.required).toBe(3); expect(summary.missing).toBe(1);
   });
+  it("honors the saved business deadline grace and never guesses an unknown deadline", () => {
+    const draft = { ...row("draft"), dueAt: "2026-10-29T14:00:00Z", overdueAt: "2026-10-29T14:30:00Z" };
+    const unknown = { ...row("unknown"), overdueAt: null };
+    expect(summarizeReportingCoverage([draft, unknown], new Date("2026-10-29T14:20:00Z")).missing).toBe(0);
+    expect(summarizeReportingCoverage([draft, unknown], new Date("2026-10-29T14:31:00Z")).missing).toBe(1);
+  });
   it("rejects duplicate identities", () => {
     expect(() => summarizeReportingCoverage([row("staff"), row("staff")])).toThrow("invalid");
   });

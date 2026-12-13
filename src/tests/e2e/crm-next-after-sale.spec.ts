@@ -72,7 +72,8 @@ test("Customer 360 routes a returning sale and labels only visible active financ
     await ready(page.getByRole("heading", { name: "After-sale vehicle could not be verified" })).toBeVisible();
     await page.goto(path + "#previous-sale");
     await panel.getByLabel("Previous sale or linked vehicle").selectOption("sale:" + saleId, { timeout: 12000 });
-    await panel.getByRole("link", { name: "Log warranty concern" }).click();
+    await panel.getByText("Other issues", { exact: true }).click();
+    await panel.getByRole("link", { name: /Log warranty concern/ }).click();
     await ready(page).toHaveURL(/intent=warranty/);
     await ready(page.getByRole("heading", { name: /case/i }).first()).toBeVisible();
     const summary = "Brake concern " + customerId.slice(0, 8);

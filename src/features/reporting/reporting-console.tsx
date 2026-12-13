@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { ReportsToFinish, TeamReportsToFinish } from "./report-catch-up";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, CalendarDays, Check, ChevronRight, Download, FileText, RefreshCw, Save, Search, Send, Star, X } from "lucide-react";
@@ -172,7 +173,7 @@ export function ReportingConsole({ userId, userName, canReview, today, initialCo
   }, []);
 
   async function navigate(next: () => void) {
-    if (await saveDraft() && !dirty.current) { setLoading(true); setHistory(null); setCoverage(null); setPrepared(null); setExpectations([]); setExpectationsError(""); setError(""); setMetric(null); setDownload(null); setRevision(null); setRecordedDay(null); setNotice(""); next(); }
+    if (await saveDraft() && !dirty.current) { setLoading(true); setHistory(null); setCoverage(null); setPrepared(null); setExpectations([]); setExpectationsError(""); setError(""); setMetric(null); setDownload(null); setRevision(null); setRecordedDay(null); setNotice(""); setCorrectionReason(""); next(); }
   }
   async function retrySave() { setError(""); await saveDraft(); }
   useEffect(() => {
@@ -200,11 +201,11 @@ export function ReportingConsole({ userId, userName, canReview, today, initialCo
       setNotice("Report submitted. Your submission is saved in history."); dirty.current = false; setRefresh(value => value + 1);
     } catch (e) { setError(errorMessage(e)); } finally { setBusy(false); }
   }
-  async function openPersonDay(person: string, revisionId?: string | null) {
+  async function openPersonDay(person: string, revisionId?: string | null, reportDate = date, reportCadence = cadence) {
     if (revisionId) { await openRevision(revisionId); return; }
     setBusy(true); setError(""); setRecordedDay(null);
     try {
-      setRecordedDay(await request<Prepared>(new URLSearchParams({ view: "prepare", date, cadence, subject: person })));
+      setRecordedDay(await request<Prepared>(new URLSearchParams({ view: "prepare", date: reportDate, cadence: reportCadence, subject: person })));
     } catch (failure) { setError(errorMessage(failure)); } finally { setBusy(false); }
   }
   async function openPersonHistory(person: string) {
@@ -278,11 +279,19 @@ export function ReportingConsole({ userId, userName, canReview, today, initialCo
     {tab === "My Reports" || tab === "Team Reports" ? <section className={styles.filters} aria-label="Archive range"><label>Find reports<select aria-label="Find reports" value={rangeMode} onChange={e => { const value = e.target.value as "day" | "range"; void navigate(() => { setRangeMode(value); setHistoryFrom(""); setHistoryTo(""); }); }}><option value="day">Selected day or period</option><option value="range">Date range</option></select></label>{rangeMode === "range" ? <><label>Archive from<input type="date" value={historyFrom} onChange={e => { const value = e.target.value; void navigate(() => setHistoryFrom(value)); }} /></label><label>Archive through<input type="date" value={historyTo} onChange={e => { const value = e.target.value; void navigate(() => setHistoryTo(value)); }} /></label></> : null}{tab === "Team Reports" ? <label>Report status<select value={reportStatus} onChange={e => { const value = e.target.value; void navigate(() => setReportStatus(value)); }}><option value="ALL">All reports</option><option value="SUBMITTED">Submitted</option><option value="DRAFT">Draft</option><option value="NOT_SUBMITTED">Not submitted</option></select></label> : null}<label>Search saved reports<input aria-label="Search saved reports" placeholder="Name, report title or notes" maxLength={200} value={query} onChange={event => { const value = event.target.value; void navigate(() => setQuery(value)); }} /></label>{history?.nextCursor ? <button disabled={busy} onClick={() => void nextHistoryPage()}>Load older reports</button> : null}</section> : null}
     {(tab === "My Reports" || tab === "Team Reports") && expectations.length ? <section><h2>Reporting expectations</h2><div className={styles.tableWrap}><table><thead><tr><th>Person</th><th>Period</th><th>Due</th><th>Status</th></tr></thead><tbody>{expectations.filter(item => (!subject || item.subjectUserId === subject) && (rangeMode === "range" ? (!historyFrom || item.periodStart >= historyFrom) && (!historyTo || item.periodStart <= historyTo) : item.periodStart === (coverage?.periodStart ?? prepared?.content.startDate ?? date)) && item.cadence === cadence).map(item => <tr key={item.id}><td>{item.subject}{"sourceKind" in item && item.sourceKind === "WORKBOOK_DRAFT" ? <small>Workbook draft</small> : null}</td><td>{item.periodStart} · {item.cadence.toLowerCase()}</td><td>{new Date(item.dueAt).toLocaleString()}</td><td>{displayState(item.status)}{item.reason ? <small>{item.reason}</small> : null}</td></tr>)}</tbody></table></div></section> : null}
     {frozen ? <section className={styles.reportDetail}><header className={styles.sectionHeader}><div><h2>Saved report</h2><p>{new Date(frozen.generatedAt).toLocaleString()} · {displayState(frozen.quality)}</p></div><button aria-label="Close saved report" title="Close saved report" onClick={() => setFrozen(null)}><X size={18} /></button></header>{frozen.limitation ? <p className={styles.quality}>{frozen.limitation}</p> : null}<ReportTable items={frozen.rows} /></section> : null}
+    {tab === "My Reports" && <ReportsToFinish refresh={refresh} onSelect={day => {
+      if (day !== date || cadence !== "DAILY" || revision) void navigate(() => { setDate(day); setCadence("DAILY"); setRefresh(value => value + 1); });
+      else document.getElementById("report-context")?.focus();
+    }} />}
+    {tab === "Team Reports" && canReview && <TeamReportsToFinish refresh={refresh} onSelect={(day, person) => {
+      void navigate(() => { setDate(day); setCadence("DAILY"); setSubject(person); setRangeMode("day"); setReportStatus("ALL"); setRefresh(value => value + 1); void openPersonDay(person, null, day, "DAILY"); });
+    }} />}
     {expectationsError ? <p role="alert">{expectationsError} <button onClick={() => setRefresh(value => value + 1)}>Retry reporting expectations</button></p> : null}
     {recordedDay ? <section className={styles.reportDetail}><header className={styles.sectionHeader}><div><h2>{recordedDay.subject.name}</h2><p>{recordedDay.content.startDate} · Recorded activity · Not a submitted report</p></div><button onClick={() => setRecordedDay(null)}>Close recorded activity</button></header><Evidence title="Today's focus" items={recordedDay.content.plannedFocus ?? []} /><Evidence title="Completed work" items={recordedDay.content.completed} /><Evidence title="Open work and blockers" items={recordedDay.content.carryover} /><Evidence title="Handoffs" items={recordedDay.content.handoffs ?? []} /><Evidence title="Recorded activity" items={recordedDay.content.activity} /><p className={styles.quality}>{recordedDay.content.sourceCoverage}</p></section> : null}
     {loading ? <p role="status" className={styles.empty}>Loading report...</p> : null}
     {!loading && revision ? <section className={styles.reportDetail}>
-      <header className={styles.sectionHeader}><div><h2>{revision.subject}</h2><p>{revision.periodStart} · {revision.cadence.toLowerCase()} · Revision {revision.version} · {displayState(revision.status)}</p></div><button title="Close report" aria-label="Close report" onClick={() => setRevision(null)}><X size={18} /></button></header>
+      <header className={styles.sectionHeader}><div><h2>{revision.subject}</h2><p>{revision.periodStart} · {revision.cadence.toLowerCase()} · Revision {revision.version} · {displayState(revision.status)}
+          {"submittedAt" in revision && typeof revision.submittedAt === "string" && <> · Submitted <time dateTime={revision.submittedAt}>{new Date(revision.submittedAt).toLocaleString()}</time></>}</p></div><button title="Close report" aria-label="Close report" onClick={() => setRevision(null)}><X size={18} /></button></header>
       {revision.revisions.length > 1 ? <label>Revision<select value={revision.id} onChange={e => void openRevision(e.target.value)}>{revision.revisions.map(item => <option key={item.id} value={item.id}>Revision {item.version} · {new Date(item.submittedAt).toLocaleString()}</option>)}</select></label> : null}
       {rows(evidence.workbookSections).map((section, index) => <Evidence key={index} title={String(section.title ?? "Workbook details")} items={rows(section.items).map(item => ({ ...item, id: item.id ?? item.sourceId, href: item.href ?? item.sourceHref }))} />)}<Evidence title="Today's focus" items={rows(evidence.plannedFocus ?? snapshot.plannedFocus)} /><Evidence title="Completed work" items={mergeReportEvidence(evidence.completed ?? snapshot.completedTasks, snapshot.dispatchCompleted)} /><Evidence title="Carryover and blockers" items={rows(evidence.carryover ?? snapshot.carryover)} />{rows(evidence.reopened).length ? <Evidence title="Reopened work" items={rows(evidence.reopened)} /> : null}<Evidence title="Recorded activity" items={rows(evidence.activity ?? snapshot.recordedActivity)} /><Evidence title="Handoffs" items={rows(evidence.handoffs ?? snapshot.handoffs)} />
       {typeof evidence.sourceCoverage === "string" ? <p className={styles.muted}>{evidence.sourceCoverage}</p> : null}
@@ -299,6 +308,11 @@ export function ReportingConsole({ userId, userName, canReview, today, initialCo
     </> : null}
     {!loading && !revision && tab === "My Reports" && prepared ? <>
       <section className={styles.reportDetail}><header className={styles.sectionHeader}><div><h2>{userName}</h2><p>{prepared.content.startDate} through {new Date(`${prepared.content.endDate}T00:00:00Z`).toLocaleDateString("en-US", { timeZone: "America/Chicago" })} · {cadence.toLowerCase()}</p></div><span className={styles.badge}>{displayState(prepared.expectation)} · {prepared.calendar.toLowerCase()} calendar</span></header>
+        {prepared.catchUp && <p className={styles.quality}>
+          Prior-day report for {prepared.content.startDate}. Your actual submission time will be recorded. This does not change attendance or generate carryover tasks.
+          {prepared.catchUp.missingStart && " No Start Day was recorded for this date."}
+          {!prepared.catchUp.canSubmit && " Ask your manager to verify this date before submitting. You can save a draft."}
+        </p>}
         <p className={styles.quality}>{prepared.content.sourceCoverage}</p>
         <Evidence title="Today's focus" items={prepared.content.plannedFocus ?? []} /><Evidence title="Handoffs" items={prepared.content.handoffs ?? []} /><Evidence title="Completed work" items={prepared.content.completed} /><Evidence title="Carryover and blockers" items={prepared.content.carryover} />{prepared.content.reopened?.length ? <Evidence title="Reopened work" items={prepared.content.reopened} /> : null}<Evidence title="Updates" items={prepared.content.activity} />
         <div className={styles.editor}>
@@ -306,7 +320,7 @@ export function ReportingConsole({ userId, userName, canReview, today, initialCo
           <div><label htmlFor="report-priorities">Next priorities</label><textarea id="report-priorities" value={priorities} disabled={!prepared.writesEnabled || busy} maxLength={5000} onChange={e => { dirty.current = true; editNumber.current++; setSaveState("Unsaved changes"); setPriorities(e.target.value); }} /></div>
         </div>
         {prepared.latest ? <label>Reason for this correction<input maxLength={500} value={correctionReason} onChange={event => setCorrectionReason(event.target.value)} /></label> : null}
-        <footer className={styles.submitBar}><label><input type="checkbox" checked={confirmed} disabled={!prepared.writesEnabled || busy} onChange={e => setConfirmed(e.target.checked)} /> I confirm this report is accurate.</label><span role="status">{saveState}</span>{saveState === "Could not save" ? <button aria-label="Retry saving draft" title="Retry saving draft" disabled={busy} onClick={() => void retrySave()}><RefreshCw size={17} /></button> : null}<button className={styles.primary} disabled={!confirmed || !prepared.writesEnabled || busy || Boolean(prepared.latest && !correctionReason.trim())} onClick={() => void submit()}><Send size={17} /> {busy ? "Submitting..." : "Submit report"}</button></footer>
+        <footer className={styles.submitBar}><label><input type="checkbox" checked={confirmed} disabled={!prepared.writesEnabled || busy} onChange={e => setConfirmed(e.target.checked)} /> I confirm this report is accurate.</label><span role="status">{saveState}</span>{saveState === "Could not save" ? <button aria-label="Retry saving draft" title="Retry saving draft" disabled={busy} onClick={() => void retrySave()}><RefreshCw size={17} /></button> : null}<button className={styles.primary} disabled={!confirmed || !prepared.writesEnabled || busy || prepared.catchUp?.canSubmit === false || Boolean(prepared.latest && !correctionReason.trim())} onClick={() => void submit()}><Send size={17} /> {busy ? "Submitting..." : "Submit report"}</button></footer>
         {!prepared.writesEnabled ? <p className={styles.quality}>Submission is awaiting rollout activation. Your history remains available.</p> : null}
       </section>
     </> : null}

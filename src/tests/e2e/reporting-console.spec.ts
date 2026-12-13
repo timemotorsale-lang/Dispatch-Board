@@ -3,7 +3,7 @@ import { prisma } from "@/server/db/client";
 import { resetDailyWorkflowState, disconnectDailyWorkflowDatabase } from "./daily-workflow.setup";
 import { createPrismaAuthStore } from "@/server/auth/store";
 import { processReportingSchedules, reportingDelivery, recoverReportingJob } from "@/server/reporting/schedule-service";
-import { draftReportCalendar } from "@/lib/reporting/calendar";
+import { addReportDays, draftReportCalendar, reportBusinessDate } from "@/lib/reporting/calendar";
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
 import { generateReportingExpectations } from "@/server/reporting/calendar-service";
 
@@ -354,8 +354,7 @@ test("periods reconcile frozen carryover links, reopened work, and missing later
     const task = await prisma.task.create({ data: { boardDayId: board.id, assignedUserId: staff.id, title: "Carryover lineage fixture", sourceType: "STAFF", workflowArea: "SALES", dueAt: new Date(`${date}T18:00:00Z`), status: status as "NOT_STARTED" | "COMPLETED" | "BLOCKED", blockerReason: status === "BLOCKED" ? "Customer requested a follow-up." : null, carryoverSourceTaskId: parent } });
     ids.push(task.id);
     if (!index) await prisma.task.create({ data: { boardDayId: board.id, assignedUserId: staff.id, title: "Still outstanding without a later observation", sourceType: "STAFF", workflowArea: "SALES", dueAt: new Date(`${date}T18:00:00Z`) } });
-    const daily = await (await page.request.get(`/api/reports?view=prepare&date=${date}&cadence=DAILY`)).json();
-    expect((await command(page, { action: "submit", date, cadence: "DAILY", context: "", priorities: "", accuracyConfirmed: true, expectedVersion: daily.draftVersion, idempotencyKey: `lineage_daily_submission_${index}` })).status).toBe(200);
+    expect((await page.request.post(`/api/my-day/handoff?date=${date}`, { data: { accuracyConfirmed: true, idempotencyKey: `lineage_daily_submission_${index}` } })).status()).toBe(200);
     parent = task.id;
   }
   for (const cadence of ["WEEKLY", "MONTHLY"]) {
@@ -411,16 +410,10 @@ test("daily submission shares the legacy handoff and retains accepted history th
   const day = await prisma.staffDay.create({ data: { boardDayId: board.id, userId: staff.id, startAcknowledgedAt: new Date() } });
   const task = await prisma.task.create({ data: { boardDayId: board.id, assignedUserId: staff.id, title: "Reporting completed customer call", sourceType: "STAFF", workflowArea: "SALES", dueAt: new Date("2026-09-22T18:00:00Z"), status: "COMPLETED" } });
   await login(page, staff.email);
-  await page.getByRole("button", { name: "My Reports", exact: true }).click();
-  await expect(page.getByLabel("Context", { exact: true })).toBeEnabled();
-  await page.getByLabel("Covered date").fill("2026-09-22");
-  await expect(page.getByText(/2026-09-22 through/)).toBeVisible();
-  await page.getByLabel("Context", { exact: true }).fill("Completed the customer callback.");
-  await page.getByLabel("I confirm this report is accurate.").check();
-  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Submit report", exact: true }).click();
-  await expect(page.getByText("Report submitted. Your submission is saved in history.")).toBeVisible();
-  await expect(page.getByText(task.title)).toBeVisible();
+  const first = await page.request.post("/api/my-day/handoff?date=2026-09-22", {
+    data: { accuracyConfirmed: true, additionalContext: "Completed the customer callback.", idempotencyKey: "legacy_daily_original_fixture" }
+  });
+  expect(first.status()).toBe(200);
   expect(await prisma.staffDailyReport.count({ where: { staffDayId: day.id } })).toBe(1);
   const legacy = await prisma.staffDailyReport.findFirstOrThrow({ where: { staffDayId: day.id } });
   const original = await prisma.reportingRevision.findUniqueOrThrow({ where: { legacyDailyId: legacy.id } });
@@ -616,4 +609,31 @@ test("expectation generation rolls back the complete batch and retries without d
     await prisma.reportingCalendarPolicy.delete({ where: { id: policy.id } });
     if (prior === undefined) delete process.env.REPORTING_EXPECTATIONS_ENABLED; else process.env.REPORTING_EXPECTATIONS_ENABLED = prior;
   }
+});
+
+
+test("staff submit a confirmed past report without creating or closing a StaffDay", async ({ page }) => {
+  const staff = await prisma.user.findUniqueOrThrow({ where: { email: "avery.ops@local.test" } });
+  const manager = await prisma.user.findUniqueOrThrow({ where: { email: "morgan.manager@local.test" } });
+  const date = addReportDays(reportBusinessDate(new Date()), -2);
+  await prisma.reportingExpectation.create({ data: {
+    organizationId: INITIAL_ORGANIZATION.id, subjectUserId: staff.id, reviewerUserId: manager.id, cadence: "DAILY",
+    periodStart: date, periodEnd: addReportDays(date, 1), calendarVersion: draftReportCalendar.version,
+    dueAt: new Date(date + "T23:00:00Z"), reviewBy: new Date(addReportDays(date, 1) + "T18:00:00Z")
+  } });
+  await login(page, staff.email);
+  const original = await prisma.staffDay.findFirst({ where: { userId: staff.id, boardDay: { date: new Date(date + "T00:00:00Z") } } });
+  const list = await (await page.request.get("/api/reports?view=catch-up")).json();
+  expect(list.items).toEqual(expect.arrayContaining([{ date, state: "Missing" }]));
+  const report = await (await page.request.get(`/api/reports?view=prepare&date=${date}&cadence=DAILY`)).json();
+  const input = { action: "submit", date, cadence: "DAILY", context: "Completed the assigned work.", priorities: "",
+    expectedVersion: report.draftVersion, idempotencyKey: "report-catch-up-no-start", accuracyConfirmed: true };
+  const saved = await command(page, input);
+  expect(saved.status).toBe(200);
+  expect((await command(page, input)).data.id).toBe(saved.data.id);
+  const revision = await prisma.reportingRevision.findUniqueOrThrow({ where: { id: saved.data.id } });
+  expect(revision.legacyDailyId).toBeNull();
+  expect(revision.content).toMatchObject({ reportingMode: "CATCH_UP", startDayMissing: true, startDate: date });
+  expect(await prisma.staffDay.findFirst({ where: { userId: staff.id, boardDay: { date: new Date(date + "T00:00:00Z") } } })).toEqual(original);
+  expect((await (await page.request.get("/api/reports?view=catch-up")).json()).items).not.toEqual(expect.arrayContaining([expect.objectContaining({ date })]));
 });
