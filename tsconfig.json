@@ -41,7 +41,15 @@
     ".next-runtime/types/**/*.ts",
     ".next-runtime/dev/types/**/*.ts",
     ".next-lease-calculator-review/types/**/*.ts",
-    ".next-lease-calculator-review/dev/types/**/*.ts"
+    ".next-lease-calculator-review/dev/types/**/*.ts",
+    ".next-retail-home-preview/types/**/*.ts",
+    ".next-retail-home-preview/dev/types/**/*.ts",
+    ".next-local-review-reporting/types/**/*.ts",
+    ".next-local-review-reporting/dev/types/**/*.ts",
+    ".next-local-review-reporting-3217/types/**/*.ts",
+    ".next-local-review-reporting-3217/dev/types/**/*.ts",
+    ".next-local-review-reporting-3214/types/**/*.ts",
+    ".next-local-review-reporting-3214/dev/types/**/*.ts"
   ],
   "exclude": [
     ".next",
