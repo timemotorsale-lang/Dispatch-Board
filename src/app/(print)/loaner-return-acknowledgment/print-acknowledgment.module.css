@@ -1,0 +1,9 @@
+.page { max-width: 46rem; margin: auto; padding: 1.5rem; background: white; color: #172742; overflow-wrap: anywhere; }
+.controls, .facts, .signature { display: flex; flex-wrap: wrap; gap: 0.8rem 1.5rem; }
+.controls { justify-content: space-between; }
+.facts div { flex: 1 1 40%; }
+.facts dt { font-weight: 650; }
+.facts dd { margin: 0; }
+.notes { white-space: pre-wrap; }
+.signature { margin-top: 1.5rem; }
+@media print { .controls { display: none; } .page { padding: 0; color: black; } }

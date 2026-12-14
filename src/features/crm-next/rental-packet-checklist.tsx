@@ -7,14 +7,14 @@ import styles from "./shared-deal-identities.module.css";
 
 export type CheckoutPacketReview = { packet: SalesDocumentJacketView; reviews: { documentId: string; documentType: string; signed: boolean }[]; insuranceId: string };
 
-async function packetRequest(path: string, options?: RequestInit): Promise<SalesDocumentJacketView> {
+export async function packetRequest(path: string, options?: RequestInit): Promise<SalesDocumentJacketView> {
   const response = await fetch(path, { ...options, cache: "no-store" });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || "The checkout packet could not be updated.");
+  if (!response.ok) throw new Error(result.error || "The paperwork could not be updated.");
   return result;
 }
 
-export async function finalizeCheckoutReview({ packet, reviews }: CheckoutPacketReview) {
+export async function finalizePacketReview({ packet, reviews }: Omit<CheckoutPacketReview, "insuranceId">) {
   const path = `/api/sales-documents/${encodeURIComponent(packet.id)}`;
   let current = packet;
   for (const review of reviews) {
