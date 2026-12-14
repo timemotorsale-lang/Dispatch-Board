@@ -9,16 +9,23 @@ import { canUseOwnDeals, isManager } from "@/server/policies/access";
 import { getRetailDmsAccess } from "./access";
 import { getRetailSharedCashDraftIds } from "./shared-cash-terms";
 import { retailOwnedDraftWhere, retailVisibleDraftWhere } from "./workbench-scope";
+import { savedDealSummary } from "@/lib/deal-saved-summary";
+import { record } from "@/lib/deal-dashboard-enterprise";
+import { isDealUnwindPending } from "@/lib/saved-deal-status";
+import { RETAIL_FINANCE_PATHWAYS } from "@/features/retail-dms/routes";
 
 type Scope = NonNullable<Awaited<ReturnType<typeof getRetailDmsAccess>>>;
 
-async function ownActions(user: AuthenticatedUser, scope: Scope) {
+export type RetailWorkArea = "financing" | "products";
+
+async function ownActions(user: AuthenticatedUser, scope: Scope, area?: RetailWorkArea) {
   if (!resolveCrmNextAccess(user, { ownDeals: true }).allowed || !canUseOwnDeals(user)) return null;
   const deals = await prisma.dealDeskDraft.findMany({
-    where: { ...retailOwnedDraftWhere(scope), status: "IN_PROGRESS" },
+    where: { ...retailOwnedDraftWhere(scope), status: area === "products" ? "IN_PROGRESS" : { in: ["IN_PROGRESS", "PENDING"] },
+      ...(area === "financing" ? { pathway: { in: Object.keys(RETAIL_FINANCE_PATHWAYS) } } : area === "products" ? { pathway: "bhph" } : {}) },
     select: {
       id: true, dealNumber: true, customerId: true, customerName: true, vehicleReference: true,
-      updatedAt: true,
+      updatedAt: true, pathway: true, snapshot: true, revision: true, status: true, statusHistory: true,
       continuity: { select: { customerId: true, vehicleId: true, inventoryUnit: { select: { vehicleId: true } } } }
     },
     orderBy: [{ updatedAt: "desc" }, { id: "asc" }], take: 10
@@ -27,7 +34,10 @@ async function ownActions(user: AuthenticatedUser, scope: Scope) {
     const context = deal.continuity;
     if (!context?.inventoryUnit || deal.customerId !== context.customerId ||
         context.vehicleId !== context.inventoryUnit.vehicleId) return [];
-    return [{ id: deal.id, number: deal.dealNumber, buyer: deal.customerName,
+    const snapshot = record(deal.snapshot);
+    return [{ id: deal.id, number: deal.dealNumber, buyer: deal.customerName, pathway: deal.pathway,
+      termsError: savedDealSummary({ ...deal, status: undefined, updatedAt: deal.updatedAt.toISOString(), snapshot }).error,
+      pending: deal.status === "PENDING", unwindPending: isDealUnwindPending(deal.status, deal.statusHistory),
       vehicle: deal.vehicleReference, updatedAt: deal.updatedAt, owner: user.name }];
   });
 }
@@ -79,9 +89,9 @@ async function sharedActions(user: AuthenticatedUser, scope: Scope) {
   }, { isolationLevel: "RepeatableRead" });
 }
 
-export async function readRetailToday(user: AuthenticatedUser) {
+export async function readRetailToday(user: AuthenticatedUser, area?: RetailWorkArea) {
   const scope = await getRetailDmsAccess(user);
   if (!scope) return null;
-  const [actions, decisions, shared] = await Promise.allSettled([ownActions(user, scope), managerDecisions(user, scope), sharedActions(user, scope)]);
+  const [actions, decisions, shared] = await Promise.allSettled([ownActions(user, scope, area), area ? null : managerDecisions(user, scope), sharedActions(user, scope)]);
   return { actions, decisions, shared };
 }

@@ -35,9 +35,16 @@ describe("Retail Today", () => {
   it("restricts draft reads to the owner and the stock cycle at the pilot store", async () => {
     await readRetailToday(manager);
     expect(m.drafts.mock.calls[0][0].where).toMatchObject({
-      ownerUserId: "manager", status: "IN_PROGRESS", continuity: { is: { organizationId: scope.organizationId,
+      ownerUserId: "manager", status: { in: ["IN_PROGRESS", "PENDING"] }, continuity: { is: { organizationId: scope.organizationId,
         inventoryUnit: { is: { organizationId: scope.organizationId, locationId: "store-a" } } } }
     });
+  });
+  it("filters financing and product work before applying the row limit", async () => {
+    await readRetailToday(manager, "financing");
+    expect(m.drafts.mock.lastCall?.[0].where.pathway).toEqual({ in: ["finance", "outside-finance-one-pay", "bhph"] });
+    await readRetailToday(manager, "products");
+    expect(m.drafts.mock.lastCall?.[0].where.pathway).toBe("bhph");
+    expect(m.drafts.mock.lastCall?.[0].where.status).toBe("IN_PROGRESS");
   });
   it("shows independent unexpired requests at the selected store", async () => {
     const future = new Date(Date.now() + 60000).toISOString();

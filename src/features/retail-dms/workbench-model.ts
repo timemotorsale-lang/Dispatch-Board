@@ -34,7 +34,7 @@ export function paperworkRows(jacket: SalesDocumentJacketView) {
       : item.ready ? (proof?.signed ? "Signed and reviewed" : "Reviewed")
       : proof?.source === "GENERATED" ? "Generated" : proof?.signed ? "Signed, awaiting review"
       : proof ? "Awaiting review" : item.required ? "Missing" : "Optional";
-    return { id: item.id, label: item.label, state, note: item.workStatus?.note || item.blocker || "",
+    return { id: item.id, label: item.label, state, note: item.workStatus?.note || "",
       needsAction: !item.notNeeded && !item.waiver && (Boolean(item.required && !item.ready) || item.workStatus?.status === "CORRECTION"),
       href: dealDocumentHref(jacket.id, item.id) };
   });

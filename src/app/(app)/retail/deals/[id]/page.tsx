@@ -5,6 +5,7 @@ import { requireCurrentUser } from "@/server/auth/current-user";
 import { readRetailWorkbench } from "@/server/retail-dms/workbench";
 import { tradeReconciliationReminder } from "@/features/retail-dms/workbench-model";
 import { WorkbenchCashTerms, WorkbenchHandoff, WorkbenchOperations } from "@/features/retail-dms/workbench-tools";
+import { RETAIL_FINANCE_PATHWAYS, retailDealEditor } from "@/features/retail-dms/routes";
 import styles from "./workbench.module.css";
 
 const when = (date: Date | string) => new Intl.DateTimeFormat("en-US", {
@@ -41,6 +42,11 @@ export default async function RetailDealPage({ params }: { params: Promise<{ id:
         {deal.highlights.slice(0, 1).map(line => <div key={line.label}><dt>{line.label}</dt><dd>{line.value}</dd></div>)}
       </dl>
     </header>
+    {deal.own && deal.status === "IN_PROGRESS" && !deal.action.href?.startsWith("#deal-history") && <nav className={styles.dealLinks} aria-label="Deal work areas">
+      <Link href={retailDealEditor(id)} prefetch={false}>{Object.hasOwn(RETAIL_FINANCE_PATHWAYS, deal.pathwayId) ? "Financing terms" : "Desk deal"}</Link>
+      {deal.pathwayId === "bhph" && <Link href={retailDealEditor(id, "products")} prefetch={false}>Products &amp; accessories</Link>}
+      {deal.canReadPaperwork && <Link href={retailDealEditor(id, "documents")} prefetch={false}>Deal documents</Link>}
+    </nav>}
     <section className={styles.next} aria-label="Next action"><h2>{deal.action.label}</h2>
       <p>{deal.action.detail}</p>{deal.action.href && <Link href={deal.action.href} prefetch={false}>{deal.action.label}</Link>}
     </section>

@@ -41,13 +41,32 @@ export function RetailHomeSearch({ query, store }: { query: string; store: boole
   </form>;
 }
 
-export function RetailWorklist({ rows, date, viewerKey, store, canSeeStore, incomplete }: {
+export function RetailToolDirectory({ tools }: { tools: { title: string; href: string }[] }) {
+  const [query, setQuery] = useState("");
+  const matches = tools.filter(tool => tool.title.toLowerCase().includes(query.trim().toLowerCase()));
+  return <details className={styles.directory}>
+    <summary>All tools</summary>
+    <div className={styles.directoryContents}>
+      <label>Find a tool<input type="search" value={query} onChange={event => setQuery(event.target.value)} /></label>
+      {matches.length ? <ul>{matches.map(tool => <li key={tool.title}><Link href={tool.href} prefetch={false} onClick={event => {
+        const menu = event.currentTarget.closest("details"); if (menu) menu.open = false;
+      }}>{tool.title}</Link></li>)}</ul> : <p role="status">No matching tools.</p>}
+    </div>
+  </details>;
+}
+
+export function RetailWorklist({ rows, date, viewerKey, store, canSeeStore, incomplete, area, title }: {
   rows: RetailWorkRow[]; date: string; viewerKey: string; store: boolean; canSeeStore: boolean; incomplete: boolean;
+  area?: string; title?: string;
 }) {
   const key = "retail:opened:" + viewerKey;
   const recent = useSyncExternalStore(subscribe, () => recentSnapshot(key), () => "[]");
   const [expanded, setExpanded] = useState(false);
   const groups = groupRetailWork(rows, date, parseRecent(recent), expanded);
+  const scopeHref = (storeView: boolean) => {
+    const query = new URLSearchParams({ ...(area ? { area } : {}), ...(storeView ? { view: "store" } : {}) });
+    return query.size ? "/retail?" + query : "/retail";
+  };
   function track(id: string) {
     try {
       window.sessionStorage.setItem(key, JSON.stringify([id, ...parseRecent(recentSnapshot(key)).filter(item => item !== id)].slice(0, 10)));
@@ -56,22 +75,25 @@ export function RetailWorklist({ rows, date, viewerKey, store, canSeeStore, inco
   }
   return <section className={styles.panel} aria-labelledby="retail-work">
     <div className={styles.panelHeader}>
-      <h2 id="retail-work">{store ? "Store work" : "My work"}</h2>
+      <h2 id="retail-work">{title ?? (store ? "Store work" : "My work")}</h2>
       {canSeeStore && <nav className={styles.scope} aria-label="Worklist scope">
-        <Link aria-current={!store ? "page" : undefined} href="/retail">Mine</Link>
-        <Link aria-current={store ? "page" : undefined} href="/retail?view=store">Store</Link>
+        <Link aria-current={!store ? "page" : undefined} href={scopeHref(false)}>Mine</Link>
+        <Link aria-current={store ? "page" : undefined} href={scopeHref(true)}>Store</Link>
       </nav>}
     </div>
-    {incomplete && <p className={styles.quiet} role="status">Some work is temporarily unavailable. <Link href={store ? "/retail?view=store" : "/retail"}>Reload worklist</Link></p>}
+    {incomplete && <p className={styles.quiet} role="status">Some work is temporarily unavailable. <Link href={scopeHref(store)}>Reload worklist</Link></p>}
     {rows.length ? <table className={styles.workTable}>
-      <thead><tr><th scope="col">Record</th><th scope="col">When</th><th scope="col">Action</th></tr></thead>
+      <thead><tr><th scope="col">Record</th><th scope="col" className={styles.nextCell}>Next step</th><th scope="col">When</th><th scope="col">Action</th></tr></thead>
       {groups.filter(group => group.rows.length > 0).map(group => <tbody key={group.heading}>
-        <tr className={styles.group}><th scope="rowgroup" colSpan={3}>{group.heading}</th></tr>
+        <tr className={styles.group}><th scope="rowgroup" colSpan={4}>{group.heading}</th></tr>
         {group.rows.map(row => {
           const Icon = row.id.startsWith("appointment:") ? CalendarDays : row.id.startsWith("deal:") ? Tag : ClipboardList;
           return <tr key={row.id} className={styles.workRow}>
-            <th scope="row"><div className={styles.record}><Icon size={17} aria-hidden="true" /><div><strong>{row.title}</strong>
-              {(row.context || (store && row.owner)) && <small>{[row.context, store && row.owner].filter(Boolean).join(" · ")}</small>}</div></div></th>
+            <th scope="row"><div className={styles.record}><Icon size={17} aria-hidden="true" /><div><strong>{row.recordHref
+              ? <Link href={row.recordHref} onClick={() => track(row.id)} prefetch={false}>{row.title}</Link> : row.title}</strong>
+              {(row.context || (store && row.owner)) && <small>{[row.context, store && row.owner].filter(Boolean).join(" · ")}</small>}
+              {row.next && <small className={styles.mobileNext}>{row.next}</small>}</div></div></th>
+            <td className={styles.nextCell}>{row.next || "—"}</td>
             <td className={styles.when}>{row.timeLabel}</td>
             <td><Link href={row.href} onClick={() => track(row.id)} prefetch={false} aria-label={row.action + " · " + row.title}>{row.action}</Link></td>
           </tr>;
