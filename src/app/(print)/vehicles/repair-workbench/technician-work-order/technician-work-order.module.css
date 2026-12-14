@@ -42,6 +42,12 @@ nav.controls { margin-bottom: 0.65rem; font-size: 0.86rem; }
 .details { margin-top: 0.55rem; }
 .details summary { cursor: pointer; }
 .printNotes { display: none; }
+.diagnosisForm { margin-top: 0.5rem; }
+.diagnosisForm textarea { display: block; width: 100%; margin-block: 0.25rem 0.5rem; }
+.diagnosisUpdates { list-style: none; padding: 0; margin: 0 0 0.5rem; display: grid; gap: 0.4rem; }
+.diagnosisUpdates li { padding: 0.45rem 0.6rem; border-radius: 5px; background: #eef3fa; }
+.diagnosisUpdates small { color: #52647d; }
+.diagnosisUpdates p { margin: 0.15rem 0 0; white-space: pre-wrap; }
 
 @media print {
   :global(html:not([data-technician-print-approved])) .page { display: none; }

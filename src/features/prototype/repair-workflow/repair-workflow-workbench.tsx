@@ -210,6 +210,12 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
     work.events.some(event => event.reason === "RECON_VENDOR_FOLLOW_UP_CREATED" && event.internalNotes?.startsWith(`Corrective work for vendor QC exception ${vendorFailureId}.`))));
   const vendorPlanHref = `/vehicles/shop-planning?${new URLSearchParams({ repairOrderId: order.id, returnTo: home, ...(vendorFollowUp ? { vendorFollowUp: "1" } : {}) })}${vendorFollowUp ? "#repair-planning-step-2" : ""}`;
   const diagnosisHref = `${repairReviewHref(order.id, "diagnosis", context)}#repair-workflow-action`;
+  const canOpenDiagnosticSheet = !closed && !order.releaseAuthorization && !activeVendor && !findings &&
+    ["INTAKE", "DIAGNOSIS", "AUTHORIZATION"].includes(order.stage) && (!estimate || order.stage === "DIAGNOSIS") &&
+    Boolean(order.serviceVisit.concernSummary.trim());
+  const diagnosticSheetHref = `/vehicles/repair-workbench/technician-work-order?${new URLSearchParams({
+    repairOrderId: order.id, returnTo: repairReviewHref(order.id, selected, context),
+  })}`;
   const openRouting = (label: string, detail: string) => { nextAction = { label, detail, href: "#recon-path-options" }; };
   if (!closed && inventoryRecon) {
     if (activeVendor) {
@@ -325,8 +331,12 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
     }
     if (selected === "diagnosis" && current === "diagnosis") {
       if (compactDiagnosis && diagnosisWork) {
-        return <RepairDiagnosisWork repairOrderId={order.id} vehicleId={order.vehicle.id} version={order.version}
-          concern={order.serviceVisit.concernSummary} initiallyVendor={chosenPath?.value === "OUTSIDE_VENDOR"} inHouseInconclusive={routing?.inconclusive} {...diagnosisWork} />;
+        return <>
+          {canOpenDiagnosticSheet && diagnosisWork.request?.route !== "OUTSIDE_VENDOR" && routing?.custody !== "AT_VENDOR" &&
+            <p><Link href={diagnosticSheetHref}>Open diagnostic work order</Link></p>}
+          <RepairDiagnosisWork repairOrderId={order.id} vehicleId={order.vehicle.id} version={order.version}
+            concern={order.serviceVisit.concernSummary} initiallyVendor={chosenPath?.value === "OUTSIDE_VENDOR"} inHouseInconclusive={routing?.inconclusive} {...diagnosisWork} />
+        </>;
       }
       if (chosenPath?.value === "INSPECTION_ONLY") {
         const inspection = order.inspectionVersions[0];
@@ -387,7 +397,10 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
       });
       const authorizationHref = repairReviewHref(order.id, "authorization", context);
       const planningHref = `/vehicles/shop-planning?${new URLSearchParams({ repairOrderId: order.id, returnTo: authorizationHref })}`;
-      tool = <CustomerRepairAuthorization
+      tool = <>
+        {canOpenDiagnosticSheet &&
+          <p><Link href={diagnosticSheetHref}>Open diagnostic work order</Link></p>}
+        <CustomerRepairAuthorization
         repairOrderId={order.id}
         version={order.version}
         concern={order.serviceVisit.concernSummary}
@@ -407,7 +420,8 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
         laborGuideHref={repairLaborGuideHref(order.id, authorizationHref, resume?.draftId)}
         planningHref={planningHref}
         continueHref={home}
-      />;
+        />
+      </>;
     }
     else if (selected === "qc") {
       const canOpen = canOpenRepairQc(order);
@@ -519,7 +533,9 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
         </div>
         <Link href={repairReviewHref(order.id, selected, { ...context, repairJobId, repairAction })}>Back to repair task</Link>
       </section> : <p role="status">Parts operations are unavailable for this repair order or your role. <Link href={home}>Back to repair task</Link></p>
-      : tool;
+      : canOpenDiagnosticSheet && !supportingTool && selected === "inspection"
+        ? <><p><Link href={diagnosticSheetHref}>Open diagnostic work order</Link></p>{tool}</>
+        : tool;
   return <RepairWorkflowFrame
     recordedWork={<RepairRecordedWork order={order} awaitingDiagnosis={Boolean(diagnosisWork?.request)} />}
     stepStatus={repairWorkflowEvidence(order)}

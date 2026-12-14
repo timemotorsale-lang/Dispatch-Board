@@ -3,12 +3,19 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import TechnicianWorkOrderPage from "@/app/(print)/vehicles/repair-workbench/technician-work-order/page";
 import { renderToStaticMarkup } from "@/tests/helpers/render-with-app-router";
 
-const mocks = vi.hoisted(() => ({ currentUser: vi.fn(), readOrder: vi.fn(), restriction: vi.fn(), instructions: vi.fn(), printCheck: vi.fn() }));
+const mocks = vi.hoisted(() => ({ currentUser: vi.fn(), readOrder: vi.fn(), restriction: vi.fn(), instructions: vi.fn(), printCheck: vi.fn(), diagnosis: vi.fn(), consent: vi.fn(), updates: vi.fn() }));
 vi.mock("@/server/auth/current-user", () => ({ requireCurrentUser: mocks.currentUser }));
+vi.mock("@/server/db/client", () => ({ prisma: {} }));
 vi.mock("@/server/shop-planning/service", () => ({
   getTechnicianWorkOrderDetail: mocks.readOrder,
   repairJobCreationRestriction: mocks.restriction,
   readTechnicianInstructions: mocks.instructions,
+  getDiagnosisWorkbench: mocks.diagnosis,
+  readDiagnosisUpdates: mocks.updates,
+}));
+vi.mock("@/server/repair-order/diagnostic-authorization", async importOriginal => ({
+  ...await importOriginal<typeof import("@/server/repair-order/diagnostic-authorization")>(),
+  readDiagnosticConsent: mocks.consent,
 }));
 vi.mock("@/features/prototype/repair-workflow/print-technician-work-order", async importOriginal => {
   const { PrintTechnicianWorkOrder } = await importOriginal<typeof import("@/features/prototype/repair-workflow/print-technician-work-order")>();
@@ -51,6 +58,7 @@ describe("Technician work order page", () => {
     mocks.currentUser.mockResolvedValue(actor);
     mocks.readOrder.mockResolvedValue(order);
     mocks.instructions.mockResolvedValue([]);
+    mocks.updates.mockResolvedValue([]);
   });
 
   it("prints current saved scope with instructions and omits parts administration, superseded and cancelled jobs", async () => {
@@ -189,5 +197,90 @@ describe("Technician work order page", () => {
   it("does not render an order outside the actor's read scope", async () => {
     mocks.readOrder.mockRejectedValue(new Error("Location access is required"));
     await expect(renderPage()).rejects.toThrow("Order unavailable");
+  });
+
+  const preEstimate = { ...order, stage: "DIAGNOSIS", version: 5, estimateVersions: [], repairJobs: [],
+    serviceVisit: { ...order.serviceVisit, sourceSnapshot: { diagnosticAuthorizationRequired: true } } };
+  const request = { route: "IN_HOUSE", instructions: "Verify the stall. Check the charging system.", assigneeId: "tech", assigneeName: "Casey" };
+
+  it("opens the same saved diagnosis scope before an estimate and rechecks it on print", async () => {
+    mocks.readOrder.mockResolvedValue(preEstimate);
+    mocks.diagnosis.mockResolvedValue({ request, canRecord: true });
+    mocks.consent.mockResolvedValue({ feeCents: 0, concern: preEstimate.serviceVisit.concernSummary });
+    const html = await renderPage();
+    for (const value of ["Diagnosis only", "Verify the stall.", "Assigned to Casey", "Record findings", "#repair-diagnosis-form",
+      "require separate approval", "Print technician work order"]) expect(html).toContain(value);
+    expect(html).not.toContain("Approved jobs");
+    const verify = mocks.printCheck.mock.calls[0][0];
+    await expect(verify()).resolves.toBe(true);
+    mocks.diagnosis.mockResolvedValue({ request: { ...request, instructions: "New scope" }, canRecord: true });
+    await expect(verify()).resolves.toBe(false);
+    mocks.diagnosis.mockResolvedValue({ request, canRecord: true });
+    mocks.consent.mockResolvedValue({ feeCents: 0, concern: "Older concern" });
+    await expect(verify()).resolves.toBe(false);
+    expect(await renderPage()).toContain("Diagnostic authorization is pending");
+    expect(await renderPage()).not.toContain(">Record findings<");
+  });
+
+  it("offers a draft at intake without implying work is approved", async () => {
+    mocks.readOrder.mockResolvedValue({ ...preEstimate, stage: "INTAKE" });
+    const html = await renderPage();
+    expect(html).toContain("Diagnostic worksheet");
+    expect(html).toContain("Do not begin testing");
+    expect(html).toContain("Review diagnostic authorization");
+    expect(mocks.diagnosis).not.toHaveBeenCalled();
+  });
+
+  it("lets a viewer read the request without offering a findings action", async () => {
+    mocks.readOrder.mockResolvedValue(preEstimate);
+    mocks.diagnosis.mockResolvedValue({ request, canRecord: false });
+    mocks.consent.mockResolvedValue({ feeCents: 5000, concern: preEstimate.serviceVisit.concernSummary });
+    const html = await renderPage();
+    expect(html).toContain(request.instructions);
+    expect(html).not.toContain(">Record findings<");
+    expect(html).not.toContain("Technician updates");
+  });
+
+  it("shows the same internal update to the advisor and technician with distinct controls", async () => {
+    mocks.readOrder.mockResolvedValue(preEstimate);
+    mocks.consent.mockResolvedValue({ feeCents: 5000, concern: preEstimate.serviceVisit.concernSummary });
+    mocks.updates.mockResolvedValue([{ id: "note", text: "Waiting for the stall to recur.", author: "Casey", at: "2026-12-13T15:00:00Z" }]);
+    mocks.diagnosis.mockResolvedValue({ request, canViewUpdates: true, canRequest: true, canRecord: true });
+    const advisor = await renderPage();
+    expect(advisor).toContain("Edit instructions");
+    expect(advisor).toContain("Waiting for the stall to recur.");
+    expect(advisor).not.toContain("Add update");
+    mocks.currentUser.mockResolvedValue({ ...actor, id: "tech", roles: ["Mechanic"] });
+    mocks.diagnosis.mockResolvedValue({ request, canViewUpdates: true, canPostUpdate: true, canRecord: true });
+    const technician = await renderPage();
+    expect(technician).toContain("Add update");
+    expect(technician).toContain("Record findings");
+    expect(technician).not.toContain("Edit instructions");
+  });
+
+  it("offers the advisor a manual entry only when a new diagnosis request can be saved", async () => {
+    mocks.readOrder.mockResolvedValue(preEstimate);
+    mocks.consent.mockResolvedValue({ feeCents: 5000, concern: preEstimate.serviceVisit.concernSummary });
+    mocks.diagnosis.mockResolvedValue({ request: null, canRequest: true });
+    const html = await renderPage("/vehicles/repair-workbench?repairOrderId=ro-1&reconPath=BODYWORK");
+    expect(html).toContain("Create diagnostic work order");
+    expect(html).toContain("repairOrderId=ro-1&amp;step=diagnosis#repair-diagnosis-form");
+    mocks.diagnosis.mockResolvedValue({ request: null, canRequest: false });
+    expect(await renderPage()).not.toContain("Create diagnostic work order");
+  });
+
+  it("keeps vendor routing out of the in-house worksheet and suppresses stale requests after findings", async () => {
+    mocks.readOrder.mockResolvedValue(preEstimate);
+    mocks.diagnosis.mockResolvedValue({ request: { ...request, route: "OUTSIDE_VENDOR" }, canRecord: false });
+    const html = await renderPage();
+    expect(html).toContain("Outside diagnosis requested");
+    expect(html).not.toContain("Print technician work order");
+    mocks.readOrder.mockResolvedValue({ ...preEstimate, diagnosisVersions: [{ id: "saved" }], stage: "ESTIMATE" });
+    const completed = await renderPage();
+    expect(completed).toContain("Findings recorded");
+    expect(completed).not.toContain("Assigned to Casey");
+    mocks.updates.mockResolvedValue([{ id: "saved-note", text: "Prior diagnosis update", author: "Casey", at: "2026-12-13T15:00:00Z" }]);
+    expect(await renderPage()).toContain("Prior diagnosis update");
+    expect(await renderPage()).not.toContain("Add update");
   });
 });
