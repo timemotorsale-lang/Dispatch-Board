@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { TimeMotorSalesLogo } from "@/components/brand/time-motor-sales-logo";
+import { CLAIM_AUTHORIZATION_HEADER as dealership } from "@/lib/claim-customer-authorization";
 import { loanerConditionItems, type LoanerConditionKey } from "@/lib/loaner-return-inspection";
 import { getDealsUser } from "@/server/auth/workflow-user";
 import { readLoanerAcknowledgment } from "@/server/deal-continuity/service";
@@ -17,8 +19,22 @@ export default async function LoanerReturnAcknowledgment({ searchParams }: { sea
       <Link href={`/crm-next/deals/start?${new URLSearchParams({ draftId, rentalAction: "COMPLETE" })}#rental-checkout`}>Back to loaner return</Link>
       <PrintAcknowledgment />
     </nav>
-    <h1>Loaner Return Condition Acknowledgment</h1>
-    <p>Time Motor Sales · Deal #{document.dealNumber}</p>
+    <header>
+      <div className={styles.letterhead}>
+        <TimeMotorSalesLogo className={styles.logo} decorative priority />
+        <address className={styles.contact}>
+          <strong>{dealership.name}</strong>
+          <span>{dealership.address}</span>
+          <span className={styles.contactLinks}>
+            <a href={`tel:+1${dealership.phone.replace(/\D/g, "")}`}>{dealership.phone}</a>
+            <a href={`https://${dealership.website}`}>{dealership.website}</a>
+            <a href={`mailto:${dealership.email}`}>{dealership.email}</a>
+          </span>
+        </address>
+      </div>
+      <h1>Loaner Return Condition Acknowledgment</h1>
+      <p>Deal #{document.dealNumber}</p>
+    </header>
     <dl className={styles.facts}>
       <div><dt>Renter</dt><dd>{document.customer}</dd></div><div><dt>Vehicle</dt><dd>{document.vehicle}</dd></div>
       <div><dt>Returned</dt><dd>{date(document.returnedAt)} CT</dd></div><div><dt>Inspection recorded</dt><dd>{date(document.inspectedAt)} CT</dd></div>

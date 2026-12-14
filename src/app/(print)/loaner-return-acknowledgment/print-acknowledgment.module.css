@@ -1,9 +1,21 @@
 .page { max-width: 46rem; margin: auto; padding: 1.5rem; background: white; color: #172742; overflow-wrap: anywhere; }
 .controls, .facts, .signature { display: flex; flex-wrap: wrap; gap: 0.8rem 1.5rem; }
 .controls { justify-content: space-between; }
+.letterhead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.65rem 1.5rem; margin-top: 1rem; padding-bottom: 0.8rem; border-bottom: 1px solid #bec8d4; }
+.logo { display: block; width: min(100%, 13rem); height: auto; }
+.contact { min-width: 0; font-size: 0.8rem; font-style: normal; line-height: 1.4; }
+.contact > strong, .contact > span { display: block; }
+.contact > .contactLinks { display: flex; flex-wrap: wrap; gap: 0.15rem 0.7rem; }
+.contact a { color: inherit; }
 .facts div { flex: 1 1 40%; }
 .facts dt { font-weight: 650; }
 .facts dd { margin: 0; }
 .notes { white-space: pre-wrap; }
 .signature { margin-top: 1.5rem; }
-@media print { .controls { display: none; } .page { padding: 0; color: black; } }
+@media print {
+  .controls { display: none; }
+  .page { max-width: none; padding: 0; color: black; }
+  .page > header, .signature { break-inside: avoid; }
+  .letterhead { margin-top: 0; }
+  .contact a { text-decoration: none; }
+}
