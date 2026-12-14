@@ -100,4 +100,18 @@ describe("compact Retail DMS worklist", () => {
     const grouped = groupRetailWork([today, progress, recent, recent], day, ["unknown", "recent", "due", "recent"]);
     expect(grouped.map(group => group.rows.map(item => item.id))).toEqual([["due"], ["other"], ["recent"]]);
   });
+
+  it("links owned financing and BHPH products to exact sections, but keeps a pending unwind in review", async () => {
+    const draft = { number: 42, buyer: "Buyer", vehicle: "Vehicle", owner: "Staff", updatedAt: at, termsError: "" };
+    m.today.mockResolvedValue({ actions: fulfilled([
+      { ...draft, id: "loan", pathway: "bhph", pending: false },
+      { ...draft, id: "pending", pathway: "finance", pending: true, unwindPending: true },
+    ]), shared: fulfilled(null), decisions: fulfilled(null) });
+    const { rows } = await readRetailHome(actor, scope, false, at, "financing");
+    expect(rows[0]).toMatchObject({ href: "/crm-next/deals/start?draftId=loan&section=terms", recordHref: "/retail/deals/loan",
+      productsHref: "/crm-next/deals/start?draftId=loan&section=terms&focus=products", finance: true });
+    expect(rows[1]).toMatchObject({ href: "/retail/deals/pending", attention: true, next: "Review the pending unwind" });
+    expect(rows[1].productsHref).toBeUndefined();
+    expect(groupRetailWork(rows, day, ["deal:pending"])[0].rows).toEqual([rows[1]]);
+  });
 });

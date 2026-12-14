@@ -1,12 +1,18 @@
 import { NextResponse } from "next/server";
+import { isTrustedAppMutation } from "@/lib/app-request-origin";
 import { getCurrentUser } from "@/server/auth/current-user";
 import { EnterpriseCommandConflictError } from "@/server/enterprise-command/domain";
 import { reconRoutingActions, type DiagnosisWorkAction } from "@/lib/repair-diagnosis-request";
-import { saveRepairDiagnosisWork } from "@/server/shop-planning/service";
+import { saveDiagnosisCommunication, saveRepairDiagnosisWork } from "@/server/shop-planning/service";
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const body = await request.json().catch(() => null);
+    if (body?.action === "instructions" || body?.action === "update") {
+      if (!isTrustedAppMutation(request)) return NextResponse.json({ error: "Open the diagnostic work order in this app before saving." }, { status: 403 });
+      const result = await saveDiagnosisCommunication(await getCurrentUser(), (await params).id, body);
+      return NextResponse.json(result, { status: result.duplicate ? 200 : 201 });
+    }
     if (!(["request", "findings", ...reconRoutingActions] as unknown[]).includes(body?.action)) throw new Error("Choose a valid diagnosis or recon routing action.");
     const { id } = await params;
     const result = await saveRepairDiagnosisWork(await getCurrentUser(), id, body.action as DiagnosisWorkAction, body);

@@ -49,7 +49,15 @@
     ".next-local-review-reporting-3217/types/**/*.ts",
     ".next-local-review-reporting-3217/dev/types/**/*.ts",
     ".next-local-review-reporting-3214/types/**/*.ts",
-    ".next-local-review-reporting-3214/dev/types/**/*.ts"
+    ".next-local-review-reporting-3214/dev/types/**/*.ts",
+    ".next-e2e-diagnostic/types/**/*.ts",
+    ".next-e2e-diagnostic/dev/types/**/*.ts",
+    ".next-local-review-reporting-3225/types/**/*.ts",
+    ".next-local-review-reporting-3225/dev/types/**/*.ts",
+    ".next-local-review-reporting-3226/types/**/*.ts",
+    ".next-local-review-reporting-3226/dev/types/**/*.ts",
+    ".next-local-review-reporting-3336/types/**/*.ts",
+    ".next-local-review-reporting-3336/dev/types/**/*.ts"
   ],
   "exclude": [
     ".next",

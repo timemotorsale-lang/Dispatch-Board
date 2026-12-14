@@ -4,6 +4,8 @@ import { reconRoutingActions, type DiagnosisRequest, type DiagnosisWorkAction, t
 
 export const SAVE_DIAGNOSIS_REQUEST = "SAVE_DIAGNOSIS_REQUEST";
 export const RECORD_DIAGNOSIS_FINDINGS = "RECORD_DIAGNOSIS_FINDINGS";
+export const RECORD_DIAGNOSIS_UPDATE = "RECORD_DIAGNOSIS_UPDATE";
+export const DIAGNOSIS_UPDATE_SUBJECT = "REPAIR_ORDER_DIAGNOSIS_UPDATE";
 
 export const routingCommand = {
   inconclusive: "RECORD_RECON_DIAGNOSIS_INCONCLUSIVE",
@@ -114,6 +116,18 @@ function text(value: unknown, label: string, max: number, optional = false) {
   if (!answer && !optional) throw new Error(`${label} is required.`);
   if (answer.length > max) throw new Error(`${label} must be ${max} characters or fewer.`);
   return answer;
+}
+
+export function normalizeDiagnosisCommunication(value: unknown) {
+  const raw = object(value);
+  if (raw.action !== "instructions" && raw.action !== "update") throw new Error("Choose a diagnosis communication action.");
+  if (typeof raw.expectedVersion !== "number" || !Number.isInteger(raw.expectedVersion) || raw.expectedVersion < 0) throw new Error("Reload the repair order before saving.");
+  return {
+    action: raw.action,
+    expectedVersion: raw.expectedVersion,
+    idempotencyKey: text(raw.idempotencyKey, "Save reference", 200),
+    text: text(raw.text, raw.action === "instructions" ? "Advisor instructions" : "Technician update", 1000),
+  };
 }
 
 export function normalizeDiagnosisWork(action: DiagnosisWorkAction, value: unknown) {

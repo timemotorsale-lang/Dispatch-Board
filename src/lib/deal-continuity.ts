@@ -1,3 +1,5 @@
+import { normalizeLoanerCondition } from "./loaner-return-inspection";
+
 export type DealCustomerChoice = {
   id: string; name: string; customerNumber: string; phone: string; email: string;
   dealPrefill?: { address?: string; dateOfBirth?: string; idLast4?: string; idState?: string; idType?: string; ssnLast4?: string };
@@ -51,7 +53,7 @@ export function normalizeVehicleUseCommand(raw: Record<string, unknown>) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Enter a valid vehicle-use request.");
   const activate = raw.action === "ACTIVATE";
   const action = activate ? "HANDOFF" : String(raw.action ?? "");
-  if (!["RESERVE", "HANDOFF", "RETURN", "EXTEND", "CANCEL", "COMPLETE"].includes(action)) throw new Error("Choose a supported vehicle-use action.");
+  if (!["RESERVE", "HANDOFF", "RETURN", "EXTEND", "CANCEL", "COMPLETE", "INSPECT_RETURN"].includes(action)) throw new Error("Choose a supported vehicle-use action.");
   const operationKey = String(raw.operationKey ?? "").trim();
   if (!/^[a-zA-Z0-9-]{8,100}$/.test(operationKey)) throw new Error("A stable request reference is required.");
   const historicalHandoff = action === "HANDOFF" && raw.historicalHandoff === true;
@@ -75,10 +77,16 @@ export function normalizeVehicleUseCommand(raw: Record<string, unknown>) {
   if (cancelDraft && raw.noHandoffConfirmed !== true) throw new Error("Confirm the vehicle was never handed over before cancelling this draft.");
   if (!activate && !cancelDraft && action !== "RESERVE" && (!String(raw.bookingId ?? "").trim() || !Number.isSafeInteger(Number(raw.expectedVersion)) || Number(raw.expectedVersion) < 1)) throw new Error("Reload the assignment before recording this action.");
   if (activate && raw.bookingId) throw new Error("Use the existing reserved checkout instead of creating another rental.");
+  const loanerInspection = action === "INSPECT_RETURN" || action === "COMPLETE" && raw.loanerInspection !== undefined
+    ? normalizeLoanerCondition(raw.loanerInspection) : undefined;
+  if (action === "INSPECT_RETURN" && !loanerInspection?.hasIssue) throw new Error("Use Complete Loaner for a satisfactory condition check.");
+  if (action === "COMPLETE" && loanerInspection && (loanerInspection.hasIssue || raw.noChargeConfirmed !== true)) {
+    throw new Error("Confirm all condition items are OK and no charges or deposits need settlement.");
+  }
   const completion = action === "COMPLETE" ? {
     inspected: raw.inspected === true,
     settlementReference: String(raw.settlementReference ?? "").trim().slice(0, 500),
     settlementException: raw.settlementException === true
   } : null;
-  return { activate, action, operationKey, reason, startsAt, expectedReturnAt, occurredAt, bookingId: String(raw.bookingId ?? ""), expectedVersion: activate ? 1 : action === "RESERVE" || cancelDraft ? 0 : Number(raw.expectedVersion), agreementJacketId: String(raw.agreementJacketId ?? ""), evidence, odometer, fuel: String(raw.fuel ?? "").trim().slice(0, 100), condition: String(raw.condition ?? "").trim().slice(0, 1000), recipient: String(raw.recipient ?? "").trim().slice(0, 200), keysVerified: raw.keysVerified === true, driverVerified: raw.driverVerified === true, ...(completion ? { completion } : {}), ...(historicalHandoff ? { historicalHandoff } : {}), ...(cancelDraft && Number.isInteger(raw.draftRevision) ? { draftRevision: Number(raw.draftRevision) } : {}) };
+  return { activate, action, operationKey, reason, startsAt, expectedReturnAt, occurredAt, bookingId: String(raw.bookingId ?? ""), expectedVersion: activate ? 1 : action === "RESERVE" || cancelDraft ? 0 : Number(raw.expectedVersion), agreementJacketId: String(raw.agreementJacketId ?? ""), evidence, odometer, fuel: String(raw.fuel ?? "").trim().slice(0, 100), condition: String(raw.condition ?? "").trim().slice(0, 1000), recipient: String(raw.recipient ?? "").trim().slice(0, 200), keysVerified: raw.keysVerified === true, driverVerified: raw.driverVerified === true, ...(completion ? { completion } : {}), ...(loanerInspection ? { loanerInspection } : {}), ...(action === "COMPLETE" && raw.conditionIssueResolved === true ? { conditionIssueResolved: true } : {}), ...(historicalHandoff ? { historicalHandoff } : {}), ...(cancelDraft && Number.isInteger(raw.draftRevision) ? { draftRevision: Number(raw.draftRevision) } : {}) };
 }

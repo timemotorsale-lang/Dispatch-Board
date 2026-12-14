@@ -17,7 +17,7 @@ import { createEnterpriseCommandRepository,type EnterpriseCommandRepository } fr
 import { evaluateVehicleOperationsFeature } from "@/server/enterprise-command/service";
 import { assertVehicleCapability, evaluateVehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
 import type { DiagnosisRequest, DiagnosisWorkAction } from "@/lib/repair-diagnosis-request";
-import { normalizeDiagnosisWork, RECORD_DIAGNOSIS_FINDINGS, routingCommand, SAVE_DIAGNOSIS_REQUEST } from "./diagnosis-request";
+import { DIAGNOSIS_UPDATE_SUBJECT, normalizeDiagnosisCommunication, normalizeDiagnosisWork, RECORD_DIAGNOSIS_FINDINGS, RECORD_DIAGNOSIS_UPDATE, routingCommand, SAVE_DIAGNOSIS_REQUEST } from "./diagnosis-request";
 import { assertAuthenticatedUser } from "@/server/policies/access";
 import { normalizeAuthorization,normalizeDiagnosis,normalizeDirectRepairScope,normalizeEstimate,normalizeInspection,normalizeJob } from "./domain";
 import { normalizeTechnicianInstruction, RECORD_TECHNICIAN_INSTRUCTION, TECHNICIAN_INSTRUCTION_SUBJECT } from "./technician-instruction";
@@ -103,7 +103,8 @@ export async function repairJobCreationRestriction(user: AuthenticatedUser, loca
 }
 
 /** Workbench callers have already read the scoped order using getShopPlanningDetail. */
-export async function getDiagnosisWorkbench(user: AuthenticatedUser, order: NonNullable<Awaited<ReturnType<ShopPlanningRepository["get"]>>>, input: Dependencies = {}) {
+export async function getDiagnosisWorkbench(user: AuthenticatedUser, order: Pick<NonNullable<Awaited<ReturnType<ShopPlanningRepository["get"]>>>,
+  "id" | "origin" | "vehicle" | "locationId" | "operatingState" | "stage" | "stateReason">, input: Dependencies = {}) {
   const context = deps(input);
   const [access, request] = await Promise.all([
     diagnosisAccess(user, order.locationId, context),
@@ -115,10 +116,47 @@ export async function getDiagnosisWorkbench(user: AuthenticatedUser, order: NonN
   const currentRequest = request && "history" in request ? request.request : request;
   const editable = access.read && access.enabled && order.operatingState !== "BLOCKED" && order.stage === "DIAGNOSIS";
   const canRequest = editable && access.manage && routing?.custody !== "AT_VENDOR";
+  const assignedTechnician = isAssignedDiagnostician(user, currentRequest, access.technician);
+  const inHouse = currentRequest?.route === "IN_HOUSE" && routing?.custody !== "AT_VENDOR";
   const canRecord = editable && Boolean(currentRequest && (access.manage || isAssignedDiagnostician(user, currentRequest, access.technician))) && !(routing?.custody === "NONE" && currentRequest?.route === "OUTSIDE_VENDOR");
   const options = await context.repository.diagnosisOptions(context.organizationId, order.id, order.vehicle.id, access.viewEvidence, canRequest);
-  return { ...options, request: currentRequest, routing, canManageRouting: (editable || (access.read && access.enabled && order.operatingState !== "BLOCKED" && order.stage === "AUTHORIZATION" && routing?.custody === "AT_VENDOR")) && access.manage, canRecordInconclusive: editable && (access.manage || isAssignedDiagnostician(user, currentRequest, access.technician)), canRequest, canRecord, canUpload: access.uploadEvidence && access.viewEvidence,
+  return { ...options, request: currentRequest, routing, canManageRouting: (editable || (access.read && access.enabled && order.operatingState !== "BLOCKED" && order.stage === "AUTHORIZATION" && routing?.custody === "AT_VENDOR")) && access.manage, canRecordInconclusive: editable && (access.manage || assignedTechnician), canRequest, canRecord, canUpload: access.uploadEvidence && access.viewEvidence,
+    canPostUpdate: editable && inHouse && !routing?.inconclusive && assignedTechnician,
+    canViewUpdates: access.read && inHouse && (access.manage || assignedTechnician),
     blocker: !access.enabled ? "Shop Operations updates are disabled for this location." : order.operatingState === "BLOCKED" ? order.stateReason ?? "Resolve the repair-order blocker before continuing." : null };
+}
+
+export async function readDiagnosisUpdates(user: AuthenticatedUser, order: { id: string; locationId: string; organizationId: string }, input: Dependencies = {}) {
+  const context = deps({ ...input, organizationId: order.organizationId });
+  const access = await diagnosisAccess(user, order.locationId, context);
+  if (!access.read || (!access.manage && !access.technician)) return [];
+  const request = await context.repository.diagnosisRequest(order.organizationId, order.id);
+  if (request?.route !== "IN_HOUSE" || (!access.manage && !isAssignedDiagnostician(user, request, access.technician))) return [];
+  return context.repository.listDiagnosisUpdates(order.organizationId, order.locationId, order.id);
+}
+
+export async function saveDiagnosisCommunication(actor: AuthenticatedUser | null, repairOrderId: string, value: unknown, input: Dependencies = {}) {
+  const context = deps(input);
+  const user = assertAuthenticatedUser(actor);
+  const data = normalizeDiagnosisCommunication(value);
+  const order = await context.repository.get(context.organizationId, repairOrderId);
+  if (!order) throw new Error("Repair order was not found.");
+  const access = await diagnosisAccess(user, order.locationId, context);
+  const instructions = data.action === "instructions";
+  if (!access.read || (instructions ? !access.manage : !access.technician)) {
+    throw new Error("Vehicle capability required: diagnosis communication for this location.");
+  }
+  if (!access.enabled) throw new Error("Shop Operations updates are disabled for this location.");
+  const entry = normalizeEnterpriseCommand({
+    actorUserId: user.id, locationId: order.locationId, organizationId: order.organizationId, domain: "SHOP_OPERATIONS",
+    subjectType: instructions ? "REPAIR_ORDER" : DIAGNOSIS_UPDATE_SUBJECT, subjectId: order.id,
+    commandType: instructions ? SAVE_DIAGNOSIS_REQUEST : RECORD_DIAGNOSIS_UPDATE,
+    expectedVersion: instructions ? data.expectedVersion : 0, idempotencyKey: data.idempotencyKey,
+    payload: { action: data.action, orderVersion: data.expectedVersion, text: data.text },
+    reason: instructions ? "Revise advisor instructions without changing diagnosis assignment or stage." : "Record an internal technician update without submitting findings.",
+  });
+  return instructions ? context.repository.reviseDiagnosisInstructions(entry, data.text)
+    : context.repository.recordDiagnosisUpdate(entry, data.expectedVersion, data.text);
 }
 
 export async function getReconFollowUpVendors(user: AuthenticatedUser, order: { id: string; vehicle: { id: string }; locationId: string }, input: Dependencies = {}) {

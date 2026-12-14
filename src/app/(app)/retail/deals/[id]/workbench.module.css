@@ -11,3 +11,4 @@
 .facts dt { font-size: .9rem; }
 .facts dd { margin: .2rem 0 0; font-weight: 650; }
 .next { border-inline-start-width: .3rem; }
+.dealLinks { display: flex; flex-wrap: wrap; gap: .5rem 1rem; }

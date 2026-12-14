@@ -111,7 +111,7 @@ export function RepairDiagnosisWork({ repairOrderId, vehicleId, version, concern
       <h3>{mode === "request" ? "Request diagnosis" : "Record findings"}</h3>
       {mode === "request" ? <>
         <p className={styles.concern}><strong>Reported concern</strong> {concern}</p>
-        <label>What should be checked?<textarea name="instructions" defaultValue={editing ? request?.instructions : undefined} maxLength={1000} rows={2} required /></label>
+        <label>What should be checked?<textarea name="instructions" placeholder="What should the technician verify, test, and report back?" defaultValue={editing ? request?.instructions : undefined} maxLength={1000} rows={2} required /></label>
         <div className={styles.row}>
           <label>Who will diagnose it?<select value={route} onChange={event => setRoute(event.target.value === "OUTSIDE_VENDOR" ? "OUTSIDE_VENDOR" : "IN_HOUSE")}>
             <option value="IN_HOUSE">In-house</option><option value="OUTSIDE_VENDOR">Outside vendor</option>
@@ -123,8 +123,8 @@ export function RepairDiagnosisWork({ repairOrderId, vehicleId, version, concern
         </div>
         {!parties.length && <p role="status">{route === "OUTSIDE_VENDOR" ? "Add an active vendor in Outside Vendors to route this request." : "An active technician is required."}</p>}
       </> : <>
-        <label>What was found?<textarea name="findings" rows={2} maxLength={1000} required /></label>
-        <label>What work is recommended?<textarea name="recommendation" rows={2} maxLength={500} required /></label>
+        <label>What was found?<textarea name="findings" placeholder="Summarize what you observed or ruled out." rows={2} maxLength={1000} required /></label>
+        <label>What work is recommended?<textarea name="recommendation" placeholder="Recommend a repair, further testing, or no work." rows={2} maxLength={500} required /></label>
         <details><summary>Add technical details</summary>
           <label>Confirmed cause<input name="cause" maxLength={500} /></label>
           <div className={styles.row}>
