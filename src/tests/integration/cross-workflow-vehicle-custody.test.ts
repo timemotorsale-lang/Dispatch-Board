@@ -50,6 +50,28 @@ describe.skipIf(process.env.RUN_DEAL_CONTINUITY_INTEGRATION !== "1")("cross-work
     expect(await prisma.dealDeskDraft.findUniqueOrThrow({ where: { id: sale.id } })).toMatchObject({ status: "IN_PROGRESS" });
   }, 30_000);
 
+  it("records a manager-reconciled test-drive checkout against draft-only sale claims without weakening ordinary custody checks", async () => {
+    const { prisma, sell, sale, vehicle, customer, actor } = await fixture();
+    await sell();
+    const id = `drive-reconciliation-${randomUUID()}`;
+    const drive = await prisma.dealDeskDraft.create({ data: { id, organizationId: sale.organizationId, ownerUserId: actor.id, customerId: customer.id, customerName: customer.displayName, vehicleReference: vehicle.vehicleNumber, pathway: "test-drive", snapshot: {} } });
+    await prisma.dealWorkflowContext.create({ data: { id, draftId: id, organizationId: vehicle.organizationId, customerId: customer.id, vehicleId: vehicle.id, createdByUserId: actor.id } });
+    const packet = await prisma.documentLibraryPacket.create({ data: { organizationId: sale.organizationId, ownerType: "DEAL", ownerId: id, ownerLabel: customer.displayName, packetType: "SALES_DOCUMENTS", workflow: "test-drive", title: "Isolated reconciliation packet" } });
+    const jacket = await prisma.salesDocumentJacket.create({ data: { organizationId: sale.organizationId, packetId: packet.id, customerId: customer.id, customerName: customer.displayName, dealReference: id, dealNumber: String(drive.dealNumber), pathway: "test-drive", vin: vehicle.vin, vehicleReference: vehicle.vehicleNumber, state: "CHECKED_OUT", requirements: [], createdByUserId: actor.id } });
+    await prisma.dealDeskDraft.update({ where: { id }, data: { snapshot: { jackets: { "test-drive": jacket.id } } } });
+    await prisma.salesDocumentPacketVersion.create({ data: { jacketId: jacket.id, version: 1, phase: "CHECKOUT", disposition: "CHECKED_OUT", snapshot: {}, finalizedByUserId: actor.id } });
+    const checkedOutAt = new Date(Date.now() - 120000);
+    const data = { id: randomUUID(), organizationId: vehicle.organizationId, contextId: id, vehicleId: vehicle.id, agreementJacketId: jacket.id, status: "CHECKED_OUT", startsAt: checkedOutAt, checkedOutAt, expectedReturnAt: new Date(Date.now() + 1800000), reason: "Isolated fixture", createdByUserId: actor.id };
+    const proof = { guided: true, historicalHandoff: true, commercialClaimReconciliation: true, reconciledBy: actor.id, reason: "Verified physical departure after paperwork", physicalHandover: true, keysVerified: true };
+    await expect(prisma.vehicleUseBooking.create({ data: { ...data, departureSnapshot: { guided: true } } })).rejects.toThrow("sale or retail reservation");
+    await expect(prisma.vehicleUseBooking.create({ data: { ...data, departureSnapshot: { ...proof, reason: "" } } })).rejects.toThrow("sale or retail reservation");
+    const booking = await prisma.vehicleUseBooking.create({ data: { ...data, departureSnapshot: proof } });
+    expect(booking.departureSnapshot).toMatchObject({ commercialClaimsAtReconciliation: [expect.objectContaining({ dealNumber: sale.dealNumber, status: "SOLD" })] });
+    expect(await prisma.dealDeskDraft.findUniqueOrThrow({ where: { id: sale.id } })).toMatchObject({ status: "SOLD" });
+    await expect(prisma.vehicleUseBooking.create({ data: { ...data, id: randomUUID(), departureSnapshot: proof } })).rejects.toThrow("already assigned or reserved");
+    await expect(prisma.vehicleUseBooking.update({ where: { id: booking.id }, data: { status: "RETURNED", version: 2, returnedAt: new Date(), returnSnapshot: { confirmed: true } } })).resolves.toMatchObject({ status: "RETURNED" });
+  }, 30_000);
+
   it("serializes competing reservations and CRM sales on the same vehicle", async () => {
     const { prisma, reserve, sell, sale, rental } = await fixture();
     const results = await Promise.allSettled([reserve(), sell()]);

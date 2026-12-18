@@ -5,6 +5,13 @@ const deal: DealLibraryRow = { id: "deal-one", draftId: "draft-one", draftRevisi
 const noop = () => {};
 const actions = (row = deal, canManage = false) => renderToStaticMarkup(<DealRowActions deal={row} canManage={canManage} disabled={false} archiveBusy={false} onOpen={noop} onDetails={noop} onArchive={noop} onLifecycle={noop} />);
 describe("compact deal row controls", () => {
+  it("offers documented departure confirmation to managers only when checkout is ready", () => {
+    const drive: DealLibraryRow = { ...deal, pathway: "test-drive", status: "IN_PROGRESS", stage: "Ready to finalize", operationalStatus: { label: "Ready for checkout", tone: "warning" } };
+    expect(actions(drive, true)).toContain("Confirm test drive out");
+    expect(actions(drive, false)).not.toContain("Confirm test drive out");
+    expect(actions({ ...drive, operationalStatus: { label: "Test drive out", tone: "active" } }, true)).toContain("Record return");
+    expect(actions({ ...drive, operationalStatus: { label: "Test drive out", tone: "active" } }, true)).not.toContain("Confirm test drive out");
+  });
   it("displays the operational badge independently of paperwork progress", () => {
     const drive: DealLibraryRow = { ...deal, pathway: "test-drive", status: "IN_PROGRESS", stage: "Checkout paperwork finalized", operationalStatus: { label: "Test drive out", tone: "active" } };
     expect(renderToStaticMarkup(<DealOperationalBadge deal={drive} />)).toContain('data-tone="active">Test drive out');

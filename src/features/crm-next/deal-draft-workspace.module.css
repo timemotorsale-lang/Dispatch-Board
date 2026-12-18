@@ -151,3 +151,9 @@
 .operationalBadge[data-tone="success"] { background: #dcefe2; color: #195333; }
 .operationalBadge[data-tone="warning"] { background: #fff2c2; color: #725400; }
 .operationalBadge[data-tone="danger"] { background: #fae6e6; color: #8f3038; }
+.handoffForm { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.handoffForm label { display: grid; gap: 4px; }
+.handoffForm label:has(textarea), .handoffForm .handoffCheck, .handoffForm > p, .handoffForm > div { grid-column: 1 / -1; }
+.handoffForm .handoffCheck { display: flex; align-items: flex-start; gap: 8px; }
+.handoffForm input:not([type="checkbox"]), .handoffForm textarea { width: 100%; min-width: 0; box-sizing: border-box; }
+@media (max-width: 600px) { .handoffForm { grid-template-columns: 1fr; } }

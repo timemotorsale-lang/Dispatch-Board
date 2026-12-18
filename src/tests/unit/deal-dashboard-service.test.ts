@@ -25,6 +25,8 @@ describe("scoped deal dashboard", () => {
     expect((await load()).items[0].operationalStatus).toEqual({ label: "Handoff unconfirmed", tone: "warning" });
     mocks.bookings.mockResolvedValue([booking]);
     expect((await load()).items[0]).toMatchObject({ operationalStatus: { label: "Test drive out", tone: "active" } });
+    mocks.bookings.mockResolvedValue([{ ...booking, departureSnapshot: { commercialClaimsAtReconciliation: [{ dealNumber: 123, status: "SOLD" }, { dealNumber: 124, status: "SOLD" }] } }]);
+    expect((await load()).items[0]).toMatchObject({ operationalStatus: { label: "Test drive out" }, needsAttention: true, indicators: { alerts: expect.arrayContaining(["Vehicle custody recorded; review 2 conflicting commercial deals"]) } });
     mocks.bookings.mockResolvedValue([{ ...booking, expectedReturnAt: new Date(Date.now() - 1000) }]);
     expect((await load()).items[0].operationalStatus?.label).toBe("Test drive overdue");
     mocks.bookings.mockResolvedValue([{ ...booking, status: "RETURNED_REVIEW", returnedAt: new Date() }]);
