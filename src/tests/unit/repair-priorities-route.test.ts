@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   findGroup: vi.fn(),
   createGroup: vi.fn(),
+  updateGroup: vi.fn(),
   find: vi.fn(),
   list: vi.fn(),
   update: vi.fn(),
@@ -41,7 +42,7 @@ vi.mock("@/server/db/client", () => {
     workdayActivitySignal: { upsert: mocks.signal },
     repairPriorityComment: { createMany: mocks.commentCreate, findUniqueOrThrow: mocks.commentFind },
     repairPriority: { createManyAndReturn: mocks.create, findFirst: mocks.find, findMany: mocks.list, updateMany: mocks.update },
-    dailyPriorityGroup: { findUnique: mocks.findGroup, createManyAndReturn: mocks.createGroup },
+    dailyPriorityGroup: { findUnique: mocks.findGroup, createManyAndReturn: mocks.createGroup, update: mocks.updateGroup },
     boardDay: { upsert: mocks.boardDay },
     activityEvent: { create: mocks.audit },
     $queryRaw: mocks.lock,
@@ -87,6 +88,88 @@ describe("Daily Priorities", () => {
     });
   });
   afterEach(() => vi.useRealTimers());
+
+  const append = { action: "append_subtask", groupId: "group", planDate: today, requestId: "11111111-2222-4333-8444-555555555555", summary: "Order another part", vehicle: "Honda", priority: 2, ownerUserId: null };
+  function existingGroup(authorId = "advisor", status = "READY") {
+    mocks.findGroup.mockResolvedValue({ id: "group", title: "Parts", authorId });
+    mocks.find.mockResolvedValue(null);
+    mocks.list.mockResolvedValue([{ id: "earlier", planDate: "2026-11-08", groupPosition: 5, status: "DONE", task: null }, { id: "current", planDate: today, groupPosition: 1, status, task: null }]);
+    mocks.create.mockImplementation(async ({ data }) => [{ id: data[0].id }]);
+  }
+  it("renames the shared group without changing its work items, rejects stale or unauthorized edits", async () => {
+    existingGroup();
+    const edit = { action: "edit_group", groupId: "group", planDate: today, expectedTitle: "Parts", title: "Parts & supplies" };
+    expect((await command(edit)).status).toBe(200);
+    expect(mocks.updateGroup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ data: { title: edit.title } }));
+    expect(mocks.audit).toHaveBeenCalledWith({ data: expect.objectContaining({ eventType: "daily_priority.group_renamed", metadata: expect.objectContaining({ previousTitle: "Parts", title: edit.title }) }) });
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect((await command({ ...edit, expectedTitle: "Old" })).status).toBe(409);
+    existingGroup("someone-else");
+    expect((await command(edit)).status).toBe(403);
+    expect(mocks.updateGroup).toHaveBeenCalledTimes(1);
+  });
+  it("appends after the highest position across dates and safely replays the same submission", async () => {
+    existingGroup();
+    const response = await command(append);
+    expect(response.status).toBe(200);
+    const { id, groupPosition } = await response.json();
+    expect(groupPosition).toBe(6);
+    const created = mocks.create.mock.calls[0][0].data[0];
+    expect(created).toMatchObject({ id, groupPosition: 6, groupId: "group", ownerUserId: null, summary: append.summary });
+    mocks.find.mockResolvedValue({ id, groupPosition, sourceKey: created.sourceKey, planDate: today });
+    expect(await (await command(append)).json()).toMatchObject({ id, groupPosition, alreadyAdded: true });
+    expect((await command({ ...append, summary: "Changed" })).status).toBe(409);
+    expect(mocks.create).toHaveBeenCalledTimes(1);
+    expect(mocks.audit).toHaveBeenCalledTimes(1);
+    expect(mocks.updateGroup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ data: { title: "Parts" } }));
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+  it("links only the appended self-owned item into an existing grouped focus", async () => {
+    existingGroup();
+    mocks.focusLinks.mockResolvedValue([{ id: "focus", sourceType: "DAILY_PRIORITY", sourceId: "group:group", status: "PLANNED", steps: ["current"], sortOrder: 0 }]);
+    const result = await command({ ...append, ownerUserId: "advisor" });
+    expect(result.status).toBe(200);
+    const { id, addedCount } = await result.json();
+    expect(addedCount).toBe(1);
+    expect(mocks.focusUpdate).toHaveBeenCalledWith({ where: { id: "focus" }, data: { steps: ["current", id] } });
+    expect(mocks.focusCreate).not.toHaveBeenCalled();
+  });
+  it("does not replace a previously adopted individual focus with a duplicate group", async () => {
+    existingGroup();
+    mocks.focusLinks.mockResolvedValue([{ id: "focus", sourceType: "DAILY_PRIORITY", sourceId: "current", status: "PLANNED", steps: [], sortOrder: 0 }]);
+    const result = await command({ ...append, ownerUserId: "advisor" });
+    expect(result.status).toBe(200);
+    const { id } = await result.json();
+    expect(mocks.focusCreate).toHaveBeenCalledWith({ data: expect.objectContaining({ sourceId: id, outcome: expect.stringContaining(append.summary) }) });
+    expect(mocks.focusUpdate).not.toHaveBeenCalled();
+  });
+  it("preserves a closed personal workbook while saving new assigned work for review", async () => {
+    existingGroup();
+    mocks.lock.mockResolvedValueOnce([{ id: "group" }]).mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([{ status: "CLOSED" }]);
+    const result = await command({ ...append, ownerUserId: "advisor" });
+    expect(result.status).toBe(200);
+    expect(await result.json()).toMatchObject({ pendingCount: 1, addedCount: 0, warning: expect.stringContaining("Reopen") });
+    expect(mocks.create).toHaveBeenCalledTimes(1);
+    expect(mocks.focusCreate).not.toHaveBeenCalled();
+  });
+  it("respects completed history and only permits explicit reopening with a new subtask", async () => {
+    existingGroup("advisor", "DONE");
+    expect((await command(append)).status).toBe(409);
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect((await command({ ...append, confirmedReopen: true })).status).toBe(200);
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect((await command({ ...append, planDate: "2026-11-08" })).status).toBe(409);
+    expect((await command({ ...append, planDate: "2026-11-10" })).status).toBe(409);
+  });
+  it("allows only planners to assign new subtasks to other active staff", async () => {
+    existingGroup();
+    expect((await command({ ...append, ownerUserId: "teammate" })).status).toBe(403);
+    mocks.user.mockResolvedValue({ id: "advisor", isActive: true, roles: ["General Manager"], duties: { all: [] } });
+    mocks.membership.mockResolvedValueOnce({ userId: "advisor" }).mockResolvedValueOnce(null);
+    expect((await command({ ...append, ownerUserId: "teammate" })).status).toBe(400);
+    expect((await command({ ...append, ownerUserId: "teammate" })).status).toBe(200);
+    expect(mocks.focusCreate).not.toHaveBeenCalled();
+  });
 
   it("publishes only selected saved updates as separate retry-safe rows", async () => {
     mocks.create.mockResolvedValue([{ id: "priority-one" }, { id: "priority-two" }]);

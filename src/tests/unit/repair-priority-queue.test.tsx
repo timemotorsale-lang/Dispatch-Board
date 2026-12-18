@@ -1,7 +1,7 @@
 import type { ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { MyDaySummary, RepairCard } from "@/features/board/repair-priority-queue";
+import { GroupRevisionEditor, MyDaySummary, PriorityGroup, RepairCard } from "@/features/board/repair-priority-queue";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 
@@ -16,6 +16,59 @@ const queue: ComponentProps<typeof RepairCard>["queue"] = {
   date, today: date, viewerId: "pat", canPlan: false, canAssignTasks: false, rows: [row],
   staff: [{ id: "brock", name: "Brock" }, { id: "pat", name: "Pat" }]
 };
+const group = { id: "group-1", title: "Pending repairs", authorId: "brock", author: { name: "Brock" } };
+const groupedRow = { ...row, group, groupPosition: 1 };
+const noOp = () => undefined;
+
+function groupMarkup(options: Partial<ComponentProps<typeof PriorityGroup>["queue"]> = {}) {
+  return renderToStaticMarkup(<PriorityGroup group={group} queue={{ ...queue, rows: [groupedRow], ...options }}
+    rank={1} shownRows={[groupedRow]} highlighted={false} onApplied={noOp} onRefresh={noOp}>Work item</PriorityGroup>);
+}
+
+function editorMarkup(operation: "edit" | "append", options = { canPlan: false, fullyComplete: false }) {
+  return renderToStaticMarkup(<GroupRevisionEditor operation={operation} group={group} queue={{ ...queue, canPlan: options.canPlan }}
+    fullyComplete={options.fullyComplete} onRefresh={noOp} onCancel={noOp} onApplied={noOp} />);
+}
+
+describe("Daily Priorities group revision", () => {
+  it("allows only the author and planners to rename groups, while any eligible staff may add subtasks", () => {
+    expect(groupMarkup()).not.toContain("Edit priority");
+    expect(groupMarkup()).toContain("+ Add subtask");
+    expect(groupMarkup({ viewerId: "brock" })).toContain("Edit priority");
+    expect(groupMarkup({ canPlan: true })).toContain("Edit priority");
+    const historical = groupMarkup({ date: "2026-12-17", canPlan: true });
+    expect(historical).not.toContain("Edit priority");
+    expect(historical).not.toContain("+ Add subtask");
+  });
+
+  it("prefills the editable priority title and makes its shared scope explicit", () => {
+    const html = editorMarkup("edit");
+    expect(html).toContain('value="Pending repairs"');
+    expect(html).toContain("The name changes across plan dates");
+    expect(html).toContain("approved daily outcomes stay unchanged");
+    expect(html).toContain("Save priority");
+    expect(html).not.toContain("Work to do");
+  });
+
+  it("provides compact append fields, defaults to unassigned, and limits assignment choices for staff", () => {
+    const html = editorMarkup("append");
+    expect(html).toContain("Work to do");
+    expect(html).toContain("Vehicle (optional)");
+    expect(html).toContain('<option value="" selected="">Unassigned</option>');
+    expect(html).toContain('<option value="pat">Myself</option>');
+    expect(html).not.toContain('<option value="brock">');
+    expect(html).toContain('<option value="2" selected="">Normal</option>');
+    expect(html).toContain("Save &amp; add another");
+    expect(editorMarkup("append", { canPlan: true, fullyComplete: false })).toContain('<option value="brock">Brock</option>');
+  });
+
+  it("requires an explicit confirmation before adding work to a completed group", () => {
+    expect(editorMarkup("append")).not.toContain("Reopen this completed priority");
+    const complete = editorMarkup("append", { canPlan: false, fullyComplete: true });
+    expect(complete).toContain('type="checkbox"');
+    expect(complete).toContain("Reopen this completed priority");
+  });
+});
 
 describe("Daily Priorities workday and ownership actions", () => {
   it("shows today's personal plan and links directly to existing workday review when no assigned work is pending", () => {

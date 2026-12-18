@@ -6,6 +6,36 @@ const boardPath = "/board/repair-priorities";
 const apiPath = "/api/dispatch/repair-priorities";
 const checklistPath = "/vehicles/coo-workbook/checklist";
 
+test("concurrent subtask additions preserve the group, identities and numbering", async ({ playwright, baseURL }) => {
+  const schema = new URL(process.env.DATABASE_URL ?? "").searchParams.get("schema");
+  if (!schema?.startsWith("dispatch_board_e2e_")) throw new Error("Daily Priorities needs an isolated test schema.");
+  const staff = await playwright.request.newContext({ baseURL });
+  const manager = await playwright.request.newContext({ baseURL });
+  try {
+    for (const [session, email] of [[staff, "pat.parts@local.test"], [manager, "morgan.manager@local.test"]] as const) {
+      expect((await session.post("/api/auth/login", { data: { email, password: "dispatch123!" } })).ok()).toBe(true);
+    }
+    const { today } = await (await staff.get(apiPath)).json();
+    const title = `Parts ${randomUUID()}`;
+    const created = await staff.post(apiPath, { data: { action: "create_group", requestId: randomUUID(), planDate: today, title, items: [{ summary: "Original" }] } });
+    expect(created.ok(), await created.text()).toBe(true);
+    const { groupId } = await created.json();
+    const original = await prisma.repairPriority.findFirstOrThrow({ where: { groupId } });
+    const entry = { action: "append_subtask", groupId, planDate: today, requestId: randomUUID(), summary: "Second", priority: 2, ownerUserId: null };
+    const responses = await Promise.all([staff.post(apiPath, { data: entry }), staff.post(apiPath, { data: entry }), manager.post(apiPath, { data: { ...entry, requestId: randomUUID(), summary: "Third" } })]);
+    for (const result of responses) expect(result.ok(), await result.text()).toBe(true);
+    const [first, replay] = await Promise.all(responses.map(result => result.json()));
+    expect(first.id).toBe(replay.id);
+    const rows = await prisma.repairPriority.findMany({ where: { groupId }, orderBy: { groupPosition: "asc" } });
+    expect(rows.map(row => row.groupPosition)).toEqual([0, 1, 2]);
+    expect(rows[0]).toEqual(original);
+    const rename = await manager.post(apiPath, { data: { action: "edit_group", groupId, planDate: today, expectedTitle: title, title: `${title} revised` } });
+    expect(rename.ok(), await rename.text()).toBe(true);
+    expect(await prisma.dailyPriorityGroup.findUnique({ where: { id: groupId } })).toMatchObject({ title: `${title} revised` });
+    expect(await prisma.repairPriority.findMany({ where: { groupId }, orderBy: { groupPosition: "asc" } })).toEqual(rows);
+  } finally { await Promise.all([staff.dispose(), manager.dispose()]); }
+});
+
 test("claiming a priority into personal focus is atomic and does not create a task", async ({ playwright, baseURL }) => {
   test.setTimeout(90_000);
   const schema = new URL(process.env.DATABASE_URL ?? "").searchParams.get("schema");

@@ -66,6 +66,8 @@ type GroupPreview = {
 };
 type GroupResult = { date: string; affectedCount: number; focusItemId: string | null; alreadyAdded: boolean; addedCount?: number; pendingCount?: number; warning?: string };
 type CreatedResult = { groupId: string; date: string; count: number; addedCount?: number; pendingCount?: number; warning?: string };
+type GroupRevision = "edit" | "append";
+type GroupRevisionResult = { groupId: string; date: string; id?: string; title?: string; groupPosition?: number; addedCount?: number; pendingCount?: number; warning?: string; alreadyAdded?: boolean };
 
 export function MyDaySummary({ plan, today, disabled, onRefresh }: {
   plan: NonNullable<Queue["myPlan"]>;
@@ -310,6 +312,7 @@ export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, link
           if (!row.group) return renderCard(row, queue, `${rank}.`);
           return <PriorityGroup key={`${queue.date}:${row.group.id}`} group={row.group} rank={rank} queue={queue}
             shownRows={items.map(({ row: item }) => item)}
+            worksheet={activeWorksheet}
             highlighted={resolveHandoff && linkGroup === row.group.id}
             onRefresh={() => setRefresh((value) => value + 1)}
             onApplied={(operation, result) => {
@@ -338,11 +341,12 @@ function nextPlanDate(sourceDate: string, today: string) {
   return [next.toISOString().slice(0, 10), today].sort()[1];
 }
 
-function PriorityGroup({ group, queue, rank, shownRows, highlighted, children, onRefresh, onApplied }: {
+export function PriorityGroup({ group, queue, rank, shownRows, worksheet = "all", highlighted, children, onRefresh, onApplied }: {
   group: NonNullable<RepairRow["group"]>;
   queue: Queue;
   rank: number;
   shownRows: RepairRow[];
+  worksheet?: PriorityWorksheet;
   highlighted: boolean;
   children: ReactNode;
   onRefresh: () => void;
@@ -350,6 +354,8 @@ function PriorityGroup({ group, queue, rank, shownRows, highlighted, children, o
 }) {
   const [expanded, setExpanded] = useState(true);
   const [operation, setOperation] = useState<GroupOperation | null>(null);
+  const [revision, setRevision] = useState<GroupRevision | null>(null);
+  const [revisionNotice, setRevisionNotice] = useState<{ operation: GroupRevision; result: GroupRevisionResult; otherWorksheet: boolean } | null>(null);
   const actionMenu = useRef<HTMLDetailsElement>(null);
   const groupRows = queue.rows.filter((row) => row.group?.id === group.id);
   const openRows = groupRows.filter(isOpenPriority);
@@ -361,11 +367,19 @@ function PriorityGroup({ group, queue, rank, shownRows, highlighted, children, o
   const canFocus = today && (readyUnassigned.length > 0 || mine.length > 0);
   const canCarry = openRows.length > 0 && (queue.canPlan || group.authorId === queue.viewerId || mine.length > 0 || (queue.date <= queue.today && readyUnassigned.length > 0));
   const canAssign = queue.canPlan && queue.date >= queue.today && readyUnassigned.length > 0;
+  const canEditTitle = queue.date >= queue.today && (group.authorId === queue.viewerId || queue.canPlan);
+  const canAppend = queue.date >= queue.today;
+  const editing = Boolean(operation || revision);
   const partialWorksheet = shownRows.length !== groupRows.length;
   const detailsId = `daily-group-items-${group.id}`;
   function choose(action: GroupOperation) {
     if (actionMenu.current) actionMenu.current.open = false;
     setOperation(action);
+  }
+  function chooseRevision(action: GroupRevision) {
+    if (actionMenu.current) actionMenu.current.open = false;
+    setRevisionNotice(null);
+    setRevision(action);
   }
   return <section className={styles.group} data-highlighted={highlighted || undefined} aria-labelledby={`daily-group-${group.id}`}>
     <header className={styles.groupHeading}>
@@ -378,14 +392,16 @@ function PriorityGroup({ group, queue, rank, shownRows, highlighted, children, o
         </p>
       </div>
       <div className={styles.groupActions} aria-label="Whole priority actions">
-        {canTake && <button type="button" className={styles.primary} disabled={Boolean(operation)} aria-expanded={operation === "claim"} onClick={() => choose("claim")}>Take priority</button>}
-        {canCarry && <button type="button" disabled={Boolean(operation)} aria-expanded={operation === "carry"} onClick={() => choose("carry")}>Carry forward</button>}
+        {canTake && <button type="button" className={styles.primary} disabled={editing} aria-expanded={operation === "claim"} onClick={() => choose("claim")}>Take priority</button>}
+        {canCarry && <button type="button" disabled={editing} aria-expanded={operation === "carry"} onClick={() => choose("carry")}>Carry forward</button>}
+        {canEditTitle && <button type="button" disabled={editing} aria-expanded={revision === "edit"} onClick={() => chooseRevision("edit")}>Edit priority</button>}
+        {canAppend && <button type="button" disabled={editing} aria-expanded={revision === "append"} onClick={() => chooseRevision("append")}>+ Add subtask</button>}
         {progress.focusItemId && <Link href={myStartDayHref}>Open in my focus</Link>}
         {(canFocus || canAssign) && <details className={styles.groupMenu} ref={actionMenu}>
           <summary>More actions</summary>
           <div>
-            {canFocus && <button type="button" disabled={Boolean(operation)} onClick={() => choose("focus")}>{progress.focusItemId ? "Update my focus" : "Add to my focus"}</button>}
-            {canAssign && <button type="button" disabled={Boolean(operation)} onClick={() => choose("assign")}>Assign priority</button>}
+            {canFocus && <button type="button" disabled={editing} onClick={() => choose("focus")}>{progress.focusItemId ? "Update my focus" : "Add to my focus"}</button>}
+            {canAssign && <button type="button" disabled={editing} onClick={() => choose("assign")}>Assign priority</button>}
           </div>
         </details>}
         <button type="button" className={styles.groupCollapse} aria-expanded={expanded} aria-controls={detailsId}
@@ -397,8 +413,116 @@ function PriorityGroup({ group, queue, rank, shownRows, highlighted, children, o
     {operation && <GroupActionEditor key={operation} group={group} queue={queue} operation={operation}
       canCarryWithoutClaim={queue.canPlan || group.authorId === queue.viewerId || mine.length > 0 || openRows.some((row) => row.sourceHref)}
       onCancel={() => setOperation(null)} onRefresh={onRefresh} onApplied={(result) => { setOperation(null); onApplied(operation, result); }} />}
+    {revisionNotice && <p className={styles.groupNotice} role="status">
+      {revisionNotice.operation === "edit" ? "Priority name saved." : revisionNotice.result.alreadyAdded ? "Subtask was already saved." : "Subtask added."}
+      {revisionNotice.otherWorksheet && <> View All priorities to see all work items.</>}
+      {Boolean(revisionNotice.result.addedCount) && <> Linked to <Link href={myStartDayHref}>your daily plan</Link>.</>}
+      {revisionNotice.result.warning && <> {revisionNotice.result.warning} <Link href={myStartDayHref}>Review my plan</Link>.</>}
+      {!revisionNotice.result.warning && Boolean(revisionNotice.result.pendingCount) && <> {revisionNotice.result.pendingCount} items still need plan review.</>}
+    </p>}
+    {revision && <GroupRevisionEditor key={revision} operation={revision} group={group} queue={queue}
+      fullyComplete={progress.total > 0 && progress.done === progress.total} onRefresh={onRefresh} onCancel={() => setRevision(null)}
+      onApplied={(result, another) => { setRevisionNotice({ operation: revision, result, otherWorksheet: revision === "append" && worksheet !== "all" });
+        if (!another) setRevision(null);
+        if (revision === "append") setExpanded(true);
+        onRefresh();
+      }} />}
     <div className={styles.groupItems} id={detailsId} hidden={!expanded || undefined}>{children}</div>
   </section>;
+}
+
+export function GroupRevisionEditor({ operation, group, queue, fullyComplete, onCancel, onRefresh, onApplied }: {
+  operation: GroupRevision;
+  group: NonNullable<RepairRow["group"]>;
+  queue: Queue;
+  fullyComplete: boolean;
+  onCancel: () => void;
+  onRefresh: () => void;
+  onApplied: (result: GroupRevisionResult, another: boolean) => void;
+}) {
+  const editingTitle = operation === "edit";
+  const [expectedTitle] = useState(group.title);
+  const [title, setTitle] = useState(group.title);
+  const [summary, setSummary] = useState("");
+  const [vehicle, setVehicle] = useState("");
+  const [priority, setPriority] = useState(2);
+  const [ownerUserId, setOwnerUserId] = useState("");
+  const [confirmedReopen, setConfirmedReopen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const [error, setError] = useState("");
+  const pendingRequests = useRef(new Map<string, string>());
+  const headingId = `group-revision-${group.id}`;
+  const valid = editingTitle ? title.trim().length > 0 && title.trim() !== expectedTitle : summary.trim().length > 0 && (!fullyComplete || confirmedReopen);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || !valid && !unconfirmed) return;
+    const another = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "another";
+    setBusy(true);
+    setError("");
+    let storageKey: string | undefined;
+    try {
+      const entry = editingTitle ? { action: "edit_group", groupId: group.id, planDate: queue.date, expectedTitle, title: title.trim() }
+        : { action: "append_subtask", groupId: group.id, planDate: queue.date, summary: summary.trim(), vehicle: vehicle.trim(), priority,
+          ownerUserId: ownerUserId || null, confirmedReopen };
+      let requestId: string | undefined;
+      if (!editingTitle) {
+        const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify({ groupId: group.id, planDate: queue.date, summary: summary.trim(), vehicle: vehicle.trim(), priority, ownerUserId: ownerUserId || null }))));
+        storageKey = `daily-priority-append:${queue.viewerId}:${Array.from(digest, (part) => part.toString(16).padStart(2, "0")).join("")}`;
+        requestId = pendingRequests.current.get(storageKey);
+        try { requestId ??= sessionStorage.getItem(storageKey) ?? undefined; } catch { /* Storage may be unavailable. */ }
+        requestId ??= crypto.randomUUID();
+        pendingRequests.current.set(storageKey, requestId);
+        try { sessionStorage.setItem(storageKey, requestId); } catch { /* Keep the retry identity in this form. */ }
+        setUnconfirmed(true);
+      }
+      const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...entry, ...(requestId ? { requestId } : {}) }) });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result || result.groupId !== group.id) {
+        // Validation and stale state errors are definitive; an unavailable server or unreadable acknowledgement is not.
+        if (result && [400, 401, 403, 404, 409].includes(response.status)) setUnconfirmed(false);
+        if (response.status === 409) onRefresh();
+        throw new Error(result?.error ?? "Could not confirm the save. Please try again.");
+      }
+      if (storageKey) {
+        pendingRequests.current.delete(storageKey);
+        try { sessionStorage.removeItem(storageKey); } catch { /* The save succeeded. */ }
+      }
+      setUnconfirmed(false);
+      if (another) { setSummary(""); setVehicle(""); setConfirmedReopen(false); }
+      onApplied(result, !editingTitle && another);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not save this change.");
+    } finally { setBusy(false); }
+  }
+
+  return <form className={`${styles.editor} ${styles.groupEditor}`} onSubmit={submit} aria-labelledby={headingId}>
+    <h3 id={headingId}>{editingTitle ? "Edit priority name" : "Add subtask"}</h3>
+    <p className={styles.groupHint}>{editingTitle ? "The name changes across plan dates. Work items, owners and approved daily outcomes stay unchanged." : `Add a work item to this priority for ${queue.date}. Existing work and owners stay unchanged.`}</p>
+    <fieldset disabled={busy || unconfirmed} className={`${styles.entryFields} ${editingTitle ? "" : styles.revisionFields}`}>
+      {editingTitle ? <label>Priority name <input required maxLength={dailyPriorityLimits.title} value={title} onChange={(event) => setTitle(event.target.value)} /></label> : <>
+        <label className={styles.revisionSummary}>Work to do <input required maxLength={dailyPriorityLimits.summary} value={summary} placeholder="e.g. Order remaining parts" onChange={(event) => setSummary(event.target.value)} /></label>
+        <label>Vehicle (optional) <input maxLength={dailyPriorityLimits.vehicle} value={vehicle} onChange={(event) => setVehicle(event.target.value)} /></label>
+        <label>Assign to <select value={ownerUserId} onChange={(event) => setOwnerUserId(event.target.value)}>
+          <option value="">Unassigned</option><option value={queue.viewerId}>Myself</option>
+          {queue.canPlan && queue.staff.filter((staff) => staff.id !== queue.viewerId).map((staff) => <option key={staff.id} value={staff.id}>{staff.name}</option>)}
+        </select></label>
+        <label>Priority <select value={priority} onChange={(event) => setPriority(Number(event.target.value))}>
+          {[1, 2, 3].map((level) => <option key={level} value={level}>{priorities[level]}</option>)}
+        </select></label>
+        {(fullyComplete || confirmedReopen) && <label className={`${styles.checkOption} ${styles.revisionSummary}`}><input type="checkbox" required={fullyComplete} checked={confirmedReopen} onChange={(event) => setConfirmedReopen(event.target.checked)} /> Reopen this completed priority by adding an open subtask.</label>}
+      </>}
+    </fieldset>
+    {error && <p role="alert">{error}</p>}
+    {unconfirmed && !busy && <p className={styles.groupHint}>Retry the same subtask to check whether it was saved. Its details are locked to prevent a duplicate.</p>}
+    <div className={styles.actions}>
+      <button type="submit" className={styles.primary} disabled={busy || !valid && !unconfirmed}>{busy ? "Saving…" : unconfirmed ? "Retry save" : editingTitle ? "Save priority" : "Save subtask"}</button>
+      {!editingTitle && <button type="submit" value="another" disabled={busy || !valid && !unconfirmed}>{unconfirmed ? "Retry & add another" : "Save & add another"}</button>}
+      <button type="button" disabled={busy || unconfirmed} onClick={onCancel}>Cancel</button>
+    </div>
+  </form>;
 }
 
 function GroupActionEditor({ group, queue, operation, canCarryWithoutClaim, onCancel, onRefresh, onApplied }: {

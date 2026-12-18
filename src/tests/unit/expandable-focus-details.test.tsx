@@ -22,12 +22,15 @@ describe("expandable daily focus details", () => {
   });
   it("shows personal and team group progress with a link to the shared source", () => {
     const item = { outcome: "Pending repairs", priority: "HIGH", mustCloseToday: true, priorityGroupProgress: {
-      total: 2, done: 1, personalTotal: 1, personalDone: 0,
+      title: "Updated repairs", total: 2, done: 1, personalTotal: 1, personalDone: 0,
       items: [{ id: "item-1", label: "Order parts", planDate: "2026-12-19", status: "READY", assignedToMe: true, done: false, movedFromFocusDate: true }]
     } };
     const html = renderToStaticMarkup(<ExpandableFocusDetails item={item} source={{ actionLabel: "Open shared priority", description: "Shared work package", label: "Priority group", isOperationalRecord: true, href: "/board/repair-priorities?linkGroup=group-1" }} />);
     expect(html).toContain("My work: 0/1 done · Team: 1/2 done");
     expect(html).toContain("Order parts");
+    expect(html).toContain("Pending repairs");
+    expect(html).toContain("Current priority name");
+    expect(html).toContain("Updated repairs");
     expect(html).toContain("Moved to 2026-12-19");
     expect(html).toContain('href="/board/repair-priorities?linkGroup=group-1"');
     expect(canCompleteGroupFocus(item)).toBe(false);

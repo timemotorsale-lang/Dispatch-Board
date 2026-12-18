@@ -77,6 +77,7 @@ export function ExpandableFocusDetails({ converting = false, disabled = false, i
       <dl>
         <dt>Source</dt><dd>{resolvedSource.description}</dd>
         <dt>Full outcome</dt><dd>{item.outcome}</dd>
+        {item.priorityGroupProgress?.title && item.priorityGroupProgress.title !== item.outcome && <><dt>Current priority name</dt><dd>{item.priorityGroupProgress.title}</dd></>}
         {item.priorityGroupProgress ? <><dt>Shared work items (live)</dt><dd><ol>{item.priorityGroupProgress.items.map((work) => <li key={work.id}>{work.label} — {work.done ? "Done" : work.status.replaceAll("_", " ").toLocaleLowerCase()}{work.assignedToMe ? " · My work" : ""} · {work.movedFromFocusDate ? "Moved to " : ""}{work.planDate}</li>)}</ol></dd></> : item.priorityGroupProgress === undefined && !!item.steps?.length && <><dt>Steps</dt><dd><ol>{item.steps.map((step, index) => <li key={index}>{step}</li>)}</ol></dd></>}
         <dt>Latest saved progress</dt><dd>{item.progressUpdate || "No progress update saved yet."}</dd>
         {item.riskNote ? <><dt>Risk / blocker</dt><dd>{item.riskNote}</dd></> : null}

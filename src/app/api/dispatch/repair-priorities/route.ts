@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import { repairPrioritySources } from "@/lib/repair-priority-source";
-import { dailyPriorityFocusSource, normalizeDailyPriorityGroup } from "@/lib/daily-priority-entry";
+import { dailyPriorityFocusSource, dailyPriorityLimits, normalizeDailyPriorityGroup } from "@/lib/daily-priority-entry";
 import { distinctDailyFocuses, hasDailyFocusPlanChanged } from "@/lib/daily-focus-policy";
 import { INITIAL_MINNEAPOLIS_LOCATION as location } from "@/server/appointments/location-foundation";
 import { locationLocalDateMinuteToInstant } from "@/server/appointments/location-time-service";
@@ -118,7 +118,7 @@ async function personalOpenRows(tx: Prisma.TransactionClient, userId: string, to
 
 // The caller holds source-row locks before taking the personal workbook lock.
 // Assignment is independent of plan adoption; closed or completed focus remains intact.
-async function linkPersonalRows(tx: Prisma.TransactionClient, user: QueueAccess["user"], today: string, rows: PlanRow[], preferGroup: boolean) {
+async function linkPersonalRows(tx: Prisma.TransactionClient, user: QueueAccess["user"], today: string, rows: PlanRow[], preferGroup: boolean, groupPeerIds: string[] = []) {
   if (!rows.length) return { addedCount: 0, pendingCount: 0 };
   const repository = createWorkdayWorkbookRepository(tx);
   const boardDay = await repository.getOrCreateBoardDay(today);
@@ -155,7 +155,7 @@ async function linkPersonalRows(tx: Prisma.TransactionClient, user: QueueAccess[
     }
     // Existing individual outcomes in this group keep their identity; never duplicate their rows.
     const hasIndividual = key.startsWith("group:") && links.some(link => link.sourceType === dailyPriorityFocusSource &&
-      rows.some(row => row.groupId === children[0].groupId && link.sourceId === row.id));
+      (rows.some(row => row.groupId === children[0].groupId && link.sourceId === row.id) || (link.sourceId && groupPeerIds.includes(link.sourceId))));
     const grouped = preferGroup && key.startsWith("group:") && !hasIndividual && children[0].group;
     const parts = grouped ? [children] : children.map(row => [row]);
     for (const part of parts) {
@@ -228,6 +228,80 @@ async function detachPersonalRow(tx: Prisma.TransactionClient, actor: QueueAcces
   }
 }
 
+async function maintainGroup(body: Record<string, unknown>, { user, today, membership, canPlan }: QueueAccess) {
+  const groupId = text(body.groupId, 120);
+  const date = planDate(body.planDate);
+  const edit = body.action === "edit_group";
+  const title = edit ? text(body.title, dailyPriorityLimits.title) : "";
+  const expectedTitle = edit ? text(body.expectedTitle, dailyPriorityLimits.title) : "";
+  if (edit && (!title || !expectedTitle)) throw new QueueError("Enter the priority name.");
+  const summary = edit ? "" : text(body.summary, dailyPriorityLimits.summary);
+  const vehicle = edit ? "" : text(body.vehicle ?? "", dailyPriorityLimits.vehicle);
+  const priority = edit ? 2 : body.priority;
+  const ownerUserId = edit || body.ownerUserId == null ? null : text(body.ownerUserId, 120) || null;
+  const requestId = edit ? "" : text(body.requestId, 36);
+  if (!edit && (!summary || typeof priority !== "number" || ![1, 2, 3].includes(priority) ||
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(requestId))) {
+    throw new QueueError("Enter a work item, select its priority, and try again.");
+  }
+  // An append identity and immutable request fingerprint survive later edits, transfers and carry-forward.
+  const appendId = `dp_subtask_${sourceKey(JSON.stringify([location.id, groupId, user.id, requestId]))}`;
+  const fingerprint = sourceKey(JSON.stringify([groupId, date, summary, vehicle, priority, ownerUserId]));
+  return prisma.$transaction(async tx => {
+    // Serialize all title changes and new positions on the parent. Lock children before reading
+    // completion, so a concurrent progress update cannot silently reopen a completed priority.
+    const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "DailyPriorityGroup" WHERE id = ${groupId} AND "locationId" = ${location.id} FOR UPDATE`;
+    if (!locked.length) throw new QueueError("Priority not found.", 404);
+    const group = await tx.dailyPriorityGroup.findUnique({ where: { id_locationId: { id: groupId, locationId: location.id } },
+      select: { id: true, title: true, authorId: true } });
+    if (!group) throw new QueueError("Priority not found.", 404);
+    if (edit && !canPlan && group.authorId !== user.id) throw new QueueError("Only the publisher or a planner can edit the priority name.", 403);
+    if (!edit) {
+      const replay = await tx.repairPriority.findFirst({ where: { id: appendId, groupId, locationId: location.id },
+        select: { id: true, sourceKey: true, groupPosition: true, planDate: true } });
+      if (replay) {
+        if (replay.sourceKey !== fingerprint) throw new QueueError("That submission already added a different subtask. Refresh before posting another.", 409);
+        return { groupId, id: replay.id, groupPosition: replay.groupPosition, date: replay.planDate, alreadyAdded: true };
+      }
+      if (ownerUserId && ownerUserId !== user.id && !canPlan) throw new QueueError("Only a planner can assign work to another staff member.", 403);
+    }
+    if (date < today) throw new QueueError("Open the priority on today or a future plan date. Carry unfinished work forward first.", 409);
+    await tx.$queryRaw`SELECT id FROM "RepairPriority" WHERE "groupId" = ${groupId} AND "locationId" = ${location.id} ORDER BY id FOR UPDATE`;
+    await tx.$queryRaw`SELECT t.id FROM "Task" t JOIN "RepairPriority" r ON r."taskId" = t.id WHERE r."groupId" = ${groupId} AND r."locationId" = ${location.id} ORDER BY t.id FOR UPDATE OF t`;
+    const rows = await tx.repairPriority.findMany({ where: { groupId, locationId: location.id },
+      select: { id: true, planDate: true, groupPosition: true, status: true, task: { select: { status: true } } } });
+    if (!rows.some(row => row.planDate === date)) throw new QueueError("This priority is no longer on the selected date. Refresh and open the current priority.", 409);
+    if (edit) {
+      if (group.title === title) return { groupId, date, title, alreadyAdded: true };
+      if (group.title !== expectedTitle) throw new QueueError("The priority name changed. Refresh and review the current name before editing.", 409);
+      await tx.dailyPriorityGroup.update({ where: { id_locationId: { id: groupId, locationId: location.id } }, data: { title } });
+      await recordActivity(tx, today, user.id, "group_renamed", "Edited a Daily Priority name.", { groupId, previousTitle: group.title, title, planDate: date });
+      return { groupId, date, title };
+    }
+    if (ownerUserId && !await tx.userLocationAccess.findFirst({ where: { ...membership, userId: ownerUserId } })) {
+      throw new QueueError("Choose an active staff member at this location.");
+    }
+    const fullyDone = rows.every(row => row.task ? row.task.status === "COMPLETED" : row.status === "DONE");
+    if (fullyDone && body.confirmedReopen !== true) throw new QueueError("This priority is complete. Confirm reopening it by adding new work; completed subtasks will stay done.", 409);
+    const groupPosition = Math.max(-1, ...rows.map(row => row.groupPosition ?? -1)) + 1;
+    const [created] = await tx.repairPriority.createManyAndReturn({ data: [{
+      id: appendId, sourceKey: fingerprint, groupId, groupPosition, locationId: location.id, planDate: date,
+      summary, vehicle, priority: priority as number, ownerUserId
+    }], select: { id: true } });
+    if (!created) throw new QueueError("The subtask could not be saved. Refresh and try again.", 409);
+    // Change the parent's MVCC version as well as locking it: a serializable whole-group
+    // action that waited on this append must retry instead of using a pre-append snapshot.
+    await tx.dailyPriorityGroup.update({ where: { id_locationId: { id: groupId, locationId: location.id } }, data: { title: group.title } });
+    await recordActivity(tx, today, user.id, "subtask_added", "Added a subtask to a Daily Priority.", {
+      groupId, priorityId: created.id, groupPosition, planDate: date, ownerUserId, reopenedGroup: fullyDone, summary, vehicle, priority: priority as number
+    });
+    const linked = ownerUserId === user.id && date === today ? await linkPersonalRows(tx, user, today, [{
+      id: created.id, groupId, group: { title: group.title }, summary, vehicle, priority: priority as number
+    }], true, rows.map(row => row.id)) : undefined;
+    return { groupId, id: created.id, groupPosition, date, ...linked };
+  }, { isolationLevel: "ReadCommitted" });
+}
+
 async function groupAction(body: Record<string, unknown>, { user, today, membership, canPlan }: QueueAccess) {
   const groupId = text(body.groupId, 120);
   const sourceDate = planDate(body.sourceDate);
@@ -251,6 +325,7 @@ async function groupAction(body: Record<string, unknown>, { user, today, members
       throw new QueueError("Choose an active team member at this location.");
     }
     if (apply) {
+      await tx.$queryRaw`SELECT id FROM "DailyPriorityGroup" WHERE id = ${groupId} AND "locationId" = ${location.id} FOR UPDATE`;
       await tx.$queryRaw`SELECT id FROM "RepairPriority" WHERE "groupId" = ${groupId} AND "locationId" = ${location.id} ORDER BY id FOR UPDATE`;
       await tx.$queryRaw`SELECT t.id FROM "Task" t JOIN "RepairPriority" r ON r."taskId" = t.id WHERE r."groupId" = ${groupId} AND r."locationId" = ${location.id} ORDER BY t.id FOR UPDATE OF t`;
     }
@@ -472,6 +547,7 @@ export async function POST(request: Request) {
     const { user, today, membership, canPlan } = await access();
     const body = await request.json().catch(() => null);
     if (!body || typeof body !== "object") throw new QueueError("A Daily Priorities action is required.");
+    if (body.action === "edit_group" || body.action === "append_subtask") return NextResponse.json(await maintainGroup(body, { user, today, membership, canPlan }));
     if (body.action === "group_preview" || body.action === "group_apply") return NextResponse.json(await groupAction(body, { user, today, membership, canPlan }));
     if (body.action === "prepare_my_plan") {
       if (body.planDate !== undefined && planDate(body.planDate) !== today) throw new QueueError("Today changed. Refresh Daily Priorities to review today's work.", 409);

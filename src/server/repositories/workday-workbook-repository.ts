@@ -25,6 +25,8 @@ import { readExternalReportActivity } from "./workday-external-activity";
 type WorkdayWorkbookDatabase = Pick<PrismaClient, "enterpriseAuditEvent" | "diagnosticWorkspaceDraft" | "activityEvent" | "boardDay" | "workdayActivitySignal" | "workdayAttentionSession" | "workdayCarryover" | "workdayChecklistItem" | "workdayDailyFocusItem" | "workdayQuickUpdate" | "workdayReportDraft" | "workdayReportSeed" | "workdaySupportAction" | "workdayWorkbook" | "dailyPriorityGroup" | "repairPriority" | "userLocationAccess">;
 
 export type PriorityGroupProgress = {
+  /** Current shared title, independent of the employee's adopted outcome snapshot. */
+  title?: string;
   total: number;
   done: number;
   personalTotal: number;
@@ -206,7 +208,7 @@ export function createWorkdayWorkbookRepository(database: WorkdayWorkbookDatabas
       if (!membership) return {};
       const groups = await database.dailyPriorityGroup.findMany({
         where: { id: { in: groupIds }, locationId: location.id },
-        select: { id: true, items: { orderBy: [{ groupPosition: "asc" }, { id: "asc" }], select: {
+        select: { id: true, title: true, items: { orderBy: [{ groupPosition: "asc" }, { id: "asc" }], select: {
           id: true, summary: true, vehicle: true, planDate: true, status: true, ownerUserId: true,
           task: { select: { status: true, assignedUserId: true } }
         } } }
@@ -221,7 +223,7 @@ export function createWorkdayWorkbookRepository(database: WorkdayWorkbookDatabas
           done: item.task ? item.task.status === "COMPLETED" : item.status === "DONE"
         }));
         const personal = items.filter((item) => item.assignedToMe);
-        return [group.id, { total: items.length, done: items.filter((item) => item.done).length, personalTotal: personal.length, personalDone: personal.filter((item) => item.done).length, items }];
+        return [group.id, { title: group.title, total: items.length, done: items.filter((item) => item.done).length, personalTotal: personal.length, personalDone: personal.filter((item) => item.done).length, items }];
       }));
     },
     async closeWorkbook(input) {
