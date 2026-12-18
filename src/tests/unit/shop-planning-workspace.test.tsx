@@ -109,7 +109,7 @@ describe("Shop Planning diagnostic release workspace", () => {
       inspectionVersions: [{ id: "insp-1", version: 1, summary: "done", completedAt: "2026-08-01T14:30:00.000Z" }],
       diagnosisVersions: [{ id: "diag-1", version: 1, cause: "Direct repair scope approved without troubleshooting diagnosis.", proposedCorrection: "Repair body damage", uncertainty: "LOW", technicianUser: { name: "Walter Mechanic" } }],
       estimateVersions: [{ id: "est-1", version: 1, status: "PRESENTED", totalCents: 125000, expiresAt: "2026-08-02T15:00:00.000Z", lineItems: [{ key: "LINE-1", type: "LABOR", description: "Body labor", quantity: 1, unitPriceCents: 125000, taxable: false, workTypeCode: "BODY", laborGuideMinutes: 120, plannedCorrection: "Body repair" }], authorizations: [{ id: "auth-1", disposition: "ACCEPTED", authorizedLineKeys: ["LINE-1"], authorizedAmountCents: 125000, decisionActorName: "Manager" }] }],
-      repairJobs: [{ id: "job-1", jobNumber: "J001", authorizedLineKey: "LINE-1", description: "Body labor", status: "READY_FOR_REPAIR", readinessReasonCodes: ["JOB_AUTHORIZATION_VALID", "JOB_PARTS_READY"], partDemands: [] }],
+      repairJobs: [{ id: "job-1", jobNumber: "J001", authorizationId: "auth-1", authorizedLineKey: "LINE-1", description: "Body labor", status: "READY_FOR_REPAIR", readinessReasonCodes: ["JOB_AUTHORIZATION_VALID", "JOB_PARTS_READY"], partDemands: [] }],
       partDemands: [],
     };
     const markup = renderToStaticMarkup(<ShopPlanningWorkspace initial={{ repairOrders: [order], users: [{ id: "tech-1", name: "Walter Mechanic" }] }} returnTo="/vehicles/repair-workbench?repairOrderId=ro-3" />);
@@ -133,6 +133,7 @@ describe("Shop Planning diagnostic release workspace", () => {
       repairOrders: [{ ...order, repairJobs: [{ ...order.repairJobs[0], status: "CANCELLED" }] }], users: [],
     }} />);
     expect(cancelled).toContain("Release approved jobs");
+    expect(cancelled).not.toContain("Repair job already created");
     expect(cancelled).not.toContain("Save final result and open Final QC");
   });
 
