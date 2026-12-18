@@ -26,9 +26,10 @@ export async function renderLaborGuidePage({ searchParams }: PageProps, initialG
   const requestedMode = first(params.mode);
   const requestedRepairOrderId = first(params.repairOrderId);
   const authPath = presentation === "explorer" ? "/prototype/repair-explorer" : initialGuideView === "new" ? "/prototype/labor-guide" : "/diagnostics/labor-guide";
+  const requestedReturnTo = safeLaborGuideReturnTo(first(params.returnTo));
   const returnTo = reviseDocument && requestedRepairOrderId
-    ? `/service-documents?${new URLSearchParams({ repairOrderId: requestedRepairOrderId, documentId: reviseDocument, workspace: "1" })}`
-    : safeLaborGuideReturnTo(first(params.returnTo));
+    ? `/service-documents?${new URLSearchParams({ repairOrderId: requestedRepairOrderId, documentId: reviseDocument, workspace: "1", ...(requestedReturnTo ? { returnTo: requestedReturnTo } : {}) })}`
+    : requestedReturnTo;
   const returnLabel = first(params.returnLabel)?.slice(0, 120);
   const authQuery = new URLSearchParams();
   if (reviseDocument !== undefined) authQuery.set("reviseDocument", reviseDocument);
@@ -37,7 +38,7 @@ export async function renderLaborGuidePage({ searchParams }: PageProps, initialG
   if (requestedRepairOrderId) authQuery.set("repairOrderId", requestedRepairOrderId);
   if (first(params.importExplorer) === "1") authQuery.set("importExplorer", "1");
   if (first(params.workflow) === "review") authQuery.set("workflow", "review");
-  if (returnTo) authQuery.set("returnTo", returnTo);
+  if (requestedReturnTo) authQuery.set("returnTo", requestedReturnTo);
   if (returnTo && returnLabel) authQuery.set("returnLabel", returnLabel);
   const user = await requireCurrentUser(authQuery.size ? authPath + "?" + authQuery : authPath);
   const [ordersResult, activeResult, rateResult, catalogResult] = await Promise.allSettled([
@@ -82,7 +83,8 @@ export async function renderLaborGuidePage({ searchParams }: PageProps, initialG
       if (!active || !reviseDocument || !laborRate) throw new Error("Open an accessible repair order with a shop labor rate to edit this estimate.");
       estimateRevision = await getLaborGuideRevision(user, active.id, reviseDocument);
     } catch (error) {
-      return <main><h1>Estimate could not open for editing</h1><p role="alert">{error instanceof Error ? error.message : "Open the latest saved estimate and try again."}</p><a href={returnTo ?? "/service-documents"}>Back to saved estimate</a></main>;
+      const reason = error instanceof Error ? error.message : "Open the latest saved estimate and try again.";
+      return <main><h1>Estimate could not open for editing</h1><p role="alert">{reason}</p><a href={returnTo ?? "/service-documents"}>Back to saved estimate</a>{active && !active.closedAt && /original estimating workflow/.test(reason) && <p><a href={`/vehicles/shop-planning?${new URLSearchParams({ repairOrderId: active.id, ...(requestedReturnTo ? { returnTo: requestedReturnTo } : {}) })}`}>Open original estimate workflow</a></p>}</main>;
     }
   }
   const revisionSeed = estimateRevision ? estimateRevisionSeed(estimateRevision, LABOR_OPERATION_TAXONOMY.flatMap(system => system.groups.flatMap(group => group.operations))) : undefined;

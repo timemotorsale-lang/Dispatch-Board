@@ -239,3 +239,11 @@ describe("complete repair workflow review", () => {
     for (const stage of [2, 3, 4, 5]) expect(html).not.toContain(`id="repair-planning-step-${stage}"`);
   });
 });
+
+it("returns a revised estimate with earlier QC work to authorization, then releases only missing approved jobs", () => {
+  const order = { ...empty, stage: "QC", estimateVersions: [{ lineItems: [{ key: "labor", type: "LABOR" }], authorizations: [] }], repairJobs: [{ status: "QC_PASSED", authorizationId: "old", authorizedLineKey: "labor" }] };
+  expect(currentRepairWorkflowStep(order)).toBe("authorization");
+  const approved = { ...order, estimateVersions: [{ ...order.estimateVersions[0], authorizations: [{ id: "new", disposition: "ACCEPTED", authorizedLineKeys: ["labor"] }] }], repairJobs: [{ ...order.repairJobs[0], status: "CANCELLED" }] };
+  expect(currentRepairWorkflowStep(approved)).toBe("parts");
+  expect(currentRepairWorkflowStep({ ...approved, repairJobs: [{ status: "QC_PASSED", authorizationId: "new", authorizedLineKey: "labor" }] })).toBe("qc");
+});

@@ -250,7 +250,7 @@ export function EnterpriseLaborGuideConsole({ presentation = "workspace", attach
   const router = useRouter();
   const guideView: LaborGuideView = "new";
   const explorerPresentation = presentation === "explorer";
-  const [explorerReviewOpen, setExplorerReviewOpen] = useState(!estimateRevision && (Boolean(initialExplorerSeed) || attachRepairOrderOnOpen));
+  const [explorerReviewOpen, setExplorerReviewOpen] = useState(Boolean(estimateRevision || initialExplorerSeed) || attachRepairOrderOnOpen);
   const [savedDraftTitle, setSavedDraftTitle] = useState("");
   const [leavingExplorer, setLeavingExplorer] = useState(false);
   const [sidebarSaveResult, setSidebarSaveResult] = useState<"saved" | "error" | null>(null);
@@ -1144,7 +1144,8 @@ export function EnterpriseLaborGuideConsole({ presentation = "workspace", attach
           method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(attempt.body),
         });
         if (!saved.result?.id) throw new Error("The save response was incomplete. Retry the same save.");
-        router.push(`/service-documents?${new URLSearchParams({ repairOrderId: selectedRepairOrder.id, sourceId: saved.result.id, workspace: "1" })}`);
+        const sourceReturn = returnTo ? new URL(returnTo, window.location.origin).searchParams.get("returnTo") : null;
+        router.push(`/service-documents?${new URLSearchParams({ repairOrderId: selectedRepairOrder.id, sourceId: saved.result.id, workspace: "1", ...(sourceReturn ? { returnTo: sourceReturn } : {}) })}`);
         return;
       }
       const planning = estimateAttempt?.fingerprint === fingerprint ? null : await request<{ version: number }>(`/api/repair-orders/${encodeURIComponent(selectedRepairOrder.id)}/planning`);
@@ -1320,8 +1321,9 @@ export function EnterpriseLaborGuideConsole({ presentation = "workspace", attach
       {estimateRevision && <section aria-label="Estimate revision">
         <h2>Revise estimate v{estimateRevision.version}</h2>
         <p>Save the updated labor and parts as a new estimate for customer approval.</p>
+        {estimateRevision.existingJobs && <p role="status">Existing jobs remain recorded while this estimate is edited. When the revision is approved, matching work carries forward; changed or removed work is superseded and remains in history. New work needs a new job and readiness checks.</p>}
         <label>Reason for revision <input maxLength={350} value={revisionReason} disabled={busy} onChange={event => setRevisionReason(event.target.value)} /></label>
-        {estimateRevision.discountCents > 0 && <label>Discount ($) <input type="number" min="0" step="0.01" value={discountCents / 100} disabled={busy} onChange={event => setDiscountCents(Math.max(0, Math.round(Number(event.target.value) * 100)))} /></label>}
+        <label>Discount ($) <input type="number" min="0" step="0.01" value={discountCents / 100} disabled={busy} onChange={event => setDiscountCents(Math.max(0, Math.round(Number(event.target.value) * 100)))} /></label>
       </section>}
       {connectedExplorer && !estimateRevision && <ServiceChargesEditor laborCents={Math.round(laborTotal * 100)} charges={serviceCharges} suppliesTaxable={suppliesTaxable} discountCents={discountCents} subtotalCents={Math.round(subtotal * 100)} onDiscount={setDiscountCents} busy={busy || draft.saving} onChange={setServiceCharges} onSuppliesTaxable={setSuppliesTaxable} />}
       {connectedExplorer && <label>Tax rate (%) <input aria-label="Estimate tax rate" aria-invalid={taxRateInvalid || undefined} aria-describedby={taxRateInvalid ? "estimate-tax-error" : undefined} disabled={busy || draft.saving || openingPreview} type="number" min="0" max="30" step="0.001" value={estimateControls.pricing.taxRatePercent ?? ""} onChange={event => setEstimateControls(current => ({ ...current, pricing: { ...current.pricing, taxRatePercent: event.target.value === "" ? null : Number(event.target.value) } }))} />{taxRateInvalid && <small id="estimate-tax-error" role="alert">Enter a tax rate between 0% and 30%.</small>}</label>}

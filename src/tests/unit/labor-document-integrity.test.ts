@@ -9,6 +9,7 @@ function fixture() {
   const request = { id: "request", organizationId: "org", repairOrderId: "order", customerId: "customer", estimateVersionId: "estimate", estimateVersionNumber: 1, channel: "EMAIL", status: "PENDING", decisionEvidence: {}, expiresAt: new Date("2026-10-20"), createdByUserId: actor.id };
   const estimate = { id: "estimate", organizationId: "org", repairOrderId: "order", version: 1, status: "PRESENTED", expiresAt: new Date("2026-10-20"), lineItems: [{ key: "labor", type: "LABOR", description: "Repair", quantity: 1, unitPriceCents: 10000, taxable: false }, { key: "part", type: "PART", description: "Part", quantity: 2, unitPriceCents: 1000, taxable: true }], laborSubtotalCents: 10000, partsSubtotalCents: 2000, feeSubtotalCents: 0, taxCents: 160, discountCents: 0, totalCents: 12160 };
   const tx = {
+    repairJob: { findFirst: vi.fn().mockResolvedValue(null) },
     repairOrder: { findFirst: vi.fn().mockResolvedValue({id:"order"}) },
     vehiclePortalGrant: { findUnique: vi.fn().mockResolvedValue({ id: "grant", organizationId: "org", vehicleId: "vehicle", customerId: "customer", status: "ACTIVE", scopes: ["ESTIMATE_APPROVAL"], expiresAt: new Date("2026-10-20") }) },
     customerEstimateApprovalRequest: { findFirst: vi.fn().mockResolvedValue(request), update: vi.fn().mockImplementation(async ({ data }) => Object.assign(request, data)) },
@@ -38,6 +39,13 @@ describe("labor document integrity regressions", () => {
     await expect(context.repository.decideEstimate("token", "request", input, now)).rejects.toThrow("current presented");
     context.estimate.status = "PRESENTED"; context.estimate.expiresAt = new Date("2026-10-01");
     await expect(context.repository.decideEstimate("token", "request", input, now)).rejects.toThrow("expired or superseded");
+    expect(context.tx.repairAuthorization.create).not.toHaveBeenCalled();
+  });
+  it("requires staff approval for a revised estimate with repair jobs even when an older portal request is pending", async () => {
+    const context = fixture();
+    context.tx.repairEstimateVersion.findFirst.mockResolvedValue({ ...context.estimate, supersedesId: "prior" });
+    context.tx.repairJob.findFirst.mockResolvedValue({ id: "existing-job" });
+    await expect(context.repository.decideEstimate("token", "request", { approvedLineKeys: ["labor"], declinedLineKeys: [], decisionName: "Customer", requestHash: "new-request" }, now)).rejects.toThrow("requires staff review");
     expect(context.tx.repairAuthorization.create).not.toHaveBeenCalled();
   });
   it("rejects the actual location's explicit deny and does not hide infrastructure failures", async () => {

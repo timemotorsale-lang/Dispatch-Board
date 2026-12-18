@@ -87,14 +87,15 @@ describe("shop planning vendor estimate gate", () => {
     await expect(createShopPlanningRepository(db as never).estimate(command, { ...estimateData, estimateWorkflow: "STAFF_QUOTE", chargeRevisionFrom: "current-estimate" })).rejects.toThrow("issued invoice");
     expect(tx.repairEstimateVersion.create).not.toHaveBeenCalled();
   });
-  it("protects existing repair jobs when staff attempts to add scope", async () => {
+  it("allows a new estimate version with existing jobs without mutating jobs before approval", async () => {
     const { db, tx } = database(null);
     tx.repairEstimateVersion.findFirst.mockResolvedValue({ id: "current-estimate" });
     tx.repairJob.findFirst.mockResolvedValue({ id: "existing-job" });
     await expect(createShopPlanningRepository(db as never).estimate(command, {
       ...estimateData, estimateWorkflow: "STAFF_QUOTE", chargeRevisionFrom: "current-estimate", additionalWork: true,
-    })).rejects.toThrow("Repair jobs already exist");
-    expect(tx.repairEstimateVersion.create).not.toHaveBeenCalled();
+    })).resolves.toMatchObject({ result: { stage: "ESTIMATE" } });
+    expect(tx.repairEstimateVersion.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ supersedesId: "current-estimate" }) }));
+    expect(tx.repairJob.findFirst).not.toHaveBeenCalled();
   });
   it("generates a frozen staff quote from intake without a diagnosis or vendor workflow", async () => {
     const { db, tx } = database(null, "INTAKE");

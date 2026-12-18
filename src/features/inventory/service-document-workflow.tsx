@@ -53,7 +53,7 @@ export function ServiceDocumentWorkflow({ repairOrderId, documents, selectedId, 
   const latestEstimate = documents.find(document => document.kind === "ESTIMATE");
   const canOpenWork = !readOnlyReason && latestEstimate && estimateSourceId === latestEstimate.sourceId &&
     ["ESTIMATE", "AUTHORIZATION"].includes(selected.kind) && !documents.some(document => document.kind === "INVOICE");
-  const laborGuideRevisionHref = latestEstimate && `/prototype/repair-explorer?${new URLSearchParams({ repairOrderId, reviseDocument: latestEstimate.id })}`;
+  const laborGuideRevisionHref = latestEstimate && `/prototype/repair-explorer?${new URLSearchParams({ repairOrderId, reviseDocument: latestEstimate.id, ...(returnTo ? { returnTo } : {}) })}`;
   const returnDestination = returnTo ? new URL(returnTo, "https://workspace.invalid") : null;
   const returningToHandoff = returnDestination?.pathname === "/vehicles/repair-workbench" &&
     returnDestination.searchParams.get("repairOrderId") === repairOrderId && returnDestination.searchParams.get("step") === "handoff";
