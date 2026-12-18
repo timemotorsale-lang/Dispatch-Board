@@ -124,7 +124,7 @@ export async function GET(request: Request) {
             select: { id: true, body: true, createdAt: true, author: { select: { name: true } } }
           }
         },
-        orderBy: [{ priority: "asc" }, { planDate: "asc" }, { createdAt: "asc" }]
+        orderBy: [{ priority: "asc" }, { planDate: "asc" }, { createdAt: "asc" }, { id: "asc" }]
       });
       return { date, rows };
     };
@@ -243,9 +243,17 @@ export async function POST(request: Request) {
         try { return normalizeDailyPriorityGroup(body); }
         catch (error) { throw new QueueError(error instanceof Error ? error.message : "Check the priority details."); }
       })();
-      const fingerprint = sourceKey(JSON.stringify([date, entry]));
+      const ownerUserId = body.ownerUserId == null ? null : text(body.ownerUserId, 120) || null;
+      if (ownerUserId && ownerUserId !== user.id && !canPlan) {
+        throw new QueueError("Only a planner can add priorities for another staff member.", 403);
+      }
+      // Preserve the identity of existing unassigned posts; assignment is part of new personal-post retry identity.
+      const fingerprint = sourceKey(JSON.stringify(ownerUserId ? [date, entry, ownerUserId] : [date, entry]));
       const key = { locationId: location.id, authorId: user.id, requestId };
       const result = await prisma.$transaction(async (tx) => {
+        if (ownerUserId && !await tx.userLocationAccess.findFirst({ where: { ...membership, userId: ownerUserId } })) {
+          throw new QueueError("Choose an active team member at this location.");
+        }
         const replay = await tx.dailyPriorityGroup.findUnique({ where: { locationId_authorId_requestId: key } });
         if (!replay && date < today) throw new QueueError("Add priorities to today or a future plan date.");
         const inserted = replay ? [] : await tx.dailyPriorityGroup.createManyAndReturn({
@@ -260,12 +268,12 @@ export async function POST(request: Request) {
         if (inserted.length) {
           const rows = await tx.repairPriority.createManyAndReturn({
             data: entry.items.map((item, index) => ({
-              ...item, locationId: location.id, groupId: group.id, groupPosition: index, planDate: date
+              ...item, locationId: location.id, groupId: group.id, groupPosition: index, planDate: date, ownerUserId
             })),
             select: { id: true }
           });
           await recordActivity(tx, today, user.id, "group_created", "Added a priority to Daily Priorities.", {
-            groupId: group.id, priorityIds: rows.map(({ id }) => id), planDate: date
+            groupId: group.id, priorityIds: rows.map(({ id }) => id), planDate: date, ownerUserId
           });
         }
         return { groupId: group.id, date, count: entry.items.length };

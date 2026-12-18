@@ -32,6 +32,34 @@
   cursor: pointer;
 }
 
+.headingText { display: flex; align-items: baseline; gap: .45rem; min-width: 0; }
+.rank { color: var(--brand-strong); font-variant-numeric: tabular-nums; font-weight: 700; flex-shrink: 0; }
+.rank + span { min-width: 0; }
+.pageHeader { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .8rem; }
+.pageHeader h1 { margin: 0; }
+.worksheets { display: flex; gap: .25rem; overflow-x: auto; align-items: end; border-bottom: 1px solid var(--line-strong); padding: .2rem .2rem 0; }
+.worksheet {
+  flex: 0 0 auto;
+  padding: .5rem .8rem;
+  min-height: 2.5rem;
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: .45rem .45rem 0 0;
+  background: var(--surface-soft);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.worksheet[aria-pressed="true"] {
+  background: var(--surface-strong);
+  color: var(--brand-strong);
+  font-weight: 700;
+  box-shadow: inset 0 -3px var(--brand-strong);
+}
+.worksheet:focus-visible { outline: 2px solid var(--brand-strong); outline-offset: -2px; }
+.worksheet:disabled { opacity: .65; cursor: default; }
+.worksheetCount { font-size: .8em; margin-inline-start: .35rem; color: var(--muted); }
+
 .cardToggle:hover > span { text-decoration: underline; text-underline-offset: .2em; }
 .cardToggle:focus-visible { outline: 2px solid var(--brand-strong); outline-offset: 3px; border-radius: .2rem; }
 .cardChevron { flex: 0 0 auto; color: var(--brand-strong); }
@@ -120,8 +148,8 @@
 
 .group {
   display: grid;
-  gap: .7rem;
-  padding: .85rem;
+  gap: .35rem;
+  padding: .65rem;
   border: 1px solid var(--line-strong);
   border-inline-start: 3px solid var(--brand-strong);
   border-radius: .7rem;
@@ -132,7 +160,8 @@
 .group > header h2, .editor > h2 { margin: 0; font-size: 1.25rem; overflow-wrap: anywhere; }
 .group > header h2 { scroll-margin-block-start: 8rem; }
 .group > header p, .editor > p { margin: 0; }
-.group .card { padding: .55rem .8rem; border-radius: .65rem; box-shadow: none; }
+.group .card { padding: .2rem .65rem; border-radius: .45rem; box-shadow: none; }
+.card:has(.cardToggle[aria-expanded="false"]) { gap: 0; }
 
 .entryFields, .workItem {
   min-width: 0;

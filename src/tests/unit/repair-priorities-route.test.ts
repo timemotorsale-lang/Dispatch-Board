@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   editSource: vi.fn(),
   appointment: vi.fn(),
   create: vi.fn(),
+  findGroup: vi.fn(),
+  createGroup: vi.fn(),
   find: vi.fn(),
   list: vi.fn(),
   update: vi.fn(),
@@ -26,6 +28,7 @@ vi.mock("@/server/db/client", () => {
     workdayChecklistItem: { findFirst: mocks.checklist, findMany: mocks.sources, update: mocks.editSource },
     workdayDailyFocusItem: { findMany: mocks.focusLinks },
     repairPriority: { createManyAndReturn: mocks.create, findFirst: mocks.find, findMany: mocks.list, updateMany: mocks.update },
+    dailyPriorityGroup: { findUnique: mocks.findGroup, createManyAndReturn: mocks.createGroup },
     boardDay: { upsert: mocks.boardDay },
     activityEvent: { create: mocks.audit },
     $transaction: mocks.transaction
@@ -92,6 +95,33 @@ describe("Daily Priorities", () => {
       actorUserId: "advisor", eventType: "daily_priority.published",
       metadata: expect.objectContaining({ priorityIds: ["priority-one", "priority-two"] })
     }) });
+  });
+
+  it.each([null, "advisor", "teammate"])("posts to the requested worksheet (%s) and replays without creating duplicates", async ownerUserId => {
+    if (ownerUserId === "teammate") mocks.user.mockResolvedValue({ id: "advisor", isActive: true, roles: ["General Manager"], duties: { all: [] } });
+    const data = { action: "create_group", requestId: "11111111-2222-4333-8444-555555555555", planDate: today, title: "Parts orders", items: [{ summary: "Order part A" }, { summary: "Order part B" }], ownerUserId };
+    mocks.findGroup.mockResolvedValue(null);
+    mocks.createGroup.mockImplementation(async ({ data: group }) => [{ id: "group", fingerprint: group.fingerprint }]);
+    mocks.create.mockResolvedValue([{ id: "row-a" }, { id: "row-b" }]);
+    expect((await command(data)).status).toBe(200);
+    expect(mocks.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      data: [expect.objectContaining({ ownerUserId, groupPosition: 0 }), expect.objectContaining({ ownerUserId, groupPosition: 1 })]
+    }));
+    const fingerprint = mocks.createGroup.mock.calls[0][0].data.fingerprint;
+    mocks.findGroup.mockResolvedValue({ id: "group", fingerprint });
+    expect(await (await command(data)).json()).toMatchObject({ groupId: "group", count: 2 });
+    expect(mocks.create).toHaveBeenCalledTimes(1);
+    expect((await command({ ...data, ownerUserId: ownerUserId ? null : "advisor" })).status).toBe(409);
+  });
+
+  it("rejects assignment to other staff by a non-planner and to a nonmember by a planner", async () => {
+    const data = { action: "create_group", requestId: "11111111-2222-4333-8444-555555555555", planDate: today, title: "Parts orders", items: [{ summary: "Order part A" }], ownerUserId: "teammate" };
+    expect((await command(data)).status).toBe(403);
+    mocks.user.mockResolvedValue({ id: "advisor", isActive: true, roles: ["General Manager"], duties: { all: [] } });
+    mocks.membership.mockResolvedValueOnce({ userId: "advisor" }).mockResolvedValueOnce(null);
+    expect((await command(data)).status).toBe(400);
+    expect(mocks.createGroup).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
   });
 
   it("uses the location date at midnight and never queries unfinished earlier dates", async () => {
