@@ -569,3 +569,60 @@ test("a regular staff member can compose a priority from the board", async ({ pa
   await worksheets.getByRole("button", { name: myName, exact: true }).click();
   await expect(page.getByRole("region", { name: personalTitle, exact: true })).toBeVisible();
 });
+
+test("a whole priority can be claimed and carried forward without moving completed work", async ({ page }) => {
+  test.setTimeout(90_000);
+  const schema = new URL(process.env.DATABASE_URL ?? "").searchParams.get("schema");
+  if (!schema?.startsWith("dispatch_board_e2e_")) throw new Error("Daily Priorities needs an isolated test schema.");
+  await signIn(page, "pat.parts@local.test");
+  const { today, viewerId } = await (await page.request.get(apiPath)).json();
+  const next = new Date(`${today}T00:00:00Z`);
+  next.setUTCDate(next.getUTCDate() + 1);
+  const tomorrow = next.toISOString().slice(0, 10);
+  const title = `Grouped carry preview ${randomUUID()}`;
+  const created = await page.request.post(apiPath, { data: {
+    action: "create_group", requestId: randomUUID(), planDate: today, title,
+    items: [{ summary: "Confirm arrival" }, { summary: "Order parts" }, { summary: "Check delivery ETA" }]
+  } });
+  expect(created.ok(), await created.text()).toBe(true);
+  const { groupId } = await created.json();
+  await page.goto(`${boardPath}?date=${today}&linkGroup=${groupId}`);
+  const group = page.getByRole("region", { name: title, exact: true });
+  await expect(group).toBeVisible();
+  await group.getByRole("button", { name: "Collapse priority work items" }).click();
+  await expect(group.getByRole("button", { name: "Confirm arrival", exact: true })).toBeHidden();
+  await group.getByRole("button", { name: "Expand priority work items" }).click();
+  await group.getByRole("button", { name: "Take priority", exact: true }).click();
+  const take = group.getByRole("form", { name: "Take priority" });
+  await take.getByRole("button", { name: "Preview changes" }).click();
+  await expect(take.getByText("3 eligible")).toBeVisible();
+  await take.getByRole("button", { name: "Confirm take priority" }).click();
+  await expect(page.getByText("3 work items assigned.")).toBeVisible();
+  expect(await prisma.repairPriority.count({ where: { groupId, ownerUserId: viewerId } })).toBe(3);
+
+  const done = group.getByRole("article").filter({ has: page.getByRole("heading", { name: "Confirm arrival", exact: true }) });
+  await done.getByRole("button", { name: "Confirm arrival", exact: true }).click();
+  await done.getByRole("button", { name: "Mark done" }).click();
+  await expect(group.getByText(/1 of 3 done/)).toBeVisible();
+  await group.getByRole("button", { name: "Carry forward", exact: true }).click();
+  const carry = group.getByRole("form", { name: "Carry forward" });
+  await expect(carry.getByLabel("New plan date")).toHaveValue(tomorrow);
+  await carry.getByRole("button", { name: "Preview changes" }).click();
+  await expect(carry.getByText("2 eligible")).toBeVisible();
+  await expect(carry.getByText("1 completed")).toBeVisible();
+  await carry.getByRole("button", { name: "Cancel" }).click();
+  expect(await prisma.repairPriority.count({ where: { groupId, planDate: today } })).toBe(3);
+  await group.getByRole("button", { name: "Carry forward", exact: true }).click();
+  await carry.getByRole("button", { name: "Preview changes" }).click();
+  await carry.getByRole("button", { name: "Confirm carry forward" }).click();
+  await expect(page.getByText("2 work items carried forward.")).toBeVisible();
+  const rows = await prisma.repairPriority.findMany({ where: { groupId }, orderBy: { groupPosition: "asc" } });
+  expect(rows.map((row) => [row.planDate, row.status, row.ownerUserId])).toEqual([
+    [today, "DONE", viewerId], [tomorrow, "READY", viewerId], [tomorrow, "READY", viewerId]
+  ]);
+  await page.getByRole("link", { name: `Open ${tomorrow}`, exact: true }).click();
+  await expect(group.getByText(/1 of 3 done/)).toBeVisible();
+  await expect(group.getByRole("button", { name: "Order parts", exact: true })).toContainText("(ii)");
+  await expect(group.getByRole("button", { name: "Check delivery ETA", exact: true })).toContainText("(iii)");
+  await expect(group.getByRole("button", { name: "Confirm arrival", exact: true })).toHaveCount(0);
+});

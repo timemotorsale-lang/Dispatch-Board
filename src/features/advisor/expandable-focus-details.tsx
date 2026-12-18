@@ -1,4 +1,5 @@
 import Link from "next/link";
+import type { PriorityGroupProgress } from "@/server/repositories/workday-workbook-repository";
 import styles from "./expandable-focus-details.module.css";
 
 type FocusDetails = {
@@ -10,7 +11,19 @@ type FocusDetails = {
   supportNeeded?: string | null;
   progressUpdate?: string | null;
   convertedTaskId?: string | null;
+  priorityGroupProgress?: PriorityGroupProgress | null;
 };
+
+export function groupFocusProgressLabel(item: FocusDetails) {
+  const progress = item.priorityGroupProgress;
+  return progress === undefined ? null : progress === null ? "Shared priority progress unavailable" :
+    `My work: ${progress.personalDone}/${progress.personalTotal} done · Team: ${progress.done}/${progress.total} done`;
+}
+
+export function canCompleteGroupFocus(item: FocusDetails) {
+  const progress = item.priorityGroupProgress;
+  return progress === undefined || Boolean(progress && progress.personalTotal > 0 && progress.personalDone === progress.personalTotal);
+}
 
 type FocusSource = {
   actionLabel: string;
@@ -46,12 +59,13 @@ export function ExpandableFocusDetails({ converting = false, disabled = false, i
     <summary aria-label={`Read details: ${item.outcome}`} title={item.outcome}>
       <strong>{item.outcome}</strong>
       <small>{item.priority.toLocaleLowerCase()} · {item.mustCloseToday ? "must close" : "flexible"} · <span className={resolvedSource.isOperationalRecord ? styles.linked : styles.manual}>{resolvedSource.label}</span> · <em>Read details</em></small>
+      {groupFocusProgressLabel(item) && <small>{groupFocusProgressLabel(item)}</small>}
     </summary>
     <div className={styles.body}>
       <dl>
         <dt>Source</dt><dd>{resolvedSource.description}</dd>
         <dt>Full outcome</dt><dd>{item.outcome}</dd>
-        {!!item.steps?.length && <><dt>Steps</dt><dd><ol>{item.steps.map((step, index) => <li key={index}>{step}</li>)}</ol></dd></>}
+        {item.priorityGroupProgress ? <><dt>Shared work items (live)</dt><dd><ol>{item.priorityGroupProgress.items.map((work) => <li key={work.id}>{work.label} — {work.done ? "Done" : work.status.replaceAll("_", " ").toLocaleLowerCase()}{work.assignedToMe ? " · My work" : ""} · {work.movedFromFocusDate ? "Moved to " : ""}{work.planDate}</li>)}</ol></dd></> : item.priorityGroupProgress === undefined && !!item.steps?.length && <><dt>Steps</dt><dd><ol>{item.steps.map((step, index) => <li key={index}>{step}</li>)}</ol></dd></>}
         <dt>Latest saved progress</dt><dd>{item.progressUpdate || "No progress update saved yet."}</dd>
         {item.riskNote ? <><dt>Risk / blocker</dt><dd>{item.riskNote}</dd></> : null}
         {item.supportNeeded ? <><dt>Support needed</dt><dd>{item.supportNeeded}</dd></> : null}

@@ -7,6 +7,11 @@ const mocks = vi.hoisted(() => ({
   checklist: vi.fn(),
   sources: vi.fn(),
   focusLinks: vi.fn(),
+  focusCreate: vi.fn(),
+  focusFind: vi.fn(),
+  focusUpdate: vi.fn(),
+  workbook: vi.fn(),
+  signal: vi.fn(),
   editSource: vi.fn(),
   appointment: vi.fn(),
   create: vi.fn(),
@@ -17,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   update: vi.fn(),
   boardDay: vi.fn(),
   audit: vi.fn(),
+  lock: vi.fn(),
   transaction: vi.fn()
 }));
 
@@ -26,11 +32,14 @@ vi.mock("@/server/db/client", () => {
     userLocationAccess: { findFirst: mocks.membership, findMany: mocks.staff },
     appointment: { findFirst: mocks.appointment },
     workdayChecklistItem: { findFirst: mocks.checklist, findMany: mocks.sources, update: mocks.editSource },
-    workdayDailyFocusItem: { findMany: mocks.focusLinks },
+    workdayDailyFocusItem: { findMany: mocks.focusLinks, create: mocks.focusCreate, findFirst: mocks.focusFind, update: mocks.focusUpdate },
+    workdayWorkbook: { upsert: mocks.workbook },
+    workdayActivitySignal: { upsert: mocks.signal },
     repairPriority: { createManyAndReturn: mocks.create, findFirst: mocks.find, findMany: mocks.list, updateMany: mocks.update },
     dailyPriorityGroup: { findUnique: mocks.findGroup, createManyAndReturn: mocks.createGroup },
     boardDay: { upsert: mocks.boardDay },
     activityEvent: { create: mocks.audit },
+    $queryRaw: mocks.lock,
     $transaction: mocks.transaction
   };
   return { prisma };
@@ -226,6 +235,110 @@ describe("Daily Priorities", () => {
     }));
     expect(mocks.create).not.toHaveBeenCalled();
     expect(mocks.audit).toHaveBeenCalledExactlyOnceWith({ data: expect.objectContaining({ eventType: "daily_priority.carried" }) });
+  });
+
+  function groupRow(id: string, fields: object = {}) {
+    return { id, version: 1, groupId: "group", group: { title: "Parts", authorId: "publisher" },
+      planDate: "2026-11-08", status: "READY", taskId: null, task: null, ownerUserId: null,
+      vehicle: "", summary: id, priority: 2, ...fields };
+  }
+
+  it("carries a group of unfinished rows as the publisher without replacing assignments or completed items", async () => {
+    mocks.user.mockResolvedValue({ id: "publisher", isActive: true, roles: [], duties: { all: [] } });
+    const rows = [groupRow("ready"), groupRow("blocked", { ownerUserId: "staff", status: "BLOCKED" }),
+      groupRow("done", { status: "DONE" }), groupRow("linked-done", { taskId: "task", task: { status: "COMPLETED", assignedUserId: "staff" } })];
+    mocks.list.mockResolvedValue(rows);
+    const request = { groupId: "group", operation: "carry", sourceDate: "2026-11-08", destinationDate: today };
+    const preview = await (await command({ ...request, action: "group_preview" })).json();
+    expect(preview).toMatchObject({ eligibleCount: 2, completedCount: 2, skippedCount: 0 });
+    expect(mocks.update).not.toHaveBeenCalled();
+    mocks.update.mockResolvedValue({ count: 1 });
+    expect(await (await command({ ...request, action: "group_apply", previewToken: preview.previewToken })).json()).toMatchObject({ affectedCount: 2, date: today });
+    expect(mocks.update.mock.calls.map(([call]) => [call.where.id, call.data])).toEqual([
+      ["ready", { planDate: today, version: { increment: 1 } }],
+      ["blocked", { planDate: today, version: { increment: 1 } }]
+    ]);
+    expect(mocks.audit).toHaveBeenCalledWith({ data: expect.objectContaining({
+      eventType: "daily_priority.group_carry", metadata: expect.objectContaining({ priorityIds: ["ready", "blocked"], previousPlanDate: "2026-11-08", planDate: today })
+    }) });
+  });
+
+  it("lets unrelated staff explicitly carry available ready items to themselves but not other staff's work", async () => {
+    mocks.list.mockResolvedValue([groupRow("ready"), groupRow("other", { ownerUserId: "staff" }), groupRow("blocked", { status: "BLOCKED" })]);
+    const request = { groupId: "group", operation: "carry", sourceDate: "2026-11-08", destinationDate: today };
+    const denied = await (await command({ ...request, action: "group_preview" })).json();
+    expect(denied.eligibleCount).toBe(0);
+    expect((await command({ ...request, action: "group_apply", previewToken: denied.previewToken })).status).toBe(409);
+    const preview = await (await command({ ...request, assignToMe: true, action: "group_preview" })).json();
+    expect(preview).toMatchObject({ eligibleCount: 1, skippedCount: 2 });
+    mocks.update.mockResolvedValue({ count: 1 });
+    expect((await command({ ...request, assignToMe: true, action: "group_apply", previewToken: preview.previewToken })).status).toBe(200);
+    expect(mocks.update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      where: expect.objectContaining({ id: "ready" }), data: { ownerUserId: "advisor", planDate: today, version: { increment: 1 } }
+    }));
+  });
+
+  it("rejects a stale claim preview and does not steal work", async () => {
+    const row = groupRow("ready", { planDate: today });
+    mocks.list.mockResolvedValueOnce([row]).mockResolvedValueOnce([{ ...row, version: 2, ownerUserId: "another" }]);
+    const request = { groupId: "group", operation: "claim", sourceDate: today };
+    const preview = await (await command({ ...request, action: "group_preview" })).json();
+    expect(preview.eligibleCount).toBe(1);
+    expect((await command({ ...request, action: "group_apply", previewToken: preview.previewToken })).status).toBe(409);
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.audit).not.toHaveBeenCalled();
+  });
+
+  it("previews only unassigned group items for an authorized planner and rejects other staff", async () => {
+    const request = { groupId: "group", operation: "assign", sourceDate: today, ownerUserId: "other", action: "group_preview" };
+    expect((await command(request)).status).toBe(403);
+    mocks.user.mockResolvedValue({ id: "advisor", isActive: true, roles: ["General Manager"], duties: { all: [] } });
+    mocks.list.mockResolvedValue([groupRow("available", { planDate: today }), groupRow("assigned", { planDate: today, ownerUserId: "staff" })]);
+    expect(await (await command(request)).json()).toMatchObject({ eligibleCount: 1, skippedCount: 1 });
+  });
+
+  it("warns about an existing individual focus instead of creating a duplicate group focus", async () => {
+    mocks.list.mockResolvedValue([groupRow("ready", { planDate: today, ownerUserId: "advisor" })]);
+    mocks.focusLinks.mockResolvedValue([{ id: "focus", sourceId: "ready" }]);
+    const request = { groupId: "group", operation: "focus", sourceDate: today };
+    const preview = await (await command({ ...request, action: "group_preview" })).json();
+    expect(preview.focusWarning).toContain("individual item");
+    expect((await command({ ...request, action: "group_apply", previewToken: preview.previewToken })).status).toBe(409);
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it("creates one grouped focus with stable work item IDs and reuses it on a fresh retry", async () => {
+    const rows = [groupRow("available", { planDate: today }), groupRow("mine", { planDate: today, ownerUserId: "advisor" }),
+      groupRow("other", { planDate: today, ownerUserId: "other" })];
+    mocks.list.mockResolvedValue(rows);
+    mocks.workbook.mockResolvedValue({ id: "workbook", boardDayId: "today", scope: "STAFF" });
+    mocks.lock.mockResolvedValue([{ status: "ACTIVE" }]);
+    mocks.focusCreate.mockResolvedValue({ id: "focus-group" });
+    mocks.update.mockResolvedValue({ count: 1 });
+    const request = { groupId: "group", operation: "focus", sourceDate: today };
+    const preview = await (await command({ ...request, action: "group_preview" })).json();
+    expect(preview).toMatchObject({ eligibleCount: 1, focusCount: 2 });
+    expect(await (await command({ ...request, action: "group_apply", previewToken: preview.previewToken })).json()).toMatchObject({ focusItemId: "focus-group", affectedCount: 1 });
+    expect(mocks.focusCreate).toHaveBeenCalledExactlyOnceWith({ data: expect.objectContaining({
+      sourceId: "group:group", sourceType: "DAILY_PRIORITY", outcome: "Parts", steps: ["available", "mine"]
+    }) });
+    mocks.list.mockResolvedValue([{ ...rows[0], ownerUserId: "advisor", version: 2 }, ...rows.slice(1)]);
+    mocks.focusLinks.mockResolvedValue([{ id: "focus-group", sourceId: "group:group", status: "PLANNED", steps: ["available", "mine"] }]);
+    const retry = await (await command({ ...request, action: "group_preview" })).json();
+    expect(retry).toMatchObject({ alreadyAdded: true, eligibleCount: 0, focusCount: 2 });
+    expect(await (await command({ ...request, action: "group_apply", previewToken: retry.previewToken })).json()).toMatchObject({ focusItemId: "focus-group", alreadyAdded: true });
+    expect(mocks.focusCreate).toHaveBeenCalledTimes(1);
+    expect(mocks.update).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires a fresh carry preview when planner permissions change", async () => {
+    mocks.user.mockResolvedValueOnce({ id: "advisor", isActive: true, roles: ["General Manager"], duties: { all: [] } });
+    mocks.list.mockResolvedValue([groupRow("teammate", { ownerUserId: "other" })]);
+    const request = { groupId: "group", operation: "carry", sourceDate: "2026-11-08", destinationDate: today };
+    const preview = await (await command({ ...request, action: "group_preview" })).json();
+    expect(preview.eligibleCount).toBe(1);
+    expect((await command({ ...request, action: "group_apply", previewToken: preview.previewToken })).status).toBe(409);
+    expect(mocks.update).not.toHaveBeenCalled();
   });
 
   it("rejects unsaved text and users without location access", async () => {

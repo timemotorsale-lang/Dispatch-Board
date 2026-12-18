@@ -89,17 +89,155 @@ function ownedChecklist(userId: string): Prisma.WorkdayWorkbookWhereInput {
   return { userId, scope: { in: ["COO", "STAFF"] } };
 }
 
+type QueueAccess = Awaited<ReturnType<typeof access>>;
+
+async function groupAction(body: Record<string, unknown>, { user, today, membership, canPlan }: QueueAccess) {
+  const groupId = text(body.groupId, 120);
+  const sourceDate = planDate(body.sourceDate);
+  const operation = body.operation;
+  if (typeof operation !== "string" || !["claim", "focus", "carry", "assign"].includes(operation)) throw new QueueError("Choose a priority action.");
+  const carry = operation === "carry";
+  const assign = operation === "assign";
+  const destinationDate = carry ? planDate(body.destinationDate) : sourceDate;
+  if (carry && (destinationDate <= sourceDate || destinationDate < today)) throw new QueueError("Choose a later date on or after today.");
+  if (!carry && sourceDate !== today && !(assign && sourceDate > today)) throw new QueueError("Open today's priorities to take or add work to your focus.", 409);
+  if (assign && !canPlan) throw new QueueError("Only a planner can assign a priority to another staff member.", 403);
+  const target = assign ? text(body.ownerUserId, 120) : user.id;
+  const assignToMe = carry && body.assignToMe === true;
+  const wantsFocus = operation === "focus" || (!assign && body.addToFocus === true);
+  if (wantsFocus && destinationDate !== today) throw new QueueError("Personal focus can only be added to today's plan.");
+  const apply = body.action === "group_apply";
+  const sourceId = `group:${groupId}`;
+  return prisma.$transaction(async (tx) => {
+    if (assign && !await tx.userLocationAccess.findFirst({ where: { ...membership, userId: target } })) {
+      throw new QueueError("Choose an active team member at this location.");
+    }
+    if (apply) {
+      await tx.$queryRaw`SELECT id FROM "RepairPriority" WHERE "groupId" = ${groupId} AND "locationId" = ${location.id} ORDER BY id FOR UPDATE`;
+      await tx.$queryRaw`SELECT t.id FROM "Task" t JOIN "RepairPriority" r ON r."taskId" = t.id WHERE r."groupId" = ${groupId} AND r."locationId" = ${location.id} ORDER BY t.id FOR UPDATE OF t`;
+    }
+    const all = await tx.repairPriority.findMany({
+      where: { groupId, locationId: location.id },
+      include: { group: { select: { title: true, authorId: true } }, task: { select: { assignedUserId: true, status: true } } },
+      orderBy: [{ groupPosition: "asc" }, { id: "asc" }]
+    });
+    const rows = all.filter(row => row.planDate === sourceDate);
+    if (!rows.length || !rows[0].group) throw new QueueError("No priority items remain on this date. Refresh the board.", 409);
+    const group = rows[0].group;
+    const done = (row: typeof rows[number]) => row.task ? row.task.status === "COMPLETED" : row.status === "DONE";
+    const owner = (row: typeof rows[number]) => row.task?.assignedUserId ?? row.ownerUserId;
+    const ready = (row: typeof rows[number]) => !owner(row) && !row.taskId && row.status === "READY";
+    const eligible = rows.filter(row => !done(row) && (carry
+      ? canPlan || group.authorId === user.id || owner(row) === user.id || (assignToMe && sourceDate <= today && ready(row))
+      : ready(row)));
+    const eligibleIds = new Set(eligible.map(row => row.id));
+    const personal = wantsFocus ? all.filter(row => {
+      if (done(row)) return false;
+      const included = row.planDate === destinationDate || eligibleIds.has(row.id);
+      if (!included) return false;
+      return owner(row) === user.id || (eligibleIds.has(row.id) && ready(row) && (!carry || assignToMe));
+    }) : [];
+    const links = wantsFocus ? await tx.workdayDailyFocusItem.findMany({
+      where: { sourceType: dailyPriorityFocusSource, sourceId: { in: [sourceId, ...all.map(row => row.id)] },
+        workbook: { userId: user.id, scope: "STAFF", boardDay: { date: new Date(today) } } },
+      select: { id: true, sourceId: true, steps: true, status: true }
+    }) : [];
+    const existing = links.find(link => link.sourceId === sourceId);
+    const individualConflict = links.some(link => link.sourceId !== sourceId);
+    const newFocusIds = personal.map(row => row.id).filter(id => !existing?.steps.includes(id));
+    const focusWarning = wantsFocus && existing?.status === "DONE" && newFocusIds.length
+      ? "Reopen the completed group outcome in Start Your Day before adding more work."
+      : wantsFocus && !existing ? individualConflict
+      ? "An individual item from this priority is already in your focus. Remove that focus link or continue without adding the group."
+      : !personal.length ? "No personal open items would be available to add to your focus." : undefined : undefined;
+    const previewToken = sourceKey(JSON.stringify([user.id, groupId, group.title, group.authorId, sourceDate, destinationDate, operation, target, assignToMe, wantsFocus, canPlan,
+      eligible.map(row => row.id), personal.map(row => row.id),
+      all.map(row => [row.id, row.version, row.planDate, row.status, row.ownerUserId, row.taskId, row.task?.status, row.task?.assignedUserId]),
+      links.map(link => [link.id, link.sourceId, link.status, link.steps]).sort()]));
+    const preview = {
+      previewToken, sourceDate, destinationDate,
+      eligibleCount: eligible.length, completedCount: rows.filter(done).length,
+      skippedCount: rows.length - eligible.length - rows.filter(done).length,
+      ownedCount: rows.filter(row => !done(row) && owner(row) === user.id).length,
+      focusCount: personal.length, focusWarning, alreadyAdded: !!existing,
+      rows: rows.map(row => ({
+        id: row.id, label: [row.vehicle, row.summary].filter(Boolean).join(" · "),
+        disposition: done(row) ? "completed" : eligibleIds.has(row.id) ? "eligible" : "skipped",
+        reason: done(row) ? "Completed — stays on its original date" : eligibleIds.has(row.id)
+          ? carry ? "Move to selected date" : assign ? "Assign to selected staff" : "Claim for yourself"
+          : owner(row) === user.id ? "Already assigned to you" : owner(row) ? "Assigned to another staff member" : "Not eligible for this action"
+      }))
+    };
+    if (!apply) return preview;
+    if (body.previewToken !== previewToken) throw new QueueError("Priority details changed. Review the updated preview and confirm again.", 409);
+    if (focusWarning) throw new QueueError(focusWarning, 409);
+    if (!eligible.length && !personal.length && !existing) throw new QueueError("There are no eligible items for this action.", 409);
+    let focusItemId = existing?.id ?? null;
+    if (wantsFocus && (!existing || newFocusIds.length)) {
+      const repository = createWorkdayWorkbookRepository(tx);
+      const boardDay = await repository.getOrCreateBoardDay(today);
+      const workbook = await tx.workdayWorkbook.upsert({
+        where: { boardDayId_userId_scope: { boardDayId: boardDay.id, userId: user.id, scope: "STAFF" } },
+        create: { boardDayId: boardDay.id, userId: user.id, scope: "STAFF" }, update: {},
+        select: { id: true, boardDayId: true, scope: true }
+      });
+      const [fresh] = await tx.$queryRaw<{ status: string }[]>`SELECT status::text AS status FROM "WorkdayWorkbook" WHERE id = ${workbook.id} FOR UPDATE`;
+      if (fresh?.status !== "ACTIVE") throw new QueueError("Your workbook day is closed. Reopen it in Start Your Day and try again.", 409);
+      if (existing) {
+        await tx.workdayDailyFocusItem.update({ where: { id: existing.id }, data: { steps: [...new Set([...existing.steps, ...newFocusIds])] } });
+        await recordWorkbookActivity(repository, user, workbook, "workbook.daily_focus_updated", "Added more shared priority items to personal focus.", {
+          dailyFocusItemId: existing.id, sourceType: dailyPriorityFocusSource, sourceId, priorityIds: newFocusIds
+        });
+      } else {
+        const last = await tx.workdayDailyFocusItem.findFirst({ where: { workbookId: workbook.id }, orderBy: { sortOrder: "desc" }, select: { sortOrder: true } });
+        const focus = await tx.workdayDailyFocusItem.create({
+        data: { workbookId: workbook.id, sourceType: dailyPriorityFocusSource, sourceId, sourceBoardDate: new Date(today),
+          sourceHref: `/board/repair-priorities?date=${today}&linkGroup=${encodeURIComponent(groupId)}`,
+          outcome: group.title, steps: personal.map(row => row.id), priority: personal.some(row => row.priority === 1) ? "HIGH" : personal.every(row => row.priority === 3) ? "LOW" : "MEDIUM",
+          mustCloseToday: false, sortOrder: (last?.sortOrder ?? -1) + 1 }
+      });
+      focusItemId = focus.id;
+      await recordWorkbookActivity(repository, user, workbook, "workbook.daily_focus_created", "Added a shared priority group to personal focus.", {
+        dailyFocusItemId: focus.id, sourceType: dailyPriorityFocusSource, sourceId
+      });
+      }
+    }
+    for (const row of eligible) {
+      const updated = await tx.repairPriority.updateMany({
+        where: { id: row.id, locationId: location.id, version: row.version },
+        data: { ...(carry ? { planDate: destinationDate, ...(assignToMe && ready(row) ? { ownerUserId: user.id } : {}) } : { ownerUserId: target }),
+          version: { increment: 1 } }
+      });
+      if (!updated.count) throw new QueueError("A priority item changed. Refresh and review the group again.", 409);
+    }
+    if (eligible.length || (focusItemId && !existing)) await recordActivity(tx, today, user.id, `group_${operation}`, "Updated a Daily Priority group.", {
+      groupId, priorityIds: eligible.map(row => row.id), previousPlanDate: sourceDate, planDate: destinationDate,
+      ...(assign ? { ownerUserId: target } : {}), assignToMe, focusItemId
+    });
+    return { date: destinationDate, affectedCount: eligible.length, focusItemId, alreadyAdded: !!existing };
+  }, { isolationLevel: "Serializable" });
+}
+
 export async function GET(request: Request) {
   try {
     const { user, today, membership, canPlan } = await access();
     const params = new URL(request.url).searchParams;
     const requestedDate = planDate(params.get("date") ?? today);
     const linkRow = params.get("linkRow");
+    const linkGroup = params.get("linkGroup");
     const lookup = async (db: Prisma.TransactionClient) => {
       const handoff = linkRow ? await db.repairPriority.findFirst({
         where: { id: text(linkRow, 120), locationId: location.id }, select: { planDate: true }
       }) : null;
-      const date = handoff?.planDate ?? requestedDate;
+      const groupDates = linkGroup && !linkRow ? await db.repairPriority.findMany({
+        where: { groupId: text(linkGroup, 120), locationId: location.id },
+        select: { planDate: true, status: true, task: { select: { status: true } } },
+        orderBy: { planDate: "desc" }
+      }) : [];
+      const openDates = groupDates.filter(row => row.task ? row.task.status !== "COMPLETED" : row.status !== "DONE");
+      const date = handoff?.planDate ?? (openDates.some(row => row.planDate === requestedDate) ? requestedDate :
+        openDates.find(row => row.planDate === today)?.planDate ?? openDates.slice().reverse().find(row => row.planDate > today)?.planDate ??
+        openDates[0]?.planDate ?? (groupDates.some(row => row.planDate === requestedDate) ? requestedDate : groupDates[0]?.planDate ?? requestedDate));
       const rows = await db.repairPriority.findMany({
         where: { locationId: location.id, planDate: date },
         select: {
@@ -129,7 +267,7 @@ export async function GET(request: Request) {
       return { date, rows };
     };
     const [{ date, rows }, staff] = await Promise.all([
-      linkRow ? prisma.$transaction(lookup, { isolationLevel: "RepeatableRead" }) : lookup(prisma),
+      linkRow || linkGroup ? prisma.$transaction(lookup, { isolationLevel: "RepeatableRead" }) : lookup(prisma),
       prisma.userLocationAccess.findMany({
         where: membership,
         select: { user: { select: { id: true, name: true } } },
@@ -137,26 +275,38 @@ export async function GET(request: Request) {
       })
     ]);
     const sourceIds = rows.flatMap((row) => row.checklistItemId ? [row.checklistItemId] : []);
+    const groupIds = [...new Set(rows.flatMap(row => row.group ? [row.group.id] : []))];
+    const groupRows = groupIds.length ? await prisma.repairPriority.findMany({
+      where: { locationId: location.id, groupId: { in: groupIds } },
+      select: { groupId: true, status: true, task: { select: { status: true } } }
+    }) : [];
     const [sources, focusLinks] = await Promise.all([sourceIds.length ? prisma.workdayChecklistItem.findMany({
       where: { id: { in: sourceIds }, workbook: ownedChecklist(user.id) },
       select: { id: true, workbook: { select: { scope: true, boardDay: { select: { date: true } } } } }
     }) : [], date === today && rows.length ? prisma.workdayDailyFocusItem.findMany({
-      where: { sourceType: dailyPriorityFocusSource, sourceId: { in: rows.map(({ id }) => id) },
+      where: { sourceType: dailyPriorityFocusSource, sourceId: { in: [...rows.map(({ id }) => id), ...groupIds.map(id => `group:${id}`)] },
         workbook: { userId: user.id, scope: "STAFF", boardDay: { date: new Date(today) } } },
       select: { id: true, sourceId: true }
     }) : []]);
     const ownedSources = new Map(sources.map(({ id, workbook }) => [id, workbook]));
     const myFocus = new Map(focusLinks.map(({ id, sourceId }) => [sourceId, id]));
+    const groupProgress = Object.fromEntries(groupIds.map(id => {
+      const children = groupRows.filter(row => row.groupId === id);
+      const done = children.filter(row => row.task ? row.task.status === "COMPLETED" : row.status === "DONE").length;
+      return [id, { total: children.length, done, open: children.length - done, focusItemId: myFocus.get(`group:${id}`) ?? null }];
+    }));
     return NextResponse.json({
       date, today, canPlan, viewerId: user.id,
       canAssignTasks: canManageAssignments(user),
       staff: staff.map(({ user: member }) => member),
+      groupProgress,
       rows: rows.map(({ checklistItemId, ...row }) => {
         const source = checklistItemId ? ownedSources.get(checklistItemId) : undefined;
         const sourceHref = source && checklistItemId
           ? `/vehicles/coo-workbook/checklist?date=${source.boardDay.date.toISOString().slice(0, 10)}&workbookScope=${source.scope === "COO" ? "COO" : "MY"}#source-${encodeURIComponent(checklistItemId)}`
           : null;
-        return { ...row, sourceHref, focusItemId: myFocus.get(row.id) ?? null };
+        const owner = row.task?.assignedUser?.id ?? row.ownerUserId;
+        return { ...row, sourceHref, focusItemId: myFocus.get(row.id) ?? (row.group && (!owner || owner === user.id) ? myFocus.get(`group:${row.group.id}`) : undefined) ?? null };
       })
     }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
@@ -170,6 +320,7 @@ export async function POST(request: Request) {
     const { user, today, membership, canPlan } = await access();
     const body = await request.json().catch(() => null);
     if (!body || typeof body !== "object") throw new QueueError("A Daily Priorities action is required.");
+    if (body.action === "group_preview" || body.action === "group_apply") return NextResponse.json(await groupAction(body, { user, today, membership, canPlan }));
 
     if (body.action === "add_focus") {
       const id = text(body.id, 120);
@@ -192,6 +343,11 @@ export async function POST(request: Request) {
           select: { id: true }
         });
         if (existing) return { focusItemId: existing.id, alreadyAdded: true };
+        if (row.groupId && await tx.workdayDailyFocusItem.findFirst({
+          where: { sourceType: dailyPriorityFocusSource, sourceId: `group:${row.groupId}`,
+            workbook: { userId: user.id, scope: "STAFF", boardDay: { date: new Date(today) } } },
+          select: { id: true }
+        })) throw new QueueError("This group is already in your focus. Open the grouped outcome instead.", 409);
         if (row.planDate !== today || (row.task ? row.task.status === "COMPLETED" : row.status === "DONE")) {
           throw new QueueError("Only open work on today’s board can be added to your focus.", 409);
         }

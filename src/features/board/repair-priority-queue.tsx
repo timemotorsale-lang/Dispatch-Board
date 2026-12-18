@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { withDispatchBoardReturn } from "@/components/layout/navigation";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { dailyPriorityLimits, myStartDayHref, normalizeDailyPriorityGroup } from "@/lib/daily-priority-entry";
 import { dailyPriorityWorksheet, priorityOwnerId, romanPriorityNumber, type PriorityWorksheet } from "@/lib/daily-priority-worksheet";
 import styles from "./repair-priority-queue.module.css";
@@ -43,13 +43,31 @@ type Queue = {
   canAssignTasks: boolean;
   staff: { id: string; name: string }[];
   rows: RepairRow[];
+  groupProgress?: Record<string, { total: number; done: number; open: number; focusItemId: string | null }>;
 };
 
-export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, linkRow, linkAppointment, workspaceReturnTo }: {
+type GroupOperation = "claim" | "focus" | "carry" | "assign";
+type GroupPreview = {
+  previewToken: string;
+  rows: { id: string; label: string; disposition: "eligible" | "completed" | "skipped"; reason: string }[];
+  eligibleCount: number;
+  completedCount: number;
+  skippedCount: number;
+  ownedCount: number;
+  focusCount: number;
+  focusWarning?: string;
+  alreadyAdded?: boolean;
+  sourceDate: string;
+  destinationDate: string;
+};
+type GroupResult = { date: string; affectedCount: number; focusItemId: string | null; alreadyAdded: boolean };
+
+export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, linkRow, linkGroup, linkAppointment, workspaceReturnTo }: {
   initialDate: string;
   initialToday: string;
   fixedDate: boolean;
   linkRow?: string;
+  linkGroup?: string;
   linkAppointment?: string;
   workspaceReturnTo?: string | null;
 }) {
@@ -58,10 +76,11 @@ export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, link
   const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState("");
   const [carriedTo, setCarriedTo] = useState("");
+  const [groupResult, setGroupResult] = useState<{ groupId: string; operation: GroupOperation; result: GroupResult } | null>(null);
   const [composer, setComposer] = useState<{ date: string; viewerId: string; owner: Queue["staff"][number] | null } | null>(null);
   const [worksheet, setWorksheet] = useState<PriorityWorksheet>("all");
   const [created, setCreated] = useState<{ groupId: string; count: number } | null>(null);
-  const [resolveHandoff, setResolveHandoff] = useState(Boolean(linkRow));
+  const [resolveHandoff, setResolveHandoff] = useState(Boolean(linkRow || linkGroup));
   const date = composer?.date || selectedDate || queue?.date || initialDate;
 
   useEffect(() => {
@@ -79,6 +98,7 @@ export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, link
     const params = new URLSearchParams();
     if (selectedDate) params.set("date", selectedDate);
     if (resolveHandoff && linkRow) params.set("linkRow", linkRow);
+    if (resolveHandoff && linkGroup) params.set("linkGroup", linkGroup);
     const url = params.size ? `${endpoint}?${params}` : endpoint;
     fetch(url, { signal: controller.signal, cache: "no-store" })
       .then(async (response) => {
@@ -99,7 +119,7 @@ export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, link
         }
       });
     return () => controller.abort();
-  }, [selectedDate, refresh, resolveHandoff, linkRow]);
+  }, [selectedDate, refresh, resolveHandoff, linkRow, linkGroup]);
 
   const hasHandoffRow = queue?.rows.some((row) => row.id === linkRow);
   useEffect(() => {
@@ -112,6 +132,14 @@ export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, link
   const selectedStaff = staff.find((member) => worksheet === `staff:${member.id}`) ?? null;
   const activeWorksheet = worksheet.startsWith("staff:") && !selectedStaff ? "all" : worksheet;
   const sections = dailyPriorityWorksheet(queue?.rows ?? [], activeWorksheet);
+  const hasHandoffGroup = sections.some((section) => section.group?.id === linkGroup);
+  useEffect(() => {
+    if (resolveHandoff && linkGroup && hasHandoffGroup && queue?.date === date) {
+      const heading = document.getElementById(`daily-group-${linkGroup}`);
+      heading?.focus({ preventScroll: true });
+      heading?.scrollIntoView({ block: "nearest" });
+    }
+  }, [resolveHandoff, linkGroup, hasHandoffGroup, queue?.date, date]);
   const hasCreatedGroup = created && sections.some((section) => section.group?.id === created.groupId);
   useEffect(() => {
     if (created && hasCreatedGroup) document.getElementById(`daily-group-${created.groupId}`)?.focus();
@@ -159,7 +187,7 @@ export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, link
       <div className={styles.worksheets} role="group" aria-label="Priority worksheets">
         {worksheets.map((sheet) => <button key={sheet.key} type="button" className={styles.worksheet}
           aria-pressed={activeWorksheet === sheet.key} aria-label={sheet.name} disabled={Boolean(composer)}
-          onClick={() => { setWorksheet(sheet.key); setResolveHandoff(false); setCreated(null); }}>
+          onClick={() => { setWorksheet(sheet.key); setResolveHandoff(false); setCreated(null); setGroupResult(null); }}>
           {sheet.name}<span aria-hidden="true" className={styles.worksheetCount}>{sheet.count}</span>
         </button>)}
       </div>
@@ -169,6 +197,7 @@ export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, link
             setSelectedDate(event.target.value);
             setResolveHandoff(false);
             setCarriedTo("");
+            setGroupResult(null);
           }
         }} /></label>
         {" "}
@@ -176,6 +205,7 @@ export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, link
           setSelectedDate("");
           setResolveHandoff(false);
           setCarriedTo("");
+          setGroupResult(null);
           setRefresh((value) => value + 1);
         }} type="button">Today</button>
         {" "}
@@ -196,21 +226,205 @@ export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, link
         }} />}
       {created && <p role="status">Priority posted with {created.count} {created.count === 1 ? "work item" : "work items"}{selectedStaff ? ` for ${selectedStaff.name}` : " for your team"}.</p>}
       {carriedTo && <p role="status">Priority carried forward. <Link href={withDispatchBoardReturn(`/board/repair-priorities?date=${carriedTo}`, workspaceReturnTo)}>Open {carriedTo}</Link></p>}
+      {groupResult && <p className={styles.groupNotice} role="status">
+        {groupResult.operation === "carry" ? `${groupResult.result.affectedCount} work items carried forward. ` : groupResult.operation === "focus" ? groupResult.result.alreadyAdded ? "Priority focus updated. " : "Priority added to your focus. " : `${groupResult.result.affectedCount} work items assigned. `}
+        {groupResult.operation === "carry" && <Link href={withDispatchBoardReturn(`/board/repair-priorities?${new URLSearchParams({ date: groupResult.result.date, linkGroup: groupResult.groupId })}`, workspaceReturnTo)}>Open {groupResult.result.date}</Link>}
+        {groupResult.result.focusItemId && <> <Link href={myStartDayHref}>Open in my focus</Link></>}
+      </p>}
       {error ? <p role="alert">{error}</p> : !queue || queue.date !== date ? <p>Loading Daily Priorities…</p> :
         sections.length ? sections.map(({ rank, items }) => {
           const row = items[0].row;
           if (!row.group) return renderCard(row, queue, `${rank}.`);
-          const done = items.filter(({ row: item }) => item.task ? item.task.status === "COMPLETED" : item.status === "DONE").length;
-          return <section key={row.group.id} className={styles.group} aria-labelledby={`daily-group-${row.group.id}`}>
-            <header>
-              <h2 id={`daily-group-${row.group.id}`} tabIndex={-1} className={styles.headingText}><span className={styles.rank} aria-hidden="true">{rank}.</span><span>{row.group.title}</span></h2>
-              <p>Posted by {row.group.author.name} · {done} of {items.length} done</p>
-            </header>
+          return <PriorityGroup key={`${queue.date}:${row.group.id}`} group={row.group} rank={rank} queue={queue}
+            shownRows={items.map(({ row: item }) => item)}
+            highlighted={resolveHandoff && linkGroup === row.group.id}
+            onRefresh={() => setRefresh((value) => value + 1)}
+            onApplied={(operation, result) => {
+              setGroupResult({ groupId: row.group!.id, operation, result });
+              setResolveHandoff(false);
+              setRefresh((value) => value + 1);
+            }}>
             {items.map(({ row: item, label }) => renderCard(item, queue, `(${label})`))}
-          </section>;
+          </PriorityGroup>;
         }) : <p>{selectedStaff ? `No priorities assigned to ${selectedStaff.name} for this date.` : activeWorksheet === "unassigned" ? "No unassigned priorities for this date." : "No priorities have been published for this date."}</p>}
     </section>
   );
+}
+
+const groupActionLabels: Record<GroupOperation, string> = {
+  claim: "Take priority", focus: "Add priority to my focus", carry: "Carry forward", assign: "Assign priority"
+};
+
+function isOpenPriority(row: RepairRow) {
+  return row.task ? row.task.status !== "COMPLETED" : row.status !== "DONE";
+}
+
+function nextPlanDate(sourceDate: string, today: string) {
+  const next = new Date(`${sourceDate}T00:00:00Z`);
+  next.setUTCDate(next.getUTCDate() + 1);
+  return [next.toISOString().slice(0, 10), today].sort()[1];
+}
+
+function PriorityGroup({ group, queue, rank, shownRows, highlighted, children, onRefresh, onApplied }: {
+  group: NonNullable<RepairRow["group"]>;
+  queue: Queue;
+  rank: number;
+  shownRows: RepairRow[];
+  highlighted: boolean;
+  children: ReactNode;
+  onRefresh: () => void;
+  onApplied: (operation: GroupOperation, result: GroupResult) => void;
+}) {
+  const [expanded, setExpanded] = useState(true);
+  const [operation, setOperation] = useState<GroupOperation | null>(null);
+  const actionMenu = useRef<HTMLDetailsElement>(null);
+  const groupRows = queue.rows.filter((row) => row.group?.id === group.id);
+  const openRows = groupRows.filter(isOpenPriority);
+  const readyUnassigned = openRows.filter((row) => row.status === "READY" && !priorityOwnerId(row) && !row.task);
+  const mine = openRows.filter((row) => priorityOwnerId(row) === queue.viewerId);
+  const today = queue.date === queue.today;
+  const canTake = today && readyUnassigned.length > 0;
+  const progress = queue.groupProgress?.[group.id] ?? { total: groupRows.length, done: groupRows.length - openRows.length, open: openRows.length, focusItemId: null };
+  const canFocus = today && (readyUnassigned.length > 0 || mine.length > 0);
+  const canCarry = openRows.length > 0 && (queue.canPlan || group.authorId === queue.viewerId || mine.length > 0 || (queue.date <= queue.today && readyUnassigned.length > 0));
+  const canAssign = queue.canPlan && queue.date >= queue.today && readyUnassigned.length > 0;
+  const partialWorksheet = shownRows.length !== groupRows.length;
+  const detailsId = `daily-group-items-${group.id}`;
+  function choose(action: GroupOperation) {
+    if (actionMenu.current) actionMenu.current.open = false;
+    setOperation(action);
+  }
+  return <section className={styles.group} data-highlighted={highlighted || undefined} aria-labelledby={`daily-group-${group.id}`}>
+    <header className={styles.groupHeading}>
+      <div className={styles.groupTitle}>
+        <h2 id={`daily-group-${group.id}`} tabIndex={-1} className={styles.headingText}>
+          <span className={styles.rank} aria-hidden="true">{rank}.</span><span>{group.title}</span>
+        </h2>
+        <p>Posted by {group.author.name} · {progress.done} of {progress.total} done
+          {(partialWorksheet || groupRows.length !== progress.total) && <> · {shownRows.length} shown · {shownRows.filter((row) => !isOpenPriority(row)).length} done here</>}
+        </p>
+      </div>
+      <div className={styles.groupActions} aria-label="Whole priority actions">
+        {canTake && <button type="button" className={styles.primary} disabled={Boolean(operation)} aria-expanded={operation === "claim"} onClick={() => choose("claim")}>Take priority</button>}
+        {canCarry && <button type="button" disabled={Boolean(operation)} aria-expanded={operation === "carry"} onClick={() => choose("carry")}>Carry forward</button>}
+        {progress.focusItemId && <Link href={myStartDayHref}>Open in my focus</Link>}
+        {(canFocus || canAssign) && <details className={styles.groupMenu} ref={actionMenu}>
+          <summary>More actions</summary>
+          <div>
+            {canFocus && <button type="button" disabled={Boolean(operation)} onClick={() => choose("focus")}>{progress.focusItemId ? "Update my focus" : "Add to my focus"}</button>}
+            {canAssign && <button type="button" disabled={Boolean(operation)} onClick={() => choose("assign")}>Assign priority</button>}
+          </div>
+        </details>}
+        <button type="button" className={styles.groupCollapse} aria-expanded={expanded} aria-controls={detailsId}
+          onClick={() => setExpanded((value) => !value)} aria-label={expanded ? "Collapse priority work items" : "Expand priority work items"}>
+          {expanded ? "−" : "+"}
+        </button>
+      </div>
+    </header>
+    {operation && <GroupActionEditor key={operation} group={group} queue={queue} operation={operation}
+      canCarryWithoutClaim={queue.canPlan || group.authorId === queue.viewerId || mine.length > 0 || openRows.some((row) => row.sourceHref)}
+      onCancel={() => setOperation(null)} onRefresh={onRefresh} onApplied={(result) => { setOperation(null); onApplied(operation, result); }} />}
+    <div className={styles.groupItems} id={detailsId} hidden={!expanded || undefined}>{children}</div>
+  </section>;
+}
+
+function GroupActionEditor({ group, queue, operation, canCarryWithoutClaim, onCancel, onRefresh, onApplied }: {
+  group: NonNullable<RepairRow["group"]>;
+  queue: Queue;
+  operation: GroupOperation;
+  canCarryWithoutClaim: boolean;
+  onCancel: () => void;
+  onRefresh: () => void;
+  onApplied: (result: GroupResult) => void;
+}) {
+  const earliest = nextPlanDate(queue.date, queue.today);
+  const [destinationDate, setDestinationDate] = useState(earliest);
+  const [assignToMe, setAssignToMe] = useState(!canCarryWithoutClaim);
+  const [addToFocus, setAddToFocus] = useState(false);
+  const [ownerUserId, setOwnerUserId] = useState("");
+  const [preview, setPreview] = useState<GroupPreview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const titleId = `group-action-${group.id}`;
+  const focusAllowed = operation === "claim" || operation === "carry" && destinationDate === queue.today;
+  const wantsFocus = operation === "focus" || (focusAllowed && addToFocus);
+  const changeOptions = () => { setPreview(null); setError(""); };
+  const updatingFocus = operation === "focus" && Boolean(queue.groupProgress?.[group.id]?.focusItemId);
+  const title = updatingFocus ? "Update my focus" : groupActionLabels[operation];
+  const canConfirm = preview && !preview.focusWarning && (preview.eligibleCount > 0 || wantsFocus && preview.focusCount > 0);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || preview && !canConfirm) return;
+    setBusy(true);
+    setError("");
+    const applying = Boolean(preview);
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: applying ? "group_apply" : "group_preview", groupId: group.id, operation, sourceDate: queue.date,
+          ...(operation === "carry" ? { destinationDate, assignToMe } : {}),
+          ...(operation === "assign" ? { ownerUserId } : {}),
+          addToFocus: wantsFocus,
+          ...(preview ? { previewToken: preview.previewToken } : {})
+        })
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok || !payload) {
+        if (response.status === 409) { setPreview(null); onRefresh(); }
+        throw new Error(payload?.error ?? "Could not update this priority. Please refresh and try again.");
+      }
+      if (applying) onApplied(payload);
+      else setPreview(payload);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not update this priority.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <form className={`${styles.editor} ${styles.groupEditor}`} onSubmit={submit} aria-labelledby={titleId}>
+    <h3 id={titleId}>{title}</h3>
+    <p>Applies to the whole priority on {queue.date}, not only the selected staff worksheet.</p>
+    <fieldset className={styles.entryFields} disabled={busy}>
+      {operation === "carry" && <>
+        <label>New plan date <input type="date" required min={earliest} value={destinationDate} onChange={(event) => { setDestinationDate(event.target.value); changeOptions(); }} /></label>
+        <label className={styles.checkOption}><input type="checkbox" checked={assignToMe} onChange={(event) => { setAssignToMe(event.target.checked); changeOptions(); }} /> Assign available work to me</label>
+        <p className={styles.groupHint}>Completed work stays on its original date. Existing owners and linked work are preserved.</p>
+      </>}
+      {operation === "claim" && <p className={styles.groupHint}>Take the available work. Work assigned to someone else stays with them.</p>}
+      {operation === "focus" && <p className={styles.groupHint}>{updatingFocus ? "Update the existing outcome with your eligible work items, including available work you claim now." : "Add one outcome for your work in this priority, including available work you claim now."}</p>}
+      {operation === "assign" && <label>Staff member <select required value={ownerUserId} onChange={(event) => { setOwnerUserId(event.target.value); changeOptions(); }}>
+        <option value="">Choose staff member</option>
+        {queue.staff.map((staff) => <option key={staff.id} value={staff.id}>{staff.name}</option>)}
+      </select></label>}
+      {focusAllowed && <label className={styles.checkOption}><input type="checkbox" checked={addToFocus} onChange={(event) => { setAddToFocus(event.target.checked); changeOptions(); }} /> Add to my focus as one outcome</label>}
+    </fieldset>
+    {preview && <div className={styles.preview} aria-live="polite">
+      <div className={styles.previewCounts}>
+        <span><strong>{preview.eligibleCount}</strong> eligible</span>
+        <span><strong>{preview.completedCount}</strong> completed</span>
+        <span><strong>{preview.skippedCount}</strong> skipped</span>
+        {preview.ownedCount > 0 && <span><strong>{preview.ownedCount}</strong> already yours</span>}
+        {wantsFocus && <span><strong>{preview.focusCount}</strong> for your focus</span>}
+      </div>
+      <details className={styles.previewDetails}>
+        <summary>Review work items ({preview.rows.length})</summary>
+        <ul>{preview.rows.map((row) => <li key={row.id}><span>{row.label}</span><small>{row.disposition === "eligible" ? "Eligible" : row.disposition === "completed" ? "Completed" : "Skipped"}{row.reason ? ` · ${row.reason}` : ""}</small></li>)}</ul>
+      </details>
+      {preview.focusWarning && <p role="alert">{preview.focusWarning}</p>}
+      {preview.alreadyAdded && <p>Existing focus outcome will be updated rather than duplicated. <Link href={myStartDayHref}>Open in my focus</Link></p>}
+      {!canConfirm && !preview.focusWarning && !preview.alreadyAdded && <p>No eligible work to update.</p>}
+    </div>}
+    {error && <p role="alert">{error}</p>}
+    <div className={styles.actions}>
+      <button type="submit" className={styles.primary} disabled={busy || Boolean(preview && !canConfirm)}>
+        {busy ? "Checking…" : preview ? `Confirm ${operation === "carry" ? "carry forward" : operation === "claim" ? "take priority" : operation === "assign" ? "assignment" : updatingFocus ? "focus update" : "add to focus"}` : "Preview changes"}
+      </button>
+      <button type="button" disabled={busy} onClick={onCancel}>Cancel</button>
+    </div>
+  </form>;
 }
 
 function DailyPriorityComposer({ date, today, viewerId, owner, onMoveToToday, onCancel, onCreated }: {
@@ -316,6 +530,8 @@ function RepairCard({ row, queue, rank, initiallyExpanded, proposedAppointment, 
   const canEdit = queue.canPlan || mine;
   const open = row.task ? row.task.status !== "COMPLETED" : row.status !== "DONE";
   const canClaim = open && row.planDate === queue.today && row.status === "READY" && !ownerId;
+  const groupFocusId = row.group ? queue.groupProgress?.[row.group.id]?.focusItemId : null;
+  const groupOwnFocus = Boolean(groupFocusId && (mine || canClaim));
   const canFollowUp = open && !row.task && canEdit && (!ownerId || mine || queue.canAssignTasks);
   const canCarry = open && (canEdit || Boolean(row.sourceHref) || row.group?.authorId === queue.viewerId);
   const taskStatus = row.task?.status;
@@ -409,7 +625,7 @@ function RepairCard({ row, queue, rank, initiallyExpanded, proposedAppointment, 
         ) : null}
       <div className={styles.actions} aria-label="Priority actions">
         {canClaim && <button className={styles.primary} disabled={busy} onClick={() => void send("claim")} type="button">Claim priority</button>}
-        {row.focusItemId ? <Link href={myStartDayHref}>Open in my focus</Link> :
+        {row.focusItemId || groupOwnFocus ? <Link href={myStartDayHref}>{groupOwnFocus ? "Open priority in my focus" : "Open in my focus"}</Link> :
           (canClaim || open && mine && row.planDate === queue.today) &&
           <button disabled={busy} type="button" onClick={() => void send("add_focus", { claim: canClaim, mustCloseToday: false, planDate: row.planDate })}>
             {canClaim ? "Claim & add to my focus" : "Add to my focus"}
