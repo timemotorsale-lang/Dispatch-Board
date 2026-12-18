@@ -29,6 +29,15 @@ The other modes come later:
 - **PILOT:** admins, plus the user IDs listed in `COLLECTIONS_PILOT_USER_IDS`;
 - **LIVE:** everyone with a Collections role.
 
+For routine internal Collections work by designated staff and managers (no pilot list), set
+`COLLECTIONS_MODULE=LIVE`. Keep `COLLECTIONS_SMS_SENDING=OFF` and
+`COLLECTIONS_EMAIL_SENDING=OFF` if external messaging has not been authorized. Restart
+the application. The local `.env` is not deployed; use the production environment settings
+when releasing this configuration. Staff without Collections duties retain the limited
+assigned-work queue, not the full account workspace. An empty working queue before the first
+import means the Collections console has no imported account records yet; it does not mean
+the account is read-only.
+
 Real sending (`LIVE`) needs Twilio set up (`docs/COLLECTIONS_DEPLOY.md`) and your
 attorney's answers (`docs/COLLECTIONS_OPEN_QUESTIONS.md`).
 
