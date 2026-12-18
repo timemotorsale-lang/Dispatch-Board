@@ -71,7 +71,8 @@
     "@next/eslint-plugin-next": {
       "fast-glob": "$fast-glob"
     },
-    "cross-spawn": "7.1.2"
+    "cross-spawn": "7.1.2",
+    "vite": "8.3.7"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.13.0",
