@@ -154,7 +154,7 @@ describe("enterprise labor guide console", () => {
     expect(markup).toContain("/vehicles/workflows/add-vehicle?returnTo=%2Fdiagnostics%2Flabor-guide");
     expect(markup).toContain("Add vehicle (new tab)");
     expect(markup).toContain('target="_blank"');
-    expect(markup).toContain("without leaving this estimate");
+    expect(markup).toContain("Save a preliminary quote without checking in the vehicle");
     expect(markup).toContain(">Link repair order</button>");
     expect(markup).not.toContain("Generate / Print Estimate");
     expect(markup).toContain("Link an open repair order to issue the estimate.");

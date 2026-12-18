@@ -1,5 +1,6 @@
 import { brakeScopeConflict } from "@/lib/brake-baseline";
 import { steeringScopeConflict } from "@/lib/steering-baseline";
+import { normalizeLaborGuideDetails, type LaborGuideDetails } from "@/lib/labor-guide-quote-context";
 
 export type EstimatePartItem = { id: string; name: string; number: string; quantity: number; unitPrice: number | null };
 export type EstimateLine = {
@@ -16,7 +17,7 @@ export type EstimateLine = {
   position?: "front-left" | "front-right";
 };
 
-export type PreviewDraft = { version: 1; rate: number; lines: EstimateLine[]; repairOrderId?: string; vehicleId?: string; courtesySourceId?: string };
+export type PreviewDraft = { version: 1; rate: number; lines: EstimateLine[]; repairOrderId?: string; vehicleId?: string; courtesySourceId?: string; quoteDetails?: LaborGuideDetails };
 
 export function isValidAmount(value: unknown, maximum: number): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= maximum;
@@ -44,6 +45,10 @@ export function parsePreviewDraft(raw: string): PreviewDraft | null {
     const draft = JSON.parse(raw) as PreviewDraft;
     if (!draft || draft.version !== 1 || !isValidAmount(draft.rate, 1000) || !Array.isArray(draft.lines) || draft.lines.length > 100) return null;
     if (draft.courtesySourceId !== undefined && (typeof draft.courtesySourceId !== "string" || !draft.courtesySourceId || draft.courtesySourceId.length > 200)) return null;
+    if (draft.quoteDetails !== undefined) {
+      if (draft.repairOrderId || draft.courtesySourceId) return null;
+      draft.quoteDetails = normalizeLaborGuideDetails(draft.quoteDetails);
+    }
     if (draft.repairOrderId !== undefined || draft.vehicleId !== undefined) {
       if (typeof draft.repairOrderId !== "string" || !draft.repairOrderId || draft.repairOrderId.length > 200 || typeof draft.vehicleId !== "string" || !draft.vehicleId || draft.vehicleId.length > 200) return null;
     }

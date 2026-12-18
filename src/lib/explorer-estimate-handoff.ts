@@ -2,9 +2,11 @@ import { parsePreviewDraft, type PreviewDraft } from "@/features/prototype/repai
 import type { LaborRepairOperation } from "@/server/diagnostics/labor-operation-taxonomy";
 import { connectedLaborSelection } from "./labor-catalog-selection";
 import { repairScopeConflict } from "./repair-catalog-baselines";
+import type { LaborGuideDetails } from "./labor-guide-quote-context";
 
 export type ExplorerEstimateSeed = {
   reviewNote?: string;
+  details?: LaborGuideDetails;
   labor: Array<LaborRepairOperation & { rowId: string }>;
   parts: Array<{ id: string; laborRowId: string; name: string; number: string; pricingStatus: "PRICE_PENDING" | "ESTIMATED"; quantity: number; source: "MANUAL"; unitPrice: number }>;
 };
@@ -30,6 +32,7 @@ export function prepareExplorerQuote(raw: string, catalog: LaborRepairOperation[
     id: `custom-${newId()}`, label: `${line.label}${line.position ? ` · ${line.position.replace("-", " ")}` : ""}`, hours: line.hours, parts: line.parts, ...(line.partItems !== undefined ? { partItems: line.partItems } : {}), laborBasis: "MANUAL" as const, ...(line.conflictGroup ? { conflictGroup: line.conflictGroup } : {}),
   } : line) };
   const transfer = explorerEstimateSeed(JSON.stringify(reviewed), catalog, allowedSystems);
+  if (draft.quoteDetails) transfer.seed.details = draft.quoteDetails;
   transfer.seed.reviewNote = `Staff quote selections: ${reviewable.map(issue => `${issue.label} [${issue.id}]`).join("; ")}`.slice(0, 2000);
   const partLines = reviewed.lines.filter(line => line.partItems === undefined && (line.parts === null || line.parts > 0));
   let allowanceIndex = 0;

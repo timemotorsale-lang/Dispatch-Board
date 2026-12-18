@@ -21,6 +21,7 @@ import { repairScopeConflict } from "@/lib/repair-catalog-baselines";
 import { BrakeOperationScope } from "@/features/diagnostics/brake-operation-scope";
 import { SteeringOperationScope } from "@/features/diagnostics/steering-operation-scope";
 import { LightDutyOperationScope } from "@/features/diagnostics/light-duty-operation-scope";
+import { LaborGuideDetailsForm, emptyLaborGuideDetails, type LaborGuideDetails } from "@/features/diagnostics/labor-guide-details";
 
 const money = (value: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(value);
 
@@ -51,6 +52,8 @@ export function RepairExplorer({ storageKey, initialSystemId, initialGroupId, co
   const [status, setStatus] = useState("Choose a repair to start your estimate.");
   const [showPartErrors, setShowPartErrors] = useState(false);
   const [transferError, setTransferError] = useState("");
+  const [quoteDetails, setQuoteDetails] = useState<LaborGuideDetails>(emptyLaborGuideDetails);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const contentHeading = useRef<HTMLHeadingElement>(null);
   const contentPanel = useRef<HTMLElement>(null);
   const system = REPAIR_SYSTEMS.find((item) => item.id === systemId)!;
@@ -120,7 +123,7 @@ export function RepairExplorer({ storageKey, initialSystemId, initialGroupId, co
 
   function saveDraft() {
     try {
-      window.localStorage.setItem(storageKey, JSON.stringify({ version: 1, rate, lines, repairOrderId, vehicleId: context?.vehicleId, courtesySourceId }));
+      window.localStorage.setItem(storageKey, JSON.stringify({ version: 1, rate, lines, repairOrderId, vehicleId: context?.vehicleId, courtesySourceId, ...(!context && !courtesySourceId && Object.values(quoteDetails).some(Boolean) ? { quoteDetails } : {}) }));
       setStatus("Draft saved in this browser. No repair order or customer record was changed.");
     } catch {
       setStatus("Browser storage is unavailable. Your estimate is still available until you leave this page.");
@@ -147,7 +150,7 @@ export function RepairExplorer({ storageKey, initialSystemId, initialGroupId, co
       return;
     }
     try {
-      const raw = JSON.stringify({ version: 1, rate, lines, repairOrderId, vehicleId: context?.vehicleId, courtesySourceId });
+      const raw = JSON.stringify({ version: 1, rate, lines, repairOrderId, vehicleId: context?.vehicleId, courtesySourceId, ...(!context && !courtesySourceId && Object.values(quoteDetails).some(Boolean) ? { quoteDetails } : {}) });
       if (!parsePreviewDraft(raw)) throw new Error("invalid");
       window.localStorage.setItem(storageKey, raw);
       window.sessionStorage.setItem(`${transferStorageKey}.handoff`, raw);
@@ -170,6 +173,7 @@ export function RepairExplorer({ storageKey, initialSystemId, initialGroupId, co
       if (lines.length && !window.confirm("Replace the current estimate with the saved browser draft?")) return;
       setLines(draft.lines);
       setRate(draft.rate);
+      if (!context && !courtesySourceId) setQuoteDetails(draft.quoteDetails ?? emptyLaborGuideDetails);
       setStatus(draft.lines.some((line, index) => draft.lines.slice(index + 1).some(other => repairScopeConflict(line.id, other.id))) ? "Saved draft loaded with original amounts. Current catalog scope conflicts need review before quoting." : "Saved draft loaded from this browser.");
     } catch {
       setStatus("Browser storage is unavailable. Your current estimate was kept.");
@@ -212,15 +216,19 @@ export function RepairExplorer({ storageKey, initialSystemId, initialGroupId, co
       </header>
       <main className={styles.workspace}>
         <div className={styles.intro}>
-          <div><p className={styles.eyebrow}>LABOR GUIDE</p><h1>Find the work. Build the estimate.</h1><p>{context ? <>{context.vehicleLabel} · {context.vin ?? "VIN not recorded"} · {context.repairOrderNumber}{context.inventoryNumber ? ` · ${context.inventoryNumber}` : ""}<span className={styles.dot}>•</span> Concern: {context.concern}</> : <>No vehicle selected. Build proposed work, then select the customer and repair order before issuing an estimate.</>}</p></div>
+          <div><p className={styles.eyebrow}>LABOR GUIDE</p><h1>Find the work. Build the estimate.</h1><p>{context ? <>{context.vehicleLabel} · {context.vin ?? "VIN not recorded"} · {context.repairOrderNumber}{context.inventoryNumber ? ` · ${context.inventoryNumber}` : ""}<span className={styles.dot}>•</span> Concern: {context.concern}</> : quoteDetails.vehicle ? [quoteDetails.customer, quoteDetails.vehicle, quoteDetails.vin, "Preliminary estimate – not checked in"].filter(Boolean).join(" · ") : <>No vehicle selected. Add customer and vehicle details to prepare a preliminary estimate, or build proposed work first.</>}</p></div>
           <nav className={styles.steps} aria-label="Estimate steps">
             <button type="button" aria-current={!review ? "step" : undefined} onClick={() => { setReview(false); focusContent(); }}><span>1</span> Find repair</button>
             <ChevronRight size={18} />
             <button type="button" aria-current={review ? "step" : undefined} disabled={!lines.length} onClick={() => { setReview(true); setQuery(""); focusContent(); }}><span>2</span> Review estimate</button>
           </nav>
         </div>
+        {!context && !courtesySourceId && <section aria-label="Estimate customer and vehicle">
+          <button type="button" className={styles.secondary} aria-expanded={detailsOpen} onClick={() => setDetailsOpen(current => !current)}>{quoteDetails.vehicle ? "Edit customer & vehicle" : "Add customer & vehicle"}</button>
+          {detailsOpen && <LaborGuideDetailsForm value={quoteDetails} onApply={details => { setQuoteDetails(details); setDetailsOpen(false); setStatus("Customer and vehicle details added to this estimate. No check-in created."); }} onCancel={() => setDetailsOpen(false)} />}
+        </section>}
         {context && <nav className={styles.draftActions} aria-label="Repair order documents"><a className={styles.secondary} href={repairOrderDocumentsHref(context.repairOrderId, repairLaborGuideHref(context.repairOrderId, context.returnTo))}>Estimates, invoices & receipts</a></nav>}
-        <GuideRepairHistory initialVehicleId={context?.vehicleId} />
+        <GuideRepairHistory initialVehicleId={context?.vehicleId ?? quoteDetails.vehicleId} />
         <div className={styles.searchbar}>
           <Search size={21} aria-hidden="true" />
           {courtesySearches.length > 0 && <div aria-label="Search by courtesy finding">
@@ -261,7 +269,7 @@ export function RepairExplorer({ storageKey, initialSystemId, initialGroupId, co
                 <div className={styles.lineFields}><label>Labor hours<input aria-label={`Labor hours for ${line.label}`} type="number" min="0" max="100" step="0.1" placeholder="Enter hours" value={line.hours ?? ""} onChange={(event) => updateLine(line.id, "hours", event.target.value)} /></label>{line.partItems === undefined && <label>Parts total ($)<input aria-label={`Parts total for ${line.label}`} type="number" min="0" max="100000" step="0.01" placeholder="Enter parts total" value={line.parts ?? ""} onChange={(event) => updateLine(line.id, "parts", event.target.value)} /></label>}<strong>{line.hours === null || line.parts === null ? "Needs pricing" : money(estimateTotals([line], rate).subtotal)}</strong></div>
                 {line.partItems === undefined ? <button type="button" className={styles.secondary} onClick={() => updateParts(line.id, [{ id: crypto.randomUUID(), name: "", number: "", quantity: 1, unitPrice: null }])}>Replace allowance with itemized parts for {line.label}</button> : <PartsBreakdown items={line.partItems} onChange={items => updateParts(line.id, items)} showErrors={showPartErrors} onNoPartsNeeded={line.parts === null ? () => { updateLine(line.id, "parts", "0"); setTransferError(""); setStatus(`No parts needed for ${line.label}.`); } : undefined} />}
               </article>)}
-              <div className={styles.note}><CircleHelp size={19} /><p>Ready for a customer estimate? Choose Generate / Print Estimate, select the actual repair order, then review labor, itemized parts and taxes. Printing is available after the official estimate is issued. Customer approval and final invoicing remain separate steps.</p></div>
+              <div className={styles.note}><CircleHelp size={19} /><p>Choose Generate / Print Estimate to review labor, parts and taxes. You can save and preview a preliminary quote without checking in the vehicle. Issuing an official estimate, approval and invoicing require a repair order.</p></div>
               <button type="button" className={styles.secondary} onClick={() => { setReview(false); focusContent(); }}><ArrowLeft size={16} /> Keep adding work</button>
             </> : visualOpen ? <VisualRepairFinder initialArea={visualAreaForSystem(systemId)} initialOperationId={selectedId} addedIds={lines.map((line) => line.id)} onBrowseSystem={(nextSystemId) => { selectSystem(nextSystemId); focusContent(); }} onClose={() => { setVisualOpen(false); focusContent(); }} onView={(entry) => { selectGroup(entry.system.id, entry.group.id); setMode(entry.repair.kind); setSelectedId(entry.repair.id); if (entry.repair.id.startsWith("rear")) setAxle("rear"); focusContent(); }} onAdd={(entry, repair) => { setSystemId(entry.system.id); setGroupId(entry.group.id); setMode(entry.repair.kind); setAxle("front"); addRepair(repair); }} /> : query.trim() ? <>
               <p className={styles.breadcrumb}>Search / All systems</p><h2 ref={contentHeading} tabIndex={-1}>Matching work</h2>
@@ -322,7 +330,7 @@ export function RepairExplorer({ storageKey, initialSystemId, initialGroupId, co
             {review && showPartErrors && incompleteLine && <p role="alert" className={styles.generateError}>Complete the highlighted part fields for {incompleteLine.label} to continue.</p>}
             {review && transferError && <p role="alert" className={styles.generateError}>{transferError}</p>}
             {review && <button type="button" className={styles.primary} disabled={!lines.length || scopeConflict || followUpRequired} onClick={generateEstimate}>Generate / Print Estimate<ArrowRight size={17} /></button>}
-            {review && <p className={styles.priceNote}>{followUpRequired ? "Save this draft until a follow-up repair order for this vehicle is available." : context ? "Next: review and generate the estimate for this repair order. Fitment, labor, parts, tax and authorization safeguards still apply." : "Next: select a real customer / vehicle and RO. Documents, approvals and final invoice printing are available from that RO; a browser draft is not an invoice."}</p>}
+            {review && <p className={styles.priceNote}>{followUpRequired ? "Save this draft until a follow-up repair order for this vehicle is available." : context ? "Next: review and generate the estimate for this repair order. Fitment, labor, parts, tax and authorization safeguards still apply." : "Next: review and save your preliminary quote. Attach a repair order later for official issuance and authorization."}</p>}
             <div className={styles.draftActions}>{!review && <button type="button" onClick={saveDraft}>Save draft</button>}<button type="button" onClick={loadDraft}>Load saved draft</button></div>
             {repairOrderId && context?.origin === "CUSTOMER_REPAIR" && <nav className={styles.draftActions} aria-label="Estimate billing tools">
               <a className={styles.secondary} target="_blank" rel="noreferrer" href={laborGuideInvoiceHref(repairOrderId, { returnTo: context.returnTo ?? `/prototype/repair-explorer?${new URLSearchParams({ repairOrderId })}` })}>Review saved estimate for invoicing</a>

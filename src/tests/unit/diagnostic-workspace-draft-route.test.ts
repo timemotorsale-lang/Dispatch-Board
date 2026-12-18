@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ user: vi.fn(), detail: vi.fn(), findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), updateMany: vi.fn(), board: vi.fn(), activity: vi.fn() }));
+const mocks = vi.hoisted(() => ({ user: vi.fn(), detail: vi.fn(), options: vi.fn(), findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), updateMany: vi.fn(), board: vi.fn(), activity: vi.fn() }));
 vi.mock("@/server/auth/current-user", () => ({ getCurrentUser: mocks.user }));
-vi.mock("@/server/repair-order/service", () => ({ getRepairOrderDetail: mocks.detail }));
+vi.mock("@/server/repair-order/service", () => ({ getRepairOrderDetail: mocks.detail, getRepairOrderCreateOptions: mocks.options }));
 vi.mock("@/server/db/client", () => ({ prisma: { diagnosticWorkspaceDraft: mocks, $transaction: async (fn: (tx: unknown) => unknown) => fn({ diagnosticWorkspaceDraft: mocks, boardDay: { upsert: mocks.board }, activityEvent: { create: mocks.activity } }) } }));
 import { DELETE, GET, PUT } from "@/app/api/diagnostics/workspace-drafts/route";
 const content = { ro: null, manual: { customer: "Test", vehicle: "Test vehicle", vin: "", concern: "" }, labor: [], parts: [], evidence: [], attempt: null };
@@ -61,6 +61,18 @@ describe("private diagnostic workspace draft API", () => {
     expect(mocks.activity).toHaveBeenCalledWith({ data: expect.objectContaining({ eventType: "diagnostic.quote_archived", metadata: expect.objectContaining({ preserved: true, reportSourceId: "draft:draft-test" }) }) });
   });
   it("saves standalone drafts without creating a repair order", async () => { mocks.create.mockResolvedValue({ version: 1 }); expect((await PUT(request())).status).toBe(200); expect(mocks.detail).not.toHaveBeenCalled(); expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ userId: "user-1", content }) })); });
+  it("saves a preliminary quote with verified customer and vehicle links, without an RO", async () => {
+    const linked = { ...content, manual: { ...content.manual, customerId: "customer-1", vehicleId: "vehicle-1", vehicle: "2017 Acura TLX", vin: "19UUB2F50HA012345" } };
+    mocks.options.mockResolvedValue({ customers: [{ id: "customer-1", displayName: "Test" }], vehicles: [{ id: "vehicle-1", year: 2017, make: "Acura", model: "TLX", vin: linked.manual.vin }] });
+    mocks.create.mockResolvedValue({ version: 1 });
+    const save = (body: unknown) => PUT(new Request("http://localhost/api/diagnostics/workspace-drafts", { method: "PUT", body: JSON.stringify({ id: "draft-test", version: 0, title: "Preliminary", content: body }) }));
+    expect((await save(linked)).status).toBe(200);
+    expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ content: linked }) }));
+    expect(mocks.detail).not.toHaveBeenCalled();
+    mocks.create.mockClear();
+    expect((await save({ ...linked, manual: { ...linked.manual, vehicleId: "unavailable" } })).status).toBe(400);
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
   it("replays an identical save after a lost response", async () => {
     mocks.findFirst.mockResolvedValue({ version: 2, contentHash: createHash("sha256").update(JSON.stringify(content)).digest("hex") });
     expect(await (await PUT(request(1))).json()).toEqual({ version: 2 }); expect(mocks.updateMany).not.toHaveBeenCalled();

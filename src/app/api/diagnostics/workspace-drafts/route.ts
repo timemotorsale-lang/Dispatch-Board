@@ -6,6 +6,7 @@ import { prisma } from "@/server/db/client";
 import { diagnosticDraftPayload } from "@/lib/diagnostic-draft";
 import { getRepairOrderDetail } from "@/server/repair-order/service";
 import { workdayDate } from "@/lib/workday-activity";
+import { assertPreliminaryQuoteContext } from "@/server/diagnostics/preliminary-quote-context";
 
 function isArchivedDraft(draft: { content: Prisma.JsonValue }) {
   const content = draft.content;
@@ -90,6 +91,7 @@ export async function PUT(request: Request) {
     const body = JSON.parse(text);
     if (typeof body.id !== "string" || !/^[a-zA-Z0-9-]{1,80}$/.test(body.id) || !Number.isInteger(body.version) || body.version < 0) throw new Error("Invalid draft identity or version.");
     const content = diagnosticDraftPayload(body.content) as Prisma.InputJsonObject;
+    await assertPreliminaryQuoteContext(user, content);
     const ro = content.ro as { id?: unknown } | null;
     if (ro) {
       if (typeof ro.id !== "string") throw new Error("Invalid repair order.");

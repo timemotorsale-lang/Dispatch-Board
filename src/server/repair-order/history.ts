@@ -96,8 +96,8 @@ export async function searchRepairHistory(actor: AuthenticatedUser | null, raw: 
         LEFT JOIN "RepairOrder" r ON r.id = ld.content->'ro'->>'id' AND r."organizationId" = ${organizationId}
         WHERE ld."userId" = ${user.id}
         AND (NULLIF(ld.content->'ro'->>'id', '') IS NULL OR (${orderScope}))
-        ${query.vehicleId ? Prisma.sql`AND r."vehicleId" = ${query.vehicleId}` : Prisma.empty}
-        ${query.customerId ? Prisma.sql`AND r."customerId" = ${query.customerId}` : Prisma.empty}
+        ${query.vehicleId ? Prisma.sql`AND COALESCE(r."vehicleId", ld.content->'manual'->>'vehicleId') = ${query.vehicleId}` : Prisma.empty}
+        ${query.customerId ? Prisma.sql`AND COALESCE(r."customerId", ld.content->'manual'->>'customerId') = ${query.customerId}` : Prisma.empty}
         ${draftState(Prisma.sql`(ld.content ? 'archivedAt' OR r."closedAt" IS NOT NULL)`)}
         ${clauses(tokens.map(token => Prisma.sql`AND concat_ws(' ', ld.title, ld.id, ld.content->'manual'->>'customer', ld.content->'manual'->>'vehicle', ld.content->'manual'->>'vin', ld.content->'manual'->>'concern', ld.content->'ro'->>'customer', ld.content->'ro'->>'repairOrderNumber', ld.content->'ro'->'vehicle'->>'label', ld.content->'ro'->'vehicle'->>'vin') ILIKE ${token}`))}
       ` : Prisma.empty}

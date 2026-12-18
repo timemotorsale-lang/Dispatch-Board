@@ -14,6 +14,14 @@ const raw = (lines: unknown[], rate = 150) => JSON.stringify({ version: 1, rate,
 const selected = { id: "front-pads-rotors", label: "Replace front pads & rotors", hours: 2.1, parts: 120 };
 
 describe("Explorer to official estimate handoff", () => {
+  it("preserves linked preliminary quote details through the visual review handoff", () => {
+    const details = { customer: "Synthetic Customer", customerId: "customer-1", vehicle: "2017 Acura TLX", vehicleId: "vehicle-1", vin: "19UUB2F50HA012345", concern: "Brake noise" };
+    const result = prepareExplorerQuote(JSON.stringify({ version: 1, rate: 150, lines: [selected], quoteDetails: details }), catalog, ["brakes"], () => "11111111-2222-4333-8444-555555555555");
+    expect(result.seed.details).toEqual(details);
+    const html = renderToStaticMarkup(<EnterpriseLaborGuideConsole activeRepairOrder={null} catalog={[]} laborAddOns={[]} repairTaxonomy={LABOR_OPERATION_TAXONOMY} initialExplorerSeed={result.seed} />);
+    expect(html).toContain("Synthetic Customer");
+    expect(html).toContain("2017 Acura TLX");
+  });
   it("opens held work as an editable quote without a labor-basis questionnaire", () => {
     const held = { id: "door-glass", label: "Replace door glass", hours: 2, parts: 90 };
     const draft = raw([held]);
