@@ -4,7 +4,7 @@ import { cashMoney } from "@/lib/cash-retail-sale";
 import styles from "./crm-next-shell.module.css";
 import { BhphOptionalProducts } from "./bhph-optional-products";
 
-export function BhphFinancingCalculator({ salePrice, downPayment, facts, onChange, onUse }: { salePrice: string; downPayment: string; facts: BhphFinancingFacts; onChange: (key: keyof BhphFinancingFacts, value: string) => void; onUse: (cents: number) => void }) {
+export function BhphFinancingCalculator({ salePrice, downPayment, facts, onChange, onUse, onAcceptQuote, focusProducts }: { salePrice: string; downPayment: string; facts: BhphFinancingFacts; onChange: (key: keyof BhphFinancingFacts, value: string) => void; onUse: (cents: number) => void; onAcceptQuote: (selection: Pick<BhphFinancingFacts, "optionalAccessoryName" | "optionalAccessoryPrice" | "optionalAccessorySelected">) => void; focusProducts?: boolean }) {
   let totals: ReturnType<typeof calculateBhphFinancing> | null = null;
   try { totals = calculateBhphFinancing(salePrice, downPayment, facts); } catch { /* The same validator renders the actionable error below. */ }
   const issue = bhphFinancingIssue(salePrice, downPayment, facts);
@@ -22,7 +22,7 @@ export function BhphFinancingCalculator({ salePrice, downPayment, facts, onChang
       {facts.exciseTreatment === "NONE" && field("Local excise exemption / delivery basis", "exciseReason")}
     </div>
     <p id="bhph-registration-help">Enter the vehicle-specific registration / tabs amount, including 0 if not due. Title, plate, filing and wheelage charges are separate below; use the DVS quote to avoid counting them twice.</p>
-    <BhphOptionalProducts facts={facts} onChange={onChange} />
+    <BhphOptionalProducts facts={facts} onChange={onChange} onAcceptQuote={onAcceptQuote} focus={focusProducts} />
     <details><summary>Title, transfer, plates and other fees</summary><div className={styles.retailFieldGrid}>
       {Object.entries(BHPH_FEE_LABELS).filter(([key]) => !["docFee", "registrationFee"].includes(key)).map(([key, label]) => field(label, key as keyof BhphFinancingFacts))}
       {field("Other non-taxable fee description", "otherFeeLabel")}

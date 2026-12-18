@@ -6,7 +6,7 @@ import { loadReportingCalendar } from "@/server/reporting/calendar-service";
 import { prisma } from "@/server/db/client";
 import { hashEnterpriseCommand } from "@/server/enterprise-command/domain";
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
-import { resolveReportPeriod } from "@/lib/reporting/calendar";
+import { reportBusinessDate, resolveReportPeriod } from "@/lib/reporting/calendar";
 import { recordReportingCommand } from "@/server/reporting/command";
 
 export type DailyHandoffRepository = {
@@ -48,6 +48,9 @@ export function createDailyHandoffRepository(database: PrismaClient = prisma): D
       const period = resolveReportPeriod(day.boardDay.date.toISOString().slice(0, 10), "DAILY", await loadReportingCalendar());
       const identity = { organizationId: INITIAL_ORGANIZATION.id, subjectUserId: day.userId, cadence: "DAILY", periodStart: period.startDate };
       const series = await transaction.reportingSeries.upsert({ where: { organizationId_subjectUserId_cadence_periodStart: identity }, create: { ...identity, subjectName: day.user.name, periodEnd: period.endDate, timezone: period.timezone, calendarVersion: period.calendarVersion }, update: {} });
+      await transaction.$queryRaw`SELECT id FROM "ReportingSeries" WHERE id = ${series.id} FOR UPDATE`;
+      const modern = await transaction.reportingRevision.findFirst({ where: { seriesId: series.id, legacyDailyId: null }, select: { id: true } });
+      if (modern) throw new Error("This prior-day report is already in My Reports. Open it there to make a correction.");
       const changed = await transaction.reportingSeries.updateMany({ where: { id: series.id, ...(input.expectedDraftVersion !== undefined ? { version: input.expectedDraftVersion } : {}) }, data: { version: { increment: 1 }, draft: Prisma.DbNull } });
       if (changed.count !== 1) throw new Error("Report draft changed. Reload before submitting.");
       if (latest._max.version && !input.correctionReason?.trim()) throw new Error("A correction requires a short reason.");
@@ -61,7 +64,9 @@ export function createDailyHandoffRepository(database: PrismaClient = prisma): D
         sourceQuality: dispatchEvidence.sourceQuality, sourceCoverage: dispatchEvidence.sourceCoverage, cutoffAt: dispatchEvidence.cutoffAt }));
       const report = await transaction.staffDailyReport.create({ data: { ...reportInput, sourceSnapshot, idempotencyKey, requestHash, version: (latest._max.version ?? 0) + 1 }, select: { id: true, version: true, submittedAt: true } });
       await transaction.reportingRevision.create({ data: { seriesId: series.id, version: report.version, submittedByUserId: input.submittedByUserId, submittedAt: input.submittedAt, idempotencyKey, requestHash, correctionReason: input.correctionReason?.trim() || null, legacyDailyId: report.id } });
-      await transaction.staffDay.update({ where: { id: input.staffDayId }, data: { status: StaffDayStatus.CLOSED, closedAt: input.submittedAt } });
+      if (period.startDate === reportBusinessDate(input.submittedAt, period.timezone)) {
+        await transaction.staffDay.update({ where: { id: input.staffDayId }, data: { status: StaffDayStatus.CLOSED, closedAt: input.submittedAt } });
+      }
       await transaction.activityEvent.create({ data: { actorUserId: input.submittedByUserId, boardDayId: day.boardDayId, eventType: "staff_day.handoff_submitted", message: `End-of-day handoff version ${report.version} submitted.`, metadata: { reportId: report.id, version: report.version } } });
       await recordReportingCommand(transaction, { actorUserId: input.submittedByUserId, subjectId: report.id, action: "DAILY_SUBMITTED", version: report.version, key: `${day.id}:${idempotencyKey}`, hash: requestHash, reason: input.submittedOnBehalfReason ?? "Staff confirmed the daily report.", result: { reportId: report.id, version: report.version } });
       return report;

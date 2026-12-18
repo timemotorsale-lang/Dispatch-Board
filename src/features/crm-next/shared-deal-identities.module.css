@@ -43,3 +43,10 @@
 .handoffConfirmation p { margin: 4px 0 0; }
 .picker [role=alert], .useTool [role=alert] { color: #a4262c; }
 @media(max-width:700px) { .identityGrid, .fields { grid-template-columns: minmax(0, 1fr); } }
+.loanerCondition { max-width: 39rem; display: grid; gap: 0.65rem; }
+.loanerCondition h3, .loanerCondition p { margin: 0; }
+.loanerCondition form { display: grid; gap: 0.5rem; }
+.loanerConditionRow { display: grid; grid-template-columns: minmax(0, 1fr) repeat(2, minmax(4rem, auto)); align-items: center; gap: 0.5rem; padding: 0.45rem 0.65rem; background: var(--surface-subtle, #eef3f8); border-radius: 0.35rem; }
+.loanerCondition label { display: block; }
+.loanerCondition textarea { display: block; width: 100%; }
+.loanerCondition details label { margin-top: 0.4rem; }

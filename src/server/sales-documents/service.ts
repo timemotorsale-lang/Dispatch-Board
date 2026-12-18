@@ -106,7 +106,11 @@ function preservedDocumentIds(jacket: Jacket) {
 function view(jacket: Jacket) {
   const phase: PacketPhase = ["daily-rental", "vehicle-loaner", "test-drive"].includes(jacket.pathway) ? (jacket.versions.some((version) => version.phase === "CHECKOUT") ? "RETURN" : "CHECKOUT") : "CLOSING";
   const docs = documents(jacket);
-  const checklist = closingChecklist(requirements(jacket), docs, phase);
+  const closedReturnVersion = jacket.versions[0];
+  const quickClosedReturn = jacket.state === "CLOSED" && jacket.pathway === "vehicle-loaner" && closedReturnVersion?.phase === "RETURN" &&
+    closedReturnVersion.disposition === "CLOSED" && (metadata(closedReturnVersion.snapshot).settlement as { kind?: string } | undefined)?.kind === "NO_CHARGE_CONFIRMED";
+  const checklist = closingChecklist(requirements(jacket), docs, phase).map(row => quickClosedReturn &&
+    ["return-condition", "return-receipt"].includes(row.id) ? { ...row, ready: true, blocker: false, recordedReturnCheck: true } : row);
   const closingReview = (jacket.closingReview ?? null) as ClosingReview | null;
   return {
     id: jacket.id, packetId: jacket.packetId, dealNumber: jacket.dealNumber, pathway: jacket.pathway,
@@ -137,6 +141,51 @@ async function lock(db: Transaction, jacket: Jacket, expectedRevision: unknown) 
   if (!Number.isInteger(expectedRevision) || expectedRevision !== jacket.revision) throw new SalesDocumentsError("This jacket changed. Refresh it before saving.", 409);
   const result = await db.salesDocumentJacket.updateMany({ where: { id: jacket.id, organizationId: jacket.organizationId, revision: jacket.revision }, data: { revision: { increment: 1 } } });
   if (result.count !== 1) throw new SalesDocumentsError("Another staff member changed this jacket. Refresh it before saving.", 409);
+}
+
+// Invoked only after the caller verifies a completed, no-charge loaner inspection.
+export async function closeCourtesyLoanerPacket(db: Transaction, user: AuthenticatedUser, input: {
+  jacketId: string; draftId: string; bookingId: string; customerId: string | null; vin: string; inspection: unknown;
+}) {
+  const jacket = await findJacket(input.jacketId, db);
+  if (jacket.pathway !== "vehicle-loaner" || jacket.customerId !== input.customerId || jacket.vin !== input.vin ||
+      jacket.state !== "CHECKED_OUT" || !jacket.versions.some(row => row.phase === "CHECKOUT") ||
+      jacket.versions.some(row => row.phase === "RETURN")) {
+    throw new SalesDocumentsError("Use settlement or existing paperwork to finish this agreement. Its current packet cannot use quick closeout.", 409);
+  }
+  await lock(db, jacket, jacket.revision);
+  const ledgerScope = { organizationId: jacket.organizationId, OR: [{ packetId: jacket.packetId }, { subjectType: "DEAL", subjectId: input.draftId }] };
+  const activity = await db.documentLibraryAuditEvent.findMany({ where: { ...ledgerScope,
+    action: { in: ["DEAL_FINANCIAL_RECORDED", "DEAL_RENTAL_PAYMENT_RECORDED", "RENTAL_INCIDENT_RECORDED", "RENTAL_INCIDENT_CLAIM_RECORDED"] },
+  }, select: { action: true, metadata: true } });
+  const financialOrIncident = activity.some(event => event.action !== "DEAL_FINANCIAL_RECORDED" ||
+    metadata(event.metadata).kind !== "AGREED_AMOUNT" || metadata(event.metadata).amountCents !== 0);
+  const current = view(jacket);
+  if (financialOrIncident || current.documents.some(doc => doc.type === "return-receipt")) {
+    throw new SalesDocumentsError("This loaner has recorded financial activity, a receipt, or an incident. Use Settlement or existing paperwork instead.", 409);
+  }
+  if (current.checklist.some(row => row.blocker && !["return-condition", "return-receipt"].includes(row.id))) {
+    throw new SalesDocumentsError("This agreement has additional return requirements. Open Settlement or existing paperwork to review them.", 409);
+  }
+  const included = current.documents.filter(doc => doc.reviewed);
+  for (const doc of included) {
+    const source = jacket.packet.documents.find(link => link.documentId === doc.id)!.document;
+    await storedBytes(source.storageReference, doc.checksum);
+  }
+  const version = (jacket.versions[0]?.version ?? 0) + 1;
+  const receipt = await db.salesDocumentPacketVersion.create({ data: {
+    jacketId: jacket.id, version, phase: "RETURN", disposition: "CLOSED", finalizedByUserId: user.id,
+    snapshot: json({ customerName: jacket.customerName, customerId: jacket.customerId, pathway: jacket.pathway,
+      dealNumber: jacket.dealNumber, vehicleReference: jacket.vehicleReference, vin: jacket.vin,
+      checklist: current.checklist.map(row => ["return-condition", "return-receipt"].includes(row.id)
+        ? { ...row, ready: true, blocker: false, resolution: "RECORDED_IN_RETURN_FORM" } : row),
+      documents: included, inspection: input.inspection, bookingId: input.bookingId,
+      settlement: { kind: "NO_CHARGE_CONFIRMED", amountCents: 0, by: user.id }, finalizedByName: user.name, templateVersion: 1,
+    }),
+  }, select: { id: true } });
+  await db.salesDocumentJacket.update({ where: { id: jacket.id }, data: { state: "CLOSED" } });
+  await audit(db, jacket, user, "PACKET_FINALIZED", "Satisfactory return inspection and no-charge closeout recorded. No payment or refund posted.", { bookingId: input.bookingId, version });
+  return receipt.id;
 }
 
 export async function listSalesDocumentJackets(actor: AuthenticatedUser | null, query = "", pathway = "", customerId = "") {

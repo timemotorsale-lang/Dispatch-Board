@@ -9,7 +9,10 @@ import { RENTAL_OPERATIONS_CHANGED, rentalOperationsSummary, type RentalBooking 
 import { validateRentalCoverage } from "@/lib/rental-lifecycle";
 import { SALES_DOCUMENT_CHECKOUT_FINALIZED } from "@/lib/sales-document-pathways";
 import { useDealDraft, useDealDraftState, useDealSaveState } from "./deal-draft-workspace";
-import { finalizeCheckoutReview, RentalPacketChecklist, type CheckoutPacketReview } from "./rental-packet-checklist";
+import { finalizePacketReview, RentalPacketChecklist, type CheckoutPacketReview } from "./rental-packet-checklist";
+import { RentalReturnChecklist } from "./rental-return-checklist";
+import { LoanerReturnCondition } from "./loaner-return-condition";
+import type { LoanerConditionCheck } from "@/lib/loaner-return-inspection";
 import { isTemporaryVehicleConflict, RentalVehicleConflictActions, type ConflictingRentalAssignment } from "./rental-vehicle-conflict";
 import styles from "./shared-deal-identities.module.css";
 
@@ -24,6 +27,9 @@ type Model = {
   bookings: RentalBooking[];
   packetClosed: boolean;
   settlementReceiptOnFile: boolean;
+  settlementReceiptReference?: string | null;
+  settlementReceiptLabel?: string | null;
+  conditionIssue?: { bookingId: string; inspection: { checks: LoanerConditionCheck; notes: string } } | null;
   canManageExceptions: boolean;
   draftStatus: string;
   source: { sourceDraftId: string; sourceJacketId: string } | null;
@@ -33,7 +39,7 @@ type Model = {
 const emptyFields = {
   startsAt: null as string | null, expectedReturnAt: null as string | null, occurredAt: "", reason: "", odometer: "", fuel: "", condition: "", recipient: "",
   evidence: "", keysVerified: false, driverVerified: false, physicalHandover: false, insuranceVerified: false,
-  insuranceValidUntil: "", insuranceDocumentId: "", historicalHandoff: false, inspected: false, settlementReference: "", settlementException: false, noHandoffConfirmed: false
+  insuranceValidUntil: "", insuranceDocumentId: "", historicalHandoff: false, inspected: false, settlementReference: "", settlementException: false, noHandoffConfirmed: false, conditionIssueResolved: false
 };
 const emptyCheckoutDraft = {
   scope: "",
@@ -101,6 +107,7 @@ export function VehicleUseTool({ pathway, onNavigate, onPrepareCheckoutPacket, o
   const [checkoutDraft, setCheckoutDraft] = useDealDraftState("rentalCheckoutDraft", emptyCheckoutDraft);
   const [checkoutSaveMessage, setCheckoutSaveMessage] = useState("");
   const [packetChecklist, setPacketChecklist] = useState(false);
+  const [returnPaperwork, setReturnPaperwork] = useState(false);
   const [packetRefresh, setPacketRefresh] = useState(0);
   const [cancelled, setCancelled] = useState(false);
   const [clock, setClock] = useState(() => Date.now());
@@ -224,7 +231,8 @@ export function VehicleUseTool({ pathway, onNavigate, onPrepareCheckoutPacket, o
     });
   }
   const label = (choice: RentalAction) => choice === "COMPLETE" ? `Complete ${kind}` : actionLabels[choice];
-  const status = rentalOperationsSummary(model?.bookings ?? [], { pathway, cancelled: isCancelled, now: new Date(clock) }).status;
+  const work = rentalOperationsSummary(model?.bookings ?? [], { pathway, cancelled: isCancelled, now: new Date(clock) });
+  const status = work.status;
   const stale = Boolean(action && intent && (intent.id !== booking?.id || intent.version !== booking?.version));
   const checkoutTimes = action === "HANDOFF" ? rentalTimeChoices(values.occurredAt) : [];
   const occurrence = occurrences.occurredAt;
@@ -243,6 +251,31 @@ export function VehicleUseTool({ pathway, onNavigate, onPrepareCheckoutPacket, o
       : ""
   ].filter(Boolean);
   const checkoutBlocked = action === "HANDOFF" && checkoutBlockers.length > 0;
+  const returnJacketId = booking?.agreementJacketId;
+  const returnedReview = actions.includes("COMPLETE");
+  const conditionIssue = Boolean(model?.conditionIssue && model.conditionIssue.bookingId === booking?.id);
+  const showCondition = loaner && action === "COMPLETE" && returnedReview && !returnPaperwork && Boolean(draftId && booking);
+  const settlementReference = values.settlementReference.trim() || model?.settlementReceiptReference || "";
+  const usingSettlementException = model?.canManageExceptions === true && values.settlementException && !model.settlementReceiptOnFile;
+  const completionBlockers = [
+    !returnJacketId ? "This return has no linked checkout agreement. Ask a manager to reconcile the original assignment in Sales Documents."
+      : !model?.packetClosed ? "Review and finalize the return paperwork below." : "",
+    model?.packetClosed && !model.settlementReceiptOnFile && !usingSettlementException
+      ? "The closed packet has no reviewed settlement or no-charge receipt. Ask a manager to reopen the paperwork or document an exception." : "",
+    model?.packetClosed && !values.inspected ? "Confirm the return inspection is complete." : "",
+    usingSettlementException && !values.reason.trim() ? "Enter the reason for the settlement exception." : "",
+    model?.settlementReceiptOnFile && !settlementReference ? "Enter the settlement or no-charge record reference." : "",
+    conditionIssue && !values.conditionIssueResolved ? "A manager must confirm the condition issue is resolved and the vehicle is safe." : "",
+  ].filter(Boolean);
+  const returnCorrections = action !== "RETURN" ? [] : [
+    !values.occurredAt && ["Enter the actual return time", checkoutTimeId],
+    (!values.odometer || !Number.isSafeInteger(Number(values.odometer)) || Number(values.odometer) < 0) && ["Enter return mileage", inputId("odometer")],
+    !values.fuel.trim() && ["Enter the return fuel level", inputId("fuel")],
+    !values.condition.trim() && ["Enter the vehicle condition", inputId("condition")],
+    !values.recipient.trim() && ["Enter who received the vehicle", inputId("recipient")],
+    !values.keysVerified && ["Confirm the keys were received", inputId("keys")],
+    !values.evidence.trim() && ["Enter the inspection or receiving record reference", inputId("evidence")],
+  ].filter((correction): correction is string[] => Array.isArray(correction));
   const vehicleConflict = (action === "HANDOFF" || action === "RESERVE") &&
     (Boolean(model?.conflictingAssignment) || isTemporaryVehicleConflict(`${model?.vehicleReadiness?.detail ?? ""} ${notice}`));
   const readinessReview = model?.vehicleReadiness?.review;
@@ -254,7 +287,7 @@ export function VehicleUseTool({ pathway, onNavigate, onPrepareCheckoutPacket, o
       describedBy={key === "insuranceValidUntil" && coverageIssue ? feedbackId : undefined} />;
   const displayTime = (value: string) => new Intl.DateTimeFormat("en-US", { timeZone: RENTAL_TIMEZONE, dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
 
-  async function refresh() {
+  async function refresh(preserveNotice = false) {
     if (!draftId) return;
     setBusy(true);
     try {
@@ -263,7 +296,7 @@ export function VehicleUseTool({ pathway, onNavigate, onPrepareCheckoutPacket, o
       if (sequence !== readSequence.current) return;
       setModel(result);
       setLoaded(true);
-      setNotice("");
+      if (!preserveNotice) setNotice("");
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Unable to load the assignment.");
     } finally {
@@ -316,7 +349,7 @@ export function VehicleUseTool({ pathway, onNavigate, onPrepareCheckoutPacket, o
       const proofChanged = values.insuranceDocumentId !== review.insuranceId;
       if (proofChanged) update("insuranceDocumentId", review.insuranceId);
       if ((proofChanged || saveState.dirty) && !await draft.save()) throw new Error(draft.saveError() || "Save the checkout details before finalizing the packet.");
-      await finalizeCheckoutReview(review);
+      await finalizePacketReview(review);
       const sequence = ++readSequence.current;
       const result = await loadAssignment(draftId);
       if (!result?.agreements.some(agreement => agreement.id === review.packet.id)) throw new Error("Checkout paperwork was saved. Refresh checkout status to continue to handoff.");
@@ -334,6 +367,15 @@ export function VehicleUseTool({ pathway, onNavigate, onPrepareCheckoutPacket, o
 
   async function save(retryPrevious = false) {
     if (!action || busy || !retryPrevious && (stale || checkoutBlocked || retryAvailable && handoffForm)) return;
+    if (!retryPrevious && action === "COMPLETE" && completionBlockers.length) {
+      setNotice(completionBlockers[0]);
+      return;
+    }
+    if (!retryPrevious && action === "RETURN" && returnCorrections.length) {
+      setNotice(returnCorrections[0][0]);
+      focusCheckoutField(returnCorrections[0][1]);
+      return;
+    }
     if (handoffForm && !retryPrevious && (coverageIssue || !values.insuranceValidUntil || !values.physicalHandover)) {
       setNotice(coverageIssue || (!values.insuranceValidUntil ? "Enter the coverage end time shown on the accepted insurance proof." : "Confirm the physical handoff after the driver receives the vehicle and keys."));
       window.requestAnimationFrame(() => handoffFeedback.current?.focus());
@@ -351,7 +393,9 @@ export function VehicleUseTool({ pathway, onNavigate, onPrepareCheckoutPacket, o
         const payload = {
           ...values,
           historicalHandoff,
-          reason: action === "HANDOFF" && !historicalHandoff ? "" : values.reason,
+          reason: action === "HANDOFF" && !historicalHandoff ? "" : values.reason.trim() ||
+            (action === "RETURN" ? "Recorded actual vehicle return" : action === "COMPLETE" && !usingSettlementException ? "Completed return inspection and settlement review" : ""),
+          ...(action === "COMPLETE" ? { settlementReference, settlementException: usingSettlementException } : {}),
           insuranceDocumentId: (model?.insuranceProofs?.length ?? 0) > 1 ? values.insuranceDocumentId : "",
           action: action === "HANDOFF" && !intent?.id ? "ACTIVATE" : action,
           bookingId: intent?.id ?? "", expectedVersion: intent?.version,
@@ -400,7 +444,14 @@ export function VehicleUseTool({ pathway, onNavigate, onPrepareCheckoutPacket, o
       try {
         const sequence = ++readSequence.current;
         const updated = await loadAssignment(id);
-        if (sequence === readSequence.current) setModel(updated);
+        if (sequence === readSequence.current) {
+          setModel(updated);
+          const returned = selectedBooking(updated);
+          if (action === "RETURN" && availableActions(updated, returnOnly).includes("COMPLETE") && returned?.id === result.result.id) {
+            setIntent({ id: returned?.id, version: returned?.version });
+            setAction("COMPLETE");
+          }
+        }
         setLoaded(true);
         setNotice(`Saved. ${result.result.lifecycle ?? label(action)}.`);
       } catch {
@@ -483,6 +534,7 @@ export function VehicleUseTool({ pathway, onNavigate, onPrepareCheckoutPacket, o
   return <section id="rental-checkout" className={styles.useTool} aria-label={`${kind} checkout and return`}>
     <h2>{kind} checkout &amp; return</h2>
     <div className={styles.rentalHeading}><strong role="status">{loaded || !draftId || cancelled ? status : "Loading checkout status"}</strong></div>
+    {work.stage === "EVIDENCE_REVIEW" && <p role="status">{work.warnings.join(" ")} Ask a manager to reconcile the custody record before continuing.</p>}
     {!isCancelled && !booking?.checkedOutAt && model?.vehicleReadiness?.noRepairsConfirmed && <p role="status">Rental readiness confirmed for this deal.</p>}
     {!booking && Boolean(model?.agreements.length) && !isCancelled && <p>Checkout paperwork is ready. Confirm whether the vehicle was handed over before recording checkout.</p>}
     {booking && <p>
@@ -501,24 +553,43 @@ export function VehicleUseTool({ pathway, onNavigate, onPrepareCheckoutPacket, o
       </div>}
     </>}
     <div className={styles.rentalHeading}>
-      {canShowActions && actions.filter(choice => choice !== "CANCEL" || saveState.saved).map((choice, index) => <button key={choice} type="button" disabled={busy}
+      {canShowActions && actions.filter(choice => (choice !== "CANCEL" || saveState.saved) && !(choice === "COMPLETE" && action === "COMPLETE")).map((choice, index) => <button key={choice} type="button" disabled={busy}
         className={index === 0 ? styles.rentalPrimary : undefined} aria-expanded={action === choice}
-        onClick={() => { setIntent({ id: booking?.id, version: booking?.version }); setAction(choice); setValues(emptyFields); setOccurrences({}); setNotice(""); setRetryAvailable(false); }}>{label(choice)}</button>)}
-      <button type="button" disabled={busy || !draftId} onClick={() => void refresh()}>Refresh checkout status</button>
+        onClick={() => { setIntent({ id: booking?.id, version: booking?.version }); setAction(choice); setReturnPaperwork(false); setValues(emptyFields); setOccurrences({}); setNotice(""); setRetryAvailable(false); }}>{choice === "COMPLETE" && loaner ? "Return condition check" : choice === "COMPLETE" && !model?.packetClosed ? "Review return paperwork" : label(choice)}</button>)}
+      <button type="button" disabled={busy || !draftId} onClick={() => void refresh()}>{returnedReview ? "Refresh return status" : "Refresh checkout status"}</button>
     </div>
-    {action && canShowActions && <form data-rental-operation noValidate ref={form} tabIndex={-1} aria-label={label(action)} onSubmit={event => { event.preventDefault(); void save(); }}>
-      {stale && <p role="alert">The saved assignment changed. Review the updated status and dates before opening this action again.</p>}
+    {showCondition && draftId && booking && <LoanerReturnCondition key={`${booking.id}:${booking.version}`} draftId={draftId} booking={booking} issue={model?.conditionIssue} busy={busy} onBusy={setBusy}
+      onPaperwork={() => setReturnPaperwork(true)} onClose={() => setAction(null)} onRefresh={async () => {
+        setAction(null);
+        await refresh();
+        window.dispatchEvent(new CustomEvent(RENTAL_OPERATIONS_CHANGED, { detail: { draftId } }));
+      }} />}
+    {action && canShowActions && !showCondition && <form data-rental-operation noValidate ref={form} tabIndex={-1} aria-label={label(action)} onSubmit={event => { event.preventDefault(); void save(); }}>
+      {stale && <div role="alert">
+        <p>The saved assignment changed. Review its updated status and dates before continuing.</p>
+        {intent?.id === booking?.id && actions.includes(action) && <button type="button" disabled={busy} onClick={() => {
+          setIntent({ id: booking?.id, version: booking?.version });
+          setNotice("");
+        }}>Use updated assignment</button>}
+      </div>}
       <fieldset disabled={busy} className={styles.fields}>
         <legend>{label(action)}</legend>
         {action === "RESERVE" && timeField("startsAt", "Scheduled pickup (Chicago)", pickupTime)}
         {["HANDOFF", "EXTEND", "RESERVE"].includes(action) && timeField("expectedReturnAt", "Due back (Chicago)", dueTime)}
         {(action === "HANDOFF" || action === "RETURN") && <>
           {timeField("occurredAt", action === "HANDOFF" ? "Actual checkout (Chicago)" : "Actual return (Chicago)")}
+          {action === "RETURN" && <button type="button" onClick={() => {
+            const instant = new Date(), local = rentalLocalTime(instant);
+            const choices = rentalTimeChoices(local);
+            const second = choices.length === 2 && instant.getTime() >= choices[1].getTime();
+            update("occurredAt", local);
+            updateOccurrence("occurredAt", choices.length === 2 ? second ? "second" : "first" : "");
+          }}>Use current time</button>}
           <label>Odometer<input id={inputId("odometer")} type="number" min="0" value={values.odometer || (action === "HANDOFF" ? defaults.odometer : "")} onChange={event => update("odometer", event.target.value)} /></label>
           <label>Fuel<input id={inputId("fuel")} value={values.fuel || (action === "HANDOFF" ? defaults.fuel : "")} onChange={event => update("fuel", event.target.value)} /></label>
           <label>Condition<textarea id={inputId("condition")} value={values.condition} onChange={event => update("condition", event.target.value)} /></label>
           <label>{action === "HANDOFF" ? "Driver receiving the vehicle" : "Staff member receiving the vehicle"}<input id={inputId("recipient")} value={values.recipient} onChange={event => update("recipient", event.target.value)} /></label>
-          {(action === "RETURN" || historicalHandoff) && <label>{historicalHandoff ? "Dated handoff record" : "Return inspection record reference"}<textarea placeholder={historicalHandoff ? "Example: signed pickup record number and date" : "Example: return inspection report number"} value={values.evidence} onChange={event => update("evidence", event.target.value)} /></label>}
+          {(action === "RETURN" || historicalHandoff) && <label>{historicalHandoff ? "Dated handoff record" : "Return inspection record reference"}<textarea id={inputId("evidence")} rows={2} placeholder={historicalHandoff ? "Example: signed pickup record number and date" : "Example: return inspection report number"} value={values.evidence} onChange={event => update("evidence", event.target.value)} /></label>}
           <label><input id={inputId("keys")} type="checkbox" checked={values.keysVerified} onChange={event => update("keysVerified", event.target.checked)} />Keys verified</label>
         </>}
         {action === "HANDOFF" && <>
@@ -535,15 +606,34 @@ export function VehicleUseTool({ pathway, onNavigate, onPrepareCheckoutPacket, o
             : <p>Ask a manager to record checkout from more than 24 hours ago.</p>)}
         </>}
         {action === "COMPLETE" && <>
-          {!model?.packetClosed && <p>Finalize the linked return packet first. {model?.agreementHref && <a href={model.agreementHref}>Open return paperwork</a>}</p>}
-          {model?.packetClosed && !model.settlementReceiptOnFile && <p>The return packet needs a reviewed settlement or no-charge receipt, or a manager can authorize an exception.</p>}
-          <label><input type="checkbox" checked={values.inspected} onChange={event => update("inspected", event.target.checked)} />Return inspection complete</label>
-          {model?.canManageExceptions && <label><input type="checkbox" checked={values.settlementException} onChange={event => update("settlementException", event.target.checked)} />Authorize settlement exception</label>}
-          {!values.settlementException && <label>Settlement or no-charge record reference<input value={values.settlementReference} onChange={event => update("settlementReference", event.target.value)} /></label>}
+          {loaner && <button type="button" onClick={() => setReturnPaperwork(false)}>Back to condition check</button>}
+          <p>Vehicle return recorded. {model?.packetClosed ? "Confirm inspection and settlement to close this assignment." : "The assignment remains open until the return paperwork is finalized."}</p>
+          {model?.packetClosed && <label><input type="checkbox" checked={values.inspected} onChange={event => update("inspected", event.target.checked)} />Return inspection complete</label>}
+          {model?.packetClosed && conditionIssue && model.canManageExceptions && <label><input type="checkbox" checked={values.conditionIssueResolved}
+            onChange={event => update("conditionIssueResolved", event.target.checked)} />Condition issue resolved and vehicle is safe to release</label>}
+          {model?.packetClosed && model.settlementReceiptReference && <p>Settlement or no-charge receipt on file{model.settlementReceiptLabel && ` · ${model.settlementReceiptLabel}`}</p>}
+          {model?.packetClosed && model.settlementReceiptOnFile && !model.settlementReceiptReference && <label>Settlement or no-charge record reference<input value={values.settlementReference} onChange={event => update("settlementReference", event.target.value)} /></label>}
+          {model?.packetClosed && !model.settlementReceiptOnFile && returnJacketId &&
+            <a href={`${dealDocumentHref(returnJacketId)}#paperwork-checklist`} target="_blank" rel="noreferrer">Open the exact return packet</a>}
+          {model?.packetClosed && !model.settlementReceiptOnFile && model.canManageExceptions && <details>
+            <summary>Manager settlement exception</summary>
+            <label><input type="checkbox" checked={values.settlementException} onChange={event => update("settlementException", event.target.checked)} />Authorize settlement exception</label>
+            {usingSettlementException && <label>Exception reason<input required maxLength={500} value={values.reason} onChange={event => update("reason", event.target.value)} /></label>}
+          </details>}
         </>}
         {action === "CANCEL" && <label><input type="checkbox" checked={values.noHandoffConfirmed} onChange={event => update("noHandoffConfirmed", event.target.checked)} />I confirmed the vehicle was never handed over</label>}
-        {(action !== "HANDOFF" || historicalHandoff) && <label>{historicalHandoff ? "Why checkout is being recorded late" : values.settlementException ? "Exception reason" : "Reason"}<input required maxLength={500} value={values.reason} onChange={event => update("reason", event.target.value)} /></label>}
+        {action !== "COMPLETE" && (action !== "HANDOFF" || historicalHandoff) && <label>{historicalHandoff ? "Why checkout is being recorded late" : action === "RETURN" ? "Return note (optional)" : "Reason"}<input required={action !== "RETURN"} maxLength={500} value={values.reason} onChange={event => update("reason", event.target.value)} /></label>}
       </fieldset>
+      {action === "COMPLETE" && !model?.packetClosed && returnJacketId && !stale && <RentalReturnChecklist
+        key={returnJacketId} jacketId={returnJacketId} busy={busy} onBusy={setBusy}
+        onFinalized={() => refresh(true)} />}
+      {action === "COMPLETE" && completionBlockers.length > 0 && <div className={styles.checkoutBlocked} role="status">
+        <strong>Before you can complete</strong><ul>{completionBlockers.map(blocker => <li key={blocker}>{blocker}</li>)}</ul>
+      </div>}
+      {action === "RETURN" && returnCorrections.length > 0 && <details>
+        <summary>{returnCorrections.length} return {returnCorrections.length === 1 ? "detail" : "details"} still needed</summary>
+        <ul>{returnCorrections.map(([message, id]) => <li key={id}><button type="button" onClick={() => focusCheckoutField(id)}>{message}</button></li>)}</ul>
+      </details>}
       {checkoutBlocked && <div className={styles.checkoutBlocked}>
         <div role="status"><strong>Checkout pending</strong><ul>{checkoutBlockers.map(blocker => <li key={blocker}>{blocker}</li>)}</ul></div>
         {!model?.vehicleId && onNavigate && <button className={styles.rentalPrimary} type="button" onClick={() => onNavigate("identity")}>Review customer and vehicle</button>}
@@ -580,7 +670,7 @@ export function VehicleUseTool({ pathway, onNavigate, onPrepareCheckoutPacket, o
         <strong>To activate</strong>
         <ul aria-label="Items to complete before activation">{handoffCorrections.map(([message, id]) => <li key={id}><button type="button" onClick={() => focusCheckoutField(id)}>{message}</button></li>)}</ul>
       </div>}
-      {!checkoutBlocked && <button type="submit" className={handoffForm && coverageBlocked ? undefined : styles.rentalPrimary} aria-describedby={handoffForm ? feedbackId : undefined} disabled={busy || !actions.includes(action) || stale || handoffForm && retryAvailable || action === "COMPLETE" && (!model?.packetClosed || !model.settlementReceiptOnFile && !values.settlementException)}>
+      {!checkoutBlocked && (action !== "COMPLETE" || model?.packetClosed) && <button type="submit" className={handoffForm && coverageBlocked ? undefined : styles.rentalPrimary} aria-describedby={handoffForm ? feedbackId : undefined} disabled={busy || !actions.includes(action) || stale || handoffForm && retryAvailable}>
         {busy ? "Saving…" : action === "HANDOFF" ? `Activate ${kind}` : action === "EXTEND" ? "Save new due-back time" : action === "CANCEL" ? "Confirm cancellation" : label(action)}
       </button>}
       {handoffForm && <button type="button" disabled={busy || saveState.busy || stale} onClick={() => void saveCheckoutDraft()}>Save checkout draft</button>}

@@ -5,7 +5,7 @@ import { INITIAL_MINNEAPOLIS_LOCATION as location } from "@/server/appointments/
 import { prisma } from "@/server/db/client";
 import { prepareIsolatedRepairWorkday } from "./helpers/synthetic-workday";
 
-test("an advisor checks in a vehicle and resumes its existing order without replacing intake details", async ({ page }) => {
+test("an advisor checks in a vehicle and resumes its existing order without replacing intake details", async ({ page, playwright }) => {
   test.setTimeout(240_000);
   page.setDefaultTimeout(25_000);
   page.setDefaultNavigationTimeout(60_000);
@@ -322,10 +322,14 @@ test("an advisor checks in a vehicle and resumes its existing order without repl
   await page.goto(`/vehicles/repair-workbench?repairOrderId=${order.id}`);
   const diagnosisTool = page.getByRole("region", { name: "Diagnosis work" });
   await expect(diagnosisTool.getByRole("heading", { name: "Request diagnosis" })).toBeVisible();
+  await page.getByRole("link", { name: "Open diagnostic work order" }).click();
+  await expect(page.getByRole("heading", { name: "Diagnostic worksheet — draft" })).toBeVisible();
+  await page.getByRole("link", { name: "Create diagnostic work order", exact: true }).click();
+  await expect(diagnosisTool.getByRole("heading", { name: "Request diagnosis" })).toBeVisible();
   await diagnosisTool.getByRole("textbox", { name: "What should be checked?" }).fill("Verify the reported brake noise and provide findings.");
   await diagnosisTool.getByRole("combobox", { name: "Who will diagnose it?" }).selectOption("OUTSIDE_VENDOR");
   await diagnosisTool.getByRole("combobox", { name: "Vendor", exact: true }).selectOption(vendor.id);
-  await diagnosisTool.getByRole("button", { name: "Save vendor handoff" }).click();
+  await diagnosisTool.getByRole("button", { name: "Save vendor diagnosis request" }).click();
   await expect(diagnosisTool.getByText(`Arrange vendor diagnosis · ${vendor.name}`, { exact: true })).toBeVisible({ timeout: 20_000 });
   expect(await prisma.repairVendorWork.count({ where: { repairOrderId: order.id } })).toBe(0);
   expect(await prisma.repairDiagnosisVersion.count({ where: { repairOrderId: order.id } })).toBe(0);
@@ -338,6 +342,35 @@ test("an advisor checks in a vehicle and resumes its existing order without repl
   await diagnosisTool.getByRole("button", { name: "Save diagnosis request" }).click();
   await expect(diagnosisTool.getByText(`Awaiting findings · ${technician.name}`, { exact: true })).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole("link", { name: "Build estimate in simplified Labor Guide" })).toHaveCount(0);
+  await page.getByRole("link", { name: "Open diagnostic work order" }).click();
+  await expect(page.getByRole("heading", { name: "Diagnosis only", exact: true })).toBeVisible();
+  await expect(page.getByText("Verify the reported brake noise and provide findings.", { exact: true })).toBeVisible();
+  await expect(page.getByText(`Assigned to ${technician.name}`, { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Print technician work order" })).toBeVisible();
+  expect(await prisma.repairJob.count({ where: { repairOrderId: order.id } })).toBe(0);
+  await page.reload();
+  await expect(page.getByText("Verify the reported brake noise and provide findings.", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Edit instructions", exact: true }).click();
+  await page.getByRole("textbox", { name: "Instructions for the technician" }).fill("Verify the brake noise and document the test results.");
+  await page.getByRole("button", { name: "Save instructions", exact: true }).click();
+  await expect(page.getByText("Verify the brake noise and document the test results.", { exact: true })).toBeVisible();
+  const afterEdit = await prisma.repairOrder.findUniqueOrThrow({ where: { id: order.id } });
+  const techRequest = await playwright.request.newContext({ baseURL: new URL(page.url()).origin });
+  try {
+    expect((await techRequest.post("/api/auth/login", { data: { email: technician.email, password: "dispatch123!" } })).ok()).toBe(true);
+    const note = { action: "update", expectedVersion: afterEdit.version, idempotencyKey: randomUUID(), text: "Brake noise reproduced. Continuing the inspection." };
+    expect((await techRequest.post(diagnosisEndpoint, { data: note })).status()).toBe(201);
+    expect((await techRequest.post(diagnosisEndpoint, { data: note })).status()).toBe(200);
+  } finally {
+    await techRequest.dispose();
+  }
+  await page.reload();
+  await expect(page.getByText("Brake noise reproduced. Continuing the inspection.", { exact: true })).toHaveCount(1);
+  expect(await prisma.repairOrder.findUniqueOrThrow({ where: { id: order.id } })).toMatchObject({
+    version: afterEdit.version, stage: afterEdit.stage, operatingState: afterEdit.operatingState,
+  });
+  expect(await prisma.repairDiagnosisVersion.count({ where: { repairOrderId: order.id } })).toBe(0);
+  await page.getByRole("link", { name: "Record findings", exact: true }).click();
   await diagnosisTool.getByRole("textbox", { name: "What was found?" }).fill("Front brake pads are worn.");
   await diagnosisTool.getByRole("textbox", { name: "What work is recommended?" }).fill("Price the front pads and rotors.");
   await diagnosisTool.getByRole("button", { name: "Save findings" }).click();

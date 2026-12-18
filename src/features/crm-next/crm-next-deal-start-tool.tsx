@@ -2749,6 +2749,7 @@ function LeaseToOwnExecutionDesk({
 
 function BhphExecutionDesk({
   amount,
+  focusProducts,
   customerPrefill,
   customerName,
   onAmountChange,
@@ -2759,6 +2760,7 @@ function BhphExecutionDesk({
   vehicle
 }: {
   amount: string;
+  focusProducts?: boolean;
   customerPrefill: CustomerDealPrefill;
   customerName: string;
   onAmountChange: (value: string) => void;
@@ -2858,7 +2860,11 @@ function BhphExecutionDesk({
   }
 
   function updateFinancing(key: keyof BhphFinancingFacts, value: string) {
-    const next = { ...financing, [key]: value };
+    patchFinancing({ [key]: value });
+  }
+
+  function patchFinancing(patch: Partial<BhphFinancingFacts>) {
+    const next = { ...financing, ...patch };
     setFinancing(next); setContractPacket(null);
     setPacketStatus({ kind: "idle", message: "" });
     if (!bhphFinancingIssue(terms.salePrice, terms.downPayment, next)) onAmountChange(formatCurrency(calculateBhphFinancing(terms.salePrice, terms.downPayment, next).amountFinanced));
@@ -3041,7 +3047,7 @@ function BhphExecutionDesk({
           <label><span>Amount financed</span><input readOnly value={calculation ? formatCurrency(amountFinancedCents) : "Review amounts"} /></label>
           <label><span>Late fee</span><input value={terms.lateFee} onChange={(event) => updateTerms("lateFee", event.target.value)} /></label>
         </div>
-        <BhphFinancingCalculator salePrice={terms.salePrice} downPayment={terms.downPayment} facts={financing} onChange={updateFinancing} onUse={cents => onAmountChange(formatCurrency(cents))} />
+        <BhphFinancingCalculator salePrice={terms.salePrice} downPayment={terms.downPayment} facts={financing} onChange={updateFinancing} onUse={cents => onAmountChange(formatCurrency(cents))} onAcceptQuote={patchFinancing} focusProducts={focusProducts} />
         <BhphPaymentCalculator principalCents={!financingIssue && calculation ? amountFinancedCents : null} terms={terms} saleDate={financing.saleDate} onChange={updateTerms} withoutAddOnsPrincipalCents={paymentCalculation.withoutAddOnsPrincipalCents} />
       </section>
 
@@ -5360,6 +5366,7 @@ function DealStartDesk({
                 <label><span>{FIELD_LABELS.owner}</span><input disabled value={model.userName} /></label>
               </div>
               <BhphExecutionDesk
+                focusProducts={workspaceSection === "terms" && workspaceParams?.get("focus") === "products"}
                 amount={form.amount}
                 customerPrefill={customerPrefill}
                 customerName={effectiveCustomerName}

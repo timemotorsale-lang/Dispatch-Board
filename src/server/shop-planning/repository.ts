@@ -11,9 +11,11 @@ import { Prisma,type PrismaClient } from "@prisma/client";
 import { prisma } from "@/server/db/client";
 import { EnterpriseCommandConflictError } from "@/server/enterprise-command/domain";
 import type { EnterpriseCommandCommitInput } from "@/server/enterprise-command/repository";
+import { executeAggregateMutation } from "@/server/enterprise-command/aggregate-mutation";
+import { canAddTechnicianInstruction, RECORD_TECHNICIAN_INSTRUCTION, TECHNICIAN_INSTRUCTION_SUBJECT } from "./technician-instruction";
 import type { EstimateLine } from "./domain";
 import { diagnosisRequestStatus, type DiagnosisRequest } from "@/lib/repair-diagnosis-request";
-import { diagnosisDropoffSource, diagnosisReturnSource, latestDiagnosisRequest, readReconDiagnosisRouting, RECORD_DIAGNOSIS_FINDINGS, routingCommand } from "./diagnosis-request";
+import { DIAGNOSIS_UPDATE_SUBJECT, diagnosisDropoffSource, diagnosisReturnSource, latestDiagnosisRequest, readReconDiagnosisRouting, RECORD_DIAGNOSIS_FINDINGS, RECORD_DIAGNOSIS_UPDATE, routingCommand } from "./diagnosis-request";
 import type { normalizeDiagnosisWork } from "./diagnosis-request";
 import { recordedReconPath, reconRouteChangeBlocker } from "@/lib/recon-repair-paths";
 type Tx=Prisma.TransactionClient;
@@ -30,7 +32,7 @@ async function diagnosisWorkOrder(tx: Tx, command: EnterpriseCommandCommitInput,
   const where = { organizationId: command.organizationId, repairOrderId: command.subjectId };
   const order = await tx.repairOrder.findFirstOrThrow({
     where: { organizationId: command.organizationId, id: command.subjectId, closedAt: null },
-    include: { serviceVisit: { select: { concernSummary: true } } },
+    include: { serviceVisit: { select: { concernSummary: true, sourceSnapshot: true } }, releaseAuthorization: { select: { id: true } } },
   });
   if ((order.stage !== "DIAGNOSIS" && !(returnFromReview && order.stage === "AUTHORIZATION")) || order.operatingState === "BLOCKED") {
     throw new Error("Resolve the current repair-order prerequisite before saving diagnosis work.");
@@ -40,6 +42,25 @@ async function diagnosisWorkOrder(tx: Tx, command: EnterpriseCommandCommitInput,
     throw new Error("Continue the existing outside vendor workflow on this order.");
   }
   return order;
+}
+
+async function currentInHouseDiagnosis(tx: Tx, entry: EnterpriseCommandCommitInput, orderVersion: number) {
+  const order = await diagnosisWorkOrder(tx, entry);
+  if (order.locationId !== entry.locationId || order.releaseAuthorization || order.operatingState === "CLOSED") {
+    throw new Error("This diagnosis is no longer open at this location.");
+  }
+  if (order.version !== orderVersion) throw new EnterpriseCommandConflictError("The diagnosis changed. Reload the work order before saving.", "VERSION_CONFLICT");
+  await assertDiagnosticAuthorization(tx, order);
+  const request = await latestDiagnosisRequest(tx, entry.organizationId, order.id);
+  if (request?.route !== "IN_HOUSE") throw new Error("An open in-house diagnosis request is required.");
+  if (order.origin === "INVENTORY_RECON") {
+    const routing = await readReconDiagnosisRouting(tx, entry.organizationId, order.id, order.vehicleId);
+    const custody = await currentVehicleCustody(tx, entry.organizationId, order.vehicleId);
+    if (routing.inconclusive || routing.custody === "AT_VENDOR" || custody?.custodianType === "VENDOR") {
+      throw new Error("Review the diagnosis route before adding instructions or updates.");
+    }
+  }
+  return { order, request };
 }
 
 async function currentVehicleCustody(tx: Tx, organizationId: string, vehicleId: string) {
@@ -273,11 +294,97 @@ export function createShopPlanningRepository(database:PrismaClient=prisma){retur
     });
   },
   commandReceipt(organizationId:string,commandType:string,idempotencyKey:string){return database.enterpriseCommandLedger.findUnique({where:{organizationId_domain_commandType_idempotencyKey:{organizationId,domain:"SHOP_OPERATIONS",commandType,idempotencyKey}},select:{expectedVersion:true}});},
+  reviseDiagnosisInstructions(entry: EnterpriseCommandCommitInput, instructions: string) {
+    return execute(database, entry, async (tx, version) => {
+      const { order, request } = await currentInHouseDiagnosis(tx, entry, entry.expectedVersion);
+      await tx.repairOrder.update({ where: { id: order.id }, data: { version } });
+      return { previous: request, result: { ...request, instructions } };
+    });
+  },
+  recordDiagnosisUpdate(entry: EnterpriseCommandCommitInput, orderVersion: number, text: string) {
+    return database.$transaction(async tx => {
+      const key = { organizationId: entry.organizationId, domain: entry.domain, subjectType: entry.subjectType, subjectId: entry.subjectId };
+      const aggregate = await tx.enterpriseAggregateVersion.findUnique({ where: { organizationId_domain_subjectType_subjectId: key }, select: { version: true } });
+      return executeAggregateMutation(tx, { ...entry, expectedVersion: aggregate?.version ?? 0 }, "vehicle-operations.shop", async () => {
+        const { request } = await currentInHouseDiagnosis(tx, entry, orderVersion);
+        if (request.assigneeId !== entry.actorUserId) throw new Error("Vehicle capability required: only the assigned technician can add a diagnosis update.");
+        return { result: { text, orderVersion } };
+      });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  },
+  async listDiagnosisUpdates(organizationId: string, locationId: string, repairOrderId: string) {
+    const entries = await database.enterpriseCommandLedger.findMany({
+      where: { organizationId, locationId, domain: "SHOP_OPERATIONS", subjectType: DIAGNOSIS_UPDATE_SUBJECT,
+        subjectId: repairOrderId, commandType: RECORD_DIAGNOSIS_UPDATE, status: "SUCCEEDED" },
+      orderBy: [{ resultingVersion: "desc" }, { id: "desc" }], take: 20,
+      select: { id: true, createdAt: true, resultSnapshot: true, actorUser: { select: { name: true } } },
+    });
+    return entries.flatMap(entry => {
+      const value = entry.resultSnapshot;
+      return value && typeof value === "object" && !Array.isArray(value) && typeof value.text === "string"
+        ? [{ id: entry.id, text: value.text, author: entry.actorUser.name, at: entry.createdAt.toISOString() }]
+        : [];
+    });
+  },
+  async listTechnicianInstructions(organizationId: string, locationId: string, repairOrderId: string, jobIds: string[]) {
+    return (await Promise.all([...new Set(jobIds)].map(async jobId => {
+      const entries = await database.enterpriseCommandLedger.findMany({
+        where: {
+          organizationId, locationId, domain: "SHOP_OPERATIONS", subjectType: TECHNICIAN_INSTRUCTION_SUBJECT,
+          subjectId: jobId, commandType: RECORD_TECHNICIAN_INSTRUCTION, status: "SUCCEEDED"
+        },
+        orderBy: [{ resultingVersion: "desc" }, { id: "desc" }],
+        take: 5,
+        select: { id: true, createdAt: true, resultSnapshot: true, actorUser: { select: { name: true } } }
+      });
+      return entries.flatMap(entry => {
+        const result = entry.resultSnapshot;
+        return result && typeof result === "object" && !Array.isArray(result) &&
+          result.repairOrderId === repairOrderId && typeof result.text === "string"
+          ? [{ id: entry.id, jobId, text: result.text, author: entry.actorUser.name, at: entry.createdAt.toISOString() }]
+          : [];
+      });
+    }))).flat();
+  },
+  recordTechnicianInstruction(entry: EnterpriseCommandCommitInput, repairOrderId: string, text: string) {
+    return database.$transaction(async tx => {
+      const key = { organizationId: entry.organizationId, domain: entry.domain, subjectType: entry.subjectType, subjectId: entry.subjectId };
+      const version = await tx.enterpriseAggregateVersion.findUnique({
+        where: { organizationId_domain_subjectType_subjectId: key }, select: { version: true }
+      });
+      return executeAggregateMutation(tx, { ...entry, expectedVersion: version?.version ?? 0 }, "vehicle-operations.shop", async () => {
+        const order = await tx.repairOrder.findFirst({
+          where: { id: repairOrderId, locationId: entry.locationId ?? undefined, organizationId: entry.organizationId },
+          select: {
+            closedAt: true, stage: true, releaseAuthorization: { select: { id: true } },
+            vendorWorks: { where: { status: { notIn: ["CANCELLED", "COMPLETED"] } }, take: 1, select: { id: true } },
+            estimateVersions: { orderBy: { version: "desc" }, take: 1, select: {
+              id: true, authorizations: { orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1,
+                select: { id: true, disposition: true, authorizedLineKeys: true } }
+            } },
+            repairJobs: { where: { id: entry.subjectId }, take: 1, select: {
+              id: true, status: true, estimateVersionId: true, authorizationId: true, authorizedLineKey: true
+            } }
+          }
+        });
+        const job = order?.repairJobs[0], estimate = order?.estimateVersions[0], approval = estimate?.authorizations[0];
+        if (!order || order.closedAt || ["CLOSED", "CANCELLED", "HANDOFF"].includes(order.stage) ||
+          order.releaseAuthorization || order.vendorWorks.length || !job || !canAddTechnicianInstruction(job.status) ||
+          !approval || !["ACCEPTED", "PARTIAL"].includes(approval.disposition) ||
+          job.estimateVersionId !== estimate?.id || job.authorizationId !== approval.id ||
+          !Array.isArray(approval.authorizedLineKeys) || !approval.authorizedLineKeys.includes(job.authorizedLineKey)) {
+          throw new Error("This job is no longer open under the current approval. Refresh the work order and select an eligible job.");
+        }
+        return { result: { repairOrderId, jobId: job.id, text } };
+      });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  },
   getTechnicianWorkOrder(organizationId: string, repairOrderId: string) {
     return database.repairOrder.findFirst({
       where: { id: repairOrderId, organizationId },
       include: {
         ...planningInclude,
+        location: { select: { id: true, name: true, timezone: true, addressLine1: true, addressLine2: true, city: true, region: true, postalCode: true } },
         advisorUpdates: {
           where: { statusCode: "TECHNICIAN_FINDING" },
           orderBy: { version: "desc" },

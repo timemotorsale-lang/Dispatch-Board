@@ -15,6 +15,18 @@ async function run() {
     const vehicle = await db.vehicle.upsert({ where: { id: "retail-dms-preview-vehicle" },
       create: { id: "retail-dms-preview-vehicle", organizationId: org, vehicleNumber: "RETAIL-SYN-01", stockNumber: "RETAIL-SYN-01", year: 2003, make: "Honda", model: "Accord" },
       update: {} });
+    await db.taskTemplate.upsert({
+      where: { id: "retail-preview-after-sale-follow-up" },
+      create: {
+        id: "retail-preview-after-sale-follow-up", title: "Post-delivery customer check-in",
+        description: "Confirm the customer received everything promised at delivery.",
+        workflowArea: "SALES", defaultDueTime: "17:00", isActive: true,
+        checklistItems: [{ key: "confirm_outcome", label: "Confirm the customer’s delivery concern", required: true }],
+        requiredUpdateFields: [], completionCriteria: { mode: "checklist", requiredChecklistKeys: ["confirm_outcome"], requiredFieldKeys: [] },
+        defaultStatusRules: {}, approvalRules: { mode: "none" }, intelligenceSignalType: "CUSTOMER_ISSUE", taskCardDisplayHints: {}
+      },
+      update: {}
+    });
     const now = new Date();
     const unit = await db.inventoryUnit.create({ data: {
       id: "retail-dms-preview-unit", organizationId: org, locationId: process.env.RETAIL_DMS_LOCATION_ID,
@@ -50,6 +62,21 @@ async function run() {
       purposeSnapshot: { purposeCode: "APT-VEHICLE-DELIVERY" },
       customerSnapshot: { displayName: customer.displayName },
     } });
+    if (process.env.DISPATCH_REPORTING_PREVIEW === "true") {
+      const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Chicago" }).format(now);
+      for (const offset of [2, 3, 0]) {
+      const date = new Date(today + "T00:00:00Z");
+      date.setUTCDate(date.getUTCDate() - offset);
+      const day = date.toISOString().slice(0, 10);
+      const end = new Date(date.getTime() + 86400000).toISOString().slice(0, 10);
+      await db.reportingExpectation.create({ data: {
+        organizationId: org, subjectUserId: coordinator.id, reviewerUserId: manager.id, cadence: "DAILY",
+        periodStart: day, periodEnd: end, dueAt: new Date(day + "T23:00:00Z"), reviewBy: new Date(end + "T18:00:00Z"),
+        calendarVersion: "report-calendar/v1-draft", disposition: "REQUIRED"
+      } });
+      if (offset) process.stdout.write("Synthetic prior report date: " + day + "\n");
+      }
+    }
     process.stdout.write("Synthetic cash draft: retail-dms-preview-cash\n");
   } finally { await db.$disconnect(); }
 }

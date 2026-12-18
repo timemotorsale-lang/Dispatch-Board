@@ -137,6 +137,9 @@ describe.skipIf(process.env.RUN_DEAL_CONTINUITY_INTEGRATION !== "1")("isolated s
     const completion = { action: "COMPLETE", operationKey: randomUUID(), bookingId: booking.id, expectedVersion: booking.version, reason: "Return inspection completed and no charges due", inspected: true, settlementReference: "ISOLATED_NO_CHARGE_RECEIPT" };
     await expect(executeVehicleUse(actor, loaner.id, completion)).rejects.toThrow("return packet");
     await prisma.salesDocumentPacketVersion.create({ data: { jacketId: jacket.id, version: 2, phase: "RETURN", disposition: "CLOSED", snapshot: { isolatedTestFixture: true, documents: [{ type: "return-receipt", reviewed: true }] }, finalizedByUserId: actor.id } });
+    await prisma.salesDocumentJacket.update({ where: { id: jacket.id }, data: { state: "WORKING" } });
+    await expect(executeVehicleUse(actor, loaner.id, completion)).rejects.toThrow("return packet");
+    await prisma.salesDocumentJacket.update({ where: { id: jacket.id }, data: { state: "CLOSED" } });
     const concurrentCompletions = await Promise.allSettled([
       executeVehicleUse(actor, loaner.id, completion),
       executeVehicleUse(actor, loaner.id, { ...completion, operationKey: randomUUID() })

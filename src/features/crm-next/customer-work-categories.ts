@@ -41,11 +41,32 @@ export function customerCategoryDestination(category: CrmWorkCategoryId, custome
 }
 
 export function customerReturnHref(kind: "repair" | "warranty" | "claim", customerId: string, vehicleId?: string) {
-  const returnTo = `/crm-next/customers/${encodeURIComponent(customerId)}#previous-sale`;
+  const returnTo = afterSaleCustomerHref(customerId);
   const subject = { customerId, ...(vehicleId ? { vehicleId } : {}) };
   if (kind === "repair") return `/vehicles/repair-orders?${new URLSearchParams({ ...subject, intakeSource: "WALK_IN", fromAfterSale: "1", returnTo })}`;
   if (kind === "claim") return `/vehicles/claims-desk?${new URLSearchParams(subject)}#start-claim-intake`;
   return `/crm-next/actions/new-case?${new URLSearchParams({ ...subject, intent: "warranty" })}`;
+}
+
+export const AFTER_SALE_ACTIONS = {
+  "add-note": { label: "Add internal note", detail: "Save a staff-only comment to the customer timeline." },
+  "new-task": { label: "Create follow-up task", detail: "Give yourself a next step and due date in the staff task queue." },
+  "new-case": { label: "Open support case", detail: "Track a complaint, title or plate issue, or another concern through resolution." },
+} as const;
+
+export type AfterSaleAction = keyof typeof AFTER_SALE_ACTIONS;
+export type AfterSaleAccess = { repair: boolean; warranty: boolean; claim: boolean; note?: boolean; task?: boolean; case?: boolean };
+
+export function afterSaleActionHref(action: AfterSaleAction, customerId: string) {
+  return "/crm-next/actions/" + action + "?" + new URLSearchParams({ customerId, from: "after-sale" });
+}
+
+export function afterSaleActionId(value: string): AfterSaleAction | undefined {
+  return Object.hasOwn(AFTER_SALE_ACTIONS, value) ? value as AfterSaleAction : undefined;
+}
+
+export function afterSaleCustomerHref(customerId: string) {
+  return "/crm-next/customers/" + encodeURIComponent(customerId) + "#previous-sale";
 }
 
 export type ActiveCustomerAccountType = "LEASE_TO_OWN" | "BHPH" | "UNVERIFIED";

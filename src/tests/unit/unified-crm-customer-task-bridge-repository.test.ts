@@ -8,6 +8,7 @@ vi.mock("@/server/services/task-create-service", () => ({
   createManualTask: vi.fn()
 }));
 
+import { createTaskCreateRepository } from "@/server/repositories/task-create-repository";
 import { createManualTask } from "@/server/services/task-create-service";
 import { createUnifiedCrmCustomerTaskBridgeRepository } from "@/server/repositories/unified-crm-customer-task-bridge-repository";
 
@@ -61,6 +62,49 @@ function transaction(overrides: Record<string, unknown> = {}) {
 }
 
 describe("Unified CRM customer task bridge repository", () => {
+  const template = { id: "template-1", version: "2026-08-10T13:00:00.000Z" };
+
+  it("saves a template snapshot and checklist with the manual task", async () => {
+    const findFirst = vi.fn().mockResolvedValue({
+      id: template.id, updatedAt: new Date(template.version), title: "Delivery follow-up",
+      description: "Confirm the delivery paperwork arrived.", checklistItems: [{ key: "confirmed", label: "Confirm receipt", required: true }],
+      completionCriteria: { mode: "checklist" }, approvalRules: { mode: "none" }, priority: "HIGH", requiresManagerApproval: false
+    });
+    const tx = transaction({
+      taskTemplate: { findFirst },
+      enterpriseCommandLedger: { findUnique: vi.fn().mockResolvedValue(null), create: vi.fn().mockResolvedValue({ id: "ledger-1" }) }
+    });
+    vi.mocked(createManualTask).mockResolvedValueOnce({ id: "task-tmpl", dueAt: command.dueAt.toISOString(), title: command.title } as never);
+    const repository = createUnifiedCrmCustomerTaskBridgeRepository(database(tx));
+    await expect(repository.commitTaskBridge({ actor, command: { ...command, template }, recordScope: { kind: "ORGANIZATION" } })).resolves.toMatchObject({ task: { id: "task-tmpl" } });
+    expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: template.id, updatedAt: new Date(template.version), isActive: true, workflowArea: "SALES" }) }));
+    expect(createTaskCreateRepository).toHaveBeenLastCalledWith(tx, {
+      snapshot: expect.objectContaining({ templateId: template.id, templateVersion: template.version, completionCriteria: { mode: "checklist" } }),
+      checklist: [{ key: "confirmed", label: "Confirm receipt", isRequired: true }]
+    });
+    expect(createManualTask).toHaveBeenLastCalledWith(actor, expect.objectContaining({ assignedUserId: actor.id, priority: "HIGH", description: expect.stringContaining("Confirm the delivery paperwork arrived.") }), expect.anything());
+  });
+
+  it("lets owner-scoped staff reuse shared sales templates without granting manager approval", async () => {
+    const staff = { ...actor, roles: ["Salesperson"] };
+    const findFirst = vi.fn().mockResolvedValue(null);
+    const tx = transaction({ taskTemplate: { findFirst } });
+    const repository = createUnifiedCrmCustomerTaskBridgeRepository(database(tx));
+    await expect(repository.commitTaskBridge({ actor: staff, command: { ...command, template }, recordScope: { kind: "OWNER", ownerUserId: actor.id } })).rejects.toMatchObject({ code: "TASK_TEMPLATE_UNAVAILABLE" });
+    const terms = findFirst.mock.calls[0][0].where;
+    expect(terms).toMatchObject({ isActive: true, workflowArea: "SALES", requiresManagerApproval: false, NOT: { approvalRules: { path: ["mode"], equals: "manager_review" } } });
+    expect(terms).not.toHaveProperty("AND");
+  });
+
+  it("rejects an ineligible or changed template before creating a task", async () => {
+    vi.mocked(createManualTask).mockClear();
+    const tx = transaction({ taskTemplate: { findFirst: vi.fn().mockResolvedValue(null) } });
+    const repository = createUnifiedCrmCustomerTaskBridgeRepository(database(tx));
+    await expect(repository.commitTaskBridge({ actor, command: { ...command, template }, recordScope: { kind: "ORGANIZATION" } })).rejects.toMatchObject({ code: "TASK_TEMPLATE_UNAVAILABLE" });
+    expect(createManualTask).not.toHaveBeenCalled();
+    expect(tx.enterpriseCommandLedger.create).not.toHaveBeenCalled();
+  });
+
   it("authorizes the exact customer subject before replay lookup", async () => {
     const tx = transaction();
     tx.customer.findFirst.mockResolvedValue(null);

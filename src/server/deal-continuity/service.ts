@@ -4,6 +4,8 @@ import { prisma } from "@/server/db/client";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { requireOwnDealUser } from "./own-deal-access";
 import { SalesDocumentsError } from "@/server/sales-documents/domain";
+import { closeCourtesyLoanerPacket } from "@/server/sales-documents/service";
+import { normalizeLoanerCondition } from "@/lib/loaner-return-inspection";
 import { isManager } from "@/server/policies/access";
 import { dealCustomer, dealDocumentOrganization, dealOrganization, dealVehicle } from "./identities";
 import { normalizeVehicleUseCommand, vehicleUseOverlaps } from "@/lib/deal-continuity";
@@ -24,13 +26,30 @@ const text = (value: unknown) => typeof value === "string" ? value.trim().slice(
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 
 const readReturnPacket = (db: Tx, jacketId: string) => db.salesDocumentPacketVersion.findFirst({
-  where: { jacketId, phase: "RETURN", disposition: "CLOSED" },
+  where: { jacketId, phase: "RETURN", disposition: "CLOSED", jacket: { organizationId: dealDocumentOrganization(), state: "CLOSED" } },
   orderBy: { version: "desc" }, select: { snapshot: true }
 });
 
-function hasSettlementReceipt(snapshot: unknown) {
+function settlementReceipt(snapshot: unknown) {
   const documents = object(snapshot).documents;
-  return Array.isArray(documents) && documents.some(document => object(document).type === "return-receipt" && object(document).reviewed === true);
+  return Array.isArray(documents) ? documents.map(object).find(document => document.type === "return-receipt" && document.reviewed === true) : undefined;
+}
+
+const readConditionIssue = (db: Tx, organizationId: string, contextId: string, bookingId: string) =>
+  db.dealContinuityEvent.findFirst({
+    where: { organizationId, contextId, bookingId, action: "INSPECT_RETURN" },
+    orderBy: [{ occurredAt: "desc" }, { id: "desc" }],
+    select: { id: true, result: true, occurredAt: true },
+  });
+
+export async function readLoanerAcknowledgment(actor: AuthenticatedUser | null, id: string, bookingId: string) {
+  const context = await contextFor(actor, id);
+  const booking = context.bookings.find(row => row.id === bookingId && row.returnedAt);
+  if (!booking) throw new SalesDocumentsError("Return was not found on this assignment.", 404);
+  const issue = await readConditionIssue(prisma, context.organizationId, context.id, booking.id);
+  if (!issue) throw new SalesDocumentsError("No condition issue was recorded.", 404);
+  return { inspection: normalizeLoanerCondition(object(issue.result).loanerInspection), inspectedAt: issue.occurredAt,
+    returnedAt: booking.returnedAt!, customer: context.draft.customerName, vehicle: context.draft.vehicleReference, dealNumber: context.draft.dealNumber };
 }
 
 type CancellationDraft = { organizationId: string; pathway: string; dealNumber: number; snapshot: unknown };
@@ -233,6 +252,8 @@ export async function readDealContinuity(actor: AuthenticatedUser | null, id: st
   }) : [];
   const latest = rentalOperationsSummary(context.bookings, { pathway: context.draft.pathway }).booking;
   const returnPacket = latest?.agreementJacketId ? await readReturnPacket(prisma, latest.agreementJacketId) : null;
+  const conditionIssue = latest?.returnedAt && (object(context.draft.snapshot)["desk:assignmentPathway"] ?? context.draft.pathway) === "vehicle-loaner"
+    ? await readConditionIssue(prisma, context.organizationId, context.id, latest.id) : null;
   const linkedJacketId = latest?.agreementJacketId ?? agreementId;
   const [readiness, conflictingAssignment] = vehicle && isRentalPathway(context.draft.pathway) ? await Promise.all([
     readRentalReadiness(prisma, context, vehicle),
@@ -249,7 +270,8 @@ export async function readDealContinuity(actor: AuthenticatedUser | null, id: st
     review: canConfirmReadiness && isActiveDraft ? readiness.review : null
   } :
     vehicle && { eligible: vehicle.eligibleForUse, detail: vehicle.availability, inventoryUnitId: vehicle.inventoryUnitId, review: null };
-  return { agreements, insuranceProofs, agreementHref: linkedJacketId ? `/sales-documents?jacketId=${encodeURIComponent(linkedJacketId)}` : null, id: context.id, customerId: context.customerId, vehicleId: context.vehicleId, vehicleReadiness, conflictingAssignment, source, bookings: context.bookings, packetClosed: Boolean(returnPacket), settlementReceiptOnFile: hasSettlementReceipt(returnPacket?.snapshot), canManageExceptions: isManager(actor), draftStatus: context.draft.status, events: await prisma.dealContinuityEvent.findMany({ where: { contextId: id, organizationId: context.organizationId }, orderBy: { occurredAt: "desc" }, take: 30 }) };
+  const receipt = settlementReceipt(returnPacket?.snapshot);
+  return { agreements, insuranceProofs, agreementHref: linkedJacketId ? `/sales-documents?jacketId=${encodeURIComponent(linkedJacketId)}` : null, id: context.id, customerId: context.customerId, vehicleId: context.vehicleId, vehicleReadiness, conflictingAssignment, source, bookings: context.bookings, packetClosed: Boolean(returnPacket), settlementReceiptOnFile: Boolean(receipt), settlementReceiptReference: text(receipt?.id) || text(receipt?.fileName) || null, settlementReceiptLabel: text(receipt?.fileName) || null, conditionIssue: conditionIssue ? { bookingId: latest!.id, inspection: normalizeLoanerCondition(object(conditionIssue.result).loanerInspection) } : null, canManageExceptions: isManager(actor), draftStatus: context.draft.status, events: await prisma.dealContinuityEvent.findMany({ where: { contextId: id, organizationId: context.organizationId }, orderBy: { occurredAt: "desc" }, take: 30 }) };
 }
 
 async function confirmRentalReadiness(user: AuthenticatedUser, id: string, raw: Record<string, unknown>) {
@@ -321,15 +343,20 @@ export async function executeVehicleUse(actor: AuthenticatedUser | null, id: str
     await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${organizationId + ":deal-context:" + id}, 0))`;
     if (data.action === "CANCEL" && !data.bookingId) return cancelUnassignedRental(db, user, id, data, requestHash);
     const context = await contextFor(actor, id, db);
-    const workflowPathway = ["RETURN", "EXTEND", "CANCEL", "COMPLETE"].includes(data.action) ? String(object(context.draft.snapshot)["desk:assignmentPathway"] ?? context.draft.pathway) : context.draft.pathway;
+    const workflowPathway = ["RETURN", "EXTEND", "CANCEL", "COMPLETE", "INSPECT_RETURN"].includes(data.action) ? String(object(context.draft.snapshot)["desk:assignmentPathway"] ?? context.draft.pathway) : context.draft.pathway;
     const prior = await db.dealContinuityEvent.findUnique({ where: { organizationId_operationKey: { organizationId, operationKey: data.operationKey } } });
     if (prior) { if (prior.requestHash !== requestHash || prior.contextId !== id) throw new SalesDocumentsError("This request reference belongs to different work.", 409); return { duplicate: true, result: prior.result }; }
     const rental = isRentalPathway(workflowPathway);
-    const managerRecovery = rental && isManager(user) && ["RETURN", "COMPLETE"].includes(data.action);
+    const managerRecovery = rental && isManager(user) && ["RETURN", "COMPLETE", "INSPECT_RETURN"].includes(data.action);
     if (hasInactiveDraftStatus(context.draft.status) && !managerRecovery) throw new SalesDocumentsError("Ask a manager to reconcile the vehicle custody on this inactive deal.", 409);
     if (!["vehicle-loaner", "daily-rental", "test-drive"].includes(workflowPathway)) throw new SalesDocumentsError("Reserve temporary use from a loaner, rental or test-drive path.");
     if (workflowPathway === "test-drive" && data.action === "HANDOFF") throw new SalesDocumentsError("Use the guided Test Drive release checklist to verify the current agreement and evidence.");
     if (!context.vehicleId) throw new SalesDocumentsError("Select the actual temporary vehicle first.");
+    if (data.loanerInspection) {
+      if (workflowPathway !== "vehicle-loaner") throw new SalesDocumentsError("This condition checklist is for loaner returns.");
+      const lockedDraft = await db.$queryRaw<{ revision: number }[]>`SELECT revision FROM "DealDeskDraft" WHERE id = ${id} AND "organizationId" = ${context.draft.organizationId} FOR UPDATE`;
+      if (lockedDraft[0]?.revision !== context.draft.revision) throw new SalesDocumentsError("This deal changed. Refresh before saving the return.", 409);
+    }
     if (rental && ["RESERVE", "HANDOFF"].includes(data.action)) {
       // Retail transitions lock the inventory row before the custody trigger takes the vehicle lock.
       await db.$queryRaw`SELECT id FROM "InventoryUnit" WHERE "vehicleId" = ${context.vehicleId} AND "organizationId" = ${organizationId} AND "closedAt" IS NULL FOR SHARE`;
@@ -366,7 +393,7 @@ export async function executeVehicleUse(actor: AuthenticatedUser | null, id: str
       booking = await db.vehicleUseBooking.create({ data: { id: randomUUID(), organizationId, contextId: id, vehicleId: context.vehicleId, startsAt: data.startsAt!, expectedReturnAt: data.expectedReturnAt!, reason: data.reason, createdByUserId: user.id } });
     } else {
       if (!booking || booking.version !== data.expectedVersion) throw new SalesDocumentsError("The assignment changed. Refresh it before continuing.", 409);
-      if (booking.status === "CANCELLED" || ["RETURNED", "RETURNED_REVIEW"].includes(booking.status) && data.action !== "COMPLETE") throw new SalesDocumentsError("This assignment is no longer open for that action.", 409);
+      if (booking.status === "CANCELLED" || ["RETURNED", "RETURNED_REVIEW"].includes(booking.status) && !["COMPLETE", "INSPECT_RETURN"].includes(data.action)) throw new SalesDocumentsError("This assignment is no longer open for that action.", 409);
       if (booking.vehicleId && booking.vehicleId !== context.vehicleId) throw new SalesDocumentsError("Reopen this assignment with its original vehicle before continuing.", 409);
       const values: Prisma.VehicleUseBookingUpdateInput = { version: { increment: 1 } };
       if (data.action === "CANCEL") {
@@ -414,19 +441,43 @@ export async function executeVehicleUse(actor: AuthenticatedUser | null, id: str
         values.status = rental ? "RETURNED_REVIEW" : "RETURNED"; values.returnedAt = data.occurredAt!;
         values.returnSnapshot = json({ odometer: data.odometer, fuel: data.fuel, condition: data.condition, recipient: data.recipient, keysVerified: true, evidence: data.evidence });
       }
+      if (data.action === "INSPECT_RETURN") {
+        if (!["RETURNED", "RETURNED_REVIEW"].includes(booking.status) || !booking.checkedOutAt || !booking.returnedAt || object(booking.returnSnapshot).completion) {
+          throw new SalesDocumentsError("Record the vehicle return before saving a condition issue.", 409);
+        }
+        if (booking.status === "RETURNED" && !booking.agreementJacketId) throw new SalesDocumentsError("Ask a manager to reconcile this legacy return before recording a condition hold.", 409);
+        if (await readConditionIssue(db, organizationId, id, booking.id)) throw new SalesDocumentsError("A condition issue is already saved for this return. Refresh to open the acknowledgment.", 409);
+        const result = json({ id: booking.id, status: booking.status, version: booking.version, loanerInspection: data.loanerInspection, recordedBy: user.id });
+        await db.dealContinuityEvent.create({ data: { id: randomUUID(), organizationId, contextId: id, bookingId: booking.id, operationKey: data.operationKey, requestHash, action: data.action, actorUserId: user.id, result } });
+        return { duplicate: false, result };
+      }
       if (data.action === "COMPLETE") {
         const completion = data.completion!;
         if (!rental || !["RETURNED", "RETURNED_REVIEW"].includes(booking.status) || !booking.checkedOutAt || !booking.returnedAt || object(booking.returnSnapshot).completion) throw new SalesDocumentsError("Complete only a rental or loaner with recorded checkout and return that still needs review.", 409);
         if (!completion.inspected) throw new SalesDocumentsError("Confirm the return inspection is complete.");
+        const conditionIssue = workflowPathway === "vehicle-loaner" ? await readConditionIssue(db, organizationId, id, booking.id) : null;
+        if (conditionIssue && (data.loanerInspection || !isManager(user) || !data.conditionIssueResolved)) {
+          throw new SalesDocumentsError("The vehicle is held for its condition issue. A manager must confirm it was resolved and the vehicle is safe before completing through paperwork.", 409);
+        }
         if (completion.settlementException && !isManager(user)) throw new SalesDocumentsError("Only a manager can authorize a settlement exception.", 403);
-        if (!completion.settlementException && !completion.settlementReference) throw new SalesDocumentsError("Enter the settlement or no-charge record reference.");
-        const returnPacket = booking.agreementJacketId ? await readReturnPacket(db, booking.agreementJacketId) : null;
-        if (!returnPacket) throw new SalesDocumentsError("Finalize the linked return packet in Sales Documents before completing this assignment.", 409);
-        if (!completion.settlementException && !hasSettlementReceipt(returnPacket.snapshot)) {
-          throw new SalesDocumentsError("Finalize a reviewed settlement or no-charge receipt in the return packet, or ask a manager to record an exception.", 409);
+        if (!booking.agreementJacketId) throw new SalesDocumentsError("This return has no linked checkout agreement. Ask a manager to reconcile the original assignment.", 409);
+        if (data.loanerInspection) {
+          if (completion.settlementException) throw new SalesDocumentsError("No-charge closeout cannot be combined with a settlement exception.", 409);
+          const packetId = await closeCourtesyLoanerPacket(db, user, { jacketId: booking.agreementJacketId, draftId: id,
+            bookingId: booking.id, customerId: context.customerId, vin: vehicle.vin, inspection: data.loanerInspection });
+          completion.settlementReference = packetId;
+        } else {
+          if (!completion.settlementException && !completion.settlementReference) throw new SalesDocumentsError("Enter the settlement or no-charge record reference.");
+          const returnPacket = await readReturnPacket(db, booking.agreementJacketId);
+          if (!returnPacket) throw new SalesDocumentsError("Finalize the linked return packet in Sales Documents before completing this assignment.", 409);
+          if (!completion.settlementException && !settlementReceipt(returnPacket.snapshot)) {
+            throw new SalesDocumentsError("Finalize a reviewed settlement or no-charge receipt in the return packet, or ask a manager to record an exception.", 409);
+          }
         }
         values.status = "RETURNED";
-        values.returnSnapshot = json({ ...object(booking.returnSnapshot), completion: { ...completion, reason: data.reason, recordedByUserId: user.id, recordedAt: new Date().toISOString() } });
+        values.returnSnapshot = json({ ...object(booking.returnSnapshot), completion: { ...completion,
+          ...(data.loanerInspection ? { loanerInspection: data.loanerInspection, noChargeConfirmed: true } : {}),
+          ...(conditionIssue ? { resolvedConditionIssueId: conditionIssue.id } : {}), reason: data.reason, recordedByUserId: user.id, recordedAt: new Date().toISOString() } });
       }
       if (data.occurredAt) {
         const latest = await db.vehicleOdometerObservation.findFirst({ where: { organizationId, vehicleId: booking.vehicleId, status: "ACCEPTED" }, orderBy: { observedAt: "desc" } });
