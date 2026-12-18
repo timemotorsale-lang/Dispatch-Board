@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { canCompleteGroupFocus, ExpandableFocusDetails } from "@/features/advisor/expandable-focus-details";
+import { canCompleteGroupFocus, ExpandableFocusDetails, hasCurrentPriorityOwnership } from "@/features/advisor/expandable-focus-details";
 
 describe("expandable daily focus details", () => {
   it("keeps the full outcome and saved context in a keyboard-accessible disclosure", () => {
@@ -32,5 +32,14 @@ describe("expandable daily focus details", () => {
     expect(html).toContain('href="/board/repair-priorities?linkGroup=group-1"');
     expect(canCompleteGroupFocus(item)).toBe(false);
     expect(canCompleteGroupFocus({ ...item, priorityGroupProgress: { ...item.priorityGroupProgress, personalDone: 1 } })).toBe(true);
+  });
+  it("lets staff see reassigned work without falsely offering completion or approval", () => {
+    const item = { outcome: "Order parts", priority: "HIGH", mustCloseToday: false, priorityItemProgress: {
+      id: "row", label: "Order parts", assignedToMe: false, done: true, status: "DONE", planDate: "2026-12-18"
+    } };
+    expect(renderToStaticMarkup(<ExpandableFocusDetails item={item} />)).toContain("No longer assigned to you");
+    expect(canCompleteGroupFocus(item)).toBe(false);
+    expect(hasCurrentPriorityOwnership(item)).toBe(false);
+    expect(canCompleteGroupFocus({ ...item, priorityItemProgress: { ...item.priorityItemProgress, assignedToMe: true } })).toBe(true);
   });
 });

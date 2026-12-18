@@ -230,6 +230,9 @@ function repositoryHarness(ownerUserId = "user-jordan.sales@local.test", rangeWo
     async listPriorityGroupProgress() {
       return {};
     },
+    async listPriorityItemProgress() {
+      return {};
+    },
     async closeWorkbook(input) {
       closedWorkbooks.push(input);
     },
@@ -397,6 +400,26 @@ function repositoryHarness(ownerUserId = "user-jordan.sales@local.test", rangeWo
 }
 
 describe("workday workbook service", () => {
+  it("preserves the linked focus after an external reassignment but blocks approval and completion until resolved", async () => {
+    const { usersByEmail } = await createTestAuthStore();
+    const user = usersByEmail.get("morgan.manager@local.test")!;
+    const harness = repositoryHarness(user.id);
+    const focus = harness.currentWorkbook.dailyFocusItems[0];
+    Object.assign(focus, { sourceType: "DAILY_PRIORITY", sourceId: "row-1", sourceBoardDate: new Date("2026-08-29") });
+    const row = { id: "row-1", label: "Order parts", planDate: "2026-08-29", status: "READY", assignedToMe: false, done: false };
+    harness.repository.listPriorityItemProgress = vi.fn(async () => ({ "row-1": row }));
+    const model = await getStaffWorkbook(user, "2026-08-29", { repository: harness.repository });
+    expect(model.dailyFocusItems[0]).toMatchObject({ priorityItemProgress: { assignedToMe: false } });
+    await expect(updateWorkbookDailyFocusItem(user, focus.id, { approveOutcome: true }, { repository: harness.repository })).rejects.toThrow("no longer assigned to you");
+    await expect(updateWorkbookDailyFocusItem(user, focus.id, { status: "DONE" }, { repository: harness.repository })).rejects.toThrow("Complete your assigned item");
+    await expect(recordWorkbookOperatingRhythmEvent(user, { workbookId: harness.currentWorkbook.id, action: "START_CONFIRMED", reviewedPlan: true, capacityState: "ON_TRACK" }, { repository: harness.repository })).rejects.toThrow("no longer assigned to you");
+    row.assignedToMe = true;
+    await expect(updateWorkbookDailyFocusItem(user, focus.id, { approveOutcome: true }, { repository: harness.repository })).resolves.toEqual({ ok: true });
+    await expect(updateWorkbookDailyFocusItem(user, focus.id, { status: "DONE" }, { repository: harness.repository })).rejects.toThrow("Complete your assigned item");
+    row.done = true;
+    await expect(updateWorkbookDailyFocusItem(user, focus.id, { status: "DONE" }, { repository: harness.repository })).resolves.toEqual({ ok: true });
+  });
+
   it("shows one grouped focus with scoped personal progress and live team progress, without exposing internal row IDs as steps", async () => {
     const { usersByEmail } = await createTestAuthStore();
     const user = usersByEmail.get("morgan.manager@local.test")!;
@@ -425,11 +448,14 @@ describe("workday workbook service", () => {
     expect(harness.dailyFocusUpdates).toContainEqual(expect.objectContaining({ id: focus.id, status: "DONE" }));
   });
 
-  it("keeps grouped carryover evidence linked to the shared board instead of offering a duplicate manual outcome", async () => {
+  it.each([
+    ["group:group-1", "/board/repair-priorities?date=2026-08-29&linkGroup=group-1"],
+    ["row-1", "/board/repair-priorities?linkRow=row-1"]
+  ])("keeps priority %s carryover evidence linked to the shared board instead of offering a duplicate manual outcome", async (sourceId, sourceHref) => {
     const { usersByEmail } = await createTestAuthStore();
     const user = usersByEmail.get("morgan.manager@local.test")!;
     const prior = workbook(user.id);
-    Object.assign(prior.dailyFocusItems[0], { sourceType: "DAILY_PRIORITY", sourceId: "group:group-1", sourceHref: "/board/repair-priorities?date=2026-08-29&linkGroup=group-1", status: "CARRY_OVER" });
+    Object.assign(prior.dailyFocusItems[0], { sourceType: "DAILY_PRIORITY", sourceId, sourceHref, status: "CARRY_OVER" });
     expect(buildWorkdayCarryovers(prior, "2026-08-30")).toContainEqual(expect.objectContaining({ sourceHref: prior.dailyFocusItems[0].sourceHref, sourceId: `daily-focus:${prior.dailyFocusItems[0].id}` }));
     const harness = repositoryHarness(user.id, [prior]);
     const model = await getStaffWorkbook(user, "2026-08-30", { repository: harness.repository });

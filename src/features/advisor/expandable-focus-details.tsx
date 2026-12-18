@@ -1,5 +1,5 @@
 import Link from "next/link";
-import type { PriorityGroupProgress } from "@/server/repositories/workday-workbook-repository";
+import type { PriorityGroupProgress, PriorityItemProgress } from "@/server/repositories/workday-workbook-repository";
 import styles from "./expandable-focus-details.module.css";
 
 type FocusDetails = {
@@ -12,17 +12,29 @@ type FocusDetails = {
   progressUpdate?: string | null;
   convertedTaskId?: string | null;
   priorityGroupProgress?: PriorityGroupProgress | null;
+  priorityItemProgress?: PriorityItemProgress | null;
 };
 
 export function groupFocusProgressLabel(item: FocusDetails) {
   const progress = item.priorityGroupProgress;
-  return progress === undefined ? null : progress === null ? "Shared priority progress unavailable" :
+  if (progress === undefined && item.priorityItemProgress !== undefined) {
+    const row = item.priorityItemProgress;
+    return !row ? "Shared priority progress unavailable" : !row.assignedToMe ? "No longer assigned to you" : row.done ? "Shared priority completed" : `Shared priority · ${row.status.replaceAll("_", " ").toLocaleLowerCase()}`;
+  }
+  return progress === undefined ? null : progress === null ? "Shared priority progress unavailable" : !progress.personalTotal ? "No work items currently assigned to you" :
     `My work: ${progress.personalDone}/${progress.personalTotal} done · Team: ${progress.done}/${progress.total} done`;
 }
 
 export function canCompleteGroupFocus(item: FocusDetails) {
   const progress = item.priorityGroupProgress;
+  if (item.priorityItemProgress !== undefined) return Boolean(item.priorityItemProgress?.assignedToMe && item.priorityItemProgress.done);
   return progress === undefined || Boolean(progress && progress.personalTotal > 0 && progress.personalDone === progress.personalTotal);
+}
+
+export function hasCurrentPriorityOwnership(item: FocusDetails) {
+  if (item.priorityGroupProgress !== undefined) return Boolean(item.priorityGroupProgress?.personalTotal);
+  if (item.priorityItemProgress !== undefined) return Boolean(item.priorityItemProgress?.assignedToMe);
+  return true;
 }
 
 type FocusSource = {

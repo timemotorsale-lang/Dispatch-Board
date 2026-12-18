@@ -91,7 +91,7 @@ test("staff add shared and manual outcomes in Start Your Day", async ({ page }) 
   await page.goto(boardPath);
   const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: fromBoard }) });
   await card.getByRole("button", { name: fromBoard, exact: true }).click();
-  await card.getByRole("button", { name: "Claim & add to my focus" }).click();
+  await card.getByRole("button", { name: "Claim priority" }).click();
   await card.getByRole("link", { name: "Open in my focus" }).click();
   await expect(page.getByText(fromBoard, { exact: true }).first()).toBeVisible();
   await page.getByText("Choose from Daily Priorities", { exact: true }).click();
@@ -529,7 +529,7 @@ test("a regular staff member can compose a priority from the board", async ({ pa
   await expect(escape).toHaveAttribute("aria-expanded", "false");
   await expect(camry).toContainText("(i)");
   await expect(escape).toContainText("(ii)");
-  await expect(section.getByText("Ready", { exact: true }).first()).toBeHidden();
+  await expect(section.getByText("Ready", { exact: true }).first()).toBeVisible();
   await camry.click();
   await expect(camry).toHaveAttribute("aria-expanded", "true");
   await expect(escape).toHaveAttribute("aria-expanded", "false");
@@ -625,4 +625,49 @@ test("a whole priority can be claimed and carried forward without moving complet
   await expect(group.getByRole("button", { name: "Order parts", exact: true })).toContainText("(ii)");
   await expect(group.getByRole("button", { name: "Check delivery ETA", exact: true })).toContainText("(iii)");
   await expect(group.getByRole("button", { name: "Confirm arrival", exact: true })).toHaveCount(0);
+});
+
+test("assigned work is visible to the team and can prepare a staff member's daily plan once", async ({ page, playwright, baseURL }) => {
+  test.setTimeout(90_000);
+  const schema = new URL(process.env.DATABASE_URL ?? "").searchParams.get("schema");
+  if (!schema?.startsWith("dispatch_board_e2e_")) throw new Error("Daily Priorities needs an isolated test schema.");
+  const planner = await playwright.request.newContext({ baseURL });
+  try {
+    expect((await planner.post("/api/auth/login", { data: { email: "morgan.manager@local.test", password: "dispatch123!" } })).ok()).toBe(true);
+    await signIn(page, "pat.parts@local.test");
+    const { today, viewerId } = await (await page.request.get(apiPath)).json();
+    const title = `Assigned plan ${randomUUID()}`;
+    const created = await planner.post(apiPath, { data: {
+      action: "create_group", requestId: randomUUID(), planDate: today, title, ownerUserId: viewerId,
+      items: [{ summary: "Order assigned parts" }, { summary: "Confirm assigned ETA" }]
+    } });
+    expect(created.ok(), await created.text()).toBe(true);
+    const { groupId } = await created.json();
+    const rows = await prisma.repairPriority.findMany({ where: { groupId } });
+    expect(rows.every(row => row.ownerUserId === viewerId)).toBe(true);
+    const managerBoard = await (await planner.get(apiPath)).json();
+    expect(managerBoard.rows.filter((row: { group: { id: string } | null }) => row.group?.id === groupId)).toHaveLength(2);
+    expect((await planner.post(apiPath, { data: { action: "release", id: rows[0].id, version: rows[0].version } })).status()).toBe(403);
+    await page.goto(boardPath);
+    const group = page.getByRole("region", { name: title, exact: true });
+    await expect(group).toBeVisible();
+    const summary = page.getByRole("region", { name: "My day today" });
+    await expect(summary.getByText(/assigned .* to review for your plan/)).toBeVisible();
+    await summary.getByRole("button", { name: /Review & Start My Day|Review updated plan/ }).click();
+    await expect(page).toHaveURL(/effectiveness-pilot/);
+    const focus = await prisma.workdayDailyFocusItem.findMany({
+      where: { sourceId: `group:${groupId}`, workbook: { userId: viewerId, scope: "STAFF", boardDay: { date: new Date(today) } } }
+    });
+    expect(focus).toHaveLength(1);
+    expect(new Set(focus[0].steps)).toEqual(new Set(rows.map(row => row.id)));
+    await page.reload();
+    await expect(page.getByText(title, { exact: true }).first()).toBeVisible();
+    expect((await page.request.post(apiPath, { data: { action: "prepare_my_plan", planDate: today } })).ok()).toBe(true);
+    expect(await prisma.workdayDailyFocusItem.count({ where: { sourceId: `group:${groupId}`, workbook: { userId: viewerId, scope: "STAFF", boardDay: { date: new Date(today) } } } })).toBe(1);
+    expect((await page.request.post(apiPath, { data: { action: "release", id: rows[0].id, version: rows[0].version } })).ok()).toBe(true);
+    expect((await prisma.repairPriority.findUniqueOrThrow({ where: { id: rows[0].id } })).ownerUserId).toBeNull();
+    expect((await prisma.workdayDailyFocusItem.findUniqueOrThrow({ where: { id: focus[0].id } })).steps).toEqual([rows[1].id]);
+  } finally {
+    await planner.dispose();
+  }
 });

@@ -31,7 +31,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { dailyPriorityFocusSource, myStartDayHref, normalizeFocusSteps } from "@/lib/daily-priority-entry";
-import { DAILY_FOCUS_TARGET, DAILY_FOCUS_START_REQUIRED_MESSAGE, REQUIRED_DAILY_FOCUSES, distinctDailyFocuses } from "@/lib/daily-focus-policy";
+import { DAILY_FOCUS_TARGET, DAILY_FOCUS_START_REQUIRED_MESSAGE, REQUIRED_DAILY_FOCUSES, distinctDailyFocuses, hasDailyFocusPlanChanged } from "@/lib/daily-focus-policy";
 import { DailyPriorityFocusPicker } from "./daily-priority-focus-picker";
 import { useRouter } from "next/navigation";
 import { type CSSProperties, useEffect, useId, useRef, useState } from "react";
@@ -41,7 +41,7 @@ import { buildCrmWorkbookPlan } from "@/lib/workday-workbook-crm-integration";
 import type { ServiceAdvisorWorkspaceModel } from "@/server/advisor-workspace/service";
 import receiptLogo from "../../../public/brand/time-motor-sales-horizontal.png";
 import { ChecklistReminderField } from "./checklist-reminder-field";
-import { canCompleteGroupFocus, ExpandableFocusDetails, groupFocusProgressLabel } from "./expandable-focus-details";
+import { canCompleteGroupFocus, ExpandableFocusDetails, groupFocusProgressLabel, hasCurrentPriorityOwnership } from "./expandable-focus-details";
 import { WorkbookAppointmentFlow } from "./workbook-appointment-flow";
 import { QuickUpdateEditor } from "./quick-update-editor";
 import { QuickUpdateContext } from "./quick-update-context";
@@ -406,8 +406,8 @@ type CloseoutOutcomeDraft = {
 type QuickUpdateCategoryOption = { group: string; label: string; value: QuickUpdateCategory };
 type DailyFocusItem = WorkdayWorkbookModel["dailyFocusItems"][number];
 
-function isPriorityGroupHref(href?: string | null) {
-  return Boolean(href?.startsWith("/board/repair-priorities?") && href.includes("linkGroup="));
+function isSharedPriorityHref(href?: string | null) {
+  return Boolean(href?.startsWith("/board/repair-priorities?") && (href.includes("linkGroup=") || href.includes("linkRow=")));
 }
 type DailyFocusPriority = DailyFocusItem["priority"];
 type DailyFocusRisk = DailyFocusItem["riskLevel"];
@@ -2308,7 +2308,7 @@ export function CooDailyWorkbook({ compact = false, closedRepairOrderId = null, 
   }
 
   async function convertCarryoverToTask(item: CarryoverItem) {
-    if (isPriorityGroupHref(item.sourceHref)) {
+    if (isSharedPriorityHref(item.sourceHref)) {
       setWorkspaceNotice("Open Daily Priorities to manage this shared work package.");
       return;
     }
@@ -3874,7 +3874,7 @@ export function CooDailyWorkbook({ compact = false, closedRepairOrderId = null, 
       {initialTool === "CARRYOVER" ? <section className="advisor-coo-focused-tool advisor-coo-carryover-center" aria-label="Carryover tool">
         <header><div><strong>Carryover</strong><small>Tomorrow-facing items pulled from checklist, Quick Updates, and reviewed Report Seeds.</small></div><button disabled={saving || isClosed} onClick={() => void prepareCarryovers()} type="button"><CalendarClock /> Prepare Carryover</button></header>
         <p className="advisor-coo-tool-guidance">Confirm keeps it as tomorrow context. Convert to task gives it an owner, due time, checklist, comments, and status tracking. Dismiss removes items that do not need follow-up.</p>
-        <div>{carryovers.length ? carryovers.map((item) => <article key={item.id}><small>{item.targetBoardDate} · {item.status.toLocaleLowerCase()}</small><strong>{item.title}</strong><span>{item.detail}</span><div className="advisor-coo-seed-actions"><button disabled={saving || isClosed || item.status === "CONFIRMED"} onClick={() => void persistCarryover(item.id, { status: "CONFIRMED" })} type="button">Confirm</button><button disabled={saving || isClosed || item.status === "DISMISSED"} onClick={() => void persistCarryover(item.id, { status: "DISMISSED", dismissedReason: `Dismissed from ${activeWorkbookLabel}.` })} type="button">Dismiss</button>{isPriorityGroupHref(item.sourceHref) && item.sourceHref ? <Link href={item.sourceHref}>Open Daily Priorities</Link> : item.convertedTaskId ? <Link href={`/tasks/${item.convertedTaskId}`}>Open task</Link> : <button disabled={saving || isClosed || convertingId === item.id} onClick={() => void convertCarryoverToTask(item)} type="button">{convertingId === item.id ? "Converting..." : "Convert to task"}</button>}</div></article>) : carryoverPreview.length ? carryoverPreview.map((item) => <article key={item.id}><small>{item.kind}</small><strong>{item.title}</strong><span>{item.detail}</span></article>) : <p><CheckCircle2 /> No carryover items are marked yet.</p>}</div>
+        <div>{carryovers.length ? carryovers.map((item) => <article key={item.id}><small>{item.targetBoardDate} · {item.status.toLocaleLowerCase()}</small><strong>{item.title}</strong><span>{item.detail}</span><div className="advisor-coo-seed-actions"><button disabled={saving || isClosed || item.status === "CONFIRMED"} onClick={() => void persistCarryover(item.id, { status: "CONFIRMED" })} type="button">Confirm</button><button disabled={saving || isClosed || item.status === "DISMISSED"} onClick={() => void persistCarryover(item.id, { status: "DISMISSED", dismissedReason: `Dismissed from ${activeWorkbookLabel}.` })} type="button">Dismiss</button>{isSharedPriorityHref(item.sourceHref) && item.sourceHref ? <Link href={item.sourceHref}>Open Daily Priorities</Link> : item.convertedTaskId ? <Link href={`/tasks/${item.convertedTaskId}`}>Open task</Link> : <button disabled={saving || isClosed || convertingId === item.id} onClick={() => void convertCarryoverToTask(item)} type="button">{convertingId === item.id ? "Converting..." : "Convert to task"}</button>}</div></article>) : carryoverPreview.length ? carryoverPreview.map((item) => <article key={item.id}><small>{item.kind}</small><strong>{item.title}</strong><span>{item.detail}</span></article>) : <p><CheckCircle2 /> No carryover items are marked yet.</p>}</div>
       </section> : null}
 
       {initialTool === "REPORT_SEEDS" ? <section className="advisor-coo-focused-tool advisor-coo-report-seeds" aria-label="Report Seeds tool">
@@ -4780,18 +4780,19 @@ export function CooEffectivenessPilotWorkbook({ initialSearch, model }: { initia
   const attentionSuggestions = dailyFocusSuggestions.filter((item) => !carryoverSuggestionIds.has(item.sourceId)).slice(0, 5);
   const mustCloseCount = dailyFocus.filter((item) => item.mustCloseToday).length;
   const distinctFocusCount = distinctDailyFocuses(dailyFocus).length;
-  const canReviewStartDay = distinctFocusCount >= REQUIRED_DAILY_FOCUSES;
+  const invalidSharedFocusCount = dailyFocus.filter((item) => !hasCurrentPriorityOwnership(item)).length;
+  const canReviewStartDay = distinctFocusCount >= REQUIRED_DAILY_FOCUSES && invalidSharedFocusCount === 0;
   const latestStartConfirmation = [...activeWorkbook.activitySignals]
     .filter((item) => item.actionType === "workbook.rhythm_start_confirmed")
     .sort((left, right) => right.occurredAt.localeCompare(left.occurredAt))[0] ?? null;
-  const planChangedAfterConfirmation = Boolean(latestStartConfirmation && dailyFocus.some((item) => item.updatedAt > latestStartConfirmation.occurredAt));
+  const planChangedAfterConfirmation = hasDailyFocusPlanChanged(activeWorkbook.dailyFocusItems, latestStartConfirmation) || Boolean(latestStartConfirmation && invalidSharedFocusCount);
   const startConfirmed = Boolean(latestStartConfirmation && !planChangedAfterConfirmation && !localPlanRevision);
   const approvedFocusIds = new Set(activeWorkbook.activitySignals
     .filter((signal) => signal.actionType === "workbook.daily_focus_approved")
     .filter((signal) => {
       const focusId = signal.sourceId.replace(/^daily-focus:/, "");
       const focusItem = dailyFocus.find((item) => item.id === focusId);
-      return Boolean(focusItem && signal.occurredAt >= focusItem.updatedAt);
+      return Boolean(focusItem && hasCurrentPriorityOwnership(focusItem) && signal.occurredAt >= focusItem.updatedAt);
     })
     .map((signal) => signal.sourceId.replace(/^daily-focus:/, "")));
   const unapprovedFocusCount = dailyFocus.filter((item) => !approvedFocusIds.has(item.id)).length;
@@ -5223,8 +5224,8 @@ export function CooEffectivenessPilotWorkbook({ initialSearch, model }: { initia
         <div className="advisor-start-day-carryover-list">
           {carryoverSuggestions.length ? carryoverSuggestions.map((item) => <article key={item.sourceId}>
             <div><strong>{item.outcome}</strong><small>{item.sourceLabel} · {item.mustCloseToday ? "confirmed for today" : "decision needed"}</small><p>{item.detail}</p></div>
-            <Link href={scopedWorkbookHref(item.href)}>{isPriorityGroupHref(item.href) ? "Open Daily Priorities" : "Review source →"}</Link>
-            {!isPriorityGroupHref(item.href) && <button disabled={saving || isPilotClosed} onClick={() => chooseSuggestedOutcome(item)} type="button"><Plus /> Add to Today</button>}
+            <Link href={scopedWorkbookHref(item.href)}>{isSharedPriorityHref(item.href) ? "Open Daily Priorities" : "Review source →"}</Link>
+            {!isSharedPriorityHref(item.href) && <button disabled={saving || isPilotClosed} onClick={() => chooseSuggestedOutcome(item)} type="button"><Plus /> Add to Today</button>}
           </article>) : <p className="advisor-start-day-empty"><CheckCircle2 /> No unfinished prior assignments were carried into today.</p>}
         </div>
       </section>
@@ -5234,7 +5235,7 @@ export function CooEffectivenessPilotWorkbook({ initialSearch, model }: { initia
         <div className="advisor-start-day-recommendations">
           {attentionSuggestions.length ? attentionSuggestions.map((item) => <article className={dailyFocusSuggestionTone(item)} key={item.sourceId}>
             <div><strong>{item.outcome}</strong><small>{item.sourceLabel} · {item.priority.toLocaleLowerCase()}{item.mustCloseToday ? " · must close" : ""}</small><p>{item.reason}</p><Link href={scopedWorkbookHref(item.href)}>View source context →</Link></div>
-            {!isPriorityGroupHref(item.href) && <button disabled={saving || isPilotClosed} onClick={() => chooseSuggestedOutcome(item)} title={item.detail} type="button"><Plus /> Add to Today</button>}
+            {!isSharedPriorityHref(item.href) && <button disabled={saving || isPilotClosed} onClick={() => chooseSuggestedOutcome(item)} title={item.detail} type="button"><Plus /> Add to Today</button>}
           </article>) : <p className="advisor-start-day-empty"><CheckCircle2 /> No additional source-backed priorities need review.</p>}
         </div>
       </section>
@@ -5247,7 +5248,7 @@ export function CooEffectivenessPilotWorkbook({ initialSearch, model }: { initia
             return <article className={item.riskLevel.toLocaleLowerCase()} key={item.id}>
             <b>{index + 1}</b><ExpandableFocusDetails converting={convertingFocusId === item.id} disabled={saving || isPilotClosed} item={item} onConvertToTask={source.isOperationalRecord || source.href ? undefined : () => void convertDailyFocusToTask(item)} source={source} />
             <div className="advisor-start-day-outcome-actions">
-              <button className={approvedFocusIds.has(item.id) ? "approved" : ""} disabled={saving || isPilotClosed || approvedFocusIds.has(item.id)} onClick={() => void approveDailyFocus(item)} type="button"><CheckCircle2 /> {approvedFocusIds.has(item.id) ? "Approved" : "Approve"}</button>
+              <button className={approvedFocusIds.has(item.id) ? "approved" : ""} disabled={saving || isPilotClosed || approvedFocusIds.has(item.id) || !hasCurrentPriorityOwnership(item)} onClick={() => void approveDailyFocus(item)} type="button"><CheckCircle2 /> {approvedFocusIds.has(item.id) ? "Approved" : "Approve"}</button>
               {item.priorityGroupProgress === undefined && <button disabled={saving || isPilotClosed} onClick={() => beginFocusEdit(item)} title="Edit the outcome and refine its scope." type="button"><Pencil /> Edit outcome</button>}
               {item.priorityGroupProgress !== undefined && item.status === "DONE" && <button disabled={saving || isPilotClosed} onClick={() => void reopenGroupFocus(item)} type="button">Reopen focus</button>}
               {item.sourceType === dailyPriorityFocusSource && <button disabled={saving || isPilotClosed} onClick={() => void removeSharedFocus(item)} type="button">Remove from my focus</button>}
@@ -5255,6 +5256,7 @@ export function CooEffectivenessPilotWorkbook({ initialSearch, model }: { initia
           </article>;
           }) : <p className="advisor-start-day-empty"><CheckCircle2 /> {DAILY_FOCUS_START_REQUIRED_MESSAGE}</p>}
         </div>
+        {invalidSharedFocusCount > 0 && <p role="alert">Some shared priorities are no longer assigned to you or could not be verified. Remove them from your focus or review their ownership on Daily Priorities before approving your plan.</p>}
         {editingFocus ? <section className="advisor-start-day-focus-editor" aria-label="Edit or replace chosen outcome">
           <header><div><strong>Edit outcome {dailyFocus.findIndex((item) => item.id === editingFocus.id) + 1}</strong><small>Clarify the result that must be achieved. Saving records the revised scope.</small></div><button onClick={() => setEditingFocus(null)} type="button">Cancel</button></header>
           <div>
@@ -5308,7 +5310,7 @@ export function CooEffectivenessPilotWorkbook({ initialSearch, model }: { initia
             <span><strong>{item.outcome}</strong><small>{item.priority.toLocaleLowerCase()} · {item.mustCloseToday ? "must close" : "flexible"} · {dailyFocusSource(item).label}</small></span>
             <em className={approvedFocusIds.has(item.id) ? "approved" : "pending"}>{approvedFocusIds.has(item.id) ? <><CheckCircle2 /> Approved</> : "Needs approval"}</em>
             <div>
-              {!approvedFocusIds.has(item.id) ? <button disabled={saving || isPilotClosed} onClick={() => void approveDailyFocus(item)} type="button"><CheckCircle2 /> Approve</button> : null}
+              {!approvedFocusIds.has(item.id) ? <button disabled={saving || isPilotClosed || !hasCurrentPriorityOwnership(item)} onClick={() => void approveDailyFocus(item)} type="button"><CheckCircle2 /> Approve</button> : null}
               <button disabled={saving || isPilotClosed} onClick={() => { setReviewingStartDay(false); beginFocusEdit(item); }} type="button"><Pencil /> Edit</button>
             </div>
           </article>)}

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import { repairPrioritySources } from "@/lib/repair-priority-source";
 import { dailyPriorityFocusSource, normalizeDailyPriorityGroup } from "@/lib/daily-priority-entry";
+import { distinctDailyFocuses, hasDailyFocusPlanChanged } from "@/lib/daily-focus-policy";
 import { INITIAL_MINNEAPOLIS_LOCATION as location } from "@/server/appointments/location-foundation";
 import { locationLocalDateMinuteToInstant } from "@/server/appointments/location-time-service";
 import { getCurrentUser } from "@/server/auth/current-user";
@@ -91,6 +92,142 @@ function ownedChecklist(userId: string): Prisma.WorkdayWorkbookWhereInput {
 
 type QueueAccess = Awaited<ReturnType<typeof access>>;
 
+type PlanRow = {
+  id: string; groupId: string | null; group: { title: string } | null;
+  vehicle: string; summary: string; priority: number;
+};
+type FocusLink = { id: string; sourceId: string | null; sourceType: string | null; steps: string[]; status: string };
+const coveredBy = (row: { id: string; groupId: string | null }, links: FocusLink[]) => links.some(link =>
+  link.sourceType === dailyPriorityFocusSource && (link.sourceId === row.id ||
+    (row.groupId && link.sourceId === `group:${row.groupId}` && link.steps.includes(row.id))));
+
+const personalRowsSelect = {
+  id: true, groupId: true, vehicle: true, summary: true, priority: true,
+  group: { select: { title: true } }
+} satisfies Prisma.RepairPrioritySelect;
+
+async function personalOpenRows(tx: Prisma.TransactionClient, userId: string, today: string) {
+  return tx.repairPriority.findMany({
+    where: { locationId: location.id, planDate: today, OR: [
+      { taskId: null, ownerUserId: userId, status: { not: "DONE" } },
+      { task: { is: { assignedUserId: userId, status: { not: "COMPLETED" } } } }
+    ] },
+    select: personalRowsSelect, orderBy: [{ groupPosition: "asc" }, { id: "asc" }]
+  });
+}
+
+// The caller holds source-row locks before taking the personal workbook lock.
+// Assignment is independent of plan adoption; closed or completed focus remains intact.
+async function linkPersonalRows(tx: Prisma.TransactionClient, user: QueueAccess["user"], today: string, rows: PlanRow[], preferGroup: boolean) {
+  if (!rows.length) return { addedCount: 0, pendingCount: 0 };
+  const repository = createWorkdayWorkbookRepository(tx);
+  const boardDay = await repository.getOrCreateBoardDay(today);
+  const workbook = await tx.workdayWorkbook.upsert({
+    where: { boardDayId_userId_scope: { boardDayId: boardDay.id, userId: user.id, scope: "STAFF" } },
+    create: { boardDayId: boardDay.id, userId: user.id, scope: "STAFF" }, update: {},
+    select: { id: true, boardDayId: true, scope: true }
+  });
+  const [fresh] = await tx.$queryRaw<{ status: string }[]>`SELECT status::text AS status FROM "WorkdayWorkbook" WHERE id = ${workbook.id} FOR UPDATE`;
+  const links = await tx.workdayDailyFocusItem.findMany({ where: { workbookId: workbook.id }, select: {
+    id: true, sourceType: true, sourceId: true, steps: true, status: true, sortOrder: true
+  } });
+  if (fresh?.status !== "ACTIVE") {
+    const pendingCount = rows.filter(row => !coveredBy(row, links)).length;
+    return { addedCount: 0, pendingCount, ...(pendingCount ? { warning: "Your work is assigned. Reopen today's workbook to add it to your plan." } : {}) };
+  }
+  let sortOrder = Math.max(-1, ...links.map(link => link.sortOrder)) + 1;
+  let addedCount = 0;
+  const buckets = new Map<string, PlanRow[]>();
+  for (const row of rows.filter(row => !coveredBy(row, links))) {
+    const key = row.groupId ? `group:${row.groupId}` : row.id;
+    buckets.set(key, [...(buckets.get(key) ?? []), row]);
+  }
+  for (const [key, children] of buckets) {
+    const existing = links.find(link => link.sourceType === dailyPriorityFocusSource && link.sourceId === key && key.startsWith("group:"));
+    if (existing) {
+      if (existing.status === "DONE") continue;
+      const steps = [...new Set([...existing.steps, ...children.map(row => row.id)])];
+      await tx.workdayDailyFocusItem.update({ where: { id: existing.id }, data: { steps } });
+      await recordWorkbookActivity(repository, user, workbook, "workbook.daily_focus_updated", "Added assigned items to personal focus.", { dailyFocusItemId: existing.id, sourceType: dailyPriorityFocusSource, sourceId: key, priorityIds: children.map(row => row.id) });
+      existing.steps = steps;
+      addedCount += children.length;
+      continue;
+    }
+    // Existing individual outcomes in this group keep their identity; never duplicate their rows.
+    const hasIndividual = key.startsWith("group:") && links.some(link => link.sourceType === dailyPriorityFocusSource &&
+      rows.some(row => row.groupId === children[0].groupId && link.sourceId === row.id));
+    const grouped = preferGroup && key.startsWith("group:") && !hasIndividual && children[0].group;
+    const parts = grouped ? [children] : children.map(row => [row]);
+    for (const part of parts) {
+      const first = part[0];
+      const sourceId = grouped ? key : first.id;
+      const focus = await tx.workdayDailyFocusItem.create({ data: {
+        workbookId: workbook.id, sourceType: dailyPriorityFocusSource, sourceId,
+        sourceBoardDate: new Date(today),
+        sourceHref: grouped ? `/board/repair-priorities?date=${today}&linkGroup=${encodeURIComponent(first.groupId!)}` : `/board/repair-priorities?linkRow=${encodeURIComponent(first.id)}`,
+        outcome: grouped ? first.group!.title : [first.vehicle, first.summary].filter(Boolean).join(" · ").slice(0, 500),
+        ...(grouped ? { steps: part.map(row => row.id) } : {}),
+        priority: part.some(row => row.priority === 1) ? "HIGH" : part.every(row => row.priority === 3) ? "LOW" : "MEDIUM",
+        mustCloseToday: false, sortOrder: sortOrder++
+      } });
+      links.push({ id: focus.id, sourceType: dailyPriorityFocusSource, sourceId, status: "PLANNED", steps: grouped ? part.map(row => row.id) : [], sortOrder: sortOrder - 1 });
+      addedCount += part.length;
+      await recordWorkbookActivity(repository, user, workbook, "workbook.daily_focus_created", "Linked assigned work to personal focus.", { dailyFocusItemId: focus.id, sourceType: dailyPriorityFocusSource, sourceId, priorityIds: part.map(row => row.id) });
+    }
+  }
+  const pendingCount = rows.filter(row => !coveredBy(row, links)).length;
+  return { addedCount, pendingCount, ...(pendingCount ? { warning: "Reopen the completed grouped outcome in Start Your Day before adding more work." } : {}) };
+}
+
+async function readMyPlan(tx: Prisma.TransactionClient, userId: string, today: string, ownedRows?: { id: string; groupId: string | null }[]) {
+  const [owned, workbook] = await Promise.all([
+    ownedRows ?? personalOpenRows(tx, userId, today),
+    tx.workdayWorkbook.findFirst({
+      where: { userId, scope: "STAFF", boardDay: { date: new Date(today) } },
+      select: { status: true, dailyFocusItems: { select: { id: true, sourceType: true, sourceId: true, steps: true, status: true, outcome: true, updatedAt: true } },
+        activitySignals: { where: { actionType: "workbook.rhythm_start_confirmed" }, orderBy: { occurredAt: "desc" }, take: 1, select: { occurredAt: true, metadata: true } } }
+    })
+  ]);
+  const focus = workbook?.dailyFocusItems ?? [];
+  const latest = workbook?.activitySignals[0];
+  const changed = latest && hasDailyFocusPlanChanged(focus, latest);
+  const shared = focus.filter(item => item.sourceType === dailyPriorityFocusSource && item.sourceId);
+  const sourceIds = [...new Set(shared.flatMap(item => item.sourceId!.startsWith("group:") ? item.steps : [item.sourceId!]))];
+  const currentSources = sourceIds.length ? await tx.repairPriority.findMany({
+    where: { locationId: location.id, id: { in: sourceIds } },
+    select: { id: true, ownerUserId: true, task: { select: { assignedUserId: true } } }
+  }) : [];
+  const stillOwned = new Set(currentSources.filter(row => (row.task?.assignedUserId ?? row.ownerUserId) === userId).map(row => row.id));
+  const staleFocus = shared.some(item => !(item.sourceId!.startsWith("group:") ? item.steps : [item.sourceId!]).some(id => stillOwned.has(id)));
+  const pendingCount = owned.filter(row => !coveredBy(row, focus)).length;
+  const status = workbook?.status === "CLOSED" ? "CLOSED" : !latest ? "NOT_STARTED" : changed || pendingCount || staleFocus ? "NEEDS_REVIEW" : "STARTED";
+  return { assignedCount: owned.length, focusCount: distinctDailyFocuses(focus).length, pendingCount, status };
+}
+
+async function detachPersonalRow(tx: Prisma.TransactionClient, actor: QueueAccess["user"], today: string, row: { id: string; groupId: string | null; planDate: string }, previousOwner: string | null) {
+  if (!previousOwner || row.planDate !== today) return;
+  const workbook = await tx.workdayWorkbook.findFirst({ where: { userId: previousOwner, scope: "STAFF", boardDay: { date: new Date(today) } },
+    select: { id: true, boardDayId: true, scope: true } });
+  if (!workbook) return;
+  const [fresh] = await tx.$queryRaw<{ status: string }[]>`SELECT status::text AS status FROM "WorkdayWorkbook" WHERE id = ${workbook.id} FOR UPDATE`;
+  if (fresh?.status !== "ACTIVE") return;
+  const links = await tx.workdayDailyFocusItem.findMany({ where: { workbookId: workbook.id, sourceType: dailyPriorityFocusSource,
+    sourceId: { in: [row.id, ...(row.groupId ? [`group:${row.groupId}`] : [])] } }, select: {
+      id: true, sourceId: true, sourceType: true, steps: true, status: true, outcome: true, progressUpdate: true,
+      riskLevel: true, riskNote: true, supportNeeded: true, mustCloseToday: true, priority: true
+    } });
+  for (const link of links.filter(link => coveredBy(row, [link]))) {
+    const steps = link.steps.filter(id => id !== row.id);
+    const keep = link.sourceId !== row.id && steps.length > 0;
+    if (keep) await tx.workdayDailyFocusItem.update({ where: { id: link.id }, data: { steps } });
+    else await tx.workdayDailyFocusItem.delete({ where: { id: link.id } });
+    await recordWorkbookActivity(createWorkdayWorkbookRepository(tx), actor, workbook, keep ? "workbook.daily_focus_updated" : "workbook.daily_focus_removed",
+      "Removed transferred priority from the former owner's active plan.", { dailyFocusItemId: link.id, sourceType: dailyPriorityFocusSource, sourceId: link.sourceId, priorityId: row.id, previousOwnerUserId: previousOwner,
+        previousFocus: { outcome: link.outcome, steps: link.steps, status: link.status, progressUpdate: link.progressUpdate,
+          riskLevel: link.riskLevel, riskNote: link.riskNote, supportNeeded: link.supportNeeded, mustCloseToday: link.mustCloseToday, priority: link.priority } });
+  }
+}
+
 async function groupAction(body: Record<string, unknown>, { user, today, membership, canPlan }: QueueAccess) {
   const groupId = text(body.groupId, 120);
   const sourceDate = planDate(body.sourceDate);
@@ -104,7 +241,8 @@ async function groupAction(body: Record<string, unknown>, { user, today, members
   if (assign && !canPlan) throw new QueueError("Only a planner can assign a priority to another staff member.", 403);
   const target = assign ? text(body.ownerUserId, 120) : user.id;
   const assignToMe = carry && body.assignToMe === true;
-  const wantsFocus = operation === "focus" || (!assign && body.addToFocus === true);
+  const wantsFocus = operation === "focus" || (!assign && (body.addToFocus === true ||
+    (body.addToFocus !== false && (operation === "claim" || carry && assignToMe && destinationDate === today))));
   if (wantsFocus && destinationDate !== today) throw new QueueError("Personal focus can only be added to today's plan.");
   const apply = body.action === "group_apply";
   const sourceId = `group:${groupId}`;
@@ -145,9 +283,9 @@ async function groupAction(body: Record<string, unknown>, { user, today, members
     const existing = links.find(link => link.sourceId === sourceId);
     const individualConflict = links.some(link => link.sourceId !== sourceId);
     const newFocusIds = personal.map(row => row.id).filter(id => !existing?.steps.includes(id));
-    const focusWarning = wantsFocus && existing?.status === "DONE" && newFocusIds.length
+    const focusWarning = operation === "focus" && existing?.status === "DONE" && newFocusIds.length
       ? "Reopen the completed group outcome in Start Your Day before adding more work."
-      : wantsFocus && !existing ? individualConflict
+      : operation === "focus" && !existing ? individualConflict
       ? "An individual item from this priority is already in your focus. Remove that focus link or continue without adding the group."
       : !personal.length ? "No personal open items would be available to add to your focus." : undefined : undefined;
     const previewToken = sourceKey(JSON.stringify([user.id, groupId, group.title, group.authorId, sourceDate, destinationDate, operation, target, assignToMe, wantsFocus, canPlan,
@@ -173,7 +311,7 @@ async function groupAction(body: Record<string, unknown>, { user, today, members
     if (focusWarning) throw new QueueError(focusWarning, 409);
     if (!eligible.length && !personal.length && !existing) throw new QueueError("There are no eligible items for this action.", 409);
     let focusItemId = existing?.id ?? null;
-    if (wantsFocus && (!existing || newFocusIds.length)) {
+    if (operation === "focus" && wantsFocus && (!existing || newFocusIds.length)) {
       const repository = createWorkdayWorkbookRepository(tx);
       const boardDay = await repository.getOrCreateBoardDay(today);
       const workbook = await tx.workdayWorkbook.upsert({
@@ -210,11 +348,20 @@ async function groupAction(body: Record<string, unknown>, { user, today, members
       });
       if (!updated.count) throw new QueueError("A priority item changed. Refresh and review the group again.", 409);
     }
+    const linked = wantsFocus && operation !== "focus"
+      ? await linkPersonalRows(tx, user, today, personal, true) : undefined;
+    if (linked?.addedCount && !focusItemId) {
+      const focus = await tx.workdayDailyFocusItem.findFirst({
+        where: { sourceType: dailyPriorityFocusSource, sourceId, workbook: { userId: user.id, scope: "STAFF", boardDay: { date: new Date(today) } } },
+        select: { id: true }
+      });
+      focusItemId = focus?.id ?? null;
+    }
     if (eligible.length || (focusItemId && !existing)) await recordActivity(tx, today, user.id, `group_${operation}`, "Updated a Daily Priority group.", {
       groupId, priorityIds: eligible.map(row => row.id), previousPlanDate: sourceDate, planDate: destinationDate,
       ...(assign ? { ownerUserId: target } : {}), assignToMe, focusItemId
     });
-    return { date: destinationDate, affectedCount: eligible.length, focusItemId, alreadyAdded: !!existing };
+    return { date: destinationDate, affectedCount: eligible.length, focusItemId, alreadyAdded: !!existing, ...linked };
   }, { isolationLevel: "Serializable" });
 }
 
@@ -286,7 +433,7 @@ export async function GET(request: Request) {
     }) : [], date === today && rows.length ? prisma.workdayDailyFocusItem.findMany({
       where: { sourceType: dailyPriorityFocusSource, sourceId: { in: [...rows.map(({ id }) => id), ...groupIds.map(id => `group:${id}`)] },
         workbook: { userId: user.id, scope: "STAFF", boardDay: { date: new Date(today) } } },
-      select: { id: true, sourceId: true }
+      select: { id: true, sourceId: true, sourceType: true, steps: true, status: true }
     }) : []]);
     const ownedSources = new Map(sources.map(({ id, workbook }) => [id, workbook]));
     const myFocus = new Map(focusLinks.map(({ id, sourceId }) => [sourceId, id]));
@@ -295,18 +442,23 @@ export async function GET(request: Request) {
       const done = children.filter(row => row.task ? row.task.status === "COMPLETED" : row.status === "DONE").length;
       return [id, { total: children.length, done, open: children.length - done, focusItemId: myFocus.get(`group:${id}`) ?? null }];
     }));
+    const myPlan = await readMyPlan(prisma, user.id, today, date === today ? rows.filter(row =>
+      (row.task?.assignedUser?.id ?? row.ownerUserId) === user.id && (row.task ? row.task.status !== "COMPLETED" : row.status !== "DONE")
+    ).map(row => ({ id: row.id, groupId: row.group?.id ?? null })) : undefined);
     return NextResponse.json({
       date, today, canPlan, viewerId: user.id,
       canAssignTasks: canManageAssignments(user),
       staff: staff.map(({ user: member }) => member),
       groupProgress,
+      myPlan,
       rows: rows.map(({ checklistItemId, ...row }) => {
         const source = checklistItemId ? ownedSources.get(checklistItemId) : undefined;
         const sourceHref = source && checklistItemId
           ? `/vehicles/coo-workbook/checklist?date=${source.boardDay.date.toISOString().slice(0, 10)}&workbookScope=${source.scope === "COO" ? "COO" : "MY"}#source-${encodeURIComponent(checklistItemId)}`
           : null;
         const owner = row.task?.assignedUser?.id ?? row.ownerUserId;
-        return { ...row, sourceHref, focusItemId: myFocus.get(row.id) ?? (row.group && (!owner || owner === user.id) ? myFocus.get(`group:${row.group.id}`) : undefined) ?? null };
+        return { ...row, sourceHref, coveredByFocus: coveredBy({ id: row.id, groupId: row.group?.id ?? null }, focusLinks),
+          focusItemId: myFocus.get(row.id) ?? (row.group && (!owner || owner === user.id) ? myFocus.get(`group:${row.group.id}`) : undefined) ?? null };
       })
     }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
@@ -321,6 +473,17 @@ export async function POST(request: Request) {
     const body = await request.json().catch(() => null);
     if (!body || typeof body !== "object") throw new QueueError("A Daily Priorities action is required.");
     if (body.action === "group_preview" || body.action === "group_apply") return NextResponse.json(await groupAction(body, { user, today, membership, canPlan }));
+    if (body.action === "prepare_my_plan") {
+      if (body.planDate !== undefined && planDate(body.planDate) !== today) throw new QueueError("Today changed. Refresh Daily Priorities to review today's work.", 409);
+      const result = await prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM "RepairPriority" WHERE "locationId" = ${location.id} AND "planDate" = ${today} AND ("ownerUserId" = ${user.id} OR "taskId" IN (SELECT id FROM "Task" WHERE "assignedUserId" = ${user.id})) ORDER BY id FOR UPDATE`;
+        await tx.$queryRaw`SELECT t.id FROM "Task" t JOIN "RepairPriority" r ON r."taskId" = t.id WHERE r."locationId" = ${location.id} AND r."planDate" = ${today} AND t."assignedUserId" = ${user.id} ORDER BY t.id FOR UPDATE OF t`;
+        const rows = await personalOpenRows(tx, user.id, today);
+        const linked = await linkPersonalRows(tx, user, today, rows, true);
+        return { ...await readMyPlan(tx, user.id, today, rows), ...linked };
+      }, { isolationLevel: "Serializable" });
+      return NextResponse.json(result);
+    }
 
     if (body.action === "add_focus") {
       const id = text(body.id, 120);
@@ -333,10 +496,18 @@ export async function POST(request: Request) {
           SELECT id FROM "RepairPriority" WHERE id = ${id} AND "locationId" = ${location.id} FOR UPDATE
         `;
         if (!rows.length) throw new QueueError("Priority not found.", 404);
+        await tx.$queryRaw`SELECT t.id FROM "Task" t JOIN "RepairPriority" r ON r."taskId" = t.id WHERE r.id = ${id} FOR UPDATE OF t`;
         const row = await tx.repairPriority.findUniqueOrThrow({
           where: { id }, include: { task: { select: { status: true, assignedUserId: true } } }
         });
         const owner = row.task?.assignedUserId ?? row.ownerUserId;
+        if (row.planDate !== today || (row.task ? row.task.status === "COMPLETED" : row.status === "DONE")) {
+          throw new QueueError("Only open work on today's board can be added to your focus.", 409);
+        }
+        if (owner && owner !== user.id) throw await alreadyClaimed(tx, owner, user.id);
+        if (!owner && (!body.claim || row.status !== "READY" || row.taskId)) {
+          throw new QueueError("Claim this ready priority before adding it to your focus.", 409);
+        }
         const existing = await tx.workdayDailyFocusItem.findFirst({
           where: { sourceType: dailyPriorityFocusSource, sourceId: id,
             workbook: { userId: user.id, scope: "STAFF", boardDay: { date: new Date(today) } } },
@@ -348,13 +519,6 @@ export async function POST(request: Request) {
             workbook: { userId: user.id, scope: "STAFF", boardDay: { date: new Date(today) } } },
           select: { id: true }
         })) throw new QueueError("This group is already in your focus. Open the grouped outcome instead.", 409);
-        if (row.planDate !== today || (row.task ? row.task.status === "COMPLETED" : row.status === "DONE")) {
-          throw new QueueError("Only open work on today’s board can be added to your focus.", 409);
-        }
-        if (owner && owner !== user.id) throw await alreadyClaimed(tx, owner, user.id);
-        if (!owner && (!body.claim || row.status !== "READY")) {
-          throw new QueueError("Claim this ready priority before adding it to your focus.", 409);
-        }
         const repository = createWorkdayWorkbookRepository(tx);
         const boardDay = await repository.getOrCreateBoardDay(today);
         const workbook = await tx.workdayWorkbook.upsert({
@@ -421,6 +585,7 @@ export async function POST(request: Request) {
         if (group.fingerprint !== fingerprint) {
           throw new QueueError("This priority was already posted. Refresh the board before posting another.", 409);
         }
+        let linked: Awaited<ReturnType<typeof linkPersonalRows>> | undefined;
         if (inserted.length) {
           const rows = await tx.repairPriority.createManyAndReturn({
             data: entry.items.map((item, index) => ({
@@ -431,8 +596,13 @@ export async function POST(request: Request) {
           await recordActivity(tx, today, user.id, "group_created", "Added a priority to Daily Priorities.", {
             groupId: group.id, priorityIds: rows.map(({ id }) => id), planDate: date, ownerUserId
           });
+          if (ownerUserId === user.id && date === today) {
+            linked = await linkPersonalRows(tx, user, today, rows.map(({ id }, index) => ({
+              id, groupId: group.id, group: { title: entry.title }, ...entry.items[index], priority: 2
+            })), true);
+          }
         }
-        return { groupId: group.id, date, count: entry.items.length };
+        return { groupId: group.id, date, count: entry.items.length, ...linked };
       });
       return NextResponse.json(result);
     }
@@ -501,24 +671,41 @@ export async function POST(request: Request) {
       return NextResponse.json(result);
     }
 
-    if (!["save", "claim", "carry", "comment", "follow_up", "progress"].includes(body.action)) throw new QueueError("Unknown Daily Priorities action.");
+    if (!["save", "claim", "carry", "comment", "assist", "request_handoff", "release", "reassign", "follow_up", "progress"].includes(body.action)) throw new QueueError("Unknown Daily Priorities action.");
     const row = await prisma.repairPriority.findFirst({
       where: { id: text(body.id, 120), locationId: location.id },
-      include: { task: { select: { status: true, assignedUserId: true } }, group: { select: { authorId: true } } }
+      include: { task: { select: { status: true, assignedUserId: true } }, group: { select: { authorId: true, title: true } } }
     });
     if (!row) throw new QueueError("Priority not found.", 404);
     const ownerUserId = row.task?.assignedUserId ?? row.ownerUserId;
     const canEdit = canPlan || ownerUserId === user.id;
-    if (body.action === "comment") {
-      const message = text(body.comment, 1000);
+    if (["comment", "assist", "request_handoff"].includes(body.action)) {
+      const note = text(body.comment, 1000);
+      const kind = body.action === "assist" ? "Assistance: " : body.action === "request_handoff" ? "Handoff requested: " : "";
+      const message = kind + note;
       const requestId = text(body.requestId, 36);
-      if (!message || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(requestId)) {
+      if (!note || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(requestId)) {
         throw new QueueError("Enter a comment before posting.");
       }
+      if (kind && (!ownerUserId || ownerUserId === user.id || (row.task ? row.task.status === "COMPLETED" : row.status === "DONE"))) {
+        throw new QueueError("Assist or request a handoff only for open work owned by another staff member.", 409);
+      }
+      if (kind && body.version !== row.version) throw new QueueError("Priority ownership changed. Refresh before recording this request.", 409);
       const key = { priorityId: row.id, authorUserId: user.id, requestId };
-      await prisma.repairPriorityComment.createMany({ data: { ...key, body: message }, skipDuplicates: true });
-      const saved = await prisma.repairPriorityComment.findUniqueOrThrow({ where: { priorityId_authorUserId_requestId: key } });
-      if (saved.body !== message) throw new QueueError("This comment was already posted. Open a new comment to add another update.", 409);
+      await prisma.$transaction(async tx => {
+        if (kind) {
+          const records = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "RepairPriority" WHERE id = ${row.id} AND "locationId" = ${location.id} AND version = ${row.version} FOR UPDATE`;
+          if (!records.length) throw new QueueError("Priority ownership changed. Refresh before recording this request.", 409);
+          await tx.$queryRaw`SELECT t.id FROM "Task" t JOIN "RepairPriority" r ON r."taskId" = t.id WHERE r.id = ${row.id} FOR UPDATE OF t`;
+          const current = await tx.repairPriority.findFirst({ where: { id: row.id, locationId: location.id }, select: { ownerUserId: true, status: true, task: { select: { assignedUserId: true, status: true } } } });
+          if (!current || (current.task?.assignedUserId ?? current.ownerUserId) !== ownerUserId ||
+            (current.task ? current.task.status === "COMPLETED" : current.status === "DONE")) throw new QueueError("Priority ownership or progress changed. Refresh before recording this request.", 409);
+        }
+        const inserted = await tx.repairPriorityComment.createMany({ data: { ...key, body: message }, skipDuplicates: true });
+        const saved = await tx.repairPriorityComment.findUniqueOrThrow({ where: { priorityId_authorUserId_requestId: key } });
+        if (saved.body !== message) throw new QueueError("This comment was already posted. Open a new comment to add another update.", 409);
+        if (inserted.count && kind) await recordActivity(tx, today, user.id, body.action, message, { priorityId: row.id, ownerUserId });
+      });
       return NextResponse.json({ ok: true });
     }
     if (body.action === "follow_up" && !canEdit) {
@@ -531,6 +718,23 @@ export async function POST(request: Request) {
     if (body.version !== row.version) throw new QueueError("This priority changed. Review the latest details and try again.", 409);
     const where = { id: row.id, locationId: location.id, version: row.version };
     const open = row.task ? row.task.status !== "COMPLETED" : row.status !== "DONE";
+    if (body.action === "release" || body.action === "reassign") {
+      const release = body.action === "release";
+      if (release ? ownerUserId !== user.id : !canPlan) throw new QueueError(release ? "Only the assigned owner can release this work." : "Only a planner can reassign work.", 403);
+      if (!open || row.taskId || (release && row.status !== "READY")) throw new QueueError(row.taskId ? "Use the linked task's assignment workflow." : "Only unstarted work can be released. Ask a planner to reassign active work.", 409);
+      const target = release ? null : text(body.ownerUserId, 120);
+      const reason = body.reason == null ? "" : text(body.reason, 500);
+      if (!release && (!target || !reason || target === ownerUserId)) throw new QueueError("Choose a different staff member and enter the reassignment reason.");
+      await prisma.$transaction(async tx => {
+        if (target && !await tx.userLocationAccess.findFirst({ where: { ...membership, userId: target } })) throw new QueueError("Choose an active team member at this location.");
+        const updated = await tx.repairPriority.updateMany({ where: { ...where, taskId: null, ownerUserId: row.ownerUserId,
+          status: release ? "READY" : { not: "DONE" } }, data: { ownerUserId: target, version: { increment: 1 } } });
+        if (!updated.count) throw new QueueError("This priority changed. Refresh and try again.", 409);
+        await detachPersonalRow(tx, user, today, row, ownerUserId);
+        await recordActivity(tx, today, user.id, release ? "released" : "reassigned", release ? "Released a Daily Priority." : "Reassigned a Daily Priority.", { priorityId: row.id, previousOwnerUserId: ownerUserId, ownerUserId: target, reason });
+      }, { isolationLevel: "Serializable" });
+      return NextResponse.json({ ok: true });
+    }
     if (body.action === "follow_up") {
       if (!open) throw new QueueError("This priority is done. Reopen it before creating another follow-up.", 409);
       const assignee = ownerUserId ?? user.id;
@@ -606,7 +810,7 @@ export async function POST(request: Request) {
     if (body.action === "claim" || body.action === "carry") {
       const claim = body.action === "claim";
       if (claim) {
-        if (row.planDate !== today || row.ownerUserId || row.status !== "READY" || !open) {
+        if (row.planDate !== today || row.ownerUserId || row.taskId || row.status !== "READY" || !open) {
           throw new QueueError("Only an unassigned, ready priority on today’s board can be claimed.", 409);
         }
       } else if (!canEdit && row.group?.authorId !== user.id && !(row.checklistItemId && await prisma.workdayChecklistItem.findFirst({
@@ -615,11 +819,11 @@ export async function POST(request: Request) {
         throw new QueueError("Only the publisher, assigned owner, or planner can carry this priority forward.", 403);
       }
       const date = claim ? row.planDate : carryDate(body.planDate);
-      await prisma.$transaction(async (tx) => {
+      const linked = await prisma.$transaction(async (tx) => {
         const updated = await tx.repairPriority.updateMany({
           where: claim ? {
             ...where, ownerUserId: null, planDate: today, status: "READY",
-            OR: [{ taskId: null }, { task: { status: { not: "COMPLETED" } } }]
+            taskId: null
           } : { ...where, OR: [{ taskId: null }, { task: { status: { not: "COMPLETED" } } }] },
           data: { ...(claim ? { ownerUserId: user.id } : { planDate: date }), version: { increment: 1 } }
         });
@@ -638,8 +842,10 @@ export async function POST(request: Request) {
           ? "Claimed a Daily Priority." : "Carried a Daily Priority forward.", {
           priorityId: row.id, previousPlanDate: row.planDate, planDate: date
         });
-      });
-      return NextResponse.json({ ok: true, date });
+        if (date === today && (claim || ownerUserId === user.id)) return await linkPersonalRows(tx, user, today, [row], false);
+        return undefined;
+      }, { isolationLevel: "Serializable" });
+      return NextResponse.json({ ok: true, date, ...linked });
     }
     if (!canEdit) throw new QueueError("Only the planner or assigned owner can update this priority.", 403);
     const status = text(body.status, 20);
@@ -664,15 +870,13 @@ export async function POST(request: Request) {
         throw new QueueError("Estimated duration must be between 5 and 1,440 minutes.");
       }
       plan.durationMinutes = body.durationMinutes;
-      plan.ownerUserId = row.taskId ? row.ownerUserId : text(body.ownerUserId, 120) || null;
-      if (plan.ownerUserId && plan.ownerUserId !== row.ownerUserId &&
-        !await prisma.userLocationAccess.findFirst({ where: { ...membership, userId: plan.ownerUserId } })) {
-        throw new QueueError("Choose an active team member at this location.");
-      }
+      if (!row.taskId && body.ownerUserId !== undefined && (text(body.ownerUserId, 120) || null) !== row.ownerUserId)
+        throw new QueueError("Use Assign / Reassign to change ownership and record the reason.", 409);
       plan.taskId = row.taskId ?? (text(body.taskId, 120) || null);
-      if (plan.taskId && plan.taskId !== row.taskId &&
-        !await getTaskReadModelById(user, plan.taskId).catch(() => null)) {
-        throw new QueueError("Choose a task you can open.");
+      if (plan.taskId && plan.taskId !== row.taskId) {
+        const task = await getTaskReadModelById(user, plan.taskId).catch(() => null);
+        if (!task) throw new QueueError("Choose a task you can open.");
+        if (task.assignedUser.id !== row.ownerUserId) throw new QueueError("Assign this priority to the task's owner before linking it.", 409);
       }
       const number = text(body.appointmentNumber, 120);
       const appointment = number ? await prisma.appointment.findFirst({
@@ -690,6 +894,10 @@ export async function POST(request: Request) {
         data: { ...plan, status, blocker, nextAction: text(body.nextAction, 500), version: { increment: 1 } }
       });
       if (!updated.count) throw new QueueError("This priority changed. Refresh and try again.", 409);
+      if (plan.taskId && plan.taskId !== row.taskId) {
+        const [task] = await tx.$queryRaw<{ assignedUserId: string }[]>`SELECT "assignedUserId" FROM "Task" WHERE id = ${plan.taskId} FOR UPDATE`;
+        if (!task || task.assignedUserId !== row.ownerUserId) throw new QueueError("The task assignment changed. Refresh and review the owner before linking.", 409);
+      }
       await recordActivity(tx, today, user.id, "updated", "Updated a Daily Priority.", {
         priorityId: row.id, planDate: row.planDate,
         previousStatus: row.status, status, previousOwnerUserId: row.ownerUserId, ownerUserId: plan.ownerUserId
