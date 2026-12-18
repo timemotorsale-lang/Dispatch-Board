@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { projectTeamRow, dispatchReportLink, type TeamTask } from "@/lib/dispatch-team";
-import { assertDailyFocusMinimum, distinctDailyFocuses } from "@/lib/daily-focus-policy";
+import { DAILY_FOCUS_TARGET, assertDailyFocusMinimum, distinctDailyFocuses } from "@/lib/daily-focus-policy";
 import { assertHandoffDecision, normalizeDispatchCommand } from "@/server/dispatch/command";
 const person = { id: "staff", name: "Staff Member" };
 const task: TeamTask = { id: "task", title: "Repair work", assignedUserId: person.id, ownerUserId: person.id, status: "IN_PROGRESS", updatedAt: "2026-10-29T14:00:00Z", boardDate: "2026-10-29", blockerReason: null, isClaimable: false };
@@ -73,9 +73,13 @@ describe("Team now projection", () => {
   });
 });
 describe("morning focus submission", () => {
-  it("requires three distinct, nonblank outcomes", () => {
-    expect(() => assertDailyFocusMinimum([{ outcome: "Call customers" }, { outcome: " call   CUSTOMERS " }, { outcome: "" }])).toThrow("at least 3 distinct");
+  it("requires one nonblank outcome to start while retaining a daily target of three", () => {
+    expect(DAILY_FOCUS_TARGET).toBe(3);
+    expect(() => assertDailyFocusMinimum([])).toThrow("at least one distinct");
+    expect(() => assertDailyFocusMinimum([{ outcome: " " }])).toThrow("at least one distinct");
+    expect(() => assertDailyFocusMinimum([{ outcome: "Call customers" }, { outcome: " call   CUSTOMERS " }, { outcome: "" }])).not.toThrow();
     expect(distinctDailyFocuses([{ outcome: " A " }, { outcome: "a" }])).toHaveLength(1);
+    expect(() => assertDailyFocusMinimum(["Calls", "Photography"].map(outcome => ({ outcome })))).not.toThrow();
     expect(() => assertDailyFocusMinimum(["Calls", "Photography", "Receiving"].map(outcome => ({ outcome })))).not.toThrow();
   });
 });

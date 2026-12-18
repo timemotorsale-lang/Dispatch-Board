@@ -10,6 +10,7 @@ import {
 
 import type { WorkdayWorkbookRecord } from "@/server/repositories/workday-workbook-repository";
 import type { WorkdayWorkbookOperatingSignals } from "@/server/services/workday-workbook";
+import { DAILY_FOCUS_TARGET } from "@/lib/daily-focus-policy";
 
 function clampScore(value: number) {
   return Math.max(0, Math.min(100, Math.round(value)));
@@ -228,21 +229,21 @@ export function buildQuickUpdateIntelligenceEngine(workbook: WorkdayWorkbookReco
 
 export function buildDailyPlanningEngine(workbook: WorkdayWorkbookRecord) {
   const focusItems = workbook.dailyFocusItems;
-  const topOutcomes = focusItems.slice(0, 3);
+  const topOutcomes = focusItems.slice(0, DAILY_FOCUS_TARGET);
   const mustCloseItems = focusItems.filter((item) => item.mustCloseToday);
   const unresolvedMustCloseItems = mustCloseItems.filter((item) => item.status !== WorkdayDailyFocusStatus.DONE);
   const riskItems = focusItems.filter((item) => item.riskLevel !== WorkdayRiskLevel.NONE);
   const supportNeededItems = focusItems.filter((item) => item.supportNeeded.trim().length > 0);
   const prompts: string[] = [];
 
-  if (!focusItems.length) prompts.push("Add the top three outcomes before work gets busy.");
-  if (focusItems.length > 3) prompts.push("Reduce today to the three outcomes that matter most.");
+  if (!focusItems.length) prompts.push("Add one outcome to start the day. Aim for at least three today.");
   if (!mustCloseItems.length) prompts.push("Mark what must be completed before close.");
   if (riskItems.length) prompts.push("Review focus items already marked watch or blocked.");
   if (supportNeededItems.length) prompts.push("Confirm support needed for today's focus work.");
+  if (focusItems.length > 0 && focusItems.length < DAILY_FOCUS_TARGET) prompts.push("Add the remaining outcomes as your day develops to reach at least three.");
   if (!prompts.length) prompts.push("Today's focus is clear. Work from the highest-priority outcome first.");
 
-  const focusCountScore = focusItems.length ? Math.min(focusItems.length, 3) * 22 : 0;
+  const focusCountScore = focusItems.length ? Math.min(focusItems.length, DAILY_FOCUS_TARGET) * 22 : 0;
   const mustCloseScore = mustCloseItems.length ? 18 : 0;
   const priorityScore = topOutcomes.length > 0 && topOutcomes.every((item) => item.priority) ? 10 : 0;
   const riskPenalty = riskItems.length * 6 + unresolvedMustCloseItems.length * 8;

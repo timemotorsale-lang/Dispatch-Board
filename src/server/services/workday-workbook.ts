@@ -1,7 +1,7 @@
 import { normalizeChecklistReminderDate } from "@/lib/checklist-reminder-date";
 import { dailyPriorityFocusSource, normalizeFocusSteps } from "@/lib/daily-priority-entry";
 import { quickUpdateIdentityKey } from "@/lib/quick-update-identity";
-import { assertDailyFocusMinimum } from "@/lib/daily-focus-policy";
+import { DAILY_FOCUS_TARGET, assertDailyFocusMinimum } from "@/lib/daily-focus-policy";
 import { externalActivityPurpose, WORKDAY_ACTIVITY_TIME_ZONE } from "@/lib/workday-activity";
 import {
   WorkdayActivityPurpose,
@@ -906,7 +906,7 @@ function buildDailyEffectiveness(workbook: WorkdayWorkbookRecord) {
   const openSupport = workbook.supportActions.filter((item) => item.status !== WorkdaySupportActionStatus.RESOLVED).length;
   const supportNotes = workbook.dailyFocusItems.map((item) => item.supportNeeded.trim()).filter(Boolean);
   const riskCount = focusRisks + checklistRisks + followUps + openSupport;
-  const focusScore = Math.max(0, Math.min(100, focusTotal ? 70 + Math.min(focusTotal, 3) * 10 - mustCloseOpen * 12 - focusRisks * 8 : 35));
+  const focusScore = Math.max(0, Math.min(100, focusTotal ? 70 + Math.min(focusTotal, DAILY_FOCUS_TARGET) * 10 - mustCloseOpen * 12 - focusRisks * 8 : 35));
   const executionScore = percentScore(completedTotal, plannedTotal, plannedTotal ? 0 : 45);
   const communicationScore = Math.max(0, Math.min(100, quickUpdateCount ? 55 + Math.min(quickUpdateCount, 3) * 10 + reviewedSeeds * 5 - followUps * 6 : reviewedSeeds ? 60 : 40));
   const riskScore = Math.max(0, 100 - riskCount * 14);
@@ -914,7 +914,8 @@ function buildDailyEffectiveness(workbook: WorkdayWorkbookRecord) {
   const overallScore = Math.round((focusScore + executionScore + communicationScore + riskScore + carryoverQualityScore) / 5);
   const coachingPrompts: string[] = [];
 
-  if (!focusTotal) coachingPrompts.push("Start the day by naming the top three outcomes.");
+  if (!focusTotal) coachingPrompts.push("Add one outcome to start the day. Aim for at least three today.");
+  if (focusTotal > 0 && focusTotal < DAILY_FOCUS_TARGET) coachingPrompts.push("Add the remaining outcomes as your day develops to reach at least three.");
   if (mustCloseOpen) coachingPrompts.push("Finish or carry over must-close outcomes before the day ends.");
   if (followUps) coachingPrompts.push("Add an owner or due window for Quick Update follow-ups.");
   if (checklistRisks || focusRisks) coachingPrompts.push("Raise blocked or watch items early so support can arrive sooner.");

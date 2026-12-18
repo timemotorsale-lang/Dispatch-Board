@@ -1248,11 +1248,12 @@ describe("workday workbook service", () => {
     ]);
   });
 
-  it("records an auditable Start The Day confirmation snapshot", async () => {
+  it.each([1, 2, 3])("records an auditable Start The Day confirmation snapshot with %i outcomes", async count => {
     const { usersByEmail } = await createTestAuthStore();
     const user = usersByEmail.get("jordan.sales@local.test")!;
     const harness = repositoryHarness(user.id);
-    harness.currentWorkbook.dailyFocusItems.push(...[2, 3].map(index => ({ ...harness.currentWorkbook.dailyFocusItems[0], id: `focus-${index}`, outcome: `Complete planned outcome ${index}` })));
+    const additionalIndexes = Array.from({ length: count - 1 }, (_, i) => i + 2);
+    harness.currentWorkbook.dailyFocusItems.push(...additionalIndexes.map(index => ({ ...harness.currentWorkbook.dailyFocusItems[0], id: `focus-${index}`, outcome: `Complete planned outcome ${index}` })));
     harness.currentWorkbook.activitySignals.push({
       actionType: "workbook.daily_focus_approved",
       actorUserId: user.id,
@@ -1271,7 +1272,7 @@ describe("workday workbook service", () => {
       workbookId: harness.currentWorkbook.id
     });
 
-    for (const index of [2, 3]) harness.currentWorkbook.activitySignals.push({ ...harness.currentWorkbook.activitySignals.at(-1)!, id: `approval-focus-${index}`, sourceId: `daily-focus:focus-${index}` });
+    for (const index of additionalIndexes) harness.currentWorkbook.activitySignals.push({ ...harness.currentWorkbook.activitySignals.at(-1)!, id: `approval-focus-${index}`, sourceId: `daily-focus:focus-${index}` });
 
     await recordWorkbookOperatingRhythmEvent(user, {
       action: "START_CONFIRMED",
@@ -1289,7 +1290,7 @@ describe("workday workbook service", () => {
         actionType: "workbook.rhythm_start_confirmed",
         metadata: expect.objectContaining({
           capacityState: "AT_RISK",
-          focusSnapshot: expect.arrayContaining([expect.objectContaining({ id: "focus-1", outcome: "Confirm roof repair path" }), expect.objectContaining({ id: "focus-2" }), expect.objectContaining({ id: "focus-3" })]),
+          focusSnapshot: [expect.objectContaining({ id: "focus-1", outcome: "Confirm roof repair path" }), ...additionalIndexes.map(index => expect.objectContaining({ id: `focus-${index}` }))],
           supportBy: "10:30",
           supportOwner: "Parts"
         }),
@@ -1298,11 +1299,26 @@ describe("workday workbook service", () => {
     ]);
   });
 
-  it("prevents Start The Day confirmation while an outcome still needs approval", async () => {
+  it("prevents Start The Day confirmation with zero outcomes", async () => {
     const { usersByEmail } = await createTestAuthStore();
     const user = usersByEmail.get("jordan.sales@local.test")!;
     const harness = repositoryHarness(user.id);
-    harness.currentWorkbook.dailyFocusItems.push(...[2, 3].map(index => ({ ...harness.currentWorkbook.dailyFocusItems[0], id: `focus-${index}`, outcome: `Complete planned outcome ${index}` })));
+    harness.currentWorkbook.dailyFocusItems.length = 0;
+
+    await expect(recordWorkbookOperatingRhythmEvent(user, {
+      action: "START_CONFIRMED",
+      capacityState: "ON_TRACK",
+      reviewedPlan: true,
+      workbookId: "workbook-1"
+    }, { repository: harness.repository })).rejects.toThrow("at least one distinct");
+    expect(harness.createdActivitySignals).toEqual([]);
+  });
+
+  it.each([1, 3])("prevents Start The Day confirmation with %i unapproved outcomes", async count => {
+    const { usersByEmail } = await createTestAuthStore();
+    const user = usersByEmail.get("jordan.sales@local.test")!;
+    const harness = repositoryHarness(user.id);
+    harness.currentWorkbook.dailyFocusItems.push(...Array.from({ length: count - 1 }, (_, i) => i + 2).map(index => ({ ...harness.currentWorkbook.dailyFocusItems[0], id: `focus-${index}`, outcome: `Complete planned outcome ${index}` })));
 
     await expect(recordWorkbookOperatingRhythmEvent(user, {
       action: "START_CONFIRMED",
