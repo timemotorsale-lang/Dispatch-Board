@@ -1,5 +1,6 @@
 import { validateManualReview } from "./estimate-review";
 import { validateEstimateControls } from "./labor-guide-controls";
+import { normalizeLaborGuideDetails } from "./labor-guide-quote-context";
 function object(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
@@ -18,6 +19,10 @@ export function diagnosticDraftPayload(value: unknown) {
     if (!Array.isArray(data[key]) || data[key].length > 300) throw new Error(`Invalid draft ${key}.`);
   }
   if (!object(data.manual) || !strings(data.manual, ["customer", "vehicle", "vin", "concern"])) throw new Error("Vehicle details are required.");
+  if (data.manual.customerId !== undefined || data.manual.vehicleId !== undefined) {
+    normalizeLaborGuideDetails(data.manual);
+    if (data.ro !== null) throw new Error("A linked repair order supplies the customer and vehicle for this estimate.");
+  }
   if (data.ro !== null && (!object(data.ro) || !strings(data.ro, ["id", "customer", "concern", "repairOrderNumber", "openedAt"]) || !object(data.ro.vehicle) || !strings(data.ro.vehicle, ["label", "vin"]))) throw new Error("Invalid repair order details.");
   for (const row of data.labor as unknown[]) {
     if (!object(row) || !strings(row, ["id", "rowId", "title", "component", "operation", "position", "subsystem", "system"]) || !stringArrays(row, ["aliases", "concernExamples", "included", "requiredAddOns"]) || typeof row.hours !== "number" || !Number.isFinite(row.hours) || row.hours < 0) throw new Error("Invalid draft labor line.");

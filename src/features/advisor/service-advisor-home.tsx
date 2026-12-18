@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { dailyPriorityFocusSource, myStartDayHref, normalizeFocusSteps } from "@/lib/daily-priority-entry";
+import { DAILY_FOCUS_TARGET, DAILY_FOCUS_START_REQUIRED_MESSAGE, REQUIRED_DAILY_FOCUSES, distinctDailyFocuses } from "@/lib/daily-focus-policy";
 import { DailyPriorityFocusPicker } from "./daily-priority-focus-picker";
 import { useRouter } from "next/navigation";
 import { type CSSProperties, useEffect, useId, useRef, useState } from "react";
@@ -1911,7 +1912,7 @@ export function CooDailyWorkbook({ compact = false, closedRepairOrderId = null, 
           : { description: activeWorkbook.governance.nextRecommendedAction, onSelect: () => setCommandView("WORK"), phase: "WORK" as const, title: "Work The Day" };
   const workflowPhases: WorkflowPhaseAction[] = [
     {
-      detail: `${dailyFocusRollup.total}/3 focus · ${dailyFocusRollup.done} done`,
+      detail: `${dailyFocusRollup.total}/${DAILY_FOCUS_TARGET} focus target · ${dailyFocusRollup.done} done`,
       href: "/vehicles/coo-workbook/effectiveness-pilot#start-the-day",
       icon: ClipboardCheck,
       key: "START" as const,
@@ -4766,6 +4767,8 @@ export function CooEffectivenessPilotWorkbook({ initialSearch, model }: { initia
   const carryoverSuggestionIds = new Set(carryoverSuggestions.map((item) => item.sourceId));
   const attentionSuggestions = dailyFocusSuggestions.filter((item) => !carryoverSuggestionIds.has(item.sourceId)).slice(0, 5);
   const mustCloseCount = dailyFocus.filter((item) => item.mustCloseToday).length;
+  const distinctFocusCount = distinctDailyFocuses(dailyFocus).length;
+  const canReviewStartDay = distinctFocusCount >= REQUIRED_DAILY_FOCUSES;
   const latestStartConfirmation = [...activeWorkbook.activitySignals]
     .filter((item) => item.actionType === "workbook.rhythm_start_confirmed")
     .sort((left, right) => right.occurredAt.localeCompare(left.occurredAt))[0] ?? null;
@@ -5115,8 +5118,8 @@ export function CooEffectivenessPilotWorkbook({ initialSearch, model }: { initia
   }
 
   async function confirmStartDay() {
-    if (new Set(dailyFocus.map(item => item.outcome.trim().replace(/\s+/g, " ").toLocaleLowerCase()).filter(Boolean)).size < 3) {
-      setNotice("Add at least 3 distinct daily focuses before submitting your morning plan.");
+    if (!canReviewStartDay) {
+      setNotice(DAILY_FOCUS_START_REQUIRED_MESSAGE);
       return;
     }
     if (capacityState === "SUPPORT_NEEDED" && !supportNeeded.trim()) {
@@ -5205,7 +5208,7 @@ export function CooEffectivenessPilotWorkbook({ initialSearch, model }: { initia
       </section>
 
       <section className="advisor-start-day-section advisor-start-day-outcomes" aria-labelledby="start-outcomes-title">
-        <header><div><span>2</span><div><h2 id="start-outcomes-title">Choose today&apos;s outcomes</h2><p>Add every result or focus task that belongs in today&apos;s plan. Keep each outcome specific and actionable.</p></div></div><small>{dailyFocus.length} chosen</small></header>
+        <header><div><span>2</span><div><h2 id="start-outcomes-title">Choose today&apos;s outcomes</h2><p>Plan at least {DAILY_FOCUS_TARGET} specific, actionable outcomes for the day. Start with one approved outcome; add the remaining outcomes as your day develops.</p></div></div><small>{distinctFocusCount} chosen · target {DAILY_FOCUS_TARGET}</small></header>
         <div className="advisor-start-day-selected">
           {dailyFocus.length ? dailyFocus.map((item, index) => {
             const source = dailyFocusSource(item);
@@ -5217,7 +5220,7 @@ export function CooEffectivenessPilotWorkbook({ initialSearch, model }: { initia
               {item.sourceType === dailyPriorityFocusSource && <button disabled={saving || isPilotClosed} onClick={() => void removeSharedFocus(item)} type="button">Remove from my focus</button>}
             </div>
           </article>;
-          }) : <p className="advisor-start-day-empty"><CheckCircle2 /> Add at least 3 distinct daily focuses before submitting your morning plan.</p>}
+          }) : <p className="advisor-start-day-empty"><CheckCircle2 /> {DAILY_FOCUS_START_REQUIRED_MESSAGE}</p>}
         </div>
         {editingFocus ? <section className="advisor-start-day-focus-editor" aria-label="Edit or replace chosen outcome">
           <header><div><strong>Edit outcome {dailyFocus.findIndex((item) => item.id === editingFocus.id) + 1}</strong><small>Clarify the result that must be achieved. Saving records the revised scope.</small></div><button onClick={() => setEditingFocus(null)} type="button">Cancel</button></header>
@@ -5238,7 +5241,7 @@ export function CooEffectivenessPilotWorkbook({ initialSearch, model }: { initia
         <details className="advisor-start-day-manual">
           <summary aria-label="Write my own">Write my own</summary>
           <div>
-            <input aria-label="Daily Focus outcome" onChange={(event) => setFocusOutcome(event.target.value)} placeholder="Add one of at least 3 daily focuses" value={focusOutcome} />
+            <input aria-label="Daily Focus outcome" onChange={(event) => setFocusOutcome(event.target.value)} placeholder="Write a specific daily outcome" value={focusOutcome} />
             <select aria-label="Priority" onChange={(event) => setFocusPriority(event.target.value as DailyFocusPriority)} value={focusPriority}>{focusPriorities.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select>
             <label><input checked={focusMustClose} onChange={(event) => setFocusMustClose(event.target.checked)} type="checkbox" /> Must close today</label>
           </div>
@@ -5284,7 +5287,7 @@ export function CooEffectivenessPilotWorkbook({ initialSearch, model }: { initia
         <div><span>4</span><div><h2 id="start-confirm-title">Review and start</h2><p>{dailyFocus.length} committed outcome{dailyFocus.length === 1 ? "" : "s"} · {mustCloseCount} must close · {activeCarryovers.length} carryover · {capacityState === "ON_TRACK" ? "capacity on track" : capacityState === "AT_RISK" ? "capacity at risk" : "support requested"}</p><small><CheckCircle2 /> Approved plans remain editable. Any revision requires a fresh review and approval.</small></div></div>
         {startConfirmed ? <Link href={scopedWorkbookHref("/vehicles/coo-workbook")}>Open Work The Day →</Link> : <div className="advisor-start-day-confirm-actions">
           {reviewingStartDay ? <button className="secondary" onClick={() => setReviewingStartDay(false)} type="button">Back to edit</button> : null}
-          <button disabled={saving || isPilotClosed || dailyFocus.length < 3 || reviewingStartDay && unapprovedFocusCount > 0} onClick={() => reviewingStartDay ? void confirmStartDay() : setReviewingStartDay(true)} type="button">{saving ? "Saving…" : reviewingStartDay ? planChangedAfterConfirmation || localPlanRevision ? "Approve Updated Plan" : "Approve & Start My Day" : "Review Start Day"}</button>
+          <button disabled={saving || isPilotClosed || !canReviewStartDay || reviewingStartDay && unapprovedFocusCount > 0} onClick={() => reviewingStartDay ? void confirmStartDay() : setReviewingStartDay(true)} type="button">{saving ? "Saving…" : reviewingStartDay ? planChangedAfterConfirmation || localPlanRevision ? "Approve Updated Plan" : "Approve & Start My Day" : "Review Start Day"}</button>
         </div>}
       </section>
     </main>

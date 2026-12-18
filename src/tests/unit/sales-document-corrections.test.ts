@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { assessSalesDocument } from "@/lib/sales-document-audit";
+import { salesDocumentRequirements } from "@/lib/sales-document-pathways";
 const mocks = vi.hoisted(() => ({ find: vi.fn(), lock: vi.fn(), document: vi.fn(), audit: vi.fn(), reading: vi.fn(), transaction: vi.fn() }));
 vi.mock("@/server/db/client", () => ({ prisma: { salesDocumentJacket: { findFirst: mocks.find }, $transaction: mocks.transaction } }));
 vi.mock("@/server/document-library/storage-config", () => ({ resolveDocumentStorageRuntimeFromEnv: () => ({ organizationId: "org" }) }));
-import { getSalesDocumentContent, getSalesDocumentJacket, updateSalesDocumentJacket } from "@/server/sales-documents/service";
+import { getSalesDocumentContent, getSalesDocumentJacket, saveSalesDocument, updateSalesDocumentJacket } from "@/server/sales-documents/service";
 const staff = { id: "staff", name: "Staff", isActive: true, roles: ["Sales"], duties: { direct: [], roleDefaults: [], all: [] } } as unknown as AuthenticatedUser;
 const manager = { ...staff, roles: ["Manager"] };
 const makeJacket = () => ({ id: "jacket", packetId: "packet", organizationId: "org", revision: 1, state: "WORKING", pathway: "retail-sale", customerName: "Synthetic Buyer", customerId: "buyer", vin: "TESTVIN", stockNumber: "S1", updatedAt: new Date(), requirements: [{ id: "signed-agreement", phase: "CLOSING", label: "Signed agreement", required: true, signed: true }], versions: [] as Array<{ snapshot: unknown; finalizedAt: Date }>, packet: { auditEvents: [], documents: [{ documentId: "proof", document: { id: "proof", documentType: "signed-agreement", status: "ACCEPTED", source: "MANUAL_UPLOAD", createdAt: new Date(), fileName: "signed.pdf", checksumSha256: "original-checksum", classificationSnapshot: { signed: true } as Record<string, unknown> } }] } });
@@ -37,6 +38,17 @@ describe("sales attachment correction and optional audit", () => {
     for (const change of [{ note: " " }, { documentId: "other" }, { revision: 0 }]) await expect(updateSalesDocumentJacket(staff, "jacket", { ...exclude(), ...change })).rejects.toBeDefined();
     await expect(updateSalesDocumentJacket(null, "jacket", exclude())).rejects.toMatchObject({ status: 401 });
     expect(mocks.document).not.toHaveBeenCalled(); expect(mocks.audit).not.toHaveBeenCalled();
+  });
+  it("rejects a condition capture on the wrong phase, a closed jacket, or without a signed-in staff member", async () => {
+    jacket.pathway = "test-drive";
+    jacket.requirements = salesDocumentRequirements("test-drive");
+    const input = { bytes: new Uint8Array([1]), fileName: "condition.pdf", contentType: "application/pdf", documentType: "release-condition", captureMethod: "VEHICLE_CONDITION" as const, expectedRevision: 1 };
+    await expect(saveSalesDocument(null, "jacket", input)).rejects.toMatchObject({ status: 401 });
+    await expect(saveSalesDocument(staff, "jacket", { ...input, documentType: "return-condition" })).rejects.toMatchObject({ status: 409 });
+    await expect(saveSalesDocument(staff, "jacket", { ...input, expectedRevision: undefined })).rejects.toMatchObject({ status: 409 });
+    jacket.state = "CLOSED";
+    await expect(saveSalesDocument(staff, "jacket", input)).rejects.toMatchObject({ status: 409 });
+    expect(mocks.transaction).not.toHaveBeenCalled();
   });
   it("can audit a finalized original without accepting evidence or rewriting the final packet", async () => {
     jacket.state = "CLOSED"; const before = structuredClone(jacket.packet.documents);

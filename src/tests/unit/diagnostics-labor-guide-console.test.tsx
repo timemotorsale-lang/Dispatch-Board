@@ -29,7 +29,7 @@ describe("enterprise labor guide console", () => {
     expect(review).not.toContain('aria-label="Connected vehicle systems"');
   });
 
-  it("starts saved estimate revisions in the shop catalog and keeps saved scope in view", () => {
+  it("opens saved estimate revisions in the editable worksheet with saved scope in view", () => {
     const revision: SavedEstimateRevision = {
       documentId: "document", documentHash: "hash", estimateId: "estimate", version: 1, expectedVersion: 4, discountCents: 0, taxRatePercent: 7,
       lines: [
@@ -38,13 +38,11 @@ describe("enterprise labor guide console", () => {
       ],
     };
     const markup = renderToStaticMarkup(<EnterpriseLaborGuideConsole presentation="explorer" activeRepairOrder={{ id: "ro", repairOrderNumber: "RO-1", openedAt: "2026-07-21T14:00:00.000Z", concern: "", customer: "Saved customer", vehicle: { id: "vehicle", label: "Saved vehicle", vin: "VIN" } }} catalog={[]} laborAddOns={[]} repairTaxonomy={LABOR_OPERATION_TAXONOMY} estimateRevision={revision} initialExplorerSeed={estimateRevisionSeed(revision, [])} />);
-    expect(markup).toContain('aria-label="Search connected repairs"');
+    expect(markup).toContain("Save revised estimate");
     expect(markup).toContain("Revising estimate v1");
     expect(markup).toContain("Saved labor line");
     expect(markup).toContain("Saved part line");
-    expect(markup).toContain('href="/diagnostics/labor-guide?repairOrderId=ro&amp;mode=invoice&amp;returnTo=');
-    expect(markup).toContain('&amp;estimateId=estimate&amp;documentId=document&amp;documentHash=hash">Review saved estimate for invoicing</a>');
-    expect(markup).not.toContain("Add manual labor");
+    expect(markup).toContain("Add manual labor");
     expect(searchRepairs("front sway bar link").some(match => match.repair.label === "Replace front stabilizer link")).toBe(true);
   });
 
@@ -154,7 +152,7 @@ describe("enterprise labor guide console", () => {
     expect(markup).toContain("/vehicles/workflows/add-vehicle?returnTo=%2Fdiagnostics%2Flabor-guide");
     expect(markup).toContain("Add vehicle (new tab)");
     expect(markup).toContain('target="_blank"');
-    expect(markup).toContain("without leaving this estimate");
+    expect(markup).toContain("Save a preliminary quote without checking in the vehicle");
     expect(markup).toContain(">Link repair order</button>");
     expect(markup).not.toContain("Generate / Print Estimate");
     expect(markup).toContain("Link an open repair order to issue the estimate.");

@@ -20,11 +20,11 @@ const orderSelect = {
   diagnosisVersions: { take: 1, select: { id: true } },
   estimateVersions: {
     take: 1, orderBy: { version: "desc" },
-    select: { authorizations: { take: 1, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { disposition: true } } },
+    select: { lineItems: true, authorizations: { take: 1, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true, disposition: true, authorizedLineKeys: true } } },
   },
   repairJobs: {
     select: {
-      status: true, partsRequired: true, executionBlockerReason: true,
+      status: true, partsRequired: true, executionBlockerReason: true, authorizationId: true, authorizedLineKey: true,
       partDemands: { select: { partId: true, status: true, quantityRequired: true, quantityReserved: true } },
       partCustodyEvents: { select: { partId: true, type: true, quantity: true } },
     },

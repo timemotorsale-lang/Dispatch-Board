@@ -11,6 +11,7 @@ export type SavedEstimateRevision = {
   expectedVersion: number;
   discountCents: number;
   taxRatePercent: number | null;
+  existingJobs?: boolean;
   lines: (CommercialLine & { plannedCorrection?: string; workTypeCode?: string })[];
 };
 

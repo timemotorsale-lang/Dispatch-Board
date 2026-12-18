@@ -22,7 +22,7 @@ import { recordServiceDocument, type ServiceDocumentContent } from "./service-do
 const organizationId = INITIAL_ORGANIZATION.id;
 async function context(actor: AuthenticatedUser | null, repairOrderId: string, documentId: string, manage: boolean) {
   const user = assertAuthenticatedUser(actor);
-  const order = await prisma.repairOrder.findFirst({ where: { id: repairOrderId, organizationId }, select: { id: true, locationId: true, version: true, closedAt: true } });
+  const order = await prisma.repairOrder.findFirst({ where: { id: repairOrderId, organizationId }, select: { id: true, locationId: true, version: true, closedAt: true, releaseAuthorization: { select: { id: true } } } });
   if (!order) throw new Error("Repair order was not found.");
   const foundation = createEnterpriseCommandRepository(), grants = await foundation.listCapabilityGrants(user.id, organizationId);
   assertVehicleCapability({ actor: user, grants, locationId: order.locationId, capability: manage ? "REPAIR_ORDER_MANAGE" : "REPAIR_ORDER_VIEW" });
@@ -42,18 +42,18 @@ export async function getServiceDocumentReview(actor: AuthenticatedUser | null, 
     prisma.serviceDocument.findFirst({ where: { organizationId, repairOrderId, kind: current.document.kind, sourceId: current.document.sourceId }, orderBy: { sourceVersion: "desc" }, select: { id: true } }),
     prisma.repairJob.findFirst({ where: { repairOrderId, status: { not: "CANCELLED" } }, select: { id: true } }),
   ]);
-  const canEditCharges = current.canManage && latestDocument?.id === current.document.id && !invoice && !current.order.closedAt && current.document.kind === "ESTIMATE" && current.document.sourceId === estimate?.id;
-  const canAddWork = canEditCharges && !job && !(Array.isArray(estimate?.optionGroups) && estimate.optionGroups.length) && evaluateVehicleOperationsFeature(await createEnterpriseCommandRepository().listFeatureFlags(organizationId), "SHOP_OPERATIONS", current.user.id, current.order.locationId).executable;
+  const canEditCharges = current.canManage && latestDocument?.id === current.document.id && !invoice && !current.order.closedAt && !current.order.releaseAuthorization && current.document.kind === "ESTIMATE" && current.document.sourceId === estimate?.id;
+  const canAddWork = canEditCharges && !(Array.isArray(estimate?.optionGroups) && estimate.optionGroups.length) && evaluateVehicleOperationsFeature(await createEnterpriseCommandRepository().listFeatureFlags(organizationId), "SHOP_OPERATIONS", current.user.id, current.order.locationId).executable;
   const identity = current.content.identity;
   const lines = current.document.kind === "INVOICE" ? current.content.lines : estimate ? commercialLines(estimate.lineItems) : [];
   const options = estimate?.optionGroups as { servicePricing?: { taxRatePercent?: number } } | null;
   return { customer: { name: identity.customer, phone: identity.customerContact?.phone ?? "", email: identity.customerContact?.email ?? "", address: identity.customerContact?.address ?? "" }, documentHash: current.document.sha256,
     canEditCustomer: current.canManage && latestDocument?.id === current.document.id,
     canCorrectEstimate: current.canManage && latestDocument?.id === current.document.id && current.document.kind === "ESTIMATE",
-    canEditCharges, canAddWork,
-    workEditReason: job ? "Repair jobs already exist. Ask the service advisor to review the additional work." : Array.isArray(estimate?.optionGroups) && estimate.optionGroups.length ? "Use the original estimating workflow to revise this estimate’s structured scope." : canEditCharges ? "Estimate changes are unavailable for this store." : null,
+    canEditCharges, canAddWork, existingJobs: Boolean(job),
+    workEditReason: Array.isArray(estimate?.optionGroups) && estimate.optionGroups.length ? "Use the original estimating workflow to revise this estimate's structured scope." : canEditCharges && !canAddWork ? "Estimate changes are unavailable for this store." : null,
     laborRate: canAddWork ? (await getActiveLaborRate(current.user)).laborRate : null,
-    chargeEditReason: !current.canManage ? "Your account has read-only access to these charges." : invoice ? "Charges on an issued invoice stay fixed. Use billing adjustments for corrections." : current.order.closedAt ? "Reopen this repair order before changing charges." : "Open the latest estimate to change charges.",
+    chargeEditReason: !current.canManage ? "Your account has read-only access to these charges." : invoice ? "Charges on an issued invoice stay fixed. Use billing adjustments for corrections." : current.order.closedAt ? "Reopen this repair order before changing charges." : current.order.releaseAuthorization ? "Vehicle release is already authorized. Use a follow-up repair order for changed scope." : "Open the latest estimate to change charges.",
     estimateId: estimate?.id, expectedVersion: current.order.version, discountCents: current.document.kind === "INVOICE" ? current.content.totals?.discountCents ?? 0 : estimate?.discountCents ?? 0,
     workTaxableCents: lines.filter(line => line.type !== "FEE" && line.taxable === true).reduce((sum, line) => sum + line.quantity * line.unitPriceCents, 0),
     savedTaxCents: current.content.totals?.taxCents ?? 0,
@@ -75,7 +75,7 @@ export async function getLaborGuideRevision(actor: AuthenticatedUser | null, rep
   const lines = commercialLines(estimate.lineItems);
   if (lines.some(line => line.type === "LABOR" && line.quantity !== 1)) throw new Error("This estimate has multi-quantity labor. Use the original estimating workflow to revise it.");
   return { documentId, documentHash: review.documentHash, estimateId: review.estimateId, version: estimate.version,
-    expectedVersion: review.expectedVersion, discountCents: review.discountCents, taxRatePercent: review.taxRatePercent, lines };
+    expectedVersion: review.expectedVersion, discountCents: review.discountCents, taxRatePercent: review.taxRatePercent, existingJobs: review.existingJobs, lines };
 }
 
 export async function updateServiceDocumentCustomer(actor: AuthenticatedUser | null, repairOrderId: string, raw: Record<string, unknown>, correctEstimate = false) {
@@ -113,7 +113,7 @@ export async function updateServiceDocumentCustomer(actor: AuthenticatedUser | n
 }
 export async function reviseServiceDocumentCharges(actor: AuthenticatedUser | null, repairOrderId: string, raw: Record<string, unknown>) {
   const current = await context(actor, repairOrderId, String(raw.documentId ?? ""), true);
-  if (current.document.kind !== "ESTIMATE" || current.order.closedAt) throw new Error("Other charges must be reviewed on the estimate before invoice issue.");
+  if (current.document.kind !== "ESTIMATE" || current.order.closedAt || current.order.releaseAuthorization) throw new Error("Review estimate changes before vehicle release or closure. Use the follow-up repair or billing workflow afterward.");
   if (await prisma.serviceInvoice.findFirst({ where: { organizationId, repairOrderId, status: "POSTED" }, select: { id: true } })) throw new Error("An issued invoice cannot be repriced. Use the billing adjustment workflow.");
   const estimate = await prisma.repairEstimateVersion.findFirst({ where: { id: String(raw.estimateId ?? ""), organizationId, repairOrderId } });
   if (!estimate || estimate.id !== current.document.sourceId) throw new Error("Open the current estimate to change charges.");

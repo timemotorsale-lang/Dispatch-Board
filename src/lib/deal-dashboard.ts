@@ -23,6 +23,7 @@ export function chicagoDate(value: Date | string | null | undefined) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(value));
 }
 export type DashboardDeal = {
+  operationalStatus?: import("./deal-operational-status").DealOperationalStatus;
   rental?: import("./rental-operations").RentalWork | null;
   id: string; draftId: string | null; draftRevision: number | null; jacketId: string | null; dealNumber: string | null;
   customerId: string | null; customerName: string; vehicleReference: string; pathway: string; status: string; packetState: string | null; updatedAt: string;

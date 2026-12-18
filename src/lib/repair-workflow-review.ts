@@ -33,11 +33,11 @@ export function repairReviewHref(repairOrderId: string, step?: RepairWorkflowSte
   return `/vehicles/repair-workbench?${query}`;
 }
 export function pendingApprovedLabor(estimate: { lineItems?: unknown; authorizations: { id?: string; disposition: string; authorizedLineKeys?: unknown }[] } | undefined,
-  jobs: { authorizationId?: string; authorizedLineKey?: string }[]) {
+  jobs: { authorizationId?: string; authorizedLineKey?: string; status?: string }[]) {
   const approval = estimate?.authorizations[0];
   if (!approval?.id || !["ACCEPTED", "PARTIAL"].includes(approval.disposition) || !Array.isArray(approval.authorizedLineKeys) || !Array.isArray(estimate?.lineItems)) return [];
   const approved = new Set(approval.authorizedLineKeys);
-  const created = new Set(jobs.filter(job => job.authorizationId === approval.id).map(job => job.authorizedLineKey));
+  const created = new Set(jobs.filter(job => job.authorizationId === approval.id && job.status !== "CANCELLED").map(job => job.authorizedLineKey));
   return (estimate.lineItems as { key: string; type: string; description: string; plannedCorrection: string; laborGuideMinutes: number; laborLineKey?: string; partNumber?: string }[])
     .filter(line => line.type === "LABOR" && approved.has(line.key) && !created.has(line.key));
 }
@@ -51,6 +51,7 @@ export function currentRepairWorkflowStep(order: {
 }): RepairWorkflowStep {
   const jobs = order.repairJobs.filter(job => !["CANCELLED", "CANCELED"].includes(job.status));
   if (order.closedAt || ["CLOSED", "HANDOFF"].includes(order.stage) || order.releaseAuthorization) return "handoff";
+  if (jobs.length && order.estimateVersions[0] && !["ACCEPTED", "PARTIAL"].includes(order.estimateVersions[0].authorizations[0]?.disposition ?? "")) return "authorization";
   if (!order.vendorWorks?.some(work => !["CANCELLED", "COMPLETED"].includes(work.status)) && pendingApprovedLabor(order.estimateVersions[0], order.repairJobs).length) return "parts";
   if (jobs.some(job => ["QC_FAILED", "REWORK_REQUIRED", "PAUSED"].includes(job.status))) return "repair";
   if (jobs.length && jobs.every(job => ["READY_FOR_QC", "QC_PASSED", "COMPLETED"].includes(job.status))) return "qc";

@@ -33,6 +33,12 @@ beforeEach(() => {
   mocks.db.$transaction.mockImplementation(async callback => callback(mocks.db));
 });
 describe("document customer and charge review", () => {
+  it("opens the latest revision editor even after technician jobs are present", async () => {
+    mocks.db.repairJob.findFirst.mockResolvedValue({ id: "job-1" });
+    const review = await getServiceDocumentReview(actor, "ro-1", source.id);
+    expect(review).toMatchObject({ canEditCharges: true, canAddWork: true, existingJobs: true });
+    expect(await getLaborGuideRevision(actor, "ro-1", source.id)).toMatchObject({ estimateId: "estimate-1", existingJobs: true, lines: [expect.objectContaining({ key: "work" })] });
+  });
   it("validates contact fields without requiring unrelated sensitive identity data", () => {
     expect(normalizeDocumentCustomer(customer)).toEqual({ ...customer, email: "customer@example.test" });
     expect(() => normalizeDocumentCustomer({ ...customer, email: "invalid" })).toThrow("email");

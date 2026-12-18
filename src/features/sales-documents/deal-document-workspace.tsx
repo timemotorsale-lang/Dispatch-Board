@@ -5,6 +5,8 @@ import { DocumentReadingPanel } from "@/features/document-library/document-readi
 import { assessSalesDocument } from "@/lib/sales-document-audit";
 import { LIMITED_POA_ID, SECURE_POA_ID, PAPERWORK_WORK_STATUSES, type PaperworkWorkStatus } from "@/lib/sales-document-pathways";
 import type { SalesDocumentJacketView } from "@/server/sales-documents/service";
+import { VehicleConditionInspection } from "./vehicle-condition-inspection";
+import { buildReport, type Entries } from "./vehicle-condition-report";
 import { SalesDocumentScan } from "./sales-document-scan";
 import styles from "./deal-document-workspace.module.css";
 
@@ -26,6 +28,9 @@ export function DealDocumentWorkspace({ jacket, canManage, canOpenAddendum = tru
   const closedSold = jacket.state === "CLOSED" && Boolean(soldDraftId);
   const locked = ["CLOSED", "DELIVERED_FUNDING_PENDING", "UNWIND_PENDING"].includes(jacket.state);
   const canWork = !locked || closedSold;
+  const [inspection, setInspection] = useState("");
+  const inspectionPanel = useRef<HTMLDivElement>(null);
+  const inspectionFile = useRef<{ entries: Entries; file: File } | null>(null);
   const [scanning, setScanning] = useState(initialScan && canWork);
   const [reviewing, setReviewing] = useState<Document | null>(null), [correcting, setCorrecting] = useState<{ document: Document; replace: boolean } | null>(null);
   const [reviewType, setReviewType] = useState("");
@@ -40,7 +45,7 @@ export function DealDocumentWorkspace({ jacket, canManage, canOpenAddendum = tru
   const optionalForm = useRef<HTMLFormElement>(null);
   const noChargeForm = useRef<HTMLFormElement>(null);
   const blocked = disabled || busy;
-  const attachmentBlocked = blocked || (fullPage && scanning);
+  const attachmentBlocked = blocked || Boolean(inspection) || (fullPage && scanning);
   function closeScanner() { setTarget(""); setScanning(false); onPendingScanChange?.(false); }
   function openAttachment(type: string, scan = false) {
     setNoteFor(""); setReviewing(null);
@@ -76,6 +81,20 @@ export function DealDocumentWorkspace({ jacket, canManage, canOpenAddendum = tru
         catch (caught) { throw new Error(`${count} of ${files.length} files saved. Previously saved files remain available. ${caught instanceof Error ? caught.message : "Upload the remaining files again."}`); }
       }
       setTarget(""); setMessage("File uploaded. Staff acceptance is still needed.");
+    });
+  }
+  async function saveInspection(entries: Entries) {
+    await run(async () => {
+      if (jacket.phase !== "CHECKOUT" && jacket.phase !== "RETURN") throw new Error("This is not a vehicle-use inspection.");
+      if (inspectionFile.current?.entries !== entries) {
+        const captured = new Date();
+        const bytes = await buildReport({ ...jacket, phase: jacket.phase }, entries, captured);
+        const file = new File([new Uint8Array(bytes)], `vehicle-condition-${jacket.phase.toLowerCase()}-${captured.toISOString().replace(/[:.]/g, "-")}.pdf`, { type: "application/pdf" });
+        inspectionFile.current = { entries, file };
+      }
+      const body = new FormData(); body.set("file", inspectionFile.current.file); body.set("documentType", inspection); body.set("revision", String(jacket.revision)); body.set("captureMethod", "VEHICLE_CONDITION");
+      const next = await request(`/api/sales-documents/${encodeURIComponent(jacket.id)}/documents`, { method: "POST", body });
+      onSaved(next); setInspection(""); inspectionFile.current = null; setMessage("Condition report saved. Review and accept it to resolve the checklist item.");
     });
   }
   async function openAudit(doc: Document) {
@@ -185,6 +204,8 @@ export function DealDocumentWorkspace({ jacket, canManage, canOpenAddendum = tru
           <div className={styles.checklistActions}>
             {!soldDraftId && <span className={styles.checklistStatus} data-tone={displayTone}><Icon size={14} aria-hidden="true" />{status}</span>}
             <div className={styles.actions}>
+              {!locked && !item.ready && !proof && (item.id === "release-condition" || item.id === "return-condition") && <button type="button" disabled={attachmentBlocked || Boolean(target || reviewing || correcting || statusEdit || confirmingNoCharge || noteFor)} onClick={() => { setError(""); setMessage(""); inspectionFile.current = null; setInspection(item.id); requestAnimationFrame(() => inspectionPanel.current?.focus()); }}>Inspect vehicle</button>}
+              {proof && (item.id === "release-condition" || item.id === "return-condition") && !item.ready && !locked && <a href={href(proof)} target="_blank" rel="noreferrer">View saved inspection</a>}
               {soldDraftId && canWork && (paymentCheck || !item.ready) && <button type="button" disabled={attachmentBlocked} aria-label={paymentCheck ? "Attach receipt (optional)" : "Upload / scan " + item.label} onClick={() => openAttachment(item.id)}>{paymentCheck ? "Attach receipt" : "Upload / scan"}</button>}
               {soldDraftId && canWork && <button type="button" className={styles.secondaryAction} disabled={attachmentBlocked} aria-label={`${item.paperworkNote ? "Edit" : "Add"} note for ${item.label}`} onClick={() => openNote(item.id)}>{item.paperworkNote ? "Edit note" : "Add note"}</button>}
               {canReview && ((!locked && !item.ready && !notNeeded && !paymentCheck) || canReviewOnClosed(proof))
@@ -204,6 +225,7 @@ export function DealDocumentWorkspace({ jacket, canManage, canOpenAddendum = tru
             const note = new FormData(event.currentTarget).get("note");
             void run(async () => { await update({ action: "SAVE_SOLD_PAPERWORK_NOTE", draftId: soldDraftId, requirementId: item.id, note }); setNoteFor(""); setMessage("Note saved."); });
           }}><label>Brief explanation<input id={`paperwork-note-${jacket.id}-${item.id}`} name="note" defaultValue={item.paperworkNote?.note ?? item.workStatus?.note ?? ""} placeholder="What is missing or what happens next?" maxLength={240} required disabled={blocked} /></label><div className={styles.actions}><button disabled={blocked}>Save note</button><button type="button" disabled={blocked} onClick={() => setNoteFor("")}>Cancel</button></div></form>}
+          {inspection === item.id && (jacket.phase === "CHECKOUT" || jacket.phase === "RETURN") && <div className={styles.rowEditor} ref={inspectionPanel} tabIndex={-1}><VehicleConditionInspection key={`${jacket.id}:${item.id}`} identity={{ ...jacket, phase: jacket.phase }} disabled={blocked} baselineHref={jacket.phase === "RETURN" ? (() => { const baseline = jacket.documents.find(doc => doc.type === "release-condition" && doc.reviewed && jacket.preservedDocumentIds?.includes(doc.id)); return baseline ? href(baseline) : undefined; })() : undefined} onSave={saveInspection} onCancel={() => { setInspection(""); inspectionFile.current = null; setError(""); }} />{error && <p role="alert">{error}</p>}</div>}
           {inlineUpload && target === item.id && <div className={styles.rowEditor}>{uploadEditor}</div>}
           {inlineReview && reviewing?.id === proof?.id && <div className={styles.rowEditor}>{reviewEditor}</div>}
         </li>;
@@ -213,7 +235,7 @@ export function DealDocumentWorkspace({ jacket, canManage, canOpenAddendum = tru
     {fullPage && <>
       {!optionalChecklist && attachmentTools}
       {!inlineUpload && uploadEditor}
-      {message && <p role="status">{message}</p>}{error && <p role="alert">{error} {/changed.*refresh/i.test(error) && <button type="button" onClick={() => { if (!scanning || window.confirm("Reload and discard the unsaved scan?")) window.location.reload(); }}>Reload checklist</button>}</p>}
+      {message && <p role="status">{message}</p>}{error && <p role="alert">{error} {/changed.*refresh/i.test(error) && <button type="button" onClick={() => { if ((!scanning && !inspection) || window.confirm("Reload and discard unsaved capture?")) window.location.reload(); }}>Reload checklist</button>}</p>}
     </>}
     <section id={fullPage ? "paperwork-checklist" : undefined} className={optionalChecklist ? styles.soldChecklist : undefined} aria-label={optionalChecklist ? "Post-sale paperwork checklist" : "Required documents and proofs"}>
       {optionalChecklist ? <header><h3>Post-sale paperwork checklist</h3><span className={styles.count}>{attention} to follow up · {unresolved.length - attention} if applicable · {resolved} resolved</span></header>

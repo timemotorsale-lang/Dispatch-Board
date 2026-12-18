@@ -1151,7 +1151,9 @@ describe("ServiceAdvisorHome", () => {
     expect(html).toContain("What needs your attention today?");
     expect(html).toContain("Call Maria about approval");
     expect(html).toContain("Write my own");
-    expect(html).toContain("Add at least 3 distinct daily focuses before submitting your morning plan.");
+    expect(html).toContain("Add at least one distinct daily focus before starting the day.");
+    expect(html).toContain("0 chosen · target 3");
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>Review Start Day<\/button>/);
   });
 
   it("lets staff approve or edit a selected Daily Focus item", () => {
@@ -1161,6 +1163,8 @@ describe("ServiceAdvisorHome", () => {
     expect(html).toContain("Edit outcome");
     expect(html).toContain("Edit the outcome and refine its scope.");
     expect(html).toContain("Write my own");
+    expect(html).toContain("1 chosen · target 3");
+    expect(html).toMatch(/<button type="button">Review Start Day<\/button>/);
   });
 
   it("identifies an unlinked manual outcome without pretending it is an existing task", () => {

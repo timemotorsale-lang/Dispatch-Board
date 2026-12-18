@@ -299,7 +299,7 @@ export async function createApprovedRepairJobs(actor:AuthenticatedUser|null,repa
     throw new Error("Parts requirements must belong to approved labor lines.");
   }
   // Superseded approvals cannot satisfy the current exact-version job scope.
-  const currentJobs=order.repairJobs.filter(job=>job.authorizationId===latestAuthorization.id);
+  const currentJobs=order.repairJobs.filter(job=>job.authorizationId===latestAuthorization.id && job.status!=="CANCELLED");
   const existingKeys=new Set(currentJobs.map(job=>job.authorizedLineKey));
   const executable=lines.filter(line=>line.type==="LABOR"&&authorizedKeys.includes(line.key)&&!existingKeys.has(line.key));
   if(!executable.length){

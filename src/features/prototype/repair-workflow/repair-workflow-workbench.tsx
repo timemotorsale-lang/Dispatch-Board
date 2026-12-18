@@ -450,7 +450,7 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
         const permissionError = await repairJobCreationRestriction(user, order.locationId);
         const allLines = estimate.lineItems as unknown as Parameters<typeof allocateApprovedJobParts>[0];
         const approvedKeys = authorization.authorizedLineKeys as string[];
-        const jobKeys = order.repairJobs.filter(job => job.authorizationId === authorization.id).map(job => job.authorizedLineKey);
+        const jobKeys = order.repairJobs.filter(job => job.authorizationId === authorization.id && job.status !== "CANCELLED").map(job => job.authorizedLineKey);
         let allocations: ReturnType<typeof allocateApprovedJobParts> | undefined;
         let partsMappingError: string | undefined;
         const unmatched = unmatchedApprovedJobDemands(allLines, approvedKeys, order.partDemands);
@@ -510,8 +510,8 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
     createEnterpriseCommandRepository().listCapabilityGrants(user.id, order.organizationId).then(grants => {
       const can = (capability: VehicleCapability, locationId: string | null) =>
         evaluateVehicleCapability({ actor: user, capability, grants, locationId }).allowed;
-      return { parts: can("PARTS_VIEW", null) && can("PARTS_VIEW", order.locationId) && can("REPAIR_ORDER_VIEW", null), invoice: canViewRepairPartsInvoice(can, order.locationId) };
-    }).catch(() => ({ parts: false, invoice: false })),
+      return { parts: can("PARTS_VIEW", null) && can("PARTS_VIEW", order.locationId) && can("REPAIR_ORDER_VIEW", null), invoice: canViewRepairPartsInvoice(can, order.locationId), editEstimate: can("REPAIR_ORDER_MANAGE", order.locationId) };
+    }).catch(() => ({ parts: false, invoice: false, editEstimate: false })),
   ]);
   const partsHub = repairReviewHref(order.id, params.step ? selected : undefined, { ...context, tool: "partsOperations", repairJobId, repairAction });
   const purchaseUrl = `/vehicles/service-close-parts?${new URLSearchParams({ repairOrderId: order.id, view: "recon-task", returnTo: partsHub, returnLabel: "Back to repair parts tools" })}`;
@@ -537,7 +537,8 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
         ? <><p><Link href={diagnosticSheetHref}>Open diagnostic work order</Link></p>{tool}</>
         : tool;
   return <RepairWorkflowFrame
-    recordedWork={<RepairRecordedWork order={order} awaitingDiagnosis={Boolean(diagnosisWork?.request)} />}
+    recordedWork={<RepairRecordedWork order={order} awaitingDiagnosis={Boolean(diagnosisWork?.request)} canEditEstimate={Boolean(partsAccess.editEstimate && !closed && !order.releaseAuthorization)} returnTo={repairReviewHref(order.id, selected, context)} />}
+    canEditEstimate={Boolean(partsAccess.editEstimate && !closed && !order.releaseAuthorization && order.estimateVersions.length)}
     stepStatus={repairWorkflowEvidence(order)}
     repairOrderId={order.id}
     vehicleId={order.vehicle.id}

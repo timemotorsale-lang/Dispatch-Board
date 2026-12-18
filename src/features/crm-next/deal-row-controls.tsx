@@ -2,16 +2,22 @@
 
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
+import { dealOperationalStatus, type DealOperationalStatus } from "@/lib/deal-operational-status";
 import { dealGroup } from "@/lib/deal-dashboard";
 import { dealDocumentHref, soldDealPaperworkHref, type DealWorkIndicators } from "@/lib/deal-dashboard-enterprise";
 import { SAVED_DEAL_STATUSES, type SavedDealStatus } from "@/lib/saved-deal-status";
 import { rentalActionHref, rentalActionLabel, rentalDamageHref, rentalTime, type RentalWork } from "@/lib/rental-operations";
 import { DealRowPopover } from "./deal-row-popover";
+import { TestDriveHandoffConfirmation } from "./test-drive-handoff-confirmation";
 import type { DealLifecycleAction } from "./deal-lifecycle-dialog";
 import styles from "./deal-draft-workspace.module.css";
 
-export type DealLibraryRow = { id: string; draftId?: string | null; draftRevision?: number | null; jacketId?: string | null; dealNumber?: string | null; packetState?: string | null; customerId?: string | null; customerName: string; vehicleReference: string; pathway: string; status: SavedDealStatus; updatedAt: string; ownerName?: string; nextAction?: string; dueAt?: string | null; taskHref?: string | null; dealStage?: string | null; stage?: string; soldDate?: string | null; outstandingItems?: string[]; documentsReady?: number; documentsTotal?: number; documentChecklist?: Array<{ id: string; label: string; phase: string; status: string }>; indicators?: DealWorkIndicators; rental?: RentalWork | null };
+export type DealLibraryRow = { operationalStatus?: DealOperationalStatus; id: string; draftId?: string | null; draftRevision?: number | null; jacketId?: string | null; dealNumber?: string | null; packetState?: string | null; customerId?: string | null; customerName: string; vehicleReference: string; pathway: string; status: SavedDealStatus; updatedAt: string; ownerName?: string; nextAction?: string; dueAt?: string | null; taskHref?: string | null; dealStage?: string | null; stage?: string; soldDate?: string | null; outstandingItems?: string[]; documentsReady?: number; documentsTotal?: number; documentChecklist?: Array<{ id: string; label: string; phase: string; status: string }>; indicators?: DealWorkIndicators; rental?: RentalWork | null };
 export function dealRowStatus(deal: DealLibraryRow) { return deal.rental?.status ?? (deal.stage === "Completed" && deal.status === "SOLD" ? "Sold · finalized" : deal.status === "SOLD" && !deal.stage ? "Sold · paperwork pending" : deal.stage || SAVED_DEAL_STATUSES[deal.status] || deal.status); }
+export function DealOperationalBadge({ deal }: { deal: DealLibraryRow }) {
+  const status = deal.operationalStatus ?? dealOperationalStatus(deal);
+  return <span className={styles.operationalBadge} data-tone={status.tone}>{status.label}</span>;
+}
 export function DealRowStatus({ deal, onDetails }: { deal: DealLibraryRow; onDetails: () => void }) {
   const repair = deal.pathway === "repairs";
   const use = dealGroup(deal.pathway) === "USE" || Boolean(deal.rental);
@@ -54,9 +60,13 @@ export function DealRowActions({ deal, canManage, canChangeStatus = true, disabl
   const loanerHref = `/crm-next/deals/start?${new URLSearchParams({ new: "1", pathway: "vehicle-loaner", ...(deal.draftId ? { sourceDraftId: deal.draftId } : { sourceJacketId: deal.jacketId || deal.id }) })}`;
   const menuItem = { role: "menuitem", tabIndex: -1 } as const;
   const rental = deal.rental;
+  const driveStatus = deal.operationalStatus?.label;
+  const canReconcileDrive = deal.pathway === "test-drive" && canManage && canChangeStatus && !inactive && Boolean(deal.draftId && deal.jacketId) && ["Ready for checkout", "Handoff unconfirmed"].includes(driveStatus || "") && deal.packetState !== "CLOSED";
+  const driveOut = deal.pathway === "test-drive" && ["Test drive out", "Test drive overdue"].includes(driveStatus || "");
   return <div className={styles.rowActionBar}>
+    {canReconcileDrive && <TestDriveHandoffConfirmation draftId={deal.draftId!} jacketId={deal.jacketId!} customerName={deal.customerName} disabled={disabled} />}
     {rental ? <>{deal.draftId && !disabled && rental.actions.length ? rental.actions.map((action, index) => <Link key={action} className={index === 0 ? styles.rentalPrimaryAction : undefined} href={rentalActionHref(deal.draftId!, action)}>{rentalActionLabel(action, rental, deal.pathway)}</Link>) : <button type="button" onClick={() => onDetails("Rental")}>View {deal.pathway === "vehicle-loaner" ? "loaner" : "rental"}</button>}</> :
-    primary === "paperwork" ? disabled ? <button type="button" data-completion="pending" disabled>Complete paperwork</button> : <Link data-completion="pending" href={soldDealPaperworkHref(deal.draftId!)}>Complete paperwork</Link> : primary === "continue" ? <button type="button" aria-label={`Open deal for ${deal.customerName}`} disabled={disabled} onClick={onOpen}>{repair ? "Continue repair" : "Continue"}</button> : primary === "packet" ? <Link aria-label={`Open packet for ${deal.customerName}`} href={deal.status === "SOLD" && canClose && deal.draftId ? soldDealPaperworkHref(deal.draftId) : dealDocumentHref(deal.jacketId!)}>Open packet</Link> : <button type="button" onClick={() => onDetails("Documents")}>View details</button>
+    primary === "paperwork" ? disabled ? <button type="button" data-completion="pending" disabled>Complete paperwork</button> : <Link data-completion="pending" href={soldDealPaperworkHref(deal.draftId!)}>Complete paperwork</Link> : primary === "continue" ? <button type="button" aria-label={`Open deal for ${deal.customerName}`} disabled={disabled} onClick={onOpen}>{repair ? "Continue repair" : driveOut ? "Record return" : "Continue"}</button> : primary === "packet" ? <Link aria-label={`Open packet for ${deal.customerName}`} href={deal.status === "SOLD" && canClose && deal.draftId ? soldDealPaperworkHref(deal.draftId) : dealDocumentHref(deal.jacketId!)}>Open packet</Link> : <button type="button" onClick={() => onDetails("Documents")}>View details</button>
     }
     {rental?.stage === "RETURNED_REVIEW" && rental.checkedOutAt && deal.draftId && <Link href={rentalDamageHref(deal.draftId)}>Damage / theft claim</Link>}
     <DealRowPopover label={`Actions for ${deal.customerName}`} trigger="Actions" menu width={248} triggerClassName={styles.rowActionsTrigger}>

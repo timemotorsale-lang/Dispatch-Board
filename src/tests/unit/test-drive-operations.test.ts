@@ -16,7 +16,7 @@ vi.mock("@/server/services/task-create-service", () => ({ createManualTask: stat
 vi.mock("@/server/repositories/task-create-repository", () => ({ createTaskCreateRepository: (db: unknown) => db }));
 import { executeTestDrive } from "@/server/deal-continuity/test-drive";
 const table = (key: string) => state.db[key] as Table;
-const actor = { id: "staff", isActive: true } as AuthenticatedUser;
+const actor = { id: "staff", isActive: true, roles: [], duties: { all: [] } } as unknown as AuthenticatedUser;
 let facts: Record<string, unknown>;
 const release = { action: "RELEASE", operationKey: "td-release-123456", expectedFingerprint: "", physicalHandover: true, keysVerified: true };
 describe("guided test-drive transactions", () => {
@@ -46,6 +46,33 @@ describe("guided test-drive transactions", () => {
     expect(result.result).toMatchObject({ status: "CHECKED_OUT" });
     expect(state.finalize).toHaveBeenCalledOnce(); expect(state.task.mock.calls[0][2]).toBe(state.db);
     expect(table("vehicleCustodyEvent").create).toHaveBeenCalledOnce(); expect(table("dealContinuityEvent").create).toHaveBeenCalledOnce();
+  });
+  it("reconciles a documented handoff with actual times and audit, without requiring duplicate photo uploads", async () => {
+    const manager = { ...actor, roles: ["General Manager"] };
+    const draft = state.context.draft as { snapshot: Record<string, unknown> };
+    draft.snapshot.jackets = { "test-drive": "jacket" };
+    draft.snapshot["test-drive:guidedEvidence"] = {};
+    table("salesDocumentJacket").findFirst.mockResolvedValue({ id: "jacket", organizationId: "documents", packetId: "packet", state: "WORKING", revision: 1 });
+    table("vehicleCustodyEvent").findFirst = vi.fn().mockResolvedValue(null);
+    const data = { action: "RECONCILE_HANDOFF", operationKey: "reconcile-drive-123", jacketId: "jacket", departureAt: driveLocalTime(new Date(Date.now() - 120000)), dueBack: driveLocalTime(new Date(Date.now() + 1800000)), odometer: "45000", note: "Confirmed existing signed checkout record and actual departure.", physicalHandover: true, keysVerified: true };
+    await expect(executeTestDrive(actor, "draft", data)).rejects.toMatchObject({ status: 403 });
+    table("vehicleCustodyEvent").findFirst.mockResolvedValueOnce({ id: "later" });
+    await expect(executeTestDrive(manager, "draft", data)).rejects.toThrow("later custody event");
+    table("documentLibraryDocument").findMany.mockResolvedValueOnce([]);
+    await expect(executeTestDrive(manager, "draft", data)).rejects.toThrow("Review the signed agreement");
+    expect(table("vehicleUseBooking").create).not.toHaveBeenCalled();
+    state.eligible = false;
+    expect((await executeTestDrive(manager, "draft", data)).result).toMatchObject({ status: "CHECKED_OUT" });
+    expect(state.finalize).toHaveBeenCalledOnce();
+    expect(table("vehicleUseBooking").create.mock.calls[0][0].data.departureSnapshot).toMatchObject({ historicalHandoff: true, commercialClaimReconciliation: true, reconciledBy: manager.id, reason: data.note, odometer: 45000, readinessAtReconciliation: { eligible: false } });
+    expect(table("vehicleCustodyEvent").create).toHaveBeenCalledOnce();
+    expect(state.task).toHaveBeenCalledOnce();
+    const event = table("dealContinuityEvent").create.mock.calls[0][0].data;
+    expect(event.action).toBe("TD_RECONCILE_HANDOFF");
+    table("dealContinuityEvent").findUnique.mockResolvedValue(event);
+    expect(await executeTestDrive(manager, "draft", data)).toMatchObject({ duplicate: true });
+    await expect(executeTestDrive({ ...manager, dealStatusRestricted: true }, "draft", data)).rejects.toMatchObject({ status: 403 });
+    expect(table("vehicleUseBooking").create).toHaveBeenCalledOnce();
   });
   it("replays retries without duplicate custody, tasks or releases", async () => {
     await executeTestDrive(actor, "draft", release);

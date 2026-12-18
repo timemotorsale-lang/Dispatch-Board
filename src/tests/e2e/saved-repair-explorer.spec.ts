@@ -285,3 +285,29 @@ test("new unsaved quote is saved before preview and Select repair order restores
   await expect(page.getByRole("spinbutton", { name: "Synthetic new preview inspection hours", exact: true })).toHaveValue("0.9");
   await expect(page.locator('[aria-label="Saved quote context"]')).toContainText("Synthetic New Preview Customer");
 });
+
+test("labor guide links customer and vehicle before generating a saved preliminary quote without a new arrival", async ({ page }) => {
+  await login(page);
+  const before = await Promise.all([prisma.serviceVisit.count(), prisma.repairOrder.count(), prisma.repairEstimateVersion.count()]);
+  const customId = `custom-${randomUUID()}`;
+  const browserDraft = { version: 1, rate: 125, lines: [{ id: customId, label: "Synthetic phone quote", hours: 1, parts: 0, laborBasis: "MANUAL", partItems: [] }] };
+  await page.addInitScript(({ key, value }) => localStorage.setItem(key, value), { key: repairExplorerStorageKey(fixture.manager.id), value: JSON.stringify(browserDraft) });
+  await page.goto("/prototype/repair-explorer");
+  await page.getByRole("button", { name: "Load saved draft", exact: true }).click();
+  await page.getByRole("button", { name: "Add customer & vehicle", exact: true }).click();
+  await page.getByLabel("Customer name (optional)", { exact: true }).fill(fixture.customer.displayName);
+  await page.getByRole("button", { name: new RegExp(fixture.customer.displayName) }).click();
+  await page.getByLabel("VIN (optional)", { exact: true }).fill(fixture.vehicle.vin!);
+  await page.getByRole("button", { name: new RegExp(fixture.vehicle.vin!) }).click();
+  await page.getByRole("button", { name: "Use these details", exact: true }).click();
+  await expect(page.getByText(/Preliminary estimate – not checked in/)).toContainText(fixture.customer.displayName);
+  await review(page);
+  await page.getByRole("button", { name: "Generate / Print Estimate", exact: true }).click();
+  await review(page);
+  await page.getByRole("button", { name: "Preview / Print Preliminary Quote", exact: true }).click();
+  await expect(page).toHaveURL(url => url.pathname === "/repair-estimate", { timeout: 30_000 });
+  const target = new URL((await page.getByRole("link", { name: "Select repair order", exact: true }).getAttribute("href"))!, page.url());
+  const saved = await prisma.diagnosticWorkspaceDraft.findUniqueOrThrow({ where: { id: target.searchParams.get("draftId")! } });
+  expect(saved.content).toMatchObject({ ro: null, manual: { customerId: fixture.customer.id, vehicleId: fixture.vehicle.id }, labor: [expect.objectContaining({ id: customId, hours: 1 })] });
+  expect(await Promise.all([prisma.serviceVisit.count(), prisma.repairOrder.count(), prisma.repairEstimateVersion.count()])).toEqual(before);
+});

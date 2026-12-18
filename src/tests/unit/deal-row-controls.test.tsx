@@ -1,10 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "@/tests/helpers/render-with-app-router";
-import { DealRowActions, DealRowStatus, type DealLibraryRow } from "@/features/crm-next/deal-row-controls";
+import { DealOperationalBadge, DealRowActions, DealRowStatus, type DealLibraryRow } from "@/features/crm-next/deal-row-controls";
 const deal: DealLibraryRow = { id: "deal-one", draftId: "draft-one", draftRevision: 2, jacketId: "packet-one", customerName: "Sample Buyer", vehicleReference: "Toyota", pathway: "lease-to-own", status: "SOLD", stage: "Sold · paperwork pending", packetState: "WORKING", updatedAt: "2026-11-01T18:00:00Z", nextAction: "Signed lease agreement", documentChecklist: [{ id: "lease-agreement", phase: "CLOSING", label: "Signed lease agreement", status: "Signed copy needed" }] };
 const noop = () => {};
 const actions = (row = deal, canManage = false) => renderToStaticMarkup(<DealRowActions deal={row} canManage={canManage} disabled={false} archiveBusy={false} onOpen={noop} onDetails={noop} onArchive={noop} onLifecycle={noop} />);
 describe("compact deal row controls", () => {
+  it("offers documented departure confirmation to managers only when checkout is ready", () => {
+    const drive: DealLibraryRow = { ...deal, pathway: "test-drive", status: "IN_PROGRESS", stage: "Ready to finalize", operationalStatus: { label: "Ready for checkout", tone: "warning" } };
+    expect(actions(drive, true)).toContain("Confirm test drive out");
+    expect(actions(drive, false)).not.toContain("Confirm test drive out");
+    expect(actions({ ...drive, operationalStatus: { label: "Test drive out", tone: "active" } }, true)).toContain("Record return");
+    expect(actions({ ...drive, operationalStatus: { label: "Test drive out", tone: "active" } }, true)).not.toContain("Confirm test drive out");
+  });
+  it("displays the operational badge independently of paperwork progress", () => {
+    const drive: DealLibraryRow = { ...deal, pathway: "test-drive", status: "IN_PROGRESS", stage: "Checkout paperwork finalized", operationalStatus: { label: "Test drive out", tone: "active" } };
+    expect(renderToStaticMarkup(<DealOperationalBadge deal={drive} />)).toContain('data-tone="active">Test drive out');
+    expect(renderToStaticMarkup(<DealRowStatus deal={drive} onDetails={noop} />)).toContain("Checkout paperwork finalized");
+    expect(renderToStaticMarkup(<DealOperationalBadge deal={deal} />)).toContain('data-tone="success">Sold');
+  });
   it("offers an explicit pathway change for working and sold deals", () => {
     expect(actions({ ...deal, status: "IN_PROGRESS", stage: "Working" })).toContain("Change revenue pathway");
     expect(actions(deal)).toContain("Change revenue pathway");

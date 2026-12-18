@@ -60,7 +60,7 @@ type Order = {
   inspectionVersions: Array<{ id: string; version: number; summary: string; completedAt: string }>;
   diagnosisVersions: Array<{ id: string; version: number; cause: string; proposedCorrection: string; uncertainty: string; technicianUser: { name: string } }>;
   estimateVersions: Array<RevisableEstimate & { status: string; totalCents: number; expiresAt: string; authorizations: Array<{ id: string; disposition: string; authorizedLineKeys: string[]; authorizedAmountCents: number; decisionActorName: string }> }>;
-  repairJobs: Array<{ id: string; jobNumber: string; authorizedLineKey: string; description: string; status: string; readinessReasonCodes: string[]; partDemands: Array<{ part: { partNumber: string }; quantityRequired: number; quantityReserved: number }> }>;
+  repairJobs: Array<{ id: string; jobNumber: string; authorizationId?: string; authorizedLineKey: string; description: string; status: string; readinessReasonCodes: string[]; partDemands: Array<{ part: { partNumber: string }; quantityRequired: number; quantityReserved: number }> }>;
   partDemands: Array<{ id: string; repairJobId: string | null; quantityRequired: number; quantityReserved: number; part: { partNumber: string; description: string } }>;
 };
 type Model = { repairOrders: Order[]; users: Array<{ id: string; name: string }> };
@@ -260,7 +260,7 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
   const defaultTime = first?.updatedAt ?? first?.serviceVisit.arrivedAt ?? "";
   const firstEstimate = first?.estimateVersions[0];
   const firstAccepted = firstEstimate?.authorizations.find((item) => ["ACCEPTED", "PARTIAL"].includes(item.disposition));
-  const firstExistingKeys = new Set((first?.repairJobs ?? []).map((item) => item.authorizedLineKey));
+  const firstExistingKeys = new Set((first?.repairJobs ?? []).filter(item => item.authorizationId === firstAccepted?.id && item.status !== "CANCELLED").map((item) => item.authorizedLineKey));
   const firstAuthorizedLaborLines = (firstEstimate?.lineItems ?? []).filter((line) => line.type === "LABOR" && Boolean(firstAccepted?.authorizedLineKeys.includes(line.key)));
   const firstReleaseLine = firstAuthorizedLaborLines.find((line) => !firstExistingKeys.has(line.key)) ?? firstAuthorizedLaborLines[0];
   const [repairPath, setRepairPath] = useState<RepairPath>(guidedPath ?? (activeVendorWork(first)
@@ -295,7 +295,7 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
     return () => window.removeEventListener("beforeunload", protectDraft);
   }, [editingStep]);
   const [laborGuideQuery, setLaborGuideQuery] = useState("");
-  const [authorization, setAuthorization] = useState({ disposition: "ACCEPTED", channel: "IN_PERSON", authorizedLineKeys: "", decisionActorType: "CUSTOMER", decisionActorName: "", decisionActorReference: "", decidedAt: defaultTime ? local(defaultTime) : "" });
+  const [authorization, setAuthorization] = useState({ disposition: "ACCEPTED", channel: "IN_PERSON", authorizedLineKeys: "", decisionActorType: "CUSTOMER", decisionActorName: "", decisionActorReference: "", confirmJobReplacement: false, decidedAt: defaultTime ? local(defaultTime) : "" });
   const [job, setJob] = useState({ authorizationId: firstAccepted?.id ?? "", authorizedLineKey: firstReleaseLine?.key ?? "", diagnosisVersionId: first?.diagnosisVersions[0]?.id ?? "", workTypeCode: firstReleaseLine?.workTypeCode ?? "GENERAL_REPAIR", description: firstReleaseLine?.description ?? "", plannedCorrection: firstReleaseLine?.plannedCorrection ?? "", laborGuideMinutes: firstReleaseLine?.laborGuideMinutes ?? 60, requiredSkills: "", requiredCertifications: "", bayRequirements: "", toolRequirements: "", priority: "NORMAL", dependencyJobIds: "", partsRequired: false, partDemandIds: [] as string[] });
   const [releaseJobs, setReleaseJobs] = useState<ReleaseJobDraft[]>([]);
   const [repairProgress, setRepairProgress] = useState({ statusCode: "REPAIR_IN_PROGRESS", contactOutcome: "Repair progress updated", customerVisibleSummary: "", internalNotes: "", nextContactAt: defaultTime ? local(defaultTime) : "", promiseAt: "", nextAction: "Continue repair and record the next progress update." });
@@ -352,11 +352,11 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
       ? "Partial approves only the selected line keys. Leave only the lines the decision maker accepted."
       : "Declined, deferred, expired, and revoked decisions do not release repair work.";
   const authorizedLaborLines = (latestEstimate?.lineItems ?? []).filter((line) => line.type === "LABOR" && Boolean(accepted?.authorizedLineKeys.includes(line.key)));
-  const existingAuthorizedLineKeys = new Set((selected?.repairJobs ?? []).map((item) => item.authorizedLineKey));
+  const existingAuthorizedLineKeys = new Set((selected?.repairJobs ?? []).filter(item => item.authorizationId === accepted?.id && item.status !== "CANCELLED").map((item) => item.authorizedLineKey));
   const creatableAuthorizedLineKeys = authorizedLaborLines.filter((line) => !existingAuthorizedLineKeys.has(line.key)).map((line) => line.key);
   const selectedAuthorizedLineKey = job.authorizedLineKey || creatableAuthorizedLineKeys[0] || authorizedLaborLines[0]?.key || "";
   const selectedReleaseLine = authorizedLaborLines.find((line) => line.key === selectedAuthorizedLineKey) ?? null;
-  const existingJobForSelectedLine = selected?.repairJobs.find((item) => item.authorizedLineKey === selectedAuthorizedLineKey) ?? null;
+  const existingJobForSelectedLine = selected?.repairJobs.find((item) => item.authorizationId === accepted?.id && item.status !== "CANCELLED" && item.authorizedLineKey === selectedAuthorizedLineKey) ?? null;
   const hasRepairJob = Boolean(selected?.repairJobs.some(job => job.status !== "CANCELLED"));
   const directPath = repairPath === "DIRECT_BODY";
   const vendorPath = repairPath === "VENDOR";
@@ -528,7 +528,7 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
   function resetReleaseBuilder(order = selected) {
     const orderEstimate = order?.estimateVersions[0];
     const orderAccepted = orderEstimate?.authorizations.find((item) => ["ACCEPTED", "PARTIAL"].includes(item.disposition));
-    const orderExistingKeys = new Set((order?.repairJobs ?? []).map((item) => item.authorizedLineKey));
+    const orderExistingKeys = new Set((order?.repairJobs ?? []).filter(item => item.authorizationId === orderAccepted?.id && item.status !== "CANCELLED").map((item) => item.authorizedLineKey));
     const orderAuthorizedLaborLines = (orderEstimate?.lineItems ?? []).filter((line) => line.type === "LABOR" && Boolean(orderAccepted?.authorizedLineKeys.includes(line.key)));
     const nextLine = orderAuthorizedLaborLines.find((line) => !orderExistingKeys.has(line.key)) ?? orderAuthorizedLaborLines[0];
     setReleaseJobs([]);
@@ -826,7 +826,7 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
       setEstimateLines([]);
       resetEstimateDraft("LINE-1");
       setRevisionSource(null); setRevisionReason(""); setRevisionNotes(""); setRevisionOptions(null);
-      setAuthorization(value => ({ ...value, authorizedLineKeys: "", decisionActorName: "", decisionActorReference: "", decidedAt: local(new Date().toISOString()) }));
+      setAuthorization(value => ({ ...value, confirmJobReplacement: false, authorizedLineKeys: "", decisionActorName: "", decisionActorReference: "", decidedAt: local(new Date().toISOString()) }));
       setNotice("Estimate saved. Authorization is a separate step.");
       if (focusStep === 3 && estimateNextHref && saved.result?.id) {
         setSavedEstimateId(saved.result.id);
@@ -1128,7 +1128,7 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
       setVendorProgress(seedVendorProgress(vendor, order));
       setInspection((value) => ({ ...value, startedAt: local(order.serviceVisit.arrivedAt), completedAt: time }));
       setEstimate((value) => ({ ...value, presentedAt: time }));
-      setAuthorization((value) => ({ ...value, decidedAt: time }));
+      setAuthorization((value) => ({ ...value, decidedAt: time, confirmJobReplacement: false }));
       setRepairProgress((value) => ({ ...value, customerVisibleSummary: "", internalNotes: "", nextContactAt: time, promiseAt: order.inventoryUnit?.targetAt ? local(order.inventoryUnit.targetAt) : "", nextAction: order.inventoryUnit?.nextAction ?? "Continue repair and record the next progress update." }));
     }
   }
@@ -1547,7 +1547,7 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
                 <span>Creates a new version and requires a new decision.</span>
               </div>
               {revisionSource && editingStep === 3 ? <div id="estimate-price-correction" tabIndex={-1}><EstimatePriceCorrection key={revisionSource.id} lines={estimateLines} taxCents={estimate.taxCents} discountCents={estimate.discountCents} reason={revisionReason} feedback={displayNotice} busy={busy} onReason={setRevisionReason} onSave={lines => void submitEstimate(lines)} onCancel={cancelEditing} /></div> : null}
-              <FormGrid><Field label="Decision"><select value={authorization.disposition} onChange={(event) => setAuthorization((value) => ({ ...value, disposition: event.target.value, authorizedLineKeys: event.target.value === "ACCEPTED" ? "" : value.authorizedLineKeys }))}>{["ACCEPTED", "PARTIAL", "DECLINED", "DEFERRED", "EXPIRED", "REVOKED"].map((value) => <option key={value}>{value}</option>)}</select></Field><Field label="Authorized line keys"><input disabled={authorization.disposition === "ACCEPTED" || !approvalNeedsLineKeys} placeholder={authorizationLineKeys.join(",")} value={authorization.disposition === "ACCEPTED" ? authorizationLineKeys.join(", ") : authorization.authorizedLineKeys} onChange={(event) => setAuthorization((value) => ({ ...value, authorizedLineKeys: event.target.value }))} /></Field><Field label="Channel"><select value={authorization.channel} onChange={(event) => setAuthorization((value) => ({ ...value, channel: event.target.value }))}>{["IN_PERSON", "PHONE", "SMS", "EMAIL", "INTERNAL", "WARRANTY"].map((value) => <option key={value}>{value}</option>)}</select></Field><Field label="Decision actor"><input value={authorization.decisionActorName} onChange={(event) => setAuthorization((value) => ({ ...value, decisionActorName: event.target.value }))} /></Field><Field label="Decision time"><input type="datetime-local" value={authorization.decidedAt} onChange={(event) => setAuthorization((value) => ({ ...value, decidedAt: event.target.value }))} /></Field></FormGrid>
+              <FormGrid><Field label="Decision"><select value={authorization.disposition} onChange={(event) => setAuthorization((value) => ({ ...value, disposition: event.target.value, authorizedLineKeys: event.target.value === "ACCEPTED" ? "" : value.authorizedLineKeys }))}>{["ACCEPTED", "PARTIAL", "DECLINED", "DEFERRED", "EXPIRED", "REVOKED"].map((value) => <option key={value}>{value}</option>)}</select></Field><Field label="Authorized line keys"><input disabled={authorization.disposition === "ACCEPTED" || !approvalNeedsLineKeys} placeholder={authorizationLineKeys.join(",")} value={authorization.disposition === "ACCEPTED" ? authorizationLineKeys.join(", ") : authorization.authorizedLineKeys} onChange={(event) => setAuthorization((value) => ({ ...value, authorizedLineKeys: event.target.value }))} /></Field><Field label="Channel"><select value={authorization.channel} onChange={(event) => setAuthorization((value) => ({ ...value, channel: event.target.value }))}>{["IN_PERSON", "PHONE", "SMS", "EMAIL", "INTERNAL", "WARRANTY"].map((value) => <option key={value}>{value}</option>)}</select></Field><Field label="Decision actor"><input value={authorization.decisionActorName} onChange={(event) => setAuthorization((value) => ({ ...value, decisionActorName: event.target.value }))} /></Field>{hasRepairJob && (authorizationEstimate?.version ?? 0) > 1 && <Field label="Review existing jobs" wide><label><input type="checkbox" checked={authorization.confirmJobReplacement} onChange={event => setAuthorization(value => ({...value, confirmJobReplacement: event.target.checked}))} /> Retain matching work and retire replaced jobs. Existing work evidence remains in history.</label></Field>}<Field label="Decision time"><input type="datetime-local" value={authorization.decidedAt} onChange={(event) => setAuthorization((value) => ({ ...value, decidedAt: event.target.value }))} /></Field></FormGrid>
               <div className={`${styles.authorizationGuardrail} ${authorizationBlockedReason ? styles.authorizationGuardrailBlocked : ""}`} aria-live="polite">
                 <strong>{authorizationBlockedReason ? "Authorization needs attention" : "Authorization ready"}</strong>
                 <p>{authorizationBlockedReason || authorizationHelper}</p>

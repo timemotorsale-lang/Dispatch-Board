@@ -42,6 +42,7 @@ type Props = {
   auxiliary?: boolean;
   activeTool?: string;
   canCompose?: boolean;
+  canEditEstimate?: boolean;
   canViewAttachments?: boolean;
   canViewParts?: boolean;
   canViewPartsInvoice?: boolean;
@@ -70,7 +71,7 @@ type Props = {
 
 export function RepairWorkflowFrame({
   repairOrderId, vehicleId, number, vehicle, vin, stock, location, owner, concern, inventoryRecon,
-  current, selected, closed, returnTo, returnLabel, auxiliary, activeTool, canCompose, canViewAttachments, canViewParts, canViewPartsInvoice, rapid, repairJobId, repairAction,
+  current, selected, closed, returnTo, returnLabel, auxiliary, activeTool, canCompose, canEditEstimate, canViewAttachments, canViewParts, canViewPartsInvoice, rapid, repairJobId, repairAction,
   inventoryStage, customerOwned, repairPath, workRouting, canChoosePath, chosenPath, shopView, advisorRepairTab, stageOpen = true, custody, target, vendorAmount, nextAction, inlineNextAction, suppressFooterAction, recordedWork, stepStatus, children,
 }: Props) {
   const router = useRouter();
@@ -209,6 +210,7 @@ export function RepairWorkflowFrame({
         <h1>{rapid ? "Rapid Shop Repair" : shopView ? "Repair stages" : "Repair Workbench"}</h1>
         <strong>{vehicle} · {number}</strong>
         <p>{inventoryRecon ? "Inventory recon" : "Customer repair"} · {stock} · VIN {vin || "not recorded"}</p>
+        {canEditEstimate && !closed && <Link className="button button-secondary" href={`/prototype/repair-explorer?${new URLSearchParams({ repairOrderId, editEstimate: "1", returnTo: workOrderReturn })}`}>Edit estimate</Link>}
       </div>
       {workRouting ? <div className={styles.routingAnchor}>{pathButton}{pathOptions}</div>
         : canChoosePath ? pathButton
@@ -229,6 +231,7 @@ export function RepairWorkflowFrame({
             <Link href={lifecycleHref}>Shop &amp; Recon</Link>
           </>}
           <Link href={repairLaborGuideHref(repairOrderId, workOrderReturn)}>Labor Guide</Link>
+          {canEditEstimate && !closed && <Link href={`/prototype/repair-explorer?${new URLSearchParams({ repairOrderId, editEstimate: "1", returnTo: workOrderReturn })}`}>Edit estimate in Labor Guide</Link>}
           <Link href={`${toolHref("details")}#repair-order-document`}>View RO</Link>
           <a href={`/api/repair-orders/${encodeURIComponent(repairOrderId)}/print`} target="_blank" rel="noreferrer">Print RO</a>
           <Link href={`/vehicles/repair-workbench/technician-work-order?${new URLSearchParams({ repairOrderId, returnTo: workOrderReturn })}`}>Technician work order</Link>

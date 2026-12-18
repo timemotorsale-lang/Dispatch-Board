@@ -4,6 +4,7 @@ import Link from "next/link";
 import { withDispatchBoardReturn } from "@/components/layout/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { dailyPriorityLimits, myStartDayHref, normalizeDailyPriorityGroup } from "@/lib/daily-priority-entry";
+import { dailyPriorityWorksheet, priorityOwnerId, romanPriorityNumber, type PriorityWorksheet } from "@/lib/daily-priority-worksheet";
 import styles from "./repair-priority-queue.module.css";
 
 const endpoint = "/api/dispatch/repair-priorities";
@@ -57,7 +58,8 @@ export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, link
   const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState("");
   const [carriedTo, setCarriedTo] = useState("");
-  const [composer, setComposer] = useState<{ date: string; viewerId: string } | null>(null);
+  const [composer, setComposer] = useState<{ date: string; viewerId: string; owner: Queue["staff"][number] | null } | null>(null);
+  const [worksheet, setWorksheet] = useState<PriorityWorksheet>("all");
   const [created, setCreated] = useState<{ groupId: string; count: number } | null>(null);
   const [resolveHandoff, setResolveHandoff] = useState(Boolean(linkRow));
   const date = composer?.date || selectedDate || queue?.date || initialDate;
@@ -106,22 +108,27 @@ export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, link
     }
   }, [resolveHandoff, linkRow, hasHandoffRow]);
 
-  const grouped = new Map<string, RepairRow[]>();
-  for (const row of queue?.rows ?? []) {
-    if (row.group) {
-      const items = grouped.get(row.group.id) ?? [];
-      items.push(row);
-      grouped.set(row.group.id, items);
-    }
-  }
-  const hasCreatedGroup = created && grouped.has(created.groupId);
+  const staff = queue?.staff ?? [];
+  const selectedStaff = staff.find((member) => worksheet === `staff:${member.id}`) ?? null;
+  const activeWorksheet = worksheet.startsWith("staff:") && !selectedStaff ? "all" : worksheet;
+  const sections = dailyPriorityWorksheet(queue?.rows ?? [], activeWorksheet);
+  const hasCreatedGroup = created && sections.some((section) => section.group?.id === created.groupId);
   useEffect(() => {
     if (created && hasCreatedGroup) document.getElementById(`daily-group-${created.groupId}`)?.focus();
   }, [created, hasCreatedGroup]);
 
   const refreshing = !queue || queue.date !== date;
-  function renderCard(row: RepairRow, data: Queue) {
-    return <RepairCard key={row.id} row={row} queue={data}
+  const canPostHere = !selectedStaff || queue?.canPlan || selectedStaff.id === queue?.viewerId;
+  const worksheets: { key: PriorityWorksheet; name: string; count: number }[] = [
+    { key: "all", name: "All priorities", count: queue?.rows.length ?? 0 },
+    { key: "unassigned", name: "Unassigned", count: queue?.rows.filter((row) => !priorityOwnerId(row)).length ?? 0 },
+    ...staff.map((member) => ({
+      key: `staff:${member.id}` as const, name: member.name,
+      count: queue?.rows.filter((row) => priorityOwnerId(row) === member.id).length ?? 0
+    }))
+  ];
+  function renderCard(row: RepairRow, data: Queue, rank: string) {
+    return <RepairCard key={row.id} row={row} queue={data} rank={rank}
       initiallyExpanded={resolveHandoff && linkRow === row.id}
       workspaceReturnTo={workspaceReturnTo}
       proposedAppointment={linkRow === row.id ? linkAppointment : undefined}
@@ -133,21 +140,29 @@ export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, link
 
   return (
     <section className="page-stack">
-      <header>
-        <h1>{date === (queue?.today ?? initialToday) ? "Today’s Daily Priorities" : "Daily Priorities"}</h1>
-        <p>See what your location team has shared for this day. Unfinished priorities move to another day only when someone carries them forward.</p>
-        <Link href={withDispatchBoardReturn(`/board?date=${date}`, workspaceReturnTo)}>Dispatch Board</Link>
-        {" · "}
-        <Link href={`/appointments?view=calendar&localDate=${date}`}>Appointment calendar</Link>
+      <header className={styles.pageHeader}>
+        <div>
+          <h1>{date === (queue?.today ?? initialToday) ? "Today's Daily Priorities" : "Daily Priorities"}</h1>
+          <Link href={withDispatchBoardReturn(`/board?date=${date}`, workspaceReturnTo)}>Dispatch Board</Link>
+          {" · "}
+          <Link href={`/appointments?view=calendar&localDate=${date}`}>Appointment calendar</Link>
+        </div>
         <div className={styles.actions}>
           <button className={styles.primary} type="button" aria-expanded={Boolean(composer)}
-            disabled={refreshing || date < queue.today || Boolean(composer)} onClick={() => {
+            disabled={refreshing || date < queue.today || Boolean(composer) || !canPostHere} onClick={() => {
               if (!queue) return;
               setCreated(null);
-              setComposer({ date, viewerId: queue.viewerId });
+              setComposer({ date, viewerId: queue.viewerId, owner: selectedStaff });
             }}>Add priority</button>
         </div>
       </header>
+      <div className={styles.worksheets} role="group" aria-label="Priority worksheets">
+        {worksheets.map((sheet) => <button key={sheet.key} type="button" className={styles.worksheet}
+          aria-pressed={activeWorksheet === sheet.key} aria-label={sheet.name} disabled={Boolean(composer)}
+          onClick={() => { setWorksheet(sheet.key); setResolveHandoff(false); setCreated(null); }}>
+          {sheet.name}<span aria-hidden="true" className={styles.worksheetCount}>{sheet.count}</span>
+        </button>)}
+      </div>
       <div>
         <label>Plan date <input type="date" value={date} disabled={Boolean(composer)} onChange={(event) => {
           if (event.target.value) {
@@ -166,7 +181,8 @@ export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, link
         {" "}
         <button onClick={() => setRefresh((value) => value + 1)} type="button">Refresh</button>
       </div>
-      {composer && <DailyPriorityComposer date={composer.date} viewerId={composer.viewerId}
+      {!canPostHere && <p>Only the assigned staff member or a planner can add priorities to this worksheet.</p>}
+      {composer && <DailyPriorityComposer date={composer.date} viewerId={composer.viewerId} owner={composer.owner}
         today={queue?.today ?? initialToday}
         onMoveToToday={(today) => setComposer({ ...composer, date: today })}
         onCancel={() => setComposer(null)}
@@ -178,30 +194,30 @@ export function RepairPriorityQueue({ initialDate, initialToday, fixedDate, link
           setCarriedTo("");
           setRefresh((value) => value + 1);
         }} />}
-      {created && <p role="status">Priority posted with {created.count} {created.count === 1 ? "work item" : "work items"} for your team.</p>}
+      {created && <p role="status">Priority posted with {created.count} {created.count === 1 ? "work item" : "work items"}{selectedStaff ? ` for ${selectedStaff.name}` : " for your team"}.</p>}
       {carriedTo && <p role="status">Priority carried forward. <Link href={withDispatchBoardReturn(`/board/repair-priorities?date=${carriedTo}`, workspaceReturnTo)}>Open {carriedTo}</Link></p>}
       {error ? <p role="alert">{error}</p> : !queue || queue.date !== date ? <p>Loading Daily Priorities…</p> :
-        queue.rows.length ? queue.rows.map((row) => {
-          if (!row.group) return renderCard(row, queue);
-          const items = grouped.get(row.group.id);
-          if (!items || items[0]?.id !== row.id) return null;
-          const done = items.filter((item) => item.task ? item.task.status === "COMPLETED" : item.status === "DONE").length;
+        sections.length ? sections.map(({ rank, items }) => {
+          const row = items[0].row;
+          if (!row.group) return renderCard(row, queue, `${rank}.`);
+          const done = items.filter(({ row: item }) => item.task ? item.task.status === "COMPLETED" : item.status === "DONE").length;
           return <section key={row.group.id} className={styles.group} aria-labelledby={`daily-group-${row.group.id}`}>
             <header>
-              <h2 id={`daily-group-${row.group.id}`} tabIndex={-1}>{row.group.title}</h2>
+              <h2 id={`daily-group-${row.group.id}`} tabIndex={-1} className={styles.headingText}><span className={styles.rank} aria-hidden="true">{rank}.</span><span>{row.group.title}</span></h2>
               <p>Posted by {row.group.author.name} · {done} of {items.length} done</p>
             </header>
-            {[...items].sort((a, b) => (a.groupPosition ?? 0) - (b.groupPosition ?? 0)).map((item) => renderCard(item, queue))}
+            {items.map(({ row: item, label }) => renderCard(item, queue, `(${label})`))}
           </section>;
-        }) : <p>No priorities have been published for this date.</p>}
+        }) : <p>{selectedStaff ? `No priorities assigned to ${selectedStaff.name} for this date.` : activeWorksheet === "unassigned" ? "No unassigned priorities for this date." : "No priorities have been published for this date."}</p>}
     </section>
   );
 }
 
-function DailyPriorityComposer({ date, today, viewerId, onMoveToToday, onCancel, onCreated }: {
+function DailyPriorityComposer({ date, today, viewerId, owner, onMoveToToday, onCancel, onCreated }: {
   date: string;
   today: string;
   viewerId: string;
+  owner: Queue["staff"][number] | null;
   onMoveToToday: (date: string) => void;
   onCancel: () => void;
   onCreated: (result: { groupId: string; date: string; count: number }) => void;
@@ -225,7 +241,7 @@ function DailyPriorityComposer({ date, today, viewerId, onMoveToToday, onCancel,
         items: rows.map((id) => ({ vehicle: form.get(`vehicle-${id}`), summary: form.get(`summary-${id}`) }))
       });
       // Keep only the request ID and a digest while a publish is unacknowledged.
-      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([date, entry]))));
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(owner ? [date, entry, owner.id] : [date, entry]))));
       const storageKey = `daily-priority-post:${viewerId}:${Array.from(digest, (part) => part.toString(16).padStart(2, "0")).join("")}`;
       let key = pendingRequests.current.get(storageKey);
       try { key ??= sessionStorage.getItem(storageKey) ?? undefined; } catch { /* Storage may be unavailable. */ }
@@ -235,7 +251,7 @@ function DailyPriorityComposer({ date, today, viewerId, onMoveToToday, onCancel,
       setUnconfirmed(true);
       const response = await fetch(endpoint, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...entry, action: "create_group", requestId: key, planDate: date })
+        body: JSON.stringify({ ...entry, action: "create_group", requestId: key, planDate: date, ownerUserId: owner?.id ?? null })
       });
       const result = await response.json().catch(() => null);
       // An access denial does not say whether the original submission succeeded.
@@ -252,8 +268,8 @@ function DailyPriorityComposer({ date, today, viewerId, onMoveToToday, onCancel,
   }
 
   return <form className={styles.editor} aria-labelledby="new-daily-priority" onSubmit={post}>
-    <h2 id="new-daily-priority">Add a team priority</h2>
-    <p>Posting for {date}. Each work item starts unassigned so someone on your team can claim it.</p>
+    <h2 id="new-daily-priority">{owner ? `Add a priority for ${owner.name}` : "Add a team priority"}</h2>
+    <p>Posting for {date}. {owner ? `All work items will be assigned to ${owner.name}.` : "Each work item starts unassigned so someone on your team can claim it."}</p>
     {date < today && !unconfirmed && <div className={styles.actions}>
       <p>This plan date has passed. Move the draft to today to post new work.</p>
       <button type="button" disabled={busy} onClick={() => { setError(""); onMoveToToday(today); }}>Move draft to today</button>
@@ -261,7 +277,7 @@ function DailyPriorityComposer({ date, today, viewerId, onMoveToToday, onCancel,
     <fieldset className={styles.entryFields} disabled={busy}>
       <label>Priority name <input name="title" readOnly={unconfirmed} required maxLength={dailyPriorityLimits.title} placeholder="e.g. Repairs to get moving" /></label>
       {rows.map((id, index) => <fieldset key={id} className={styles.workItem}>
-        <legend>Work item {index + 1}</legend>
+        <legend>Work item ({romanPriorityNumber(index + 1)})</legend>
         <label>Vehicle (optional) <input name={`vehicle-${id}`} readOnly={unconfirmed} maxLength={dailyPriorityLimits.vehicle} placeholder="e.g. 2022 Toyota Camry" /></label>
         <label>Work to do <input name={`summary-${id}`} readOnly={unconfirmed} required maxLength={dailyPriorityLimits.summary} placeholder="e.g. Replace engine" /></label>
         {rows.length > 1 && <button type="button" disabled={unconfirmed} aria-label={`Remove work item ${index + 1}`} onClick={() => setRows(rows.filter((key) => key !== id))}>Remove</button>}
@@ -280,9 +296,10 @@ function DailyPriorityComposer({ date, today, viewerId, onMoveToToday, onCancel,
   </form>;
 }
 
-function RepairCard({ row, queue, initiallyExpanded, proposedAppointment, onSave, workspaceReturnTo }: {
+function RepairCard({ row, queue, rank, initiallyExpanded, proposedAppointment, onSave, workspaceReturnTo }: {
   row: RepairRow;
   queue: Queue;
+  rank: string;
   initiallyExpanded: boolean;
   proposedAppointment?: string;
   workspaceReturnTo?: string | null;
@@ -294,7 +311,7 @@ function RepairCard({ row, queue, initiallyExpanded, proposedAppointment, onSave
   const [editor, setEditor] = useState<"comment" | "follow_up" | "blocked" | null>(null);
   const [commentRequestId, setCommentRequestId] = useState("");
   const owner = row.task?.assignedUser ?? queue.staff.find((staff) => staff.id === row.ownerUserId);
-  const ownerId = row.task?.assignedUser.id ?? row.ownerUserId;
+  const ownerId = priorityOwnerId(row);
   const mine = queue.viewerId === ownerId;
   const canEdit = queue.canPlan || mine;
   const open = row.task ? row.task.status !== "COMPLETED" : row.status !== "DONE";
@@ -371,16 +388,16 @@ function RepairCard({ row, queue, initiallyExpanded, proposedAppointment, onSave
       <header>
         <Heading><button type="button" className={styles.cardToggle} aria-expanded={expanded}
           aria-controls={detailsId} onClick={() => setExpanded((value) => !value)}>
-          <span>{row.vehicle ? `${row.vehicle} · ` : ""}{row.summary}</span>
+          <span className={styles.headingText}><span className={styles.rank} aria-hidden="true">{rank}</span><span>{row.vehicle ? `${row.vehicle} · ` : ""}{row.summary}</span></span>
           <svg aria-hidden="true" className={styles.cardChevron} width="16" height="16" viewBox="0 0 16 16" fill="none">
             <path d="m6 3 5 5-5 5" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </button></Heading>
+      </header>
+      <div id={detailsId} className={styles.cardDetails} hidden={!expanded}>
         <p className={styles.meta}><span className={styles.badge} data-tone={!open ? "done" : needsAttention ? "blocked" : "open"}>{statusLabel}</span>
           <span>{mine ? `Assigned to you · ${owner?.name ?? "You"}` : owner?.name ?? (ownerId ? "Inactive owner" : "Unassigned")}</span>
           <span>{priorities[row.priority]} priority{row.durationMinutes ? ` · ${row.durationMinutes} min` : ""}</span></p>
-      </header>
-      <div id={detailsId} className={styles.cardDetails} hidden={!expanded}>
         {row.nextAction && <p><strong>Next action</strong> · {row.nextAction}</p>}
         {blocker && <p><strong>Blocker</strong> · {blocker}</p>}
         {row.task && <p>Follow-up due {locationTime.format(new Date(row.task.dueAt))}</p>}

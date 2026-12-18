@@ -5,6 +5,7 @@ import type { AuthenticatedUser } from "@/server/auth/store";
 import { contextFor } from "./service";
 import { dealOrganization, dealVehicle, dealDocumentOrganization } from "./identities";
 import { archiveGeneratedSalesPacket, readArchivedSalesPacket, getSalesDocumentJacket, updateSalesDocumentJacket } from "@/server/sales-documents/service";
+import { canChangeDealStatus, isManager } from "@/server/policies/access";
 import { requireOwnDealUser } from "./own-deal-access";
 import { SalesDocumentsError } from "@/server/sales-documents/domain";
 import { generateUnifiedCrmContractPacket } from "@/server/services/unified-crm-contract-packet-service";
@@ -13,7 +14,8 @@ import { assertVehicleCapability } from "@/server/enterprise-command/vehicle-cap
 import { createManualTask } from "@/server/services/task-create-service";
 import { createTaskCreateRepository } from "@/server/repositories/task-create-repository";
 import { chicagoDate } from "@/lib/deal-dashboard";
-import { DRIVE_PHOTOS, DRIVE_RETURN_PHOTOS, driveAgreementContent, driveReadiness, driveReturnFacts, TEST_DRIVE_TIMEZONE } from "@/lib/test-drive-workflow";
+import { DRIVE_PHOTOS, DRIVE_RETURN_PHOTOS, driveAgreementContent, driveInstant, driveLocalTime, driveReadiness, driveReturnFacts, TEST_DRIVE_TIMEZONE } from "@/lib/test-drive-workflow";
+import { isExcludedSalesDocument } from "@/lib/sales-document-audit";
 import { testDriveDeadline } from "@/lib/test-drive-form-packet";
 
 const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -46,7 +48,9 @@ export async function readTestDrive(actor: AuthenticatedUser | null, id: string)
 export async function executeTestDrive(actor: AuthenticatedUser | null, id: string, raw: Record<string, unknown>) {
   const user = requireOwnDealUser(actor), organizationId = dealOrganization();
   const action = String(raw.action);
-  if (!["GENERATE", "RELEASE", "RETURN", "RESOLVE_EXCEPTION"].includes(action)) throw new SalesDocumentsError("Choose a supported test-drive action.");
+  const reconcile = action === "RECONCILE_HANDOFF";
+  if (reconcile && (!isManager(user) || !canChangeDealStatus(user))) throw new SalesDocumentsError("Only a manager with deal-status permission can reconcile an already completed test-drive handoff.", 403);
+  if (!["GENERATE", "RELEASE", "RECONCILE_HANDOFF", "RETURN", "RESOLVE_EXCEPTION"].includes(action)) throw new SalesDocumentsError("Choose a supported test-drive action.");
   const key = String(raw.operationKey ?? "");
   if (!/^[a-zA-Z0-9-]{8,100}$/.test(key)) throw new SalesDocumentsError("A stable request reference is required.");
   const requestHash = hash(JSON.stringify({ actor: user.id, id, ...raw }));
@@ -91,45 +95,56 @@ export async function executeTestDrive(actor: AuthenticatedUser | null, id: stri
       const generatedPacket = recovered ? null : await generateUnifiedCrmContractPacket(user, input);
       const packet = recovered ? object(recovered.payload) : await archiveGeneratedSalesPacket(user, input, { ...generatedPacket!, testDriveFingerprint: fingerprint } as typeof generatedPacket & { testDriveFingerprint: string });
       result = { fingerprint, packetId: packet.packetId, jacketId: packet.jacketId };
-    } else if (action === "RELEASE") {
+    } else if (action === "RELEASE" || reconcile) {
       if (["ARCHIVED", "LOST", "CANCELLED"].includes(context.draft.status)) fail("Reopen the inactive deal before release.");
       if (context.bookings.some(row => ["CHECKED_OUT", "RETURNED", "RETURNED_REVIEW"].includes(row.status))) fail("Departure is already recorded. Refresh the drive status.");
       const legacyNote = String(raw.legacyNote ?? "").trim();
-      if (snapshot["test-drive:testDriveStarted"] === true && !context.bookings.length && (raw.legacyNotReleased !== true || !legacyNote || legacyNote.length > 1000)) fail("This legacy draft says started without a custody record. Confirm no actual departure occurred and record the reconciliation reason before a new release.");
+      if (!reconcile && snapshot["test-drive:testDriveStarted"] === true && !context.bookings.length && (raw.legacyNotReleased !== true || !legacyNote || legacyNote.length > 1000)) fail("This legacy draft says started without a custody record. Confirm no actual departure occurred and record the reconciliation reason before a new release.");
       if (!readiness.verified) fail(readiness.issue?.message ?? "Complete driver and vehicle checks.");
-      if (!vehicle.eligibleForUse) fail("This vehicle is not available for release. Review its readiness.");
+      const reconciliationNote = String(raw.note ?? "").trim();
+      if (reconcile && (!reconciliationNote || reconciliationNote.length > 1000)) fail("Describe the dated evidence confirming the actual departure.");
+      // Historical recording documents what already happened; it never authorizes a new release or changes inventory readiness.
+      if (!reconcile && !vehicle.eligibleForUse) fail("This vehicle is not available for release. Review its readiness.");
       if (raw.physicalHandover !== true || raw.keysVerified !== true) fail("Confirm physical vehicle and key handover.");
-      const departureAt = new Date(readiness.facts.departureAt), due = new Date(testDriveDeadline(readiness.facts));
-      if (departureAt.getTime() > Date.now() + 60000 || due.getTime() <= Date.now()) fail("Confirm an actual departure time with an expected return still ahead. Regenerate and sign if the agreed window changes.");
+      const departureAt = new Date(reconcile ? driveInstant(String(raw.departureAt ?? "")) : readiness.facts.departureAt), due = new Date(reconcile ? driveInstant(String(raw.dueBack ?? "")) : testDriveDeadline(readiness.facts));
+      if (!Number.isFinite(departureAt.getTime()) || !Number.isFinite(due.getTime()) || departureAt.getTime() > Date.now() + 60000 || due <= departureAt || (!reconcile && due.getTime() <= Date.now())) fail("Enter the actual departure and an expected return after departure. A new release requires a future due-back time.");
+      if (reconcile && readiness.facts.licenseExpiration < driveLocalTime(departureAt).slice(0, 10)) fail("The saved license expiration does not cover the actual departure date.");
+      if (reconcile && await db.vehicleCustodyEvent.findFirst({ where: { organizationId, vehicleId: context.vehicleId!, occurredAt: { gte: departureAt } }, select: { id: true } })) fail("A later custody event exists. Reconcile vehicle history before recording this handoff.");
       const others = await db.vehicleUseBooking.findMany({ where: { organizationId, vehicleId: context.vehicleId!, contextId: { not: id }, status: { in: ["CHECKED_OUT", "RESERVED", "RETURNED_REVIEW"] } } });
       if (others.some(row => row.status !== "RESERVED" || row.startsAt < due && row.expectedReturnAt > departureAt)) fail("This vehicle is already out, held for review or reserved for this time.");
       const generated = await db.dealContinuityEvent.findFirst({ where: { organizationId, contextId: id, action: "TD_AGREEMENT", result: { path: ["fingerprint"], equals: fingerprint } }, orderBy: { occurredAt: "desc" } });
-      if (!generated) fail("The agreement no longer matches these facts. Generate and sign the updated agreement.");
-      const jacketId = String(object(generated!.result).jacketId);
+      if (!generated && !reconcile) fail("The agreement no longer matches these facts. Generate and sign the updated agreement.");
+      const jacketId = reconcile ? String(object(snapshot.jackets)["test-drive"] ?? "") : String(object(generated!.result).jacketId);
+      if (reconcile && (!jacketId || jacketId !== raw.jacketId)) fail("The linked packet changed. Refresh and review the original agreement.");
       const jacket = await db.salesDocumentJacket.findFirst({ where: { id: jacketId, organizationId: dealDocumentOrganization(), customerId: context.customerId, vin: vehicle.vin, pathway: "test-drive" } });
-      if (!jacket) fail("The agreement must match the saved customer and vehicle.");
+      if (!jacket || reconcile && !["WORKING", "CHECKED_OUT"].includes(jacket.state)) fail("The agreement must match the saved customer and vehicle and have an open checkout.");
       const docs = await db.documentLibraryDocument.findMany({ where: { organizationId: jacket!.organizationId, packetLinks: { some: { packetId: jacket!.packetId } }, archivedAt: null } });
       const proof = object(snapshot["test-drive:guidedEvidence"]);
-      const ids = [...evidenceIds(proof, "td"), String(proof.license ?? ""), String(proof.insurance ?? ""), String(proof.signed ?? "")];
+      const accepted = (type: string) => docs.filter(doc => doc.documentType === type && doc.status === "ACCEPTED" && doc.source !== "GENERATED" && !isExcludedSalesDocument(doc.classificationSnapshot) && (type !== "signed-agreement" || object(doc.classificationSnapshot).signed === true)).sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0];
+      const reconciledProof = reconcile ? ["release-condition", "driver-license", "insurance-proof", "signed-agreement"].map(accepted) : [];
+      if (reconcile && reconciledProof.some(doc => !doc)) fail("Review the signed agreement, license, insurance and checkout condition record before reconciling the handoff.");
+      const ids = reconcile ? reconciledProof.map(doc => doc!.id) : [...evidenceIds(proof, "td"), String(proof.license ?? ""), String(proof.insurance ?? ""), String(proof.signed ?? "")];
       const types = [...DRIVE_PHOTOS.map(() => "release-condition"), "driver-license", "insurance-proof", "signed-agreement"];
-      if (new Set(ids).size !== ids.length || ids.some((documentId, index) => !documentId || !docs.some(doc => doc.id === documentId && doc.documentType === types[index] && doc.status === "ACCEPTED" && doc.source !== "GENERATED"))) fail("Upload and review the signed agreement, license, coverage and all five release photos.");
-      const signed = docs.find(doc => doc.id === proof.signed);
-      if (!signed || object(signed.classificationSnapshot).signed !== true || signed.createdAt < generated!.occurredAt) fail("Upload and verify a signed copy of the current agreement.");
+      if (!reconcile && (new Set(ids).size !== ids.length || ids.some((documentId, index) => !documentId || !docs.some(doc => doc.id === documentId && doc.documentType === types[index] && doc.status === "ACCEPTED" && doc.source !== "GENERATED")))) fail("Upload and review the signed agreement, license, coverage and all five release photos.");
+      const signed = reconcile ? accepted("signed-agreement") : docs.find(doc => doc.id === proof.signed);
+      if (!signed || object(signed.classificationSnapshot).signed !== true || (!reconcile && signed.createdAt < generated!.occurredAt)) fail("Upload and verify a signed copy of the current agreement.");
       // Existing document finalization preserves evidence bytes and staff audit history.
       if (jacket!.state !== "CHECKED_OUT") await updateSalesDocumentJacket(user, jacketId, { action: "FINALIZE", revision: jacket!.revision }, db);
       else {
         const finalized = await db.salesDocumentPacketVersion.findFirst({ where: { jacketId, phase: "CHECKOUT" }, orderBy: { version: "desc" }, select: { snapshot: true } });
         const included = object(finalized?.snapshot).documents;
-        if (!Array.isArray(included) || !included.some(doc => object(doc).id === proof.signed && object(doc).signed === true)) fail("The current signed agreement is not in the preserved checkout packet. Generate and sign a corrected agreement before release.");
+        if (!Array.isArray(included) || !included.some(doc => object(doc).id === signed!.id && object(doc).signed === true) || (reconcile && ids.some(id => !included.some(doc => object(doc).id === id)))) fail("The current signed agreement is not in the preserved checkout packet. Generate and sign a corrected agreement before release.");
       }
       const latest = await db.vehicleOdometerObservation.findFirst({ where: { organizationId, vehicleId: context.vehicleId!, status: "ACCEPTED" }, orderBy: { observedAt: "desc" } });
-      if (latest && (readiness.facts.departureMileage < latest.reading || departureAt < latest.observedAt)) fail("Recheck departure mileage and time against the vehicle's latest observation.");
-      const departureSnapshot = json({ guided: true, legacyReconciliation: snapshot["test-drive:testDriveStarted"] === true ? { noPriorDepartureConfirmed: true, note: legacyNote, actorUserId: user.id } : null, odometer: readiness.facts.departureMileage, fuel: readiness.facts.fuelOut, condition: readiness.facts.departureCondition, recipient: context.draft.customerName, keysVerified: true, physicalHandover: true, driverVerified: true, insuranceVerified: true, facts: readiness.facts, evidence: ids, timezone: TEST_DRIVE_TIMEZONE });
+      const departureMileage = reconcile ? (raw.odometer === "" || raw.odometer == null ? NaN : Number(raw.odometer)) : readiness.facts.departureMileage;
+      if (!Number.isSafeInteger(departureMileage) || departureMileage < 0) fail("Enter the actual checkout odometer.");
+      if (latest && (departureMileage < latest.reading || departureAt < latest.observedAt)) fail("Recheck departure mileage and time against the vehicle's latest observation.");
+      const departureSnapshot = json({ guided: true, ...(reconcile ? { historicalHandoff: true, commercialClaimReconciliation: true, reconciledBy: user.id, reconciledAt: new Date().toISOString(), reason: reconciliationNote, readinessAtReconciliation: { eligible: vehicle.eligibleForUse, detail: vehicle.availability ?? null } } : {}), legacyReconciliation: !reconcile && snapshot["test-drive:testDriveStarted"] === true ? { noPriorDepartureConfirmed: true, note: legacyNote, actorUserId: user.id } : null, odometer: departureMileage, fuel: readiness.facts.fuelOut, condition: readiness.facts.departureCondition, recipient: context.draft.customerName, keysVerified: true, physicalHandover: true, driverVerified: true, insuranceVerified: true, facts: readiness.facts, evidence: ids, timezone: TEST_DRIVE_TIMEZONE });
       booking = booking?.status === "RESERVED" ? await db.vehicleUseBooking.update({ where: { id: booking.id }, data: { status: "CHECKED_OUT", checkedOutAt: departureAt, startsAt: departureAt, expectedReturnAt: due, agreementJacketId: jacketId, departureSnapshot, version: { increment: 1 } } }) : await db.vehicleUseBooking.create({ data: { id: randomUUID(), organizationId, contextId: id, vehicleId: context.vehicleId!, status: "CHECKED_OUT", startsAt: departureAt, checkedOutAt: departureAt, expectedReturnAt: due, agreementJacketId: jacketId, departureSnapshot, reason: "Test-drive vehicle and keys released", createdByUserId: user.id } });
       const task = await createManualTask(user, { assignedUserId: user.id, title: `Test-drive return · ${context.draft.dealNumber}`, description: "Confirm actual return, mileage, fuel, condition and keys.", dueAt: due.toISOString(), boardDate: chicagoDate(due)!, customerReference: context.draft.customerName, vehicleReference: context.draft.vehicleReference, status: "NOT_STARTED", priority: "MEDIUM", requiresManagerApproval: false, workflowArea: "SALES" }, createTaskCreateRepository(db));
       const created = await db.task.findUniqueOrThrow({ where: { id: task.id }, select: { templateSnapshot: true } });
       await db.task.update({ where: { id: task.id }, data: { customerId: context.customerId, vehicleId: context.vehicleId, templateSnapshot: json({ ...object(created.templateSnapshot), testDriveBookingId: booking.id, dealDashboard: { version: 1, organizationId: dealDocumentOrganization(), draftId: context.draftId, jacketId } }) } });
-      await recordCustody(db, user.id, organizationId, context.customerId, vehicle.locationId, booking, "CHECK_OUT", departureAt, readiness.facts.departureMileage);
+      await recordCustody(db, user.id, organizationId, context.customerId, vehicle.locationId, booking, "CHECK_OUT", departureAt, departureMileage);
       result = { bookingId: booking.id, status: booking.status, version: booking.version };
     } else {
       if (!booking || booking.id !== raw.bookingId || booking.version !== raw.expectedVersion) fail("This assignment changed. Refresh its status before continuing; your entries remain saved.");

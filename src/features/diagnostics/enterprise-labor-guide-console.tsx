@@ -20,6 +20,7 @@ import explorerStyles from "@/features/prototype/repair-explorer/repair-explorer
 import { ServiceChargesEditor } from "@/features/inventory/service-charges-editor";
 import { SERVICE_CHARGES_POLICY, SHOP_SUPPLIES_KEY, normalizeServiceCharges, serviceChargeLines, serviceQuoteTax, type ServiceCharge } from "@/lib/service-charges";
 import { LaborGuideDetailsForm, emptyLaborGuideDetails, type LaborGuideDetails } from "./labor-guide-details";
+import { linkedQuoteMatchesOrder } from "@/lib/labor-guide-quote-context";
 import { useWorkspaceDraft } from "./use-workspace-draft";
 import { DiagnosticWorkspace } from "./diagnostic-workspace";
 import type { ClinicalDrafts } from "@/lib/diagnostic-clinical-draft";
@@ -82,7 +83,7 @@ type RepairOrderLookup = {
   stage: string;
   version: number;
   vehicle: { id?: string; make: string | null; model: string | null; vehicleNumber: string; vin: string | null; year: number | null };
-  customer: { displayName: string } | null;
+  customer: { id?: string; displayName: string } | null;
   ownerUser?: { id: string; name: string };
   serviceVisit: { concernSummary: string };
 };
@@ -249,7 +250,7 @@ export function EnterpriseLaborGuideConsole({ presentation = "workspace", attach
   const router = useRouter();
   const guideView: LaborGuideView = "new";
   const explorerPresentation = presentation === "explorer";
-  const [explorerReviewOpen, setExplorerReviewOpen] = useState(!estimateRevision && (Boolean(initialExplorerSeed) || attachRepairOrderOnOpen));
+  const [explorerReviewOpen, setExplorerReviewOpen] = useState(Boolean(estimateRevision || initialExplorerSeed) || attachRepairOrderOnOpen);
   const [savedDraftTitle, setSavedDraftTitle] = useState("");
   const [leavingExplorer, setLeavingExplorer] = useState(false);
   const [sidebarSaveResult, setSidebarSaveResult] = useState<"saved" | "error" | null>(null);
@@ -291,7 +292,7 @@ export function EnterpriseLaborGuideConsole({ presentation = "workspace", attach
   const [lookupAttempt, setLookupAttempt] = useState(0);
   const partsRequestGeneration = useRef(0);
   const [selectedRepairOrder, setSelectedRepairOrder] = useState<ActiveRepairOrder | null>(activeRepairOrder);
-  const [manualDetails, setManualDetails] = useState<LaborGuideDetails>(emptyLaborGuideDetails);
+  const [manualDetails, setManualDetails] = useState<LaborGuideDetails>(initialExplorerSeed?.details ?? emptyLaborGuideDetails);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const contextCustomer = selectedRepairOrder?.customer ?? (manualDetails.customer || undefined);
   const contextVehicle = selectedRepairOrder?.vehicle.label ?? (manualDetails.vehicle || undefined);
@@ -795,6 +796,10 @@ export function EnterpriseLaborGuideConsole({ presentation = "workspace", attach
       setLookupFeedback(order.repairOrderNumber + " is already linked to this quote.");
       return;
     }
+    if (!selectedRepairOrder && !linkedQuoteMatchesOrder(manualDetails, order)) {
+      setLookupFeedback("This repair order belongs to a different linked customer or vehicle. Select the matching order, or review the customer and vehicle details before continuing.");
+      return;
+    }
     const hasWork = selectedRepairOrder || hasProposedQuote || evidenceDrafts.length || Object.keys(clinical).length || estimateAttempt || Object.values(laborReview).some(Boolean);
     if (!hasWork) {
       applyRepairOrder(order);
@@ -833,6 +838,10 @@ export function EnterpriseLaborGuideConsole({ presentation = "workspace", attach
 
   async function attachProposedWork(order: RepairOrderLookup) {
     if (busy || draft.saving || openingPreview) return;
+    if (!linkedQuoteMatchesOrder(manualDetails, order)) {
+      setEstimateError("Select a repair order for the linked customer and vehicle.");
+      return;
+    }
     setBusy(true);
     partsRequestGeneration.current += 1;
     try {
@@ -1135,7 +1144,8 @@ export function EnterpriseLaborGuideConsole({ presentation = "workspace", attach
           method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(attempt.body),
         });
         if (!saved.result?.id) throw new Error("The save response was incomplete. Retry the same save.");
-        router.push(`/service-documents?${new URLSearchParams({ repairOrderId: selectedRepairOrder.id, sourceId: saved.result.id, workspace: "1" })}`);
+        const sourceReturn = returnTo ? new URL(returnTo, window.location.origin).searchParams.get("returnTo") : null;
+        router.push(`/service-documents?${new URLSearchParams({ repairOrderId: selectedRepairOrder.id, sourceId: saved.result.id, workspace: "1", ...(sourceReturn ? { returnTo: sourceReturn } : {}) })}`);
         return;
       }
       const planning = estimateAttempt?.fingerprint === fingerprint ? null : await request<{ version: number }>(`/api/repair-orders/${encodeURIComponent(selectedRepairOrder.id)}/planning`);
@@ -1292,9 +1302,9 @@ export function EnterpriseLaborGuideConsole({ presentation = "workspace", attach
         {!selectedRepairOrder ? <LaborGuideVehicleEntry vin={manualDetails.vin} /> : null}
         <Link href="/vehicles/repair-orders?intakeSource=WALK_IN&returnTo=%2Fdiagnostics%2Flabor-guide" target="_blank" rel="noopener noreferrer"><Plus />Check in vehicle in a new tab</Link>
       </section>
-      {!selectedRepairOrder ? <p id="labor-guide-add-vehicle-help">Vehicle missing? Add it in a new tab without leaving this estimate. Complete check-in there, then select the new repair order in this page&apos;s lookup to continue. Adding a vehicle does not authorize repairs.</p> : null}
+      {!selectedRepairOrder ? <p id="labor-guide-add-vehicle-help">Save a preliminary quote without checking in the vehicle. When the vehicle arrives, select its matching repair order to continue to an official estimate.</p> : null}
       {lookupFeedback ? <div className={styles.lookupFeedback}><p role="status">{lookupFeedback}</p>{lookupFeedback.startsWith("Repair-order lookup failed") && <button type="button" onClick={() => { setLookupFeedback("Searching open repair orders…"); setLookupAttempt(attempt => attempt + 1); }}>Retry lookup</button>}</div> : null}
-      {detailsOpen && !selectedRepairOrder ? <LaborGuideDetailsForm value={manualDetails} onApply={value => { setManualDetails(value); setDetailsOpen(false); setNotice("Vehicle and customer details applied to this page. No repair order or check-in was created."); }} onCancel={() => setDetailsOpen(false)} /> : null}
+      {detailsOpen && !selectedRepairOrder ? <LaborGuideDetailsForm value={manualDetails} onApply={value => { setManualDetails(value); setDetailsOpen(false); setNotice("Vehicle and customer details applied to this quote. No repair order or check-in was created."); }} onCancel={() => setDetailsOpen(false)} /> : null}
       {lookupResults.length ? <section className={styles.lookupResults} aria-label="Repair order lookup results">{lookupResults.map((order) => <button key={order.id} disabled={busy || draft.saving || Boolean(pendingSwitch)} onClick={() => selectRepairOrder(order)} type="button"><strong>{[order.vehicle.year, order.vehicle.make, order.vehicle.model].filter(Boolean).join(" ") || order.vehicle.vehicleNumber}</strong><span>{order.customer?.displayName ?? "Internal"} · {order.repairOrderNumber}</span><small>{order.serviceVisit.concernSummary}</small><span>Select repair order for estimate →</span></button>)}</section> : null}
 
     </>
@@ -1311,8 +1321,9 @@ export function EnterpriseLaborGuideConsole({ presentation = "workspace", attach
       {estimateRevision && <section aria-label="Estimate revision">
         <h2>Revise estimate v{estimateRevision.version}</h2>
         <p>Save the updated labor and parts as a new estimate for customer approval.</p>
+        {estimateRevision.existingJobs && <p role="status">Existing jobs remain recorded while this estimate is edited. When the revision is approved, matching work carries forward; changed or removed work is superseded and remains in history. New work needs a new job and readiness checks.</p>}
         <label>Reason for revision <input maxLength={350} value={revisionReason} disabled={busy} onChange={event => setRevisionReason(event.target.value)} /></label>
-        {estimateRevision.discountCents > 0 && <label>Discount ($) <input type="number" min="0" step="0.01" value={discountCents / 100} disabled={busy} onChange={event => setDiscountCents(Math.max(0, Math.round(Number(event.target.value) * 100)))} /></label>}
+        <label>Discount ($) <input type="number" min="0" step="0.01" value={discountCents / 100} disabled={busy} onChange={event => setDiscountCents(Math.max(0, Math.round(Number(event.target.value) * 100)))} /></label>
       </section>}
       {connectedExplorer && !estimateRevision && <ServiceChargesEditor laborCents={Math.round(laborTotal * 100)} charges={serviceCharges} suppliesTaxable={suppliesTaxable} discountCents={discountCents} subtotalCents={Math.round(subtotal * 100)} onDiscount={setDiscountCents} busy={busy || draft.saving} onChange={setServiceCharges} onSuppliesTaxable={setSuppliesTaxable} />}
       {connectedExplorer && <label>Tax rate (%) <input aria-label="Estimate tax rate" aria-invalid={taxRateInvalid || undefined} aria-describedby={taxRateInvalid ? "estimate-tax-error" : undefined} disabled={busy || draft.saving || openingPreview} type="number" min="0" max="30" step="0.001" value={estimateControls.pricing.taxRatePercent ?? ""} onChange={event => setEstimateControls(current => ({ ...current, pricing: { ...current.pricing, taxRatePercent: event.target.value === "" ? null : Number(event.target.value) } }))} />{taxRateInvalid && <small id="estimate-tax-error" role="alert">Enter a tax rate between 0% and 30%.</small>}</label>}
@@ -1390,7 +1401,7 @@ export function EnterpriseLaborGuideConsole({ presentation = "workspace", attach
           {initialNotice && <p role="alert">{initialNotice}</p>}
         </div>,
         toolbar: <>
-          <GuideRepairHistory initialVehicleId={selectedRepairOrder?.vehicle.id} />
+          <GuideRepairHistory initialVehicleId={selectedRepairOrder?.vehicle.id ?? manualDetails.vehicleId} />
           {notice && <div className={styles.notice} role="status">{notice}</div>}
           {leavingExplorer && <p role="status">Saving your draft before opening the next workspace…</p>}
           {explorerReviewOpen && !estimateRevision && draftTools}
@@ -1403,7 +1414,7 @@ export function EnterpriseLaborGuideConsole({ presentation = "workspace", attach
 
   return (
     <>
-    <DiagnosticWorkspace initialSection="Estimate" clinical={clinical} onClinicalChange={setClinical} onClinicalPersist={async value => { const saved = await draft.save({ ...workspaceContent, clinical: value }); if (saved) setClinical(value); return saved; }} vehicle={contextVehicle} customer={contextCustomer} vin={contextVin} concern={contextConcern} repairOrderId={selectedRepairOrder?.id} repairOrderNumber={selectedRepairOrder?.repairOrderNumber} onSave={draft.save} onSaveBeforeNavigation={draft.saveBeforeNavigation} onFindDrafts={() => draft.refresh().catch(error => setNotice(error.message))} saveStatus={draft.status} returnTo={returnTo} returnLabel={returnLabel} feedback={<><GuideRepairHistory initialVehicleId={selectedRepairOrder?.vehicle.id} />{notice ? <div className={styles.notice} role="status">{notice}</div> : null}</>} tools={draftTools}>
+    <DiagnosticWorkspace initialSection="Estimate" clinical={clinical} onClinicalChange={setClinical} onClinicalPersist={async value => { const saved = await draft.save({ ...workspaceContent, clinical: value }); if (saved) setClinical(value); return saved; }} vehicle={contextVehicle} customer={contextCustomer} vin={contextVin} concern={contextConcern} repairOrderId={selectedRepairOrder?.id} repairOrderNumber={selectedRepairOrder?.repairOrderNumber} onSave={draft.save} onSaveBeforeNavigation={draft.saveBeforeNavigation} onFindDrafts={() => draft.refresh().catch(error => setNotice(error.message))} saveStatus={draft.status} returnTo={returnTo} returnLabel={returnLabel} feedback={<><GuideRepairHistory initialVehicleId={selectedRepairOrder?.vehicle.id ?? manualDetails.vehicleId} />{notice ? <div className={styles.notice} role="status">{notice}</div> : null}</>} tools={draftTools}>
       <div className={styles.console} aria-label="Estimate editor">
       {worksheet}
       <details><summary>Additional guide tools</summary><nav aria-label="Labor guide experience"><span>Catalog tools for this guide.</span>{canOverrideLaborRate && <> · <Link href="/diagnostics/labor-evidence">Actual labor evidence</Link> · <Link href="/diagnostics/labor-readiness">Pilot readiness</Link></>}</nav></details>

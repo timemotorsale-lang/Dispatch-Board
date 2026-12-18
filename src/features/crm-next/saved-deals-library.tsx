@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, FolderOpen, FileText, RefreshCw, Search } from "lucide-react";
 import { SALES_DOCUMENT_PATHWAYS } from "@/lib/sales-document-pathways";
+import { dealOperationalStatus } from "@/lib/deal-operational-status";
 import { SAVED_DEAL_STATUSES } from "@/lib/saved-deal-status";
 import styles from "./deal-draft-workspace.module.css";
 import { DEAL_GROUPS, dealGroup } from "@/lib/deal-dashboard";
@@ -15,7 +16,7 @@ import { DEAL_WORK_VIEWS } from "@/lib/deal-dashboard-enterprise";
 import { DealHomeQuickLinks } from "./deal-home-quick-links";
 import { dealTimeShortcut } from "@/lib/deal-workspace-navigation";
 import overviewStyles from "./deal-workspace-overview.module.css";
-import { DealRowActions, DealRowStatus, type DealLibraryRow } from "./deal-row-controls";
+import { DealOperationalBadge, DealRowActions, DealRowStatus, type DealLibraryRow } from "./deal-row-controls";
 import { DEAL_WORK_AREAS, DEAL_AREA_HELP, dealAreaAfterPathwayChange, isDealWorkArea, type DealWorkArea } from "@/lib/deal-work-areas";
 import { moneyLabel } from "@/lib/money-resources";
 import { DealRepairHistory } from "./deal-repair-history";
@@ -122,7 +123,7 @@ export function SavedDealsLibrary({ onOpen, disabled, refreshKey, title = "Saved
   function selectBucket(value: string) { if (section === "overview" || section === "report") { setRentalStage("ALL"); setArea(value === "paperwork" || value === "aging" || value === "funding" ? "sold" : value === "returns" ? "rentals" : "all"); } setBucket(value); setSection("work"); setStatus("ALL"); setPage(1); }
   function exportVisible() {
     if (!data) return;
-    const rows = [["Deal", "Customer", "Vehicle", "Pathway", "Stage", "Next action", "Owner", "Due", "Updated"], ...data.items.map(row => [row.dealNumber || row.id, row.customerName, row.vehicleReference, SALES_DOCUMENT_PATHWAYS[row.pathway as keyof typeof SALES_DOCUMENT_PATHWAYS], row.stage || SAVED_DEAL_STATUSES[row.status], row.nextAction || "", row.ownerName || "", row.dueAt || "", row.updatedAt])];
+    const rows = [["Deal", "Customer", "Vehicle", "Pathway", "Deal status", "Stage", "Next action", "Owner", "Due", "Updated"], ...data.items.map(row => [row.dealNumber || row.id, row.customerName, row.vehicleReference, SALES_DOCUMENT_PATHWAYS[row.pathway as keyof typeof SALES_DOCUMENT_PATHWAYS], (row.operationalStatus ?? dealOperationalStatus(row)).label, row.stage || SAVED_DEAL_STATUSES[row.status], row.nextAction || "", row.ownerName || "", row.dueAt || "", row.updatedAt])];
     const url = URL.createObjectURL(new Blob([rows.map(row => row.map(csvCell).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" }));
     const anchor = document.createElement("a"); anchor.href = url; anchor.download = `deal-visible-rows-page-${page}.csv`; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
@@ -199,11 +200,12 @@ export function SavedDealsLibrary({ onOpen, disabled, refreshKey, title = "Saved
       <div className={styles.commands}><button disabled={archiveBusy} onClick={() => void archiveDuplicate()}>{archiveBusy ? "Archiving…" : "Confirm archive"}</button><button disabled={archiveBusy} onClick={() => setArchiving(null)}>Cancel</button></div>
     </dialog> : null}
     {loading ? <p role="status">Loading saved deals...</p> : section !== "report" && !error && !data?.items.length ? <p>No saved deals match this category or search.</p> : null}
-    {!loading && !error && section !== "report" && data?.items.length ? <div className={`${styles.tableWrap} ${dashboard ? styles.compact : ""}`}><table><thead><tr><th>Customer / Deal</th><th>Vehicle</th><th>Revenue Path</th><th>Status / Next action</th><th>Owner / Due</th><th>Actions</th></tr></thead><tbody>{data.items.map((deal) => <tr key={deal.id}>
+    {!loading && !error && section !== "report" && data?.items.length ? <div className={`${styles.tableWrap} ${dashboard ? styles.compact : ""}`}><table><thead><tr><th>Customer / Deal</th><th>Vehicle</th><th>Revenue Path</th>{dashboard && <th>Deal status</th>}<th>{dashboard ? "Progress / Next action" : "Status / Next action"}</th><th>Owner / Due</th><th>Actions</th></tr></thead><tbody>{data.items.map((deal) => <tr key={deal.id}>
       <td data-label="Customer / Deal"><strong>{deal.customerName}</strong>{deal.dealNumber ? <small>{deal.dealNumber}</small> : null}{dashboard && (deal.soldDate ? <small>Sold {deal.soldDate}</small> : deal.indicators && <small>{deal.indicators.ageDays} days open</small>)}{dashboard && area === "accounts" && section === "work" && <><small>Recorded outstanding: {deal.indicators?.financials?.outstandingCents == null ? "Not recorded" : moneyLabel(deal.indicators.financials.outstandingCents)}</small></>}</td>
       <td data-label="Vehicle"><span className={styles.truncate} title={deal.vehicleReference}>{deal.vehicleReference || "Not assigned"}</span>{deal.rental && <small>{deal.rental.occupancy}</small>}</td>
       <td data-label="Revenue Path">{SALES_DOCUMENT_PATHWAYS[deal.pathway as keyof typeof SALES_DOCUMENT_PATHWAYS] ?? deal.pathway}</td>
-      <td data-label="Status / Next action">{dashboard ? <DealRowStatus deal={deal} onDetails={() => { setDetailsTab(deal.rental ? "Rental" : deal.outstandingItems?.length ? "Completion" : "Documents"); setDetails(deal); }} /> : <span className={styles.badge} data-status={deal.status}>{deal.stage || SAVED_DEAL_STATUSES[deal.status] || deal.status}</span>}</td>
+      {dashboard && <td data-label="Deal status"><DealOperationalBadge deal={deal} /></td>}
+      <td data-label={dashboard ? "Progress / Next action" : "Status / Next action"}>{dashboard ? <DealRowStatus deal={deal} onDetails={() => { setDetailsTab(deal.rental ? "Rental" : deal.outstandingItems?.length ? "Completion" : "Documents"); setDetails(deal); }} /> : <span className={styles.badge} data-status={deal.status}>{deal.stage || SAVED_DEAL_STATUSES[deal.status] || deal.status}</span>}</td>
       <td data-label="Owner / Due">{dashboard ? <><span>{deal.ownerName || "Unassigned"}</span><small>{deal.rental ? `Due back · ${rentalTime(deal.rental.dueBack)}` : deal.dueAt ? new Date(deal.dueAt).toLocaleString() : "No due date"}</small></> : new Date(deal.updatedAt).toLocaleString()}</td>
       <td>{dashboard ? <DealRowActions deal={deal} canManage={Boolean(data.dashboard?.canManage)} canChangeStatus={data.dashboard?.canChangeStatus !== false} disabled={disabled} archiveBusy={archiveBusy} onOpen={() => onOpen(deal.draftId || deal.id)} onDetails={tab => { setDetailsTab(tab); setDetails(deal); }} onLifecycle={action => setLifecycle({ deal, action })} onArchive={() => { setError(""); setMessage(""); setArchiving(deal); }} /> : <>
         <div className={styles.commands}>{(deal.draftId || !deal.jacketId) && deal.indicators?.canEdit !== false ? <button aria-label={`Open deal for ${deal.customerName}`} disabled={disabled} onClick={() => onOpen(deal.draftId || deal.id)}><FolderOpen size={16} />Continue</button> : null}{deal.jacketId ? <Link aria-label={`Open packet for ${deal.customerName}`} href={`/sales-documents?jacketId=${encodeURIComponent(deal.jacketId)}`}><FileText size={16} />Open packet</Link> : null}</div>

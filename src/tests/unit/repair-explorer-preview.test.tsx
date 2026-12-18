@@ -57,6 +57,7 @@ describe("Repair Explorer preview", () => {
     expect(html).toContain("Find saved repair work");
     expect(html).toContain("Labor Guide");
     expect(html).toContain("Your estimate starts here");
+    expect(html).toContain("Add customer &amp; vehicle");
     expect(html).toContain('href="/my-tasks"');
     expect(html).toContain("Preliminary work · no repair order selected");
     expect(html).not.toContain("2019 Ford F-150");

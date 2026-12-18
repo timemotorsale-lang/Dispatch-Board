@@ -73,27 +73,40 @@ async function resolveNavigationFixtureReminder(page: Page) {
 
 test("desktop Command Center and mobile home navigation launch Reports", async ({ page }) => {
   await login(page, "morgan.manager@local.test");
+  // The reminder can arrive asynchronously after a route has already rendered.
+  // Resolve it through the real UI at action time, including on Sales Documents.
+  await page.addLocatorHandler(page.getByRole("dialog", { name: "Operating rhythm reminder", exact: true }), async dialog => {
+    await dialog.getByRole("textbox").fill("Isolated navigation test: reviewing the reporting console, not starting an operational workday.");
+    await dialog.getByRole("button", { name: "Save reason", exact: true }).click();
+  });
+  await page.addLocatorHandler(page.getByRole("status", { name: "Operating rhythm reminder", exact: true }), async toast => {
+    const snooze = toast.getByRole("button", { name: "Remind me in 15", exact: true });
+    if (await snooze.isVisible()) await snooze.click();
+    else await toast.getByRole("button", { name: "Dismiss reminder", exact: true }).click();
+  });
   await page.goto("/sales-documents");
   await expect(page.getByRole("heading", { name: "Sales Documents", exact: true })).toBeVisible();
   await page.getByRole("link", { name: "Command Center Home", exact: true }).click();
   await expect(page).toHaveURL(/\/command-center$/, { timeout: 30_000 });
   await expect(page.getByRole("heading", { name: "Command Control Center", exact: true })).toBeVisible();
-  await resolveNavigationFixtureReminder(page);
   const consoles = page.locator(".ccc-home-console-grid");
   await expect(consoles.locator('a[href="/command-center"]')).toHaveCount(0);
   await page.screenshot({ path: "test-results/reporting-command-center-desktop.png", fullPage: true });
   await consoles.getByRole("link", { name: /^Reports/ }).click();
   await expect(page).toHaveURL(/\/reports(?:\?[^#]*)?$/, { timeout: 30_000 });
   await expect(page.getByRole("button", { name: "Team Reports", exact: true })).toBeVisible();
-  await resolveNavigationFixtureReminder(page);
   await page.setViewportSize({ width: 390, height: 844 });
   // Phones expose the operational launcher instead of the desktop CCC link.
   await page.getByRole("link", { name: "Mobile home", exact: true }).click();
   await expect(page).toHaveURL(/\/\?view=mobile$/, { timeout: 30_000 });
   await page.getByRole("region", { name: "Mobile operational launcher" }).getByRole("link", { name: /Today's Board/ }).click();
   await expect(page).toHaveURL(/\/board(?:\?[^#]*)?$/, { timeout: 30_000 });
-  await resolveNavigationFixtureReminder(page);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  // Cold development route compilation may briefly replace the document.
+  // Retry the unchanged overflow assertion against the settled board page.
+  await expect(async () => {
+    await expect(page).toHaveURL(/\/board(?:\?[^#]*)?$/, { timeout: 5_000 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  }).toPass({ timeout: 15_000 });
   await page.screenshot({ path: "test-results/reporting-command-center-mobile.png", fullPage: true });
   await page.getByRole("button", { name: "Open navigation", exact: true }).click();
   await page.locator(".console-sidebar-navigation").getByRole("link", { name: "Reports", exact: true }).click();

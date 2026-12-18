@@ -112,7 +112,21 @@ describe("workday workbook engines", () => {
 
     expect(planning.score).toBe(0);
     expect(planning.status).toBe("NEEDS_SUPPORT");
-    expect(planning.staffGuidance).toBe("Add the top three outcomes before work gets busy.");
+    expect(planning.staffGuidance).toBe("Add one outcome to start the day. Aim for at least three today.");
+  });
+
+  it.each([1, 2, 3, 4])("keeps the daily outcome target advisory with %i outcomes", count => {
+    const item = workbook().dailyFocusItems[0];
+    const planning = buildDailyPlanningEngine(workbook({
+      dailyFocusItems: Array.from({ length: count }, (_, index) => ({
+        ...item, id: `focus-${index}`, outcome: `Outcome ${index}`,
+        riskLevel: WorkdayRiskLevel.NONE, supportNeeded: ""
+      }))
+    }));
+    expect(planning.focusItemCount).toBe(count);
+    expect(planning.staffGuidance).toBe(count < 3
+      ? "Add the remaining outcomes as your day develops to reach at least three."
+      : "Today's focus is clear. Work from the highest-priority outcome first.");
   });
 
   it("tracks execution across focus, checklist, quick updates, and task conversions", () => {
