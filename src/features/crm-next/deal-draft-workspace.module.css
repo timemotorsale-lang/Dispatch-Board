@@ -61,12 +61,13 @@
 .library th, .library td { padding: 12px 8px; text-align: left; border-bottom: 1px solid #dce3e9; vertical-align: middle; }
 .library .compact table { table-layout: fixed; min-width: 900px; font-size: 12px; }
 .library .compact th, .library .compact td { padding: 6px 8px; font-size: 12px; line-height: 1.25; }
-.library .compact th:nth-child(1) { width: 16%; }
-.library .compact th:nth-child(2) { width: 19%; }
-.library .compact th:nth-child(3) { width: 11%; }
-.library .compact th:nth-child(4) { width: 22%; }
-.library .compact th:nth-child(5) { width: 12%; }
-.library .compact th:nth-child(6) { width: 20%; }
+.library .compact th:nth-child(1) { width: 15%; }
+.library .compact th:nth-child(2) { width: 17%; }
+.library .compact th:nth-child(3) { width: 10%; }
+.library .compact th:nth-child(4) { width: 12%; }
+.library .compact th:nth-child(5) { width: 20%; }
+.library .compact th:nth-child(6) { width: 11%; }
+.library .compact th:nth-child(7) { width: 15%; }
 .library .compact .commands svg { display: none; }
 .library .compact button, .library .compact a { white-space: nowrap; font-size: 12px; padding: 5px 6px; }
 .library .metrics strong { font-size: 24px; line-height: 1.2; }
@@ -144,3 +145,9 @@
 .library .compact .rowStatus { font-size: 12px; line-height: 1.35; }
 .library .compact td small { font-size: 11px; line-height: 1.35; }
 .rowPopoverPanel .rowProgress dt, .rowPopoverPanel .rowProgress dd { font-size: 12px; line-height: 1.35; margin: 0; }
+
+.operationalBadge { display: inline-block; border-radius: 5px; padding: 4px 7px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; background: #edf1f5; color: #34465b; }
+.operationalBadge[data-tone="active"] { background: #dce9ff; color: #234a88; }
+.operationalBadge[data-tone="success"] { background: #dcefe2; color: #195333; }
+.operationalBadge[data-tone="warning"] { background: #fff2c2; color: #725400; }
+.operationalBadge[data-tone="danger"] { background: #fae6e6; color: #8f3038; }

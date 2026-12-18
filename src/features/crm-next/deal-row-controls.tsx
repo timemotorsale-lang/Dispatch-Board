@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
+import { dealOperationalStatus, type DealOperationalStatus } from "@/lib/deal-operational-status";
 import { dealGroup } from "@/lib/deal-dashboard";
 import { dealDocumentHref, soldDealPaperworkHref, type DealWorkIndicators } from "@/lib/deal-dashboard-enterprise";
 import { SAVED_DEAL_STATUSES, type SavedDealStatus } from "@/lib/saved-deal-status";
@@ -10,8 +11,12 @@ import { DealRowPopover } from "./deal-row-popover";
 import type { DealLifecycleAction } from "./deal-lifecycle-dialog";
 import styles from "./deal-draft-workspace.module.css";
 
-export type DealLibraryRow = { id: string; draftId?: string | null; draftRevision?: number | null; jacketId?: string | null; dealNumber?: string | null; packetState?: string | null; customerId?: string | null; customerName: string; vehicleReference: string; pathway: string; status: SavedDealStatus; updatedAt: string; ownerName?: string; nextAction?: string; dueAt?: string | null; taskHref?: string | null; dealStage?: string | null; stage?: string; soldDate?: string | null; outstandingItems?: string[]; documentsReady?: number; documentsTotal?: number; documentChecklist?: Array<{ id: string; label: string; phase: string; status: string }>; indicators?: DealWorkIndicators; rental?: RentalWork | null };
+export type DealLibraryRow = { operationalStatus?: DealOperationalStatus; id: string; draftId?: string | null; draftRevision?: number | null; jacketId?: string | null; dealNumber?: string | null; packetState?: string | null; customerId?: string | null; customerName: string; vehicleReference: string; pathway: string; status: SavedDealStatus; updatedAt: string; ownerName?: string; nextAction?: string; dueAt?: string | null; taskHref?: string | null; dealStage?: string | null; stage?: string; soldDate?: string | null; outstandingItems?: string[]; documentsReady?: number; documentsTotal?: number; documentChecklist?: Array<{ id: string; label: string; phase: string; status: string }>; indicators?: DealWorkIndicators; rental?: RentalWork | null };
 export function dealRowStatus(deal: DealLibraryRow) { return deal.rental?.status ?? (deal.stage === "Completed" && deal.status === "SOLD" ? "Sold · finalized" : deal.status === "SOLD" && !deal.stage ? "Sold · paperwork pending" : deal.stage || SAVED_DEAL_STATUSES[deal.status] || deal.status); }
+export function DealOperationalBadge({ deal }: { deal: DealLibraryRow }) {
+  const status = deal.operationalStatus ?? dealOperationalStatus(deal);
+  return <span className={styles.operationalBadge} data-tone={status.tone}>{status.label}</span>;
+}
 export function DealRowStatus({ deal, onDetails }: { deal: DealLibraryRow; onDetails: () => void }) {
   const repair = deal.pathway === "repairs";
   const use = dealGroup(deal.pathway) === "USE" || Boolean(deal.rental);

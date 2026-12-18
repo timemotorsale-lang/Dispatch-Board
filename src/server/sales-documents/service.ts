@@ -204,7 +204,7 @@ function soldPaperworkTypeAllowed(jacket: Jacket, type: string) {
   return type === "supplemental" || requirements(jacket).some(item => item.id === type && item.phase === "CLOSING");
 }
 
-export async function saveSalesDocument(actor: AuthenticatedUser | null, id: string, input: { bytes: Uint8Array; fileName: string; contentType: string; documentType: string; generated?: boolean; generationFingerprint?: string; signed?: boolean; expectedRevision?: number; soldDraftId?: string; captureMethod?: "DOCUMENT_SCAN" }) {
+export async function saveSalesDocument(actor: AuthenticatedUser | null, id: string, input: { bytes: Uint8Array; fileName: string; contentType: string; documentType: string; generated?: boolean; generationFingerprint?: string; signed?: boolean; expectedRevision?: number; soldDraftId?: string; captureMethod?: "DOCUMENT_SCAN" | "VEHICLE_CONDITION" }) {
   const user = requireSalesDocumentsUser(actor);
   const jacket = await findJacket(id);
   const documentType = normalizeSalesDocumentType(text(input.documentType)) || "supplemental";
@@ -212,6 +212,13 @@ export async function saveSalesDocument(actor: AuthenticatedUser | null, id: str
     throw new SalesDocumentsError("Attach the completed official Secure POA to a sales or lease jacket with a linked customer and VIN.");
   }
   async function checkUploadScope(db: Transaction, current: Jacket) {
+    if (input.captureMethod === "VEHICLE_CONDITION") {
+      const phase = view(current).phase;
+      const requiredType = phase === "CHECKOUT" ? "release-condition" : phase === "RETURN" ? "return-condition" : null;
+      if (!requiredType || documentType !== requiredType || !requirements(current).some(item => item.id === requiredType && item.phase === phase) || !Number.isInteger(input.expectedRevision)) throw new SalesDocumentsError("Open the current checkout or return inspection and refresh before saving.", 409);
+      if (current.state === "CLOSED" || current.state === "DELIVERED_FUNDING_PENDING" || current.state === "UNWIND_PENDING") throw new SalesDocumentsError("This inspection is locked. Open an authorized correction first.", 409);
+    }
+
     if (current.state === "CLOSED" && !input.generated && input.soldDraftId && Number.isInteger(input.expectedRevision)) {
       await requireLinkedSoldPaperwork(db, current, user, input.soldDraftId);
       if (!soldPaperworkTypeAllowed(current, documentType)) throw new SalesDocumentsError("Choose a document type on this sold deal's checklist.");
@@ -224,7 +231,7 @@ export async function saveSalesDocument(actor: AuthenticatedUser | null, id: str
   }
   const lateUpload = await checkUploadScope(prisma, jacket);
   if (!input.bytes.length || input.bytes.length > 25 * 1024 * 1024) throw new SalesDocumentsError("Choose a file up to 25 MB.");
-  if (input.captureMethod && (input.generated || input.contentType !== "application/pdf")) throw new SalesDocumentsError("Save document scans as a reviewed PDF.");
+  if (input.captureMethod && (input.generated || input.contentType !== "application/pdf")) throw new SalesDocumentsError("Save captured evidence as a PDF for staff review.");
   if (!input.generated) {
     const bytes = Buffer.from(input.bytes);
     if (input.contentType === "application/pdf") {
@@ -273,7 +280,7 @@ export async function saveSalesDocument(actor: AuthenticatedUser | null, id: str
       return;
     }
     await db.documentLibraryDocument.create({ data: { ...file, id: documentId, organizationId: jacket.organizationId, ownerType: "SALE", ownerId: id, ownerLabel: jacket.customerName, documentType, status: "PENDING_REVIEW", sensitivity: "CONFIDENTIAL", source: input.generated ? "GENERATED" : "MANUAL_UPLOAD", retentionCategory: "SALE_DEAL_PACKET", currentVersionId: versionId, classificationSnapshot, createdByUserId: user.id, versions: { create: versionRecord }, packetLinks: { create: { organizationId: jacket.organizationId, packetId: jacket.packetId, linkedByUserId: user.id } } } });
-    await audit(db, current, user, appended ? "DOCUMENT_ADDED_AFTER_FINALIZATION" : "DOCUMENT_SAVED", `${input.fileName} saved as ${input.generated ? "working form" : input.captureMethod ? "scanned PDF pending review" : "uploaded document"}.`);
+    await audit(db, current, user, appended ? "DOCUMENT_ADDED_AFTER_FINALIZATION" : "DOCUMENT_SAVED", `${input.fileName} saved as ${input.generated ? "working form" : input.captureMethod === "VEHICLE_CONDITION" ? "vehicle condition PDF pending review" : input.captureMethod ? "scanned PDF pending review" : "uploaded document"}.`);
   });
   return getSalesDocumentJacket(user, id);
 }

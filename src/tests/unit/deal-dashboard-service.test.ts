@@ -17,6 +17,21 @@ import { salesDocumentRequirements } from "@/lib/sales-document-pathways";
 const actor = { id: "staff-1", name: "Staff", isActive: true } as AuthenticatedUser;
 const row = (id: string, status = "IN_PROGRESS") => ({ id, draftId: id, draftRevision: 1, jacketId: null, customerId: "customer-1", ownerId: actor.id, ownerName: actor.name, customerName: "Buyer", pathway: "retail-sale", status, packetState: null, createdAt: new Date("2026-10-01"), updatedAt: new Date("2026-11-01"), statusHistory: [] });
 describe("scoped deal dashboard", () => {
+  it("separates test-drive custody from finalized checkout paperwork", async () => {
+    mocks.query.mockResolvedValue([{ ...row("drive"), pathway: "test-drive", jacketId: "drive-packet", packetState: "CHECKED_OUT" }]);
+    mocks.jackets.mockResolvedValue([{ id: "drive-packet", requirements: [], versions: [{ phase: "CHECKOUT", disposition: "CHECKED_OUT" }], packet: { documents: [] } }]);
+    const load = () => buildDealDashboard(actor, Prisma.sql`SELECT 1`, new URLSearchParams("area=drives"));
+    const booking = { contextId: "drive", agreementJacketId: "drive-packet", status: "CHECKED_OUT", checkedOutAt: new Date(Date.now() - 60000), expectedReturnAt: new Date(Date.now() + 3600000), returnedAt: null };
+    expect((await load()).items[0].operationalStatus).toEqual({ label: "Handoff unconfirmed", tone: "warning" });
+    mocks.bookings.mockResolvedValue([booking]);
+    expect((await load()).items[0]).toMatchObject({ operationalStatus: { label: "Test drive out", tone: "active" } });
+    mocks.bookings.mockResolvedValue([{ ...booking, expectedReturnAt: new Date(Date.now() - 1000) }]);
+    expect((await load()).items[0].operationalStatus?.label).toBe("Test drive overdue");
+    mocks.bookings.mockResolvedValue([{ ...booking, status: "RETURNED_REVIEW", returnedAt: new Date() }]);
+    expect((await load()).items[0].operationalStatus?.label).toBe("Returned · review");
+    mocks.bookings.mockResolvedValue([{ ...booking, status: "RETURNED", returnedAt: new Date() }]);
+    expect((await load()).items[0].operationalStatus?.label).toBe("Returned");
+  });
   it("uses the accepted repair invoice version to show the same no-charge state as the packet", async () => {
     const requirements = salesDocumentRequirements("repairs");
     requirements.find(item => item.id === "payment-proof")!.noChargeRepair = { invoiceId: "invoice", invoiceVersionId: "invoice-v1", by: "manager", at: "2026-11-28" };

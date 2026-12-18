@@ -51,6 +51,14 @@ describe("Sales Documents closing controls", () => {
     }
     expect(closingChecklist(requirements, [document()], "CHECKOUT")[0].ready).toBe(true);
   });
+  it("keeps captured condition reports pending until reviewed and separates checkout from return", () => {
+    const requirements = salesDocumentRequirements("test-drive");
+    const inspection = document({ type: "release-condition", reviewed: false, signed: false });
+    const checkout = (docs: JacketDocument[]) => closingChecklist(requirements, docs, "CHECKOUT").find(item => item.id === "release-condition");
+    expect(checkout([inspection])?.ready).toBe(false);
+    expect(checkout([{ ...inspection, reviewed: true }])?.ready).toBe(true);
+    expect(closingChecklist(requirements, [{ ...inspection, reviewed: true }], "RETURN").find(item => item.id === "return-condition")?.ready).toBe(false);
+  });
   it("does not reuse older approval when a replacement is pending review", () => {
     const checklist = closingChecklist(salesDocumentRequirements("daily-rental"), [document({ id: "replacement", reviewed: false }), document({ id: "old" })], "CHECKOUT");
     expect(checklist[0].ready).toBe(false);
