@@ -10,12 +10,13 @@ import styles from "./repair-workflow.module.css";
 
 type Attachment = { id: string; fileName: string; status: string; downloadUrl: string | null; version: number; legalHold: boolean; retentionUntil: string; canDelete: boolean };
 
-export function RepairOrderAttachments({ repairOrderId, repairOrderNumber, backHref, canUpload, canGovern, items }: {
+export function RepairOrderAttachments({ repairOrderId, repairOrderNumber, backHref, canUpload, canGovern, uploadBlockedReason, items }: {
   repairOrderId: string;
   repairOrderNumber: string;
   backHref: string;
   canUpload: boolean;
   canGovern: boolean;
+  uploadBlockedReason?: string | null;
   items: Attachment[];
 }) {
   const router = useRouter();
@@ -108,7 +109,7 @@ export function RepairOrderAttachments({ repairOrderId, repairOrderNumber, backH
       {file && <div className={styles.attachmentSelection}><span role="status">Selected: {file.name}</span><button type="button" disabled={busy} onClick={() => { setFile(null); retryKey.current = ""; setFeedback(null); }}>Remove selection</button></div>}
       <button className={styles.primaryAction} disabled={!file || busy} type="submit">{busy ? "Attaching…" : "Attach document or photo"}</button>
       <small>PDF, JPEG, PNG, or WebP up to 9 MB. Staff access only.</small>
-    </form> : <p>Uploads are not available for your role or this location.</p>}
+    </form> : <p role="status">Uploads are not available. {uploadBlockedReason ?? "Your role or location does not have upload access."}</p>}
     {canUpload && cameraOpen && <PhotoCamera titleText="Take repair order photo" onClose={() => setCameraOpen(false)} onPhoto={selectFile} />}
     {feedback && <p role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
     {items.length ? <ul>{items.map(item => <li key={item.id}>{item.downloadUrl

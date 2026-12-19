@@ -214,7 +214,7 @@ export function RepairWorkflowFrame({
         <Link href={shopView ? workbenchHref : returnTo ?? queueHref}>← {shopView ? "Return to Repair Workbench" : returnTo ? returnLabel ?? "Back to source" : "All Repair Orders"}</Link>
         <div className={styles.headerTitle}>
           <h1>{rapid ? "Rapid Shop Repair" : shopView ? "Repair stages" : "Repair Workbench"}</h1>
-          {canViewAttachments && canUploadAttachments && <Link className={styles.cameraShortcut} href={attachmentUploadHref} aria-label="Attach documents or take photos" title="Attach documents or take photos"><Camera size={20} aria-hidden="true" /></Link>}
+          {canViewAttachments && canUploadAttachments && <Link className={styles.cameraShortcut} href={attachmentUploadHref} aria-label="Attach documents or take photos" title="Attach documents or take photos"><Camera size={20} aria-hidden="true" /> Attach document / photo</Link>}
         </div>
         <strong>{vehicle} · {number}</strong>
         <p>{inventoryRecon ? "Inventory recon" : "Customer repair"} · {stock} · VIN {vin || "not recorded"}</p>

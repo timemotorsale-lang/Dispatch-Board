@@ -8,6 +8,13 @@ import type { AuthenticatedUser } from "@/server/auth/store";
 const user: AuthenticatedUser = { id: "staff", email: "staff@example.test", name: "Staff", isActive: true, roles: [], duties: { all: [], direct: [], roleDefaults: [] } };
 const now = new Date("2026-11-25T12:00:00Z");
 const grants = (capabilities: string[]) => capabilities.map(capability => ({ capability, effect: "ALLOW", locationId: "assigned-shop", validFrom: new Date("2026-01-01"), validTo: null, constraints: {} }));
+const shopFlags = () => [
+  { code: "VEHICLE_OPERATIONS_MASTER", locationId: null, mode: "OFF", rolloutPercent: 0 },
+  { code: "VEHICLE_OPERATIONS_MASTER", locationId: "assigned-shop", mode: "GENERAL", rolloutPercent: 100 },
+  { code: "SHOP_OPERATIONS", locationId: null, mode: "OFF", rolloutPercent: 0 },
+  { code: "SHOP_OPERATIONS", locationId: "assigned-shop", mode: "GENERAL", rolloutPercent: 100 },
+  { code: "VEHICLE_360", locationId: null, mode: "OFF", rolloutPercent: 0 },
+];
 
 describe("exact Shop & Recon access", () => {
   it("lets a location-only reader open an exact order at their shop without opening the whole queue", async () => {
@@ -30,15 +37,17 @@ describe("repair order attachment download", () => {
     const order = { id: "order", organizationId: "org", vehicleId: "vehicle", locationId: "assigned-shop" };
     const listRepairOrderAttachments = vi.fn().mockResolvedValue([]);
     const listCapabilityGrants = vi.fn().mockResolvedValue(grants(["REPAIR_ORDER_VIEW", "VEHICLE_EVIDENCE_VIEW", "VEHICLE_EVIDENCE_MANAGE"]));
-    const listFeatureFlags = vi.fn().mockResolvedValue(["VEHICLE_OPERATIONS_MASTER", "VEHICLE_360"].map(code => ({ code, locationId: null, mode: "GENERAL", rolloutPercent: 100 })));
+    const listFeatureFlags = vi.fn().mockResolvedValue(shopFlags());
     const context = { repository: { listRepairOrderAttachments } as never, foundationRepository: { listCapabilityGrants, listFeatureFlags } as never, now: () => now };
     await expect(getRepairOrderAttachments(user, order, false, context)).resolves.toMatchObject({ canView: true, canUpload: true, items: [] });
     expect(listRepairOrderAttachments).not.toHaveBeenCalled();
     await expect(getRepairOrderAttachments(user, order, true, context)).resolves.toMatchObject({ canView: true, canUpload: true });
     expect(listRepairOrderAttachments).toHaveBeenCalledWith(order);
+    const manager = { ...user, roles: ["General Manager"] };
+    await expect(getRepairOrderAttachments(manager, order, false, context)).resolves.toMatchObject({ canView: true, canUpload: true, canGovern: true });
     listFeatureFlags.mockResolvedValue([]);
-    await expect(getRepairOrderAttachments(user, order, false, context)).resolves.toMatchObject({ canView: true, canUpload: false });
-    listFeatureFlags.mockResolvedValue(["VEHICLE_OPERATIONS_MASTER", "VEHICLE_360"].map(code => ({ code, locationId: null, mode: "GENERAL", rolloutPercent: 100 })));
+    await expect(getRepairOrderAttachments(user, order, false, context)).resolves.toMatchObject({ canView: true, canUpload: false, uploadBlockedReason: expect.stringContaining("paused") });
+    listFeatureFlags.mockResolvedValue(shopFlags());
     listFeatureFlags.mockClear();
     listCapabilityGrants.mockResolvedValue(grants(["REPAIR_ORDER_VIEW", "VEHICLE_EVIDENCE_VIEW"]));
     await expect(getRepairOrderAttachments(user, order, false, context)).resolves.toMatchObject({ canView: true, canUpload: false });
@@ -74,7 +83,7 @@ it("applies the standard removal protection without an upload date and keeps ret
   } as never;
   const foundationRepository = {
     listCapabilityGrants: vi.fn().mockResolvedValue(grants(["REPAIR_ORDER_VIEW", "VEHICLE_EVIDENCE_VIEW", "VEHICLE_EVIDENCE_MANAGE"])),
-    listFeatureFlags: vi.fn().mockResolvedValue(["VEHICLE_OPERATIONS_MASTER", "VEHICLE_360"].map(code => ({ code, locationId: null, mode: "GENERAL", rolloutPercent: 100 }))),
+    listFeatureFlags: vi.fn().mockResolvedValue(shopFlags()),
   } as never;
   const form = new FormData();
   form.set("file", new File(["%PDF-1.7\n"], "inspection.pdf", { type: "application/pdf" }));
@@ -84,6 +93,18 @@ it("applies the standard removal protection without an upload date and keeps ret
   await uploadRepairOrderAttachment(user, "order", form, { ...context, now: () => new Date("2026-11-26T12:00:00Z") });
   expect(createEvidence.mock.calls[0][1].retentionUntil).toEqual(new Date("2029-11-25T23:59:59.999Z"));
   expect(createEvidence.mock.calls[0][0].requestHash).toBe(createEvidence.mock.calls[1][0].requestHash);
+});
+
+it("rejects uploads when the actual shop rollout is off even if Vehicle 360 is enabled", async () => {
+  const order = { id: "order", organizationId: "org", vehicleId: "vehicle", locationId: "assigned-shop" };
+  const createEvidence = vi.fn();
+  const repository = { findRepairOrderEvidenceContext: vi.fn().mockResolvedValue(order), createEvidence } as never;
+  const flags = shopFlags().map(flag => flag.code === "SHOP_OPERATIONS" ? { ...flag, mode: "OFF" } : flag.code === "VEHICLE_360" ? { ...flag, mode: "GENERAL" } : flag);
+  const foundationRepository = { listCapabilityGrants: vi.fn().mockResolvedValue(grants(["REPAIR_ORDER_VIEW", "VEHICLE_EVIDENCE_VIEW", "VEHICLE_EVIDENCE_MANAGE"])), listFeatureFlags: vi.fn().mockResolvedValue(flags) } as never;
+  const context = { organizationId: "org", repository, foundationRepository, now: () => now };
+  await expect(getRepairOrderAttachments(user, order, false, context)).resolves.toMatchObject({ canUpload: false });
+  await expect(uploadRepairOrderAttachment(user, order.id, new FormData(), context)).rejects.toThrow("Uploads are not enabled");
+  expect(createEvidence).not.toHaveBeenCalled();
 });
 
 it("does not delete bytes when a concurrent retention change wins the final write", async () => {
