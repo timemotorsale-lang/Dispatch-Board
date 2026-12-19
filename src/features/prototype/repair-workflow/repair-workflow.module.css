@@ -2,6 +2,10 @@
 .header { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: start; gap: 10px; border-bottom: 1px solid #ccd7e4; padding-bottom: 12px; }
 .headerWithPath { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
 .header h1 { font-size: 22px; margin: 4px 0; }
+.headerTitle { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.cameraShortcut, .attachmentOption { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px; padding: 7px 10px; border: 1px solid var(--line, #aabed0); border-radius: 6px; background: var(--surface, #fff); color: inherit; }
+.cameraShortcut { min-width: 40px; }
+.cameraShortcut:is(:hover, :focus-visible), .attachmentOption:is(:hover, :focus-visible) { background: var(--surface-soft, #edf3fa); }
 .header > div > p, .task p { margin: 5px 0; }
 .pathToggle small, .notice { font-size: 12px; }
 .header > details > nav, .steps, .actions { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -88,7 +92,8 @@ section.workspace { max-width: none; margin: 0; }
 .workflowCards { min-width: 0; }
 .shopOnlyCard { display: grid; gap: 2px; padding: 6px 8px; border: 1px solid var(--line, #ccd7e4); border-radius: 8px; background: var(--surface, #fff); }
 .shopOnlyCard > small { padding: 0 8px 4px; }
-.attachmentPanel { display: grid; gap: .75rem; padding: 1rem; border: 1px solid var(--line, #ccd7e4); border-radius: 8px; background: var(--surface, #fff); }
+.attachmentPanel { display: grid; gap: .75rem; padding: 1rem; border: 1px solid var(--line, #ccd7e4); border-radius: 8px; background: var(--surface, #fff); scroll-margin-top: 7rem; }
+.attachmentSelection { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; overflow-wrap: anywhere; }
 .attachmentPanel :is(header, form) { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; }
 .attachmentPanel header { justify-content: space-between; }
 .attachmentPanel :is(h2, p, ul) { margin-block: 0; }
@@ -257,6 +262,7 @@ button.pathToggle:hover, button.pathToggle[aria-expanded="true"] { background: #
   gap: 2px;
 }
 .toolsMenu nav a { border: 0; }
+.toolsMenu nav a:has(svg) { display: flex; align-items: center; gap: 6px; }
 .toolsMenu nav a:hover, .toolsMenu nav a:focus-visible { background: var(--surface-soft, #edf3fa); }
 .toolsMenu nav strong { margin: 5px 8px 0; font-size: 12px; }
 .steps [data-current]:not([aria-current]) { border-color: #246daf; }

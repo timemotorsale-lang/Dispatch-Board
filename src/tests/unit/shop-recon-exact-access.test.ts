@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { getShopReconLanding } from "@/server/shop-completion/service";
-import { downloadVehicleEvidence, uploadRepairOrderAttachment } from "@/server/vehicle-360/service";
+import { downloadVehicleEvidence, getRepairOrderAttachments, uploadRepairOrderAttachment } from "@/server/vehicle-360/service";
 import { createVehicle360Repository } from "@/server/vehicle-360/repository";
 import { repairOrderAttachmentSubject } from "@/lib/repair-order-attachments";
 import type { AuthenticatedUser } from "@/server/auth/store";
@@ -26,6 +26,25 @@ describe("exact Shop & Recon access", () => {
 });
 
 describe("repair order attachment download", () => {
+  it("reports real upload access for header shortcuts without reading the attachment list", async () => {
+    const order = { id: "order", organizationId: "org", vehicleId: "vehicle", locationId: "assigned-shop" };
+    const listRepairOrderAttachments = vi.fn().mockResolvedValue([]);
+    const listCapabilityGrants = vi.fn().mockResolvedValue(grants(["REPAIR_ORDER_VIEW", "VEHICLE_EVIDENCE_VIEW", "VEHICLE_EVIDENCE_MANAGE"]));
+    const listFeatureFlags = vi.fn().mockResolvedValue(["VEHICLE_OPERATIONS_MASTER", "VEHICLE_360"].map(code => ({ code, locationId: null, mode: "GENERAL", rolloutPercent: 100 })));
+    const context = { repository: { listRepairOrderAttachments } as never, foundationRepository: { listCapabilityGrants, listFeatureFlags } as never, now: () => now };
+    await expect(getRepairOrderAttachments(user, order, false, context)).resolves.toMatchObject({ canView: true, canUpload: true, items: [] });
+    expect(listRepairOrderAttachments).not.toHaveBeenCalled();
+    await expect(getRepairOrderAttachments(user, order, true, context)).resolves.toMatchObject({ canView: true, canUpload: true });
+    expect(listRepairOrderAttachments).toHaveBeenCalledWith(order);
+    listFeatureFlags.mockResolvedValue([]);
+    await expect(getRepairOrderAttachments(user, order, false, context)).resolves.toMatchObject({ canView: true, canUpload: false });
+    listFeatureFlags.mockResolvedValue(["VEHICLE_OPERATIONS_MASTER", "VEHICLE_360"].map(code => ({ code, locationId: null, mode: "GENERAL", rolloutPercent: 100 })));
+    listFeatureFlags.mockClear();
+    listCapabilityGrants.mockResolvedValue(grants(["REPAIR_ORDER_VIEW", "VEHICLE_EVIDENCE_VIEW"]));
+    await expect(getRepairOrderAttachments(user, order, false, context)).resolves.toMatchObject({ canView: true, canUpload: false });
+    expect(listFeatureFlags).not.toHaveBeenCalled();
+    await expect(getRepairOrderAttachments(user, { ...order, locationId: "other-shop" }, false, context)).resolves.toMatchObject({ canView: false, canUpload: false });
+  });
   it("reads file bytes only after validating the repair order and evidence permissions at its location", async () => {
     const link = { organizationId: "org", subjectId: "order", subjectType: repairOrderAttachmentSubject, vehicleId: "vehicle" };
     const findRepairOrderEvidenceContext = vi.fn().mockResolvedValue({ id: "order", organizationId: "org", vehicleId: "vehicle", locationId: "assigned-shop" });

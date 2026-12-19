@@ -575,6 +575,7 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
     activeTool={params.tool}
     canCompose={canCompose}
     canViewAttachments={attachments?.canView}
+    canUploadAttachments={attachments?.canUpload}
     canViewParts={partsAccess.parts && !closed}
     canViewPartsInvoice={partsAccess.invoice}
     repairJobId={repairJobId}

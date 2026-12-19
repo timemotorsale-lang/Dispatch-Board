@@ -70,13 +70,13 @@ async function repairOrderEvidenceAccess(actor: AuthenticatedUser | null, order:
   return { user, grants, now, canView: allowed("REPAIR_ORDER_VIEW") && allowed("VEHICLE_EVIDENCE_VIEW"), canManage: allowed("VEHICLE_EVIDENCE_MANAGE") };
 }
 
-export async function getRepairOrderAttachments(actor: AuthenticatedUser, order: RepairOrderEvidenceContext, includeItems: boolean) {
-  const context = deps({ organizationId: order.organizationId });
+export async function getRepairOrderAttachments(actor: AuthenticatedUser, order: RepairOrderEvidenceContext, includeItems: boolean, input: Dependencies = {}) {
+  const context = deps({ ...input, organizationId: order.organizationId });
   const access = await repairOrderEvidenceAccess(actor, order, context);
-  if (!access.canView || !includeItems) return { canView: access.canView, canUpload: false, canGovern: false, items: [] };
+  if (!access.canView) return { canView: false, canUpload: false, canGovern: false, items: [] };
   const flags = access.canManage ? await context.foundationRepository.listFeatureFlags(order.organizationId) : [];
   const canUpload = access.canManage && evaluateVehicleOperationsFeature(flags, "VEHICLE_360", actor.id, order.locationId).executable;
-  const items = await context.repository.listRepairOrderAttachments(order);
+  const items = includeItems ? await context.repository.listRepairOrderAttachments(order) : [];
   return {
     canView: true,
     canUpload,
