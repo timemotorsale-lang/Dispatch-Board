@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 
-import { BarChart3, House, Inbox, ListChecks, PhoneCall, Plug, Scale, Settings, Upload, Users, type LucideIcon } from "lucide-react";
+import { BarChart3, Wallet, House, Inbox, ListChecks, PhoneCall, Plug, Scale, Settings, Upload, Users, type LucideIcon } from "lucide-react";
 
 import { getCurrentUser } from "@/server/auth/current-user";
 
@@ -14,6 +14,7 @@ export const COLLECTIONS_SECTIONS = [
   { key: "queue", href: "/collections/queue", label: "Queue", ready: true, permission: "VIEW" },
   { key: "inbox", href: "/collections/inbox", label: "Inbox", ready: true, permission: "VIEW" },
   { key: "accounts", href: "/collections/accounts", label: "Accounts", ready: true, permission: "VIEW" },
+  { key: "servicing", href: "/collections/servicing", label: "Servicing", ready: true, permission: "VIEW" },
   { key: "dashboard", href: "/collections/dashboard", label: "Dashboard", ready: true, permission: "VIEW_DASHBOARD" },
   { key: "reconciliation", href: "/collections/reconciliation", label: "Reconciliation", ready: true, permission: "VIEW_DASHBOARD" },
   { key: "import", href: "/collections/import", label: "Import", ready: true, permission: "IMPORT" },
@@ -25,7 +26,7 @@ export const COLLECTIONS_SECTIONS = [
 export type CollectionsSectionKey = (typeof COLLECTIONS_SECTIONS)[number]["key"];
 
 const SECTION_ICONS: Record<CollectionsSectionKey, LucideIcon> = {
-  home: House, queue: PhoneCall, inbox: Inbox, accounts: Users, dashboard: BarChart3, reconciliation: Scale, import: Upload, playbook: ListChecks, integrations: Plug, settings: Settings
+  home: House, queue: PhoneCall, inbox: Inbox, accounts: Users, servicing: Wallet, dashboard: BarChart3, reconciliation: Scale, import: Upload, playbook: ListChecks, integrations: Plug, settings: Settings
 };
 
 /** Shared page frame: title, Collections menu, and a REVIEW-mode reminder. */

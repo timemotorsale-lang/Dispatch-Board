@@ -3,7 +3,7 @@
  * database or a phone provider. The server checks every message, manual or automatic,
  * with checkSendRules() before anything is sent.
  */
-import { chicagoClock, timeToMinutes } from "./money-dates";
+import { chicagoClock, timeToMinutes, toE164 } from "./money-dates";
 import type { CollectionsSettings } from "./settings";
 
 export type Channel = "SMS" | "EMAIL";
@@ -12,7 +12,7 @@ export type Channel = "SMS" | "EMAIL";
 
 const STOP_WORDS = ["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "REVOKE", "OPTOUT", "OPT OUT", "PARAR", "ALTO", "JOOJI", "ACHA", "SITISHA"];
 const START_WORDS = ["START", "UNSTOP", "SUBSCRIBE", "COMENZAR", "BILOW", "ANZA"];
-/** YES confirms a promise from a reminder text (or re-subscribes someone who had texted STOP). */
+/** YES confirms a promise from a reminder text; only explicit START restores consent. */
 const YES_WORDS = ["YES", "Y", "CONFIRM", "CONFIRMED", "SI", "SÍ", "CONFIRMO", "HAA", "HAYE", "NDIYO", "NDIO"];
 /** PAID creates a "customer says they paid" for review. */
 const PAID_WORDS = ["PAID", "I PAID", "ALREADY PAID", "PAGADO", "PAGUE", "PAGUÉ", "YA PAGUE", "YA PAGUÉ", "WAAN BIXIYAY", "NIMELIPA", "NIMESHALIPA"];
@@ -92,7 +92,19 @@ export type SendRuleInput = {
 export type SendRuleResult = { allowed: boolean; reason: string | null; warnings: string[] };
 
 export function latestConsent(consents: ConsentRecord[]) {
-  return [...consents].sort((a, b) => b.recordedAt.getTime() - a.recordedAt.getTime())[0] ?? null;
+  return [...consents].sort((a, b) => b.recordedAt.getTime() - a.recordedAt.getTime() || Number(b.status === "REVOKED") - Number(a.status === "REVOKED"))[0] ?? null;
+}
+
+/** Consent belongs to a specific destination, never a former phone or email. */
+export function recipientAddress(channel: Channel, address: string | null | undefined) {
+  return channel === "SMS" ? toE164(address) : address?.trim().toLowerCase() || null;
+}
+
+export function consentForAddress<T extends { channel: string; address: string; status: string; recordedAt: string | Date }>(consents: readonly T[], channel: Channel, address: string | null | undefined): T | null {
+  const current = recipientAddress(channel, address);
+  if (!current) return null;
+  return [...consents].filter(c => c.channel === channel && recipientAddress(channel, c.address) === current)
+    .sort((a, b) => new Date(b.recordedAt).getTime() - new Date(a.recordedAt).getTime() || Number(b.status === "REVOKED") - Number(a.status === "REVOKED"))[0] ?? null;
 }
 
 export function checkSendRules(input: SendRuleInput): SendRuleResult {

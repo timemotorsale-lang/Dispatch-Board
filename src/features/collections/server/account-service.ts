@@ -45,14 +45,14 @@ function requireReason(value: unknown, min = 5) {
 }
 
 /** Collector visibility setting: all accounts, or only the ones assigned to them. */
-export async function visibilityWhere(access: CollectionsAccess): Promise<Prisma.CollectionAccountWhereInput> {
+export async function visibilityWhere(access: CollectionsAccess, db: Db = prisma): Promise<Prisma.CollectionAccountWhereInput> {
   if (access.role === "ADMIN") return {};
-  const settings = await loadCollectionsSettings(access.organizationId);
+  const settings = await loadCollectionsSettings(access.organizationId, db);
   return settings.collectorVisibility === "ASSIGNED_ONLY" ? { assignedCollectorUserId: access.actor.id } : {};
 }
 
 export async function findAccount(db: Db, access: CollectionsAccess, id: string) {
-  const account = await db.collectionAccount.findFirst({ where: { id, organizationId: access.organizationId, ...(await visibilityWhere(access)) } });
+  const account = await db.collectionAccount.findFirst({ where: { id, organizationId: access.organizationId, ...(await visibilityWhere(access, db)) } });
   if (!account) throw new CollectionsError("This account isn't available.", 404);
   return account;
 }
@@ -247,9 +247,9 @@ export async function getAccountDetail(actor: AuthenticatedUser | null, accountI
     prisma.starterDisableAction.findMany({ where: { accountId }, orderBy: { createdAt: "desc" }, take: 20 }),
     prisma.repossessionCase.findMany({ where: { accountId }, orderBy: { createdAt: "desc" }, include: { letters: true, vendor: { select: { name: true } } } }),
     prisma.collectionLetter.findMany({ where: { accountId }, orderBy: { createdAt: "desc" } }),
-    prisma.collectionAccountEvent.findMany({ where: { accountId, type: { in: ["IMPORT_UPDATED", "IMPORT_CREATED", "STATUS_CHANGE", "TYPE_CHANGE", "TYPE_CONFIRMED", "NOT_IN_LATEST_IMPORT", "CLOSURE_CONFIRMED", "CONTACT_INFO_CHANGE", "CUSTOMER_LINKED", "ASSIGNMENT", "NEXT_ACTION"] } }, orderBy: { occurredAt: "desc" }, take: 100 }),
+    prisma.collectionAccountEvent.findMany({ where: { accountId, type: { in: ["IMPORT_UPDATED", "IMPORT_CREATED", "STATUS_CHANGE", "TYPE_CHANGE", "TYPE_CONFIRMED", "NOT_IN_LATEST_IMPORT", "CLOSURE_CONFIRMED", "CONTACT_INFO_CHANGE", "CUSTOMER_LINKED", "RETAIL_HANDOFF_LINKED", "STANDALONE_CONTRACT_ATTACHED", "ASSIGNMENT", "NEXT_ACTION"] } }, orderBy: { occurredAt: "desc" }, take: 100 }),
     prisma.user.findMany({ where: { isActive: true, appointmentLocationAccess: { some: { location: { organizationId: access.organizationId } } } }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
-    prisma.contactConsent.findMany({ where: { accountId }, orderBy: { recordedAt: "desc" }, take: 50 }),
+    prisma.contactConsent.findMany({ where: { accountId, organizationId: access.organizationId }, orderBy: [{ recordedAt: "desc" }, { id: "desc" }] }),
     prisma.collectionTaskLink.findFirst({ where: { organizationId: access.organizationId, accountId, reason: "SCHEDULED_FOLLOW_UP", status: "OPEN" }, select: { task: { select: { id: true, status: true, dueAt: true, assignedUserId: true } } } })
   ]);
   const eligibleOwners = access.role === "ADMIN" || followUp
@@ -304,7 +304,7 @@ export async function getAccountDetail(actor: AuthenticatedUser | null, accountI
     letters: letters.map(l => ({ id: l.id, templateKey: l.templateKey, repoCaseId: l.repoCaseId, documentId: l.generatedDocumentId, isDraftWording: l.isDraftWording, sentAt: l.sentAt?.toISOString() ?? null, sentMethod: l.sentMethod, certifiedTrackingNumber: l.certifiedTrackingNumber, createdAt: l.createdAt.toISOString() })),
     gpsPortalUrl: (await loadCollectionsSettings(access.organizationId)).dealership.advantageGpsPortalUrl || null,
     repoCases: repoCases.map(r => ({ id: r.id, status: r.status, vendorName: r.vendor?.name ?? null, taskId: r.taskId, inventoryTaskId: r.inventoryTaskId, storageFeeCents: r.storageFeeCents, repoFeeCents: r.repoFeeCents, personalPropertyNotes: r.personalPropertyNotes, outcomeAt: r.outcomeAt?.toISOString() ?? null, storageLocation: r.storageLocation, assignedAt: r.assignedAt?.toISOString() ?? null, recoveredAt: r.recoveredAt?.toISOString() ?? null, outcomeNotes: r.outcomeNotes, letters: r.letters.map(l => ({ id: l.id, templateKey: l.templateKey, sentAt: l.sentAt?.toISOString() ?? null, sentMethod: l.sentMethod, certifiedTrackingNumber: l.certifiedTrackingNumber, isDraftWording: l.isDraftWording })) })),
-    consents: consents.map(c => ({ channel: c.channel, address: c.address, status: c.status, source: c.source, recordedAt: c.recordedAt.toISOString() })),
+    consents: consents.map(c => ({ id: c.id, channel: c.channel, address: c.address, status: c.status, source: c.source, evidence: c.evidence, recordedByUserId: c.recordedByUserId, recordedByName: who(c.recordedByUserId), recordedAt: c.recordedAt.toISOString() })),
     timeline,
     assignedCollectorName: account.assignedCollectorUserId ? who(account.assignedCollectorUserId) : null,
     followUpTask: followUp ? { id: followUp.task.id, status: followUp.task.status, dueAt: followUp.task.dueAt.toISOString(), assignedUserName: who(followUp.task.assignedUserId), ownerEligible: eligibleOwners.some(u => u.id === followUp.task.assignedUserId) } : null,
@@ -350,7 +350,7 @@ export async function accountAction(actor: AuthenticatedUser | null, accountId: 
   if (!permission) throw new CollectionsError("Unknown action.");
   const access = await collectionsAccess(actor, permission);
   return prisma.$transaction(async tx => {
-    if (["ASSIGN_COLLECTOR", "SET_NEXT_ACTION", "SET_FLAG", "CLEAR_FLAG", "CONFIRM_MISSING"].includes(action)) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
     const account = await findAccount(tx, access, accountId);
     const event = (type: string, before: unknown, after: unknown, reason = "") => recordAccountEvent(tx, { organizationId: access.organizationId, accountId, type, userId: access.actor.id, before, after, reason });
     const syncScheduled = async () => syncCollectionTasks(tx, access.organizationId, await loadCollectionsSettings(access.organizationId, tx), { accountIds: [accountId], fallbackUserId: access.actor.id, scheduledOnly: true });
@@ -512,7 +512,7 @@ export async function bulkAccountAction(actor: AuthenticatedUser | null, input: 
   if (action !== "CHANGE_TYPE" && action !== "ASSIGN_COLLECTOR") throw new CollectionsError("Unknown bulk action.");
   const access = await collectionsAccess(actor, action === "CHANGE_TYPE" ? "CHANGE_ACCOUNT_TYPE" : "EDIT_SETTINGS");
   return prisma.$transaction(async tx => {
-    if (action === "ASSIGN_COLLECTOR") await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
     const accounts = await tx.collectionAccount.findMany({ where: { organizationId: access.organizationId, id: { in: ids } }, select: { id: true, accountType: true, assignedCollectorUserId: true, nextActionAt: true } });
     if (accounts.length !== ids.length) throw new CollectionsError("Some selected accounts aren't available. Refresh and try again.", 409);
     let changed = 0;

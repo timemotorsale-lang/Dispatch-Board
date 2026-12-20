@@ -16,7 +16,7 @@ const id = (prefix: string, ...parts: unknown[]) => `${prefix}_test_${createHash
 const now = () => new Date().toISOString();
 
 export function createFakeAdapters(): AdapterMap {
-  let portfolio: Array<{ accountId: string; name: string }> = [];
+  const portfolios = new Map<string, Array<{ accountId: string; name: string }>>();
   return {
     PAYMENTS: {
       chargeCard: async (_ctx, i) => ({ id: id("ch", i), status: i.amountCents % 100 === 13 ? "DECLINED" : "SUCCEEDED", message: i.amountCents % 100 === 13 ? "Test card declined" : "Test charge (no money moved)" }),
@@ -25,8 +25,8 @@ export function createFakeAdapters(): AdapterMap {
       refund: async (_ctx, i) => ({ id: id("rf", i), status: "SUCCEEDED", message: "Test refund (no money moved)" })
     },
     BANKRUPTCY: {
-      submitPortfolio: async (_ctx, i) => { portfolio = i.accounts.map(a => ({ accountId: a.accountId, name: a.name })); return { submitted: portfolio.length }; },
-      dailyMatches: async () => portfolio.filter(a => a.name.toUpperCase().includes("BKTEST")).map(a => ({ accountId: a.accountId, caseNumber: id("bk", a.accountId), chapter: "7", filedOn: now().slice(0, 10), court: "D. Minn. (test)" }))
+      submitPortfolio: async (ctx, i) => { portfolios.set(ctx.organizationId, i.accounts.map(a => ({ accountId: a.accountId, name: a.name }))); return { submitted: i.accounts.length }; },
+      dailyMatches: async (ctx) => (portfolios.get(ctx.organizationId) ?? []).filter(a => a.name.toUpperCase().includes("BKTEST")).map(a => ({ accountId: a.accountId, caseNumber: id("bk", ctx.organizationId, a.accountId), chapter: "7", filedOn: now().slice(0, 10), court: "D. Minn. (test)" }))
     },
     REASSIGNED_NUMBERS: {
       check: async (_ctx, i) => ({ reassigned: i.phoneE164.endsWith("0000"), checkedAt: now() })

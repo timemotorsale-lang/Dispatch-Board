@@ -20,6 +20,7 @@ import { RecoveryPanel } from "./recovery-panel";
 import { AccountWorkbook } from "./account-workbook";
 import { FollowUpPanel } from "./account-follow-up-panel";
 import { contactPoints } from "./contact-points";
+import { consentForAddress } from "../domain/messaging";
 import { ChargeOffPanel, ExtensionsAndFeesPanel, SkipPanel } from "./upgrades-panels";
 
 
@@ -47,8 +48,11 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
   const documentedPhone = contactPoints("CALL_OUT", a, d.customer)[0];
   const documentedEmail = contactPoints("EMAIL_OUT", a, d.customer)[0];
   const collector = d.assignedCollectorName ?? (a.assignedCollectorUserId ? "Staff" : "Unassigned");
-  const smsConsents = (d.consents as Array<{ channel: string; status: string; recordedAt: string }>).filter(c => c.channel === "SMS").sort((x, y) => y.recordedAt.localeCompare(x.recordedAt));
-  const textsAllowed = smsConsents[0]?.status !== "REVOKED";
+  const smsConsent = consentForAddress(d.consents, "SMS", a.primaryPhone);
+  const contactHold = d.activeFlags.some((f: { type: string; scope: string | null }) => ["BANKRUPTCY", "ATTORNEY_REPRESENTED", "DECEASED"].includes(f.type) || ["NO_CONTACT", "ATTORNEY_ONLY"].includes(f.scope ?? ""));
+  const callBlocked = contactHold || d.activeFlags.some((f: { scope: string | null }) => f.scope === "NO_CALL");
+  const textBlocked = contactHold || smsConsent?.status === "REVOKED" || d.activeFlags.some((f: { scope: string | null }) => f.scope === "NO_TEXT");
+  const textStatus = textBlocked ? "Restricted" : !a.primaryPhone ? "No number on file" : smsConsent?.status === "GRANTED" ? "Account consent recorded — preview checks restrictions" : "Consent not verified";
   const go = (next: AccountView, anchor?: string) => {
     setView(next);
     if (anchor) setTimeout(() => document.getElementById(anchor)?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
@@ -128,8 +132,8 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
       </section>
 
       <div className={styles.actionBar} role="toolbar" aria-label="Account actions">
-        {phone && !frozen ? <a className={`${styles.button} ${styles.primary}`} href={`tel:${phone}`} onClick={() => { setLogChannel("CALL_OUT"); setCallRequest(n => n + 1); goSheet("contact", "log", "log"); }}>Call</a> : null}
-        {!frozen ? <button type="button" onClick={() => goSheet("contact", "message", "message")}>Text</button> : null}
+        {phone && !callBlocked ? <a className={`${styles.button} ${styles.primary}`} href={`tel:${phone}`} onClick={() => { setLogChannel("CALL_OUT"); setCallRequest(n => n + 1); goSheet("contact", "log", "log"); }}>Call</a> : null}
+        {!textBlocked ? <button type="button" onClick={() => goSheet("contact", "message", "message")}>Text</button> : null}
         <button type="button" onClick={() => { setLogChannel("CALL_OUT"); goSheet("contact", "log", "log"); }}>Log contact</button>
         {!frozen ? <button type="button" onClick={() => goPayment("promise")}>Promise</button> : null}
         <button type="button" onClick={() => goPayment("payment")}>Customer paid</button>
@@ -143,6 +147,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
             <button type="button" onClick={() => goSheet("recovery", "skip", "skip")}>Skip-trace checklist</button>
             <button type="button" onClick={() => go("details")}>Flags and contact details</button>
             <button type="button" onClick={() => go("ledger")}>Servicing ledger</button>
+            <Link className={styles.button} href={`/collections/accounts/${a.id}/financial-documents`}>Financial documents</Link>
             <button type="button" onClick={() => go("history")}>Full history</button>
           </div>
         </details>
@@ -152,10 +157,10 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
         <aside className={styles.aside} aria-label="Customer and vehicle">
           <h2>Customer</h2>
           <dl>
-            <dt>Mobile</dt><dd>{phone ? <a href={`tel:${phone}`}>{formatPhone(phone)}</a> : documentedPhone ? <>{formatPhone(documentedPhone)} <small>(CRM — confirm before messaging)</small></> : "Not on file"}</dd>
+            <dt>Mobile</dt><dd>{phone ? (callBlocked ? formatPhone(phone) : <a href={`tel:${phone}`}>{formatPhone(phone)}</a>) : documentedPhone ? <>{formatPhone(documentedPhone)} <small>(CRM — confirm before messaging)</small></> : "Not on file"}</dd>
             <dt>Email</dt><dd>{a.primaryEmail ?? (documentedEmail ? <>{documentedEmail} <small>(CRM — confirm before messaging)</small></> : "Not on file")}</dd>
             <dt>Language</dt><dd>{({ EN: "English", ES: "Spanish", SO: "Somali", SW: "Swahili" } as Record<string, string>)[a.preferredLanguage] ?? a.preferredLanguage}</dd>
-            <dt>Texts</dt><dd>{textsAllowed ? "Allowed" : <span className={styles.reasonDanger}>Opted out (STOP)</span>}</dd>
+            <dt>Texts</dt><dd>{textBlocked ? <span className={styles.reasonDanger}>{textStatus}</span> : textStatus}</dd>
             <dt>Collector</dt><dd>{collector}</dd>
             <dt>Last contact</dt><dd>{formatWhen(a.lastContactAt)}</dd>
             {d.customer ? null : <><dt>Customer record</dt><dd><button type="button" className={styles.linkButton} onClick={() => goSheet("details", "link")}>Not linked: link now</button></dd></>}

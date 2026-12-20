@@ -3,13 +3,16 @@
  * Twilio signature (made with TWILIO_AUTH_TOKEN over the public URL); anything else is
  * rejected. Requests are rate-limited, and nothing is answered while the module is OFF.
  */
-import { resolveCollectionsMode } from "../config/flags";
+import { COLLECTIONS_LIVE_MESSAGING_LOCKED, resolveCollectionsMode } from "../config/flags";
 import { publicWebhookUrl, verifyTwilioSignature, webhookRateLimited } from "./providers";
 
 const EMPTY_TWIML = '<?xml version="1.0" encoding="UTF-8"?><Response></Response>';
 
 export async function handleTwilioWebhook(request: Request, path: string, handler: (params: Record<string, string>) => Promise<unknown>) {
-  if (resolveCollectionsMode() === "OFF") return new Response("Not found", { status: 404 });
+  // A signed callback alone does not prove organization-specific routing. Preserve
+  // stored evidence and internal/manual logs; reject external callbacks until a
+  // separately authorized, tenant-bound live connection has been verified.
+  if (COLLECTIONS_LIVE_MESSAGING_LOCKED || resolveCollectionsMode() === "OFF") return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
   const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
   if (webhookRateLimited(`${path}:${ip}`)) return new Response("Too many requests", { status: 429 });
   const contentType = request.headers.get("content-type") ?? "";

@@ -15,7 +15,7 @@ import { prisma } from "@/server/db/client";
 import { resolveSystemOfRecord } from "../config/flags";
 import { CollectionsError } from "../config/permissions";
 import { buildSchedule, NEEDS_APPROVAL, replayLedger, REVERSIBLE_TYPES, type ContractTerms, type Frequency, type Installment, type LedgerTx } from "../domain/ledger";
-import { addDays, chicagoDateTime, chicagoToday, dateOnly, parseBusinessDate, parseMoneyToCents, parseWholeNumber, toYmd } from "../domain/money-dates";
+import { addDays, chicagoToday, dateOnly, parseBusinessDate, parseMoneyToCents, parseWholeNumber, toYmd } from "../domain/money-dates";
 import type { CollectionsSettings } from "../domain/settings";
 import { collectionsAccess, recordAccountEvent } from "./access";
 import { findAccount, text } from "./account-service";
@@ -38,16 +38,24 @@ export function termsFrom(c: ContractRow): ContractTerms {
   };
 }
 
-/** Load the original schedule or latest revision created on/before the Chicago business date. */
+/** Older revisions retain their original Chicago recording date if no effective date was stored. */
+function scheduleDate(schedule: { version: number; effectiveDate: Date | null; createdAt: Date }, contractDate: Date) {
+  return toYmd(schedule.effectiveDate) ?? (schedule.version === 1 ? toYmd(contractDate)! : chicagoToday(schedule.createdAt));
+}
+
+/** Replay payments across the dated schedule history, including amendments that were later superseded. */
 export async function loadLedger(db: Db, contractId: string, settings: CollectionsSettings, asOf = chicagoToday()) {
   const contract = await db.servicingContract.findUniqueOrThrow({ where: { id: contractId } });
-  const schedule = await db.paymentSchedule.findFirst({ where: { contractId, OR: [{ version: 1 }, { createdAt: { lt: chicagoDateTime(addDays(asOf, 1), "00:00") } }] }, orderBy: { version: "desc" }, include: { installments: { orderBy: { number: "asc" } } } });
-  const txs = await db.ledgerTransaction.findMany({ where: { contractId }, orderBy: [{ effectiveDate: "asc" }, { postedAt: "asc" }] });
-  const installments: Installment[] = (schedule?.installments ?? []).map(i => ({ number: i.number, dueDate: toYmd(i.dueDate)!, amountCents: i.amountCents, principalCents: i.principalCents ?? undefined, interestCents: i.interestCents ?? undefined }));
+  const schedules = await db.paymentSchedule.findMany({ where: { contractId }, orderBy: { version: "asc" }, include: { installments: { orderBy: { number: "asc" } } } });
+  const original = schedules.find(s => s.version === 1);
+  const eligible = schedules.filter(s => s.version > 1 && scheduleDate(s, contract.contractDate) <= asOf);
+  const schedule = eligible.at(-1) ?? original ?? null;
+  const txs = await db.ledgerTransaction.findMany({ where: { contractId }, orderBy: [{ effectiveDate: "asc" }, { postedAt: "asc" }, { id: "asc" }] });
+  const installments = (rows: { number: number; dueDate: Date; amountCents: number; principalCents: number | null; interestCents: number | null }[]): Installment[] => rows.map(i => ({ number: i.number, dueDate: toYmd(i.dueDate)!, amountCents: i.amountCents, principalCents: i.principalCents ?? undefined, interestCents: i.interestCents ?? undefined }));
   const ledgerTxs: LedgerTx[] = txs.map(t => ({ id: t.id, type: t.type, amountCents: t.amountCents, effectiveDate: toYmd(t.effectiveDate)!, postedAt: t.postedAt.toISOString(), reversesTransactionId: t.reversesTransactionId }));
-  const state = replayLedger(termsFrom(contract), installments, ledgerTxs, asOf, settings.ledger.allocationOrder);
-  if (!schedule) state.warnings.push("No payment schedule exists for this contract and business date.");
-  return { contract, schedule, transactions: txs, state };
+  const state = replayLedger(termsFrom(contract), installments(original?.installments ?? []), ledgerTxs, asOf, settings.ledger.allocationOrder, eligible.map(s => ({ version: s.version, effectiveDate: scheduleDate(s, contract.contractDate), recordedAt: s.createdAt.toISOString(), installments: installments(s.installments) })));
+  if (!original) state.warnings.push("No original payment schedule exists for this contract; review the source agreement.");
+  return { contract, schedule, schedules, transactions: txs, state };
 }
 
 /** Serialize financial writes for one contract; the caller must be in a database transaction. */
@@ -76,6 +84,14 @@ export async function postLedgerTransaction(db: Db, input: {
     if (existing) {
       if (existing.organizationId !== input.organizationId || existing.accountId !== input.accountId || existing.contractId !== input.contractId || existing.type !== input.type || existing.amountCents !== input.amountCents || toYmd(existing.effectiveDate) !== input.effectiveDate || existing.source !== input.source || existing.referenceNumber !== (input.referenceNumber ?? null) || existing.memo !== (input.memo ?? "") || existing.reversesTransactionId !== (input.reversesTransactionId ?? null)) throw new CollectionsError("This transaction reference was already used for a different entry. Review the existing transaction before retrying.", 409);
       return { transactionId: existing.id, duplicate: true as const };
+    }
+  }
+  if (input.referenceNumber && input.enteredByUserId && input.source !== "IMPORT" && input.source !== "SYSTEM") {
+    const referenced = await db.ledgerTransaction.findMany({ where: { contractId: input.contractId, type: input.type, referenceNumber: input.referenceNumber }, take: 2 });
+    if (referenced.length) {
+      const existing = referenced[0];
+      if (referenced.length === 1 && existing.amountCents === input.amountCents && toYmd(existing.effectiveDate) === input.effectiveDate && existing.source === input.source && existing.memo === (input.memo ?? "") && existing.reversesTransactionId === (input.reversesTransactionId ?? null)) return { transactionId: existing.id, duplicate: true as const };
+      throw new CollectionsError("That source reference is already recorded for this kind of entry. Compare the existing entry before retrying.", 409);
     }
   }
   if (isReversal && await db.ledgerTransaction.findFirst({ where: { reversesTransactionId: input.reversesTransactionId }, select: { id: true } })) throw new CollectionsError("That payment was already reversed.", 409);
@@ -121,7 +137,7 @@ export async function ledgerAction(actor: AuthenticatedUser | null, accountId: s
           sideNoteCents: terms.sideNoteCents, feesCents: money(input.fees, "fees", false), amountFinancedCents: amountFinanced, totalOfPaymentsCents: calcMethod === "FIXED_PAYMENT" ? total : installments.reduce((s, i) => s + i.amountCents, 0),
           aprBasisPoints: apr, paymentAmountCents: payment, frequency, numberOfPayments: count, firstDueDate: dateOnly(firstDue), contractDate: dateOnly(contractDate), source: "MANUAL", createdByUserId: access.actor.id
         } });
-        await tx.paymentSchedule.create({ data: { organizationId: org, contractId: contract.id, version: 1, reason: "Original schedule", createdByUserId: access.actor.id, installments: { create: installments.map(i => ({ number: i.number, dueDate: dateOnly(i.dueDate), amountCents: i.amountCents, principalCents: i.principalCents ?? null, interestCents: i.interestCents ?? null })) } } });
+        await tx.paymentSchedule.create({ data: { organizationId: org, contractId: contract.id, version: 1, effectiveDate: dateOnly(contractDate), reason: "Original schedule", createdByUserId: access.actor.id, installments: { create: installments.map(i => ({ number: i.number, dueDate: dateOnly(i.dueDate), amountCents: i.amountCents, principalCents: i.principalCents ?? null, interestCents: i.interestCents ?? null })) } } });
         await recordAccountEvent(tx, { organizationId: org, accountId, type: "LEDGER_CONTRACT_CREATED", userId: access.actor.id, after: { contractId: contract.id, calcMethod, frequency, numberOfPayments: count } });
         return { ok: true as const, message: `Shadow contract created with ${count} ${frequency.toLowerCase()} payments.` };
       }
@@ -132,12 +148,14 @@ export async function ledgerAction(actor: AuthenticatedUser | null, accountId: s
         if (!type) throw new CollectionsError("Choose the kind of entry.");
         const amount = type === "PAYMENT_REVERSAL" || type === "RETURNED_PAYMENT" || type === "CHARGE_OFF" ? 0 : parseMoneyToCents(input.amount);
         if (amount === null || amount === undefined || (type !== "ADJUSTMENT" && type !== "CHARGE_OFF" && type !== "PAYMENT_REVERSAL" && type !== "RETURNED_PAYMENT" && amount <= 0)) throw new CollectionsError("Enter a valid amount.");
-        const date = parseBusinessDate(input.effectiveDate) ?? chicagoToday();
+        const enteredDate = parseBusinessDate(input.effectiveDate);
+        if (enteredDate === undefined) throw new CollectionsError("Enter a valid effective date.");
+        const date = enteredDate ?? chicagoToday();
         const memo = text(input.memo, 500);
         if (NEEDS_APPROVAL.includes(type) && memo.length < 5) throw new CollectionsError("Reversals, returned payments, adjustments, waivers, credits and charge-offs need a reason in the memo.");
         const source = (SOURCES as string[]).includes(String(input.source)) ? (input.source as LedgerTransactionSource) : "MANUAL";
         const requestId = text(input.requestId, 100);
-        if (requestId && !/^[a-f0-9-]{36}$/i.test(requestId)) throw new CollectionsError("Invalid transaction request reference.");
+        if (requestId && !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(requestId)) throw new CollectionsError("Invalid transaction request reference.");
         const result = await postLedgerTransaction(tx, {
           organizationId: org, contractId: contract.id, accountId, type, amountCents: amount, effectiveDate: date, source, referenceNumber: text(input.referenceNumber, 80) || null, memo,
           enteredByUserId: access.actor.id, approvedByUserId: NEEDS_APPROVAL.includes(type) ? access.actor.id : null, reversesTransactionId: text(input.reversesTransactionId, 100) || null, idempotencyKey: requestId ? `manual:${contract.id}:${requestId}` : null, settings
@@ -154,17 +172,44 @@ export async function ledgerAction(actor: AuthenticatedUser | null, accountId: s
         const reason = text(input.reason, 500);
         if (!from || !days || days < 1 || days > 366) throw new CollectionsError("Choose the first payment to move and how many days to move it.");
         if (reason.length < 5) throw new CollectionsError("Give the reason (for example the approved extension).");
+        const enteredDate = parseBusinessDate(input.effectiveDate);
+        if (enteredDate === undefined) throw new CollectionsError("Enter a valid effective date.");
+        const effectiveDate = enteredDate ?? chicagoToday();
+        const requestKey = text(input.requestId, 100) || null;
+        if (requestKey && !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(requestKey)) throw new CollectionsError("Invalid schedule request reference.");
+        const expectedVersion = parseWholeNumber(input.expectedVersion);
+        if (expectedVersion === undefined || (expectedVersion !== null && expectedVersion < 1)) throw new CollectionsError("Invalid schedule version.");
         await lockLedgerContract(tx, { contractId: contract.id, organizationId: org, accountId });
         const current = await tx.paymentSchedule.findFirstOrThrow({ where: { contractId: contract.id, isCurrent: true }, include: { installments: { orderBy: { number: "asc" } } } });
-        const { state } = await loadLedger(tx, contract.id, settings);
+        if (requestKey) {
+          const prior = await tx.paymentSchedule.findUnique({ where: { contractId_requestKey: { contractId: contract.id, requestKey } }, include: { installments: { orderBy: { number: "asc" } } } });
+          if (prior) {
+            const previous = await tx.paymentSchedule.findUnique({ where: { contractId_version: { contractId: contract.id, version: prior.version - 1 } }, include: { installments: { orderBy: { number: "asc" } } } });
+            const matches = previous && (expectedVersion === null || expectedVersion === previous.version) && scheduleDate(prior, contract.contractDate) === effectiveDate && prior.reason === reason && previous.installments.some(i => i.number === from) && prior.installments.length === previous.installments.length && prior.installments.every((i, idx) => i.number === previous.installments[idx].number && toYmd(i.dueDate) === addDays(toYmd(previous.installments[idx].dueDate)!, i.number >= from ? days : 0));
+            if (!matches) throw new CollectionsError("That schedule request was already used for different terms. Review the saved revision.", 409);
+            return { ok: true as const, message: `Schedule version ${prior.version} was already recorded.` };
+          }
+        }
+        if (expectedVersion !== null && expectedVersion !== current.version) throw new CollectionsError("The schedule changed since you opened it. Refresh and review the latest version.", 409);
+        if (effectiveDate < scheduleDate(current, contract.contractDate)) throw new CollectionsError("The effective date cannot precede the latest revision. Review the previously approved schedule first.", 409);
         if (!current.installments.some(i => i.number === from)) throw new CollectionsError("Choose a payment number on the current schedule.");
+        // Include posted future-effective transactions in the paid-installment safety check.
+        const lastEntry = await tx.ledgerTransaction.findFirst({ where: { contractId: contract.id }, orderBy: { effectiveDate: "desc" }, select: { effectiveDate: true } });
+        const lastEntryDate = toYmd(lastEntry?.effectiveDate);
+        // Preserve already-posted history, including returned payments and allocated future entries.
+        // Do not place a new revision before an existing entry or at a pre-entered future posting date.
+        if (lastEntryDate && (effectiveDate < lastEntryDate || (effectiveDate === lastEntryDate && effectiveDate > chicagoToday()))) throw new CollectionsError("The schedule revision cannot precede an existing ledger entry or overlap a pre-entered future entry. Review the source history and record a later effective date.", 409);
+        const checkDate = [effectiveDate, chicagoToday(), lastEntryDate ?? ""].sort().at(-1)!;
+        const { state } = await loadLedger(tx, contract.id, settings, checkDate);
+        if (state.warnings.length) throw new CollectionsError("Review the existing shadow ledger warnings before revising the schedule.", 409);
+        if (state.paidOff || state.chargedOffCents > 0) throw new CollectionsError("A paid-off or charged-off shadow contract cannot be rescheduled.", 409);
         if (state.installments.some(i => i.number >= from && i.paidCents > 0)) throw new CollectionsError("Choose a later payment: paid and partially paid installments cannot be moved.", 409);
         await tx.paymentSchedule.update({ where: { id: current.id }, data: { isCurrent: false } });
         const next = await tx.paymentSchedule.create({ data: {
-          organizationId: org, contractId: contract.id, version: current.version + 1, reason, approvedByUserId: access.actor.id, createdByUserId: access.actor.id,
-          installments: { create: current.installments.map(i => ({ number: i.number, dueDate: i.number >= from ? new Date(i.dueDate.getTime() + days * 86_400_000) : i.dueDate, amountCents: i.amountCents, principalCents: i.principalCents, interestCents: i.interestCents })) }
+          organizationId: org, contractId: contract.id, version: current.version + 1, reason, effectiveDate: dateOnly(effectiveDate), requestKey, approvedByUserId: access.actor.id, createdByUserId: access.actor.id,
+          installments: { create: current.installments.map(i => ({ number: i.number, dueDate: i.number >= from ? dateOnly(addDays(toYmd(i.dueDate)!, days)) : i.dueDate, amountCents: i.amountCents, principalCents: i.principalCents, interestCents: i.interestCents })) }
         } });
-        await recordAccountEvent(tx, { organizationId: org, accountId, type: "LEDGER_RESCHEDULED", userId: access.actor.id, before: { version: current.version }, after: { version: next.version, fromInstallment: from, shiftDays: days }, reason });
+        await recordAccountEvent(tx, { organizationId: org, accountId, type: "LEDGER_RESCHEDULED", userId: access.actor.id, before: { version: current.version }, after: { version: next.version, effectiveDate, fromInstallment: from, shiftDays: days }, reason });
         return { ok: true as const, message: `Schedule version ${next.version}: payments from #${from} moved ${days} days.` };
       }
       default:
@@ -187,8 +232,9 @@ export async function getAccountLedger(actor: AuthenticatedUser | null, accountI
     ...base,
     contract: { id: l.contract.id, calcMethod: l.contract.calcMethod, frequency: l.contract.frequency, numberOfPayments: l.contract.numberOfPayments, paymentAmountCents: l.contract.paymentAmountCents, aprBasisPoints: l.contract.aprBasisPoints, source: l.contract.source, status: l.contract.status },
     scheduleVersion: l.schedule?.version ?? null,
+    scheduleHistory: l.schedules.map(s => ({ version: s.version, effectiveDate: scheduleDate(s, l.contract.contractDate), reason: s.reason, recordedAt: s.createdAt.toISOString(), approved: Boolean(s.approvedByUserId), installments: s.installments.map(i => ({ number: i.number, dueDate: toYmd(i.dueDate)!, amountCents: i.amountCents })) })),
     state: { ...l.state, allocations: undefined },
-    transactions: l.transactions.map(t => ({ id: t.id, type: t.type, amountCents: t.amountCents, effectiveDate: toYmd(t.effectiveDate), source: t.source, memo: t.memo, reversed: l.state.reversed.includes(t.id), reversesTransactionId: t.reversesTransactionId,
+    transactions: l.transactions.map(t => ({ id: t.id, type: t.type, amountCents: t.amountCents, effectiveDate: toYmd(t.effectiveDate), source: t.source, referenceNumber: t.referenceNumber, memo: t.memo, reversed: l.state.reversed.includes(t.id), reversesTransactionId: t.reversesTransactionId,
       split: (l.state.allocations[t.id] ?? allocs.filter(a => a.transactionId === t.id).map(a => ({ bucket: a.bucket, amountCents: a.amountCents, installmentNumber: a.installmentNumber ?? undefined }))) }))
   };
 }

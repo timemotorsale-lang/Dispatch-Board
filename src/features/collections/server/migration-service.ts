@@ -93,7 +93,7 @@ export async function importHistory(actor: AuthenticatedUser | null, input: { ki
           paymentAmountCents: p.terms.paymentAmountCents, frequency: p.terms.frequency, numberOfPayments: p.terms.numberOfPayments,
           firstDueDate: dateOnly(p.terms.firstDueDate), contractDate: dateOnly(p.terms.contractDate), source: "DMS_MIGRATION", createdByUserId: access.actor.id
         } });
-        await tx.paymentSchedule.create({ data: { organizationId: access.organizationId, contractId: contract.id, version: 1, reason: "Imported from DealerCenter", createdByUserId: access.actor.id,
+        await tx.paymentSchedule.create({ data: { organizationId: access.organizationId, contractId: contract.id, version: 1, effectiveDate: dateOnly(p.terms.contractDate), reason: "Imported from DealerCenter", createdByUserId: access.actor.id,
           installments: { create: p.schedule.map(i => ({ number: i.number, dueDate: dateOnly(i.dueDate), amountCents: i.amountCents, principalCents: i.principalCents ?? null, interestCents: i.interestCents ?? null })) } } });
         report.created += 1;
       }

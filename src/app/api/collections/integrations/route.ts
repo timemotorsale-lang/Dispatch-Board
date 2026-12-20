@@ -1,6 +1,8 @@
 import { getCurrentUser } from "@/server/auth/current-user";
-import { assertModuleOn, collectionsErrorResponse, collectionsJson, readJsonBody, requireSameOrigin } from "@/features/collections/server/http";
-import { getIntegrationsHealth, runIntegrationTestCall } from "@/features/collections/server/integrations/registry";
+import { assertModuleOn, collectionsErrorResponse, collectionsJson, requireSameOrigin } from "@/features/collections/server/http";
+import { getIntegrationsHealth } from "@/features/collections/server/integrations/registry";
+import { collectionsAccess } from "@/features/collections/server/access";
+import { CollectionsError } from "@/features/collections/config/permissions";
 
 export async function GET() {
   try {
@@ -9,12 +11,12 @@ export async function GET() {
   } catch (error) { return collectionsErrorResponse(error); }
 }
 
-/** Runs a harmless sample call against one integration (TEST mode only). */
+/** Older clients must use the reviewed test outbox; no unreviewed UI dispatch. */
 export async function POST(request: Request) {
   try {
     assertModuleOn();
     requireSameOrigin(request);
-    const body = await readJsonBody(request);
-    return collectionsJson(await runIntegrationTestCall(await getCurrentUser(), typeof body.key === "string" ? body.key : ""));
+    await collectionsAccess(await getCurrentUser(), "EDIT_SETTINGS");
+    throw new CollectionsError("Open Integrations → Readiness & test outbox to prepare and review the synthetic request.", 409);
   } catch (error) { return collectionsErrorResponse(error); }
 }

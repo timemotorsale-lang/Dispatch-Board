@@ -6,7 +6,7 @@ import { afterImportCommitted } from "@/features/collections/server/after-import
 import { commitCollectionsImport, previewCollectionsImport } from "@/features/collections/server/import-service";
 import { getAccountLedger } from "@/features/collections/server/ledger-service";
 import { importHistory, loadOpeningBalances } from "@/features/collections/server/migration-service";
-import { addReconciliationNote, getReconciliation, likelyCauses, requiredReconciliationDates, runReconciliationNow, verifiedReconciliationDates } from "@/features/collections/server/reconciliation-service";
+import { addReconciliationNote, getReconciliation, likelyCauses, requiredReconciliationDates, runReconciliationNow, verifiedReconciliationDates, saveReconciliationReview, RECONCILIATION_REVIEW_EVENT } from "@/features/collections/server/reconciliation-service";
 import { historyTxType, parseAprBasisPoints, parseCalcMethod, parseFrequency } from "@/features/collections/import/history-profiles";
 import { addDays, chicagoDateTime, chicagoToday } from "@/features/collections/domain/money-dates";
 
@@ -30,11 +30,13 @@ describe("history file helpers (no database)", () => {
     expect(dates).not.toContain("2026-11-29"); // Sunday
     const required = ["2026-10-01", "2026-10-02"];
     const imports = [{ id: "new", date: required[0] }, { id: "old", date: required[0] }, { id: "two", date: required[1] }];
-    const proof = { date: required[0], accounts: 2, matched: 2, differences: 0, matchRatePercent: 100, evidenceVersion: 2, fresh: true, complete: true, importRunId: "new" };
+    const proof = { date: required[0], accounts: 2, matched: 2, differences: 0, matchRatePercent: 100, evidenceVersion: 3, missingProvenance: 0, fresh: true, complete: true, importRunId: "new" };
     expect(verifiedReconciliationDates(required, imports, [proof, { ...proof, date: required[1] }])).toEqual([required[0]]); // same run can't satisfy two dates
     expect(verifiedReconciliationDates(required, imports, [{ ...proof, importRunId: "old" }, { ...proof, date: required[1], importRunId: "two", fresh: false }])).toEqual([]);
     expect(verifiedReconciliationDates(required, imports, [{ ...proof, complete: false }, { ...proof, date: required[1], importRunId: "two", accounts: 0, matched: 0 }])).toEqual([]);
     expect(verifiedReconciliationDates(required, imports, [{ ...proof, evidenceVersion: undefined }])).toEqual([]);
+    expect(verifiedReconciliationDates(required, imports, [{ ...proof, evidenceVersion: 2 }])).toEqual([]);
+    expect(verifiedReconciliationDates(required, imports, [{ ...proof, missingProvenance: 1 }])).toEqual([]);
     expect(verifiedReconciliationDates(required, imports, [proof, { ...proof, date: required[1], importRunId: "two" }])).toEqual(required);
   });
   it("explains likely causes in plain English", () => {
@@ -62,6 +64,24 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("history import, shadow posting and reconci
     ctx = await createCollectionsTestOrg();
     const preview = await previewCollectionsImport(ctx.owner, { fileName: "first.csv", bytes: fixtureBytes("active-accounts.sample.csv"), asOfDate: today });
     await afterImportCommitted(ctx.owner, await commitCollectionsImport(ctx.owner, preview.runId));
+  });
+
+  it("records a missing-contract exception once, with exact comparison evidence and no financial write", async () => {
+    const before = await getReconciliation(ctx.owner, "NO_CONTRACT");
+    const row = before.rows.find(r => r.externalAccountId === "FAKE-1001")!;
+    const payload = { comparisonKey: row.comparisonKey, expectedReviewId: null, state: "AWAITING_EVIDENCE", reviewedDate: today, reference: "Synthetic contract missing", note: "Locate signed terms before loading the shadow ledger.", confirmed: true };
+    await expect(saveReconciliationReview(ctx.owner, row.accountId, { ...payload, state: "MATCH_VERIFIED" })).rejects.toThrow(/matching shadow ledger/);
+    await expect(saveReconciliationReview(ctx.owner, row.accountId, { ...payload, confirmed: false })).rejects.toThrow(/Confirm this records/);
+    const ledgerCount = await prisma.ledgerTransaction.count({ where: { organizationId: ctx.organizationId } });
+    const first = await saveReconciliationReview(ctx.owner, row.accountId, payload);
+    const second = await saveReconciliationReview(ctx.owner, row.accountId, payload);
+    expect(first.reviewId).toBe(second.reviewId);
+    expect(await prisma.collectionAccountEvent.count({ where: { accountId: row.accountId, type: RECONCILIATION_REVIEW_EVENT } })).toBe(1);
+    expect(await prisma.ledgerTransaction.count({ where: { organizationId: ctx.organizationId } })).toBe(ledgerCount);
+    const after = await getReconciliation(ctx.owner, "REVIEWS");
+    expect(after.rows.find(r => r.accountId === row.accountId)).toMatchObject({ status: "NO_CONTRACT", reviewStale: false, reviewHistory: [{ state: "AWAITING_EVIDENCE", reviewedDate: today, source: row.source, status: row.status, compared: [] }] });
+    expect(after.counts).toEqual(before.counts);
+    expect(after.gate).toEqual(before.gate);
   });
 
   it("checks the contracts file first, lets a person map a column, and imports once", async () => {
@@ -115,6 +135,43 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("history import, shadow posting and reconci
     expect(all.gate).toMatchObject({ met: false, lockedInRelease1: true });
   });
 
+  it("marks reviewed evidence stale after ledger correction and records only actual fresh-match resolution", async () => {
+    const before = await getReconciliation(ctx.owner, "REVIEWS");
+    const row = before.rows.find(r => r.externalAccountId === "FAKE-1001")!;
+    const last = row.reviewHistory[0];
+    expect(row.status).toBe("MATCHED");
+    expect(row.reviewStale).toBe(true);
+    const payload = { comparisonKey: row.comparisonKey, expectedReviewId: last.id, state: "MATCH_VERIFIED", reviewedDate: today, reference: "Synthetic opening balance", note: "Matched signed schedule and today's DealerCenter snapshot.", confirmed: true };
+    await expect(saveReconciliationReview(ctx.owner, row.accountId, { ...payload, comparisonKey: last.comparisonKey })).rejects.toThrow(/report or shadow ledger changed/);
+    const results = await Promise.allSettled([saveReconciliationReview(ctx.owner, row.accountId, payload), saveReconciliationReview(ctx.owner, row.accountId, { ...payload, note: "Another reviewer checked the same report." })]);
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter(r => r.status === "rejected")).toHaveLength(1);
+    const after = await getReconciliation(ctx.owner, "REVIEWS");
+    expect(after.rows.find(r => r.accountId === row.accountId)).toMatchObject({ status: "MATCHED", reviewStale: false, reviewHistory: [{ state: "MATCH_VERIFIED", status: "MATCHED", previousReviewId: last.id, compared: row.compared }, { state: "AWAITING_EVIDENCE" }] });
+    expect(after.counts).toEqual(before.counts);
+    expect(after.gate).toEqual(before.gate);
+  });
+
+  it("records a correction claim as still different; collectors and other organizations cannot change it", async () => {
+    const before = await getReconciliation(ctx.owner, "DIFFERENT");
+    const row = before.rows.find(r => r.externalAccountId === "FAKE-1002")!;
+    const payload = { comparisonKey: row.comparisonKey, expectedReviewId: null, state: "CORRECTION_RECORDED", reviewedDate: today, reference: "Synthetic report #2", note: "A correction was claimed; verify against a fresh report.", confirmed: true };
+    await saveReconciliationReview(ctx.owner, row.accountId, payload);
+    const after = await getReconciliation(ctx.owner, "REVIEWS");
+    const reviewed = after.rows.find(r => r.accountId === row.accountId)!;
+    expect(reviewed).toMatchObject({ status: "DIFFERENT", reviewStale: false, reviewHistory: [{ state: "CORRECTION_RECORDED", compared: row.compared, source: row.source }] });
+    expect(after.gate).toEqual(before.gate);
+    expect(after.counts).toEqual(before.counts);
+    const other = await createCollectionsTestOrg();
+    await expect(saveReconciliationReview(other.owner, row.accountId, payload)).rejects.toThrow(/isn't available/);
+    const collector: AuthenticatedUser = { ...ctx.owner, roles: ["Collections"] };
+    process.env.COLLECTIONS_MODULE = "LIVE";
+    try {
+      await expect(saveReconciliationReview(collector, row.accountId, payload)).rejects.toThrow();
+      expect((await getReconciliation(collector, "REVIEWS")).canAct).toBe(false);
+    } finally { process.env.COLLECTIONS_MODULE = "REVIEW"; }
+  });
+
   it("an unexplained balance reduction does not create a payment or report a match", async () => {
     const reportDate = addDays(today, 1);
     const [y, m, d] = reportDate.split("-");
@@ -131,6 +188,10 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("history import, shadow posting and reconci
     expect(row.status).toBe("DIFFERENT");
     expect(row.asOfDate).toBe(reportDate);
     expect(row.compared.find(c => c.field === "totalBalance")).toMatchObject({ dms: 385000, module: 400000 });
+    expect(row.reviewStale).toBe(true);
+    expect(row.reviewHistory[0].state).toBe("MATCH_VERIFIED");
+    expect(row.source.latestImportRunId).not.toBe(row.reviewHistory[0].source.latestImportRunId);
+    await expect(saveReconciliationReview(ctx.owner, row.accountId, { comparisonKey: row.reviewHistory[0].comparisonKey, expectedReviewId: row.reviewHistory[0].id, state: "CORRECTION_RECORDED", reviewedDate: today, reference: "Old report", note: "Attempting to reuse stale evidence", confirmed: true })).rejects.toThrow(/report or shadow ledger changed/);
   });
 
   it("an owner note explains a difference; collectors can't import or add notes", async () => {

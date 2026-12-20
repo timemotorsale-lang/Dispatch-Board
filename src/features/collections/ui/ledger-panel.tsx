@@ -11,6 +11,24 @@ import styles from "./collections.module.css";
 import { formatDay } from "../domain/account-ref";
 
 type Ledger = Awaited<ReturnType<typeof getAccountLedger>>;
+type PendingRequest = { id: string; date: string; version?: number };
+/** Persist only a random operation identity and date, never the payment, memo or customer details. */
+function getPendingRequest(key: string, date: string, version?: number): PendingRequest {
+  try {
+    const stored = localStorage.getItem(key);
+    if (stored) {
+      const p = JSON.parse(stored) as PendingRequest;
+      if (/^[a-f0-9-]{36}$/i.test(p.id) && /^\d{4}-\d{2}-\d{2}$/.test(p.date)) return p;
+    }
+  } catch { /* Restricted browser storage: preserve in-memory request protection. */ }
+  const request = { id: crypto.randomUUID(), date, ...(version !== undefined ? { version } : {}) };
+  try { localStorage.setItem(key, JSON.stringify(request)); } catch { /* Browser storage is optional. */ }
+  return request;
+}
+function clearPendingRequest(key: string) {
+  try { localStorage.removeItem(key); } catch { /* Browser storage is optional. */ }
+}
+
 const TYPES = ["PAYMENT", "LATE_FEE", "FEE", "LATE_FEE_WAIVER", "CREDIT", "ADJUSTMENT", "PAYMENT_REVERSAL", "RETURNED_PAYMENT", "PAYOFF", "SIDE_NOTE_PAYMENT", "REPO_EXPENSE", "SALE_PROCEEDS", "CHARGE_OFF", "RECOVERY", "OPENING_BALANCE"];
 const REVERSAL = new Set(["PAYMENT_REVERSAL", "RETURNED_PAYMENT"]);
 
@@ -19,7 +37,10 @@ export function LedgerPanel({ d, l, part }: { d: AccountDetail; l: Ledger; part:
   const { busy, run, feedback } = useAccountAction(d.account.id);
   const [type, setType] = useState("PAYMENT");
   const [method, setMethod] = useState("FIXED_PAYMENT");
-  const pendingEntry = useRef<{ id: string; date: string } | null>(null);
+  const pendingEntry = useRef<PendingRequest | null>(null);
+  const pendingSchedule = useRef<PendingRequest | null>(null);
+  const entryKey = `collections:entry:${d.account.id}:${l.contract?.id ?? "none"}`;
+  const revisionKey = `collections:revision:${d.account.id}:${l.contract?.id ?? "none"}`;
   return (
     <Panel id={"ledger-" + part} title={{ contract: "Contract / balance", schedule: "Payment schedule", entries: "Ledger entries", post: "Record an entry" }[part]} open={false}>
       {feedback}
@@ -65,6 +86,32 @@ export function LedgerPanel({ d, l, part }: { d: AccountDetail; l: Ledger; part:
               <tbody>{l.state.installments.map(i => <tr key={i.number}><th scope="row">{i.number}</th><td>{formatDay(i.dueDate)}</td><td>{formatCents(i.amountCents)}</td><td>{i.paidCents >= i.amountCents ? `Paid ${i.paidOn ?? ""}` : i.paidCents ? formatCents(i.paidCents) : "—"}</td></tr>)}</tbody>
             </table></div>
           </div>
+          <details>
+            <summary>Schedule revision history ({l.scheduleHistory.length})</summary>
+            <ul className={styles.timeline}>{l.scheduleHistory.map(s => <li key={s.version}><strong>Version {s.version}{s.version === l.scheduleVersion ? " (active)" : ""}</strong> — {formatDay(s.effectiveDate)} · {s.reason}</li>)}</ul>
+          </details>
+          {l.canPost ? (() => {
+            const latest = l.scheduleHistory.at(-1);
+            if (!latest) return null;
+            const lastPaid = l.state.installments.filter(i => i.paidCents > 0).at(-1)?.number ?? 0;
+            const eligible = latest.installments.filter(i => i.number > lastPaid);
+            if (!eligible.length || l.state.paidOff || l.state.chargedOffCents > 0) return null;
+            return <details><summary>Record approved due-date change</summary>
+              <p className={styles.muted}>Record approved changes already agreed in DealerCenter. This only revises the shadow schedule. Payment amounts and paid installments are not changed.</p>
+              <form className={styles.form} onSubmit={event => {
+                const f = event.currentTarget, values = formValues(event);
+                if (busy) return;
+                const request = pendingSchedule.current ??= getPendingRequest(revisionKey, values.effectiveDate || chicagoToday(), latest.version);
+                void run("RESCHEDULE", { ...values, expectedVersion: request.version, effectiveDate: values.effectiveDate || request.date, requestId: request.id }, () => { pendingSchedule.current = null; clearPendingRequest(revisionKey); f.reset(); });
+              }}>
+                <label>First payment to move<select name="fromInstallment" required>{eligible.map(i => <option key={i.number} value={i.number}>#{i.number} — {formatDay(i.dueDate)}</option>)}</select></label>
+                <label>Delay (days)<input name="shiftDays" type="number" min="1" max="366" required /></label>
+                <label>Effective date<input type="date" name="effectiveDate" min={latest.effectiveDate} defaultValue={latest.effectiveDate > chicagoToday() ? latest.effectiveDate : chicagoToday()} required /></label>
+                <label>Approved change / reference<input name="reason" required minLength={5} /></label>
+                <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy}>Save schedule revision</button><button type="button" disabled={busy} onClick={() => { if (window.confirm("Check the revision history first. Start a different schedule request?")) { pendingSchedule.current = null; clearPendingRequest(revisionKey); } }}>Start different revision</button></div>
+              </form>
+            </details>;
+          })() : null}
           </> : null}
           {part === "entries" ? <>
           <h3>Entries (never edited; corrections are reversals)</h3>
@@ -72,7 +119,7 @@ export function LedgerPanel({ d, l, part }: { d: AccountDetail; l: Ledger; part:
             <ul className={styles.timeline}>
               {l.transactions.map(t => (
                 <li key={t.id} style={{ opacity: t.reversed ? 0.55 : 1 }}>
-                  <strong>{label(t.type)}</strong> {t.type === "CHARGE_OFF" || REVERSAL.has(t.type) ? "" : formatCents(t.amountCents)} · {formatDay(t.effectiveDate)} · {label(t.source)}{t.reversed ? " · reversed" : ""}{t.memo ? ` · ${t.memo}` : ""}
+                  <strong>{label(t.type)}</strong> {t.type === "CHARGE_OFF" || REVERSAL.has(t.type) ? "" : formatCents(t.amountCents)} · {formatDay(t.effectiveDate)} · {label(t.source)}{t.reversed ? " · reversed" : ""}{t.referenceNumber ? ` · Ref ${t.referenceNumber}` : ""}{t.memo ? ` · ${t.memo}` : ""}
                   {t.split.length ? <><br /><small>Split: {(t.split as Allocation[]).map(a => `${allocationLabel(a)} ${formatCents(a.amountCents)}`).join(", ")}</small></> : null}
                 </li>
               ))}
@@ -84,8 +131,8 @@ export function LedgerPanel({ d, l, part }: { d: AccountDetail; l: Ledger; part:
             <form className={styles.form} onSubmit={event => {
               const f = event.currentTarget, values = formValues(event);
               if (busy) return;
-              const request = pendingEntry.current ??= { id: crypto.randomUUID(), date: chicagoToday() };
-              void run("POST_LEDGER_TRANSACTION", { ...values, effectiveDate: values.effectiveDate || request.date, requestId: request.id }, () => { pendingEntry.current = null; f.reset(); });
+              const request = pendingEntry.current ??= getPendingRequest(entryKey, values.effectiveDate || chicagoToday());
+              void run("POST_LEDGER_TRANSACTION", { ...values, effectiveDate: values.effectiveDate || request.date, requestId: request.id }, () => { pendingEntry.current = null; clearPendingRequest(entryKey); f.reset(); });
             }}>
               <label>Entry<select name="type" value={type} onChange={e => setType(e.target.value)}>{TYPES.map(t => <option key={t} value={t}>{label(t)}</option>)}</select></label>
               {REVERSAL.has(type) ? (
@@ -93,8 +140,10 @@ export function LedgerPanel({ d, l, part }: { d: AccountDetail; l: Ledger; part:
               ) : type !== "CHARGE_OFF" ? <label>Amount ($){type === "ADJUSTMENT" ? " (minus = reduce)" : ""}<input name="amount" inputMode="decimal" required /></label> : null}
               <label>Effective date<input type="date" name="effectiveDate" /></label>
               <label>Source<select name="source"><option value="MANUAL">Manual</option><option value="CASH_DRAWER">Cash drawer</option><option value="ZELLE">Zelle</option><option value="MONEY_ORDER">Money order</option><option value="PROCESSOR">Processor</option></select></label>
+              <label>DealerCenter / source reference (recommended)<input name="referenceNumber" maxLength={80} /></label>
               <label className={styles.wide}>Memo (reason required for reversals, waivers, credits, adjustments, charge-offs)<input name="memo" /></label>
-              <div className={`${styles.actions} ${styles.wide}`}><button disabled={busy}>Record in shadow ledger</button></div>
+              <div className={`${styles.actions} ${styles.wide}`}><button disabled={busy}>Record in shadow ledger</button><button type="button" disabled={busy} onClick={() => { if (window.confirm("Check the ledger entries first. Start a different request?")) { pendingEntry.current = null; clearPendingRequest(entryKey); } }}>Start different entry</button></div>
+              <small className={styles.wide}>If the result is interrupted, retry with the same details. The original request reference is retained on this browser until confirmed.</small>
             </form>
           ) : <p className={styles.muted}>Only authorized staff can post entries.</p>}
           </> : null}

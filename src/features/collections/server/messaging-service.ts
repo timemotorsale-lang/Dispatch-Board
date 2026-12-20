@@ -17,7 +17,7 @@ import { GENERAL_MANAGER_ROLE_NAME } from "@/server/policies/access";
 import { resolveSendingMode } from "../config/flags";
 import { CollectionsError } from "../config/permissions";
 import { SMS_MAX_LENGTH } from "../domain/default-templates";
-import { checkSendRules, classifyInbound, firstNameFrom, isWithinSendWindow, nextSendWindow, renderTemplate, type Channel } from "../domain/messaging";
+import { checkSendRules, classifyInbound, firstNameFrom, isWithinSendWindow, nextSendWindow, recipientAddress, renderTemplate, type Channel } from "../domain/messaging";
 import { addDays, chicagoDateTime, chicagoToday, dateOnly, formatCents, maskPhone, toE164, toYmd } from "../domain/money-dates";
 import type { CollectionsSettings, MessageRuleKey } from "../domain/settings";
 import { effectiveInsuranceStatus } from "../domain/tasks";
@@ -96,7 +96,7 @@ export type DraftInput = {
 };
 
 export async function draftMessage(db: Db, account: MessageAccount, settings: CollectionsSettings, input: DraftInput, now = new Date(), excludeMessageId?: string) {
-  const to = input.channel === "SMS" ? toE164(account.primaryPhone) : account.primaryEmail?.trim() || null;
+  const to = recipientAddress(input.channel, input.channel === "SMS" ? account.primaryPhone : account.primaryEmail);
   let templateId: string | null = null, languageFallback = false, templateApproved = true, language: CollectionLanguage = account.preferredLanguage;
   let body = input.body?.trim() ?? "", subject = input.subject?.trim() ?? null;
   if (input.templateKey) {
@@ -112,7 +112,9 @@ export async function draftMessage(db: Db, account: MessageAccount, settings: Co
   const renderedSubject = subject ? renderTemplate(subject, fields).text : input.channel === "EMAIL" ? `Message from ${settings.dealership.name}` : null;
   const [flags, consents, automaticSent] = await Promise.all([
     db.collectionFlag.findMany({ where: { accountId: account.id, clearedAt: null }, select: { type: true, scope: true } }),
-    to ? db.contactConsent.findMany({ where: { accountId: account.id, channel: input.channel, address: to }, select: { status: true, recordedAt: true } }) : Promise.resolve([]),
+    to ? db.contactConsent.findMany({ where: { organizationId: account.organizationId, channel: input.channel,
+      address: input.channel === "EMAIL" ? { equals: to, mode: "insensitive" } : to,
+      OR: [{ accountId: account.id }, { status: "REVOKED" }] }, select: { status: true, recordedAt: true } }) : Promise.resolve([]),
     db.outboundMessage.count({ where: { accountId: account.id, ...(excludeMessageId ? { id: { not: excludeMessageId } } : {}), automationRuleKey: { not: null, notIn: ["KEYWORD_STOP", "KEYWORD_START", "KEYWORD_HELP"] }, status: { in: ["QUEUED", "DRY_RUN", "SENT", "DELIVERED"] }, createdAt: { gte: new Date(now.getTime() - 7 * 86_400_000) } } })
   ]);
   const check = checkSendRules({
@@ -174,21 +176,34 @@ export const MESSAGE_ACTIONS = ["PREVIEW_MESSAGE", "SEND_MESSAGE", "MARK_MESSAGE
 
 export async function messageAction(actor: AuthenticatedUser | null, accountId: string, input: Record<string, unknown>) {
   const action = text(input.action, 40);
-  const permission = action === "RECORD_CONSENT" ? "CLEAR_FLAG" : action === "MARK_MESSAGES_READ" ? "VIEW" : "SEND_MANUAL_MESSAGE";
+  const permission = action === "RECORD_CONSENT" ? input.status === "REVOKED" ? "SET_FLAG" : "CLEAR_FLAG" : action === "MARK_MESSAGES_READ" ? "VIEW" : "SEND_MANUAL_MESSAGE";
   const access = await collectionsAccess(actor, permission);
-  const settings = await loadCollectionsSettings(access.organizationId);
   const channel: Channel = input.channel === "EMAIL" ? "EMAIL" : "SMS";
   return prisma.$transaction(async tx => {
+    // Serialize recipient edits, new consent, freezes and outbound actions with automation.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
+    const settings = await loadCollectionsSettings(access.organizationId, tx);
     await findAccount(tx, access, accountId);
     const account = await tx.collectionAccount.findUniqueOrThrow({ where: { id: accountId }, select: ACCOUNT_SELECT });
     const draftInput: DraftInput = { channel, templateKey: text(input.templateKey, 60) || null, body: text(input.body, 2000) || null, subject: text(input.subject, 200) || null, automatic: false, overrideReason: text(input.overrideReason, 500) || null, overrideAuthorized: access.actor.roles.includes(GENERAL_MANAGER_ROLE_NAME) };
     switch (action) {
       case "PREVIEW_MESSAGE": {
         const draft = await draftMessage(tx, account, settings, draftInput);
-        return { ok: true as const, message: "Preview ready.", preview: { to: channel === "SMS" ? maskPhone(draft.to) : draft.to, body: draft.body, subject: draft.subject, length: draft.body.length, maxLength: SMS_MAX_LENGTH, allowed: draft.check.allowed, reason: draft.check.reason, warnings: draft.check.warnings, languageFallback: draft.languageFallback, sendingMode: resolveSendingMode(channel) } };
+        return { ok: true as const, message: "Preview ready.", preview: { to: channel === "SMS" ? maskPhone(draft.to) : draft.to, expectedRecipient: draft.to, body: draft.body, subject: draft.subject, length: draft.body.length, maxLength: SMS_MAX_LENGTH, allowed: draft.check.allowed, reason: draft.check.reason, warnings: draft.check.warnings, languageFallback: draft.languageFallback, sendingMode: resolveSendingMode(channel) } };
       }
       case "SEND_MESSAGE": {
-        const { message, draft } = await recordMessage(tx, account, settings, { ...draftInput, actorId: access.actor.id }, new Date());
+        const currentRecipient = recipientAddress(channel, channel === "SMS" ? account.primaryPhone : account.primaryEmail);
+        if ("expectedRecipient" in input && input.expectedRecipient !== currentRecipient) throw new CollectionsError("The recipient changed. Preview the message again before saving or sending.", 409);
+        const requestKey = text(input.requestKey, 100);
+        if (requestKey && !/^[A-Za-z0-9_-]{10,100}$/.test(requestKey)) throw new CollectionsError("Invalid request reference. Refresh and try again.");
+        const dedupeKey = requestKey ? `manual:${access.organizationId}:${account.id}:${access.actor.id}:${requestKey}` : null;
+        const prior = dedupeKey ? await tx.outboundMessage.findUnique({ where: { dedupeKey } }) : null;
+        if (prior) {
+          const draft = await draftMessage(tx, account, settings, draftInput);
+          if (prior.channel !== channel || prior.to !== (draft.to ?? "") || prior.renderedBody !== draft.body || prior.subject !== draft.subject || prior.templateKey !== (draftInput.templateKey ?? null)) throw new CollectionsError("That request already recorded a different message. Preview the new message again.", 409);
+          return { ok: true as const, message: "This message was already recorded. Status: " + prior.status.toLowerCase().replaceAll("_", " ") + ".", status: prior.status, warnings: draft.check.warnings };
+        }
+        const { message, draft } = await recordMessage(tx, account, settings, { ...draftInput, actorId: access.actor.id, dedupeKey }, new Date());
         await recordAccountEvent(tx, { organizationId: access.organizationId, accountId, type: `MESSAGE_${message.status}`, userId: access.actor.id, after: { messageId: message.id, channel, status: message.status }, reason: draftInput.overrideReason ?? "" });
         const words = { BLOCKED: `Not sent: ${message.blockedReason}`, DRY_RUN: "Saved as a dry run. Nothing was actually sent (test mode).", SENT: "Sent.", FAILED: `Sending failed: ${message.errorMessage}`, QUEUED: "Queued.", DELIVERED: "Delivered." } as const;
         return { ok: true as const, message: words[message.status], status: message.status, warnings: draft.check.warnings };
@@ -199,19 +214,25 @@ export async function messageAction(actor: AuthenticatedUser | null, accountId: 
       }
       case "RECORD_CONSENT": {
         // A new consent recorded from the customer is the only way to text again after STOP.
-        const to = channel === "SMS" ? toE164(account.primaryPhone) : account.primaryEmail?.trim();
+        const status = input.status === "REVOKED" ? "REVOKED" : "GRANTED";
+        if (input.status !== undefined && input.status !== "GRANTED" && input.status !== "REVOKED") throw new CollectionsError("Choose whether consent was granted or withdrawn.");
+        const to = recipientAddress(channel, channel === "SMS" ? account.primaryPhone : account.primaryEmail);
         if (!to) throw new CollectionsError("Add the customer's contact details first.");
+        if ("expectedRecipient" in input && input.expectedRecipient !== to) throw new CollectionsError("The contact details changed. Reload and confirm the recipient before recording consent.", 409);
         const evidence = text(input.evidence, 500);
-        if (evidence.trim().length === 0) throw new CollectionsError("Describe how the customer gave consent (who, when, how).");
+        if (!evidence.trim()) throw new CollectionsError("Describe how the customer gave or withdrew consent (who, when, how).");
         const source = input.source === "WRITTEN" ? "WRITTEN" : "VERBAL";
-        await tx.contactConsent.create({ data: { organizationId: access.organizationId, accountId, channel, address: to, status: "GRANTED", source, evidence, recordedByUserId: access.actor.id } });
-        await recordAccountEvent(tx, { organizationId: access.organizationId, accountId, type: "CONSENT_GRANTED", userId: access.actor.id, after: { channel, source }, reason: evidence });
-        return { ok: true as const, message: "Consent recorded." };
+        const recorded = await tx.contactConsent.create({ data: { organizationId: access.organizationId, accountId, channel, address: to, status, source, evidence, recordedAt: new Date(), recordedByUserId: access.actor.id } });
+        if (status === "REVOKED") {
+          await tx.outboundMessage.updateMany({ where: { organizationId: access.organizationId, channel, to: channel === "EMAIL" ? { equals: to, mode: "insensitive" } : to, status: "QUEUED" }, data: { status: "BLOCKED", blockedReason: "The customer withdrew consent for this recipient. Review before creating a new message." } });
+        }
+        await recordAccountEvent(tx, { organizationId: access.organizationId, accountId, type: status === "REVOKED" ? "CONSENT_REVOKED" : "CONSENT_GRANTED", userId: access.actor.id, after: { consentId: recorded.id, channel, source }, reason: evidence });
+        return { ok: true as const, message: status === "REVOKED" ? "Consent withdrawal recorded. Queued messages for this address were blocked." : "New consent recorded for this address." };
       }
       default:
         throw new CollectionsError("Unknown message action.");
     }
-  });
+  }, { timeout: 30_000 });
 }
 
 // ---------- Automatic messages (section 8.3) ----------
@@ -293,9 +314,13 @@ export async function dispatchQueuedMessages(db: Db, organizationId: string, set
   const waiting = await db.outboundMessage.findMany({ where: { organizationId, status: "QUEUED", scheduledFor: { lte: now } }, orderBy: { scheduledFor: "asc" }, take: 500 });
   let sent = 0;
   for (const message of waiting) {
+    if (message.channel !== "EMAIL" && message.channel !== "SMS") {
+      await db.outboundMessage.update({ where: { id: message.id }, data: { status: "BLOCKED", blockedReason: "This queued channel is not supported for automated delivery." } });
+      continue;
+    }
     const account = await db.collectionAccount.findUniqueOrThrow({ where: { id: message.accountId }, select: ACCOUNT_SELECT });
     const recheck = await draftMessage(db, account, settings, { channel: message.channel === "EMAIL" ? "EMAIL" : "SMS", body: message.renderedBody, subject: message.subject, automatic: Boolean(message.automationRuleKey), ruleKey: message.automationRuleKey as MessageRuleKey | null }, now, message.id);
-    if (recheck.to !== message.to) {
+    if (recheck.to !== recipientAddress(message.channel, message.to)) {
       await db.outboundMessage.update({ where: { id: message.id }, data: { status: "BLOCKED", blockedReason: "The recipient changed after this message was queued. Review and create a new message." } });
       continue;
     }
@@ -354,27 +379,33 @@ export async function handleInboundSms(params: Record<string, string>): Promise<
   const media = Array.from({ length: Math.min(Number(params.NumMedia ?? 0) || 0, 10) }, (_, i) => ({ url: params[`MediaUrl${i}`], contentType: params[`MediaContentType${i}`], savedDocumentId: null })).filter(m => m.url);
 
   let replies = 0;
+  let duplicate = false;
+  let matchedAccounts = 0;
   await prisma.$transaction(async tx => {
+    if (sid) {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-inbound:${sid}`}))`;
+      if (await tx.inboundMessage.findUnique({ where: { providerMessageId: sid }, select: { id: true } })) { duplicate = true; return; }
+    }
     for (const organizationId of organizations) {
-      const orgMatches = matches.filter(m => m.organizationId === organizationId);
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${organizationId}`}))`;
+      const orgMatches = (await tx.collectionAccount.findMany({ where: { organizationId, primaryPhone: { endsWith: last4 }, archivedAt: null }, select: { ...ACCOUNT_SELECT, lastImportedAt: true }, orderBy: { lastImportedAt: "desc" } })).filter(a => toE164(a.primaryPhone) === from);
+      matchedAccounts += orgMatches.length;
       // Shared phone numbers do not identify a unique account for financial actions.
       const primary = orgMatches.length === 1 ? orgMatches[0] : null;
       const settings = await loadCollectionsSettings(organizationId, tx);
       await tx.inboundMessage.create({ data: { organizationId, accountId: primary?.id ?? null, from, body, providerMessageId: organizations.length === 1 ? sid : null, keyword, mediaDocumentIds: media.length ? (media as Prisma.InputJsonValue) : undefined } });
-      // YES re-subscribes someone who had opted out; otherwise it confirms an upcoming promise.
-      let effective = keyword;
-      if (keyword === "YES" && primary) {
-        const latest = await tx.contactConsent.findFirst({ where: { accountId: primary.id, channel: "SMS", address: from }, orderBy: { recordedAt: "desc" }, select: { status: true } });
-        if (latest?.status === "REVOKED") effective = "START";
-      }
+      // YES confirms a promise; only an explicit START reinstates consent after STOP.
+      // Ambiguous confirmation text must never turn into permission to send messages.
+      const effective = keyword;
       for (const account of orgMatches) {
         if (effective === "STOP" || effective === "START") {
           const status = effective === "STOP" ? "REVOKED" : "GRANTED";
-          await tx.contactConsent.create({ data: { organizationId, accountId: account.id, channel: "SMS", address: from, status, source: effective === "STOP" ? "KEYWORD_STOP" : "KEYWORD_START", evidence: `Customer texted "${body.slice(0, 80)}"` } });
+          await tx.contactConsent.create({ data: { organizationId, accountId: account.id, channel: "SMS", address: from, status, source: effective === "STOP" ? "KEYWORD_STOP" : "KEYWORD_START", recordedAt: new Date(), evidence: `Customer texted "${body.slice(0, 80)}"` } });
           await recordAccountEvent(tx, { organizationId, accountId: account.id, type: effective === "STOP" ? "CONSENT_REVOKED" : "CONSENT_GRANTED", reason: `Keyword ${effective} received by text` });
         }
         await tx.collectionAccount.update({ where: { id: account.id }, data: { lastContactAt: new Date() } });
       }
+      if (effective === "STOP") await tx.outboundMessage.updateMany({ where: { organizationId, channel: "SMS", to: from, status: "QUEUED" }, data: { status: "BLOCKED", blockedReason: "The customer opted out of texts (STOP)." } });
       const replyAccount = primary ?? (["STOP", "START", "HELP"].includes(effective ?? "") ? orgMatches[0] : null);
       if (replyAccount && effective) {
         const name = settings.dealership.name, phone = settings.dealership.phone;
@@ -394,8 +425,8 @@ export async function handleInboundSms(params: Record<string, string>): Promise<
       const boardDay = await tx.boardDay.upsert({ where: { date }, update: {}, create: { date }, select: { id: true } });
       await tx.activityEvent.create({ data: { boardDayId: boardDay.id, eventType: "COLLECTIONS_INBOUND_TEXT", message: primary ? `New text from a Collections customer${primary.dealNumber ? ` (deal ${primary.dealNumber})` : ""}${keyword ? ` — ${keyword}` : ""}.` : "New text from an unknown number in the Collections inbox.", metadata: { source: "COLLECTIONS", organizationId, accountId: primary?.id ?? null, notifyUserId: primary?.assignedCollectorUserId ?? null, keyword } } });
     }
-  });
-  return { stored: true, keyword, matchedAccounts: matches.length, replies };
+  }, { timeout: 30_000 });
+  return duplicate ? { stored: false, duplicate: true, keyword, matchedAccounts: 0, replies: 0 } : { stored: true, keyword, matchedAccounts, replies };
 }
 
 const STATUS_MAP: Record<string, "DELIVERED" | "FAILED" | "SENT" | undefined> = { delivered: "DELIVERED", failed: "FAILED", undelivered: "FAILED", sent: "SENT" };
@@ -455,8 +486,11 @@ export async function getInbox(actor: AuthenticatedUser | null, query: { thread?
       ...outs.map(m => ({ id: m.id, direction: "out" as const, at: m.createdAt.toISOString(), body: m.renderedBody, status: m.status, blockedReason: m.blockedReason }))
     ].sort((a, b) => a.at.localeCompare(b.at));
   }
+  const threadRecipient = selected?.accountId ? recipientAddress("SMS", inbound.find(m => m.accountId === selected.accountId)?.from) : null;
+  const replyAccount = selected?.accountId ? await prisma.collectionAccount.findFirst({ where: { id: selected.accountId, organizationId: access.organizationId, ...visible }, select: { primaryPhone: true } }) : null;
+  const replyRecipient = replyAccount && recipientAddress("SMS", replyAccount.primaryPhone) === threadRecipient ? threadRecipient : null;
   const templates = await prisma.messageTemplate.findMany({ where: { organizationId: access.organizationId, channel: "SMS", language: "EN", status: "APPROVED" }, orderBy: [{ key: "asc" }, { version: "desc" }], distinct: ["key"], select: { key: true } });
-  return { threads: list, selected, messages, templateKeys: templates.map(t => t.key), sendingMode: resolveSendingMode("SMS") };
+  return { threads: list, selected, messages, replyRecipient, templateKeys: templates.map(t => t.key), sendingMode: resolveSendingMode("SMS") };
 }
 
 /**

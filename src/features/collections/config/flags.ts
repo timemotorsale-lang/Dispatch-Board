@@ -38,17 +38,16 @@ export function isCollectionsEnabled(env: Env = process.env) {
   return resolveCollectionsMode(env) !== "OFF";
 }
 
-/**
- * Effective sending mode for one channel. REVIEW mode always forces DRY_RUN
- * (or OFF if the channel itself is OFF) so nothing real can leave the building
- * while the owner is reviewing the module.
- */
+/** Real Collections communications are deferred until explicit activation approval. */
+export const COLLECTIONS_LIVE_MESSAGING_LOCKED = true;
+
+/** Effective sending mode; the parallel-run release lock also applies in PILOT/LIVE. */
 export function resolveSendingMode(channel: "SMS" | "EMAIL", env: Env = process.env): SendingMode {
   const mode = resolveCollectionsMode(env);
   if (mode === "OFF") return "OFF";
   const raw = channel === "SMS" ? env.COLLECTIONS_SMS_SENDING : env.COLLECTIONS_EMAIL_SENDING;
   const requested = pick(SENDING_MODES, raw, "OFF");
-  if (mode === "REVIEW" && requested === "LIVE") return "DRY_RUN";
+  if ((COLLECTIONS_LIVE_MESSAGING_LOCKED || mode === "REVIEW") && requested === "LIVE") return "DRY_RUN";
   return requested;
 }
 

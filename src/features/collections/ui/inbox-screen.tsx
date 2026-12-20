@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { getInbox } from "../server/messaging-service";
 import { useAccountAction } from "./account-workspace";
@@ -42,7 +42,7 @@ export function InboxScreen({ inbox }: { inbox: Inbox }) {
         )}
       </section>
       <section className={styles.inboxThread} aria-label="Conversation">
-        {selected ? <Thread inbox={inbox} /> : <p className={styles.empty}>Choose a conversation on the left.</p>}
+        {selected ? <Thread key={`${selected.key}:${inbox.replyRecipient ?? "none"}`} inbox={inbox} /> : <p className={styles.empty}>Choose a conversation on the left.</p>}
       </section>
     </div>
   );
@@ -54,6 +54,7 @@ function Thread({ inbox }: { inbox: Inbox }) {
   const { busy, run, feedback } = useAccountAction(accountId);
   const [templateKey, setTemplateKey] = useState("");
   const [body, setBody] = useState("");
+  const requestRef = useRef<string | null>(null);
   const unread = selected.unread;
 
   useEffect(() => {
@@ -84,17 +85,17 @@ function Thread({ inbox }: { inbox: Inbox }) {
           </li>
         ))}
       </ul>
-      {selected.accountId ? (
-        <form className={`${styles.form} ${styles.composer}`} onSubmit={event => { event.preventDefault(); void run("SEND_MESSAGE", { channel: "SMS", templateKey, body }, () => { setBody(""); setTemplateKey(""); }); }}>
-          <label>Insert template<select value={templateKey} onChange={e => setTemplateKey(e.target.value)}>
+      {selected.accountId && inbox.replyRecipient ? (
+        <form className={`${styles.form} ${styles.composer}`} onSubmit={event => { event.preventDefault(); const requestKey = requestRef.current ?? (requestRef.current = crypto.randomUUID()); void run("SEND_MESSAGE", { channel: "SMS", templateKey, body, expectedRecipient: inbox.replyRecipient, requestKey }, () => { requestRef.current = null; setBody(""); setTemplateKey(""); }); }}>
+          <label>Insert template<select value={templateKey} onChange={e => { requestRef.current = null; setTemplateKey(e.target.value); }}>
             <option value="">None</option>
             {inbox.templateKeys.map(k => <option key={k} value={k}>{label(k)}</option>)}
           </select></label>
-          <label className={styles.wide}>Reply<textarea rows={3} value={body} onChange={e => setBody(e.target.value)} placeholder={templateKey ? "Leave empty to send the template" : "Type a reply"} /></label>
+          <label className={styles.wide}>Reply<textarea rows={3} value={body} onChange={e => { requestRef.current = null; setBody(e.target.value); }} placeholder={templateKey ? "Leave empty to send the template" : "Type a reply"} /></label>
           <p className={`${styles.muted} ${styles.wide}`}>{inbox.sendingMode === "LIVE" ? "Replies are sent for real." : "Test mode: replies are saved as dry runs and not actually sent."} Every reply is checked against the send rules first.</p>
           <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy || (!body && !templateKey)}>{inbox.sendingMode === "LIVE" ? "Send reply" : "Save reply (dry run)"}</button></div>
         </form>
-      ) : <p className={`${styles.muted} ${styles.composer}`}>This number isn&apos;t linked to an account. Add it as the phone number on the right account to reply from there.</p>}
+      ) : selected.accountId ? <p className={`${styles.warning} ${styles.composer}`}>This conversation&apos;s number does not match the current account phone. Review the account contact details before starting a new message.</p> : <p className={`${styles.muted} ${styles.composer}`}>This number isn&apos;t linked to an account. Add it as the phone number on the right account to reply from there.</p>}
     </>
   );
 }

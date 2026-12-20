@@ -27,6 +27,18 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections starter disable, repo and lett
     for (const a of await prisma.collectionAccount.findMany({ where: { organizationId: ctx.organizationId } })) ids[a.externalAccountId] = a.id;
   });
 
+  it("serializes concurrent starter requests and retains the documented warning in test mode", async () => {
+    const request = { action: "REQUEST_STARTER", kind: "DISABLE", warningMethod: "CALL", warningDate: today };
+    const results = await Promise.allSettled([act("FAKE-1012", request), act("FAKE-1012", request)]);
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter(r => r.status === "rejected")).toHaveLength(1);
+    const starter = await latestStarter("FAKE-1012");
+    expect(await prisma.starterDisableAction.count({ where: { accountId: ids["FAKE-1012"], status: "REQUESTED" } })).toBe(1);
+    await act("FAKE-1012", { action: "SEND_DISABLE_WARNING", actionId: starter.id, body: "Please call us." });
+    expect(await latestStarter("FAKE-1012")).toMatchObject({ warningMethod: "CALL", warningSentAt: starter.warningSentAt });
+    await act("FAKE-1012", { action: "CANCEL_STARTER", actionId: starter.id, reason: "Test complete" });
+  });
+
   it("disable: request (with warning), approve, done in portal; review task closes", async () => {
     expect(await openReasons("FAKE-1013")).toEqual(["DISABLE_REVIEW"]);
     await expect(act("FAKE-1013", { action: "REQUEST_STARTER", kind: "DISABLE" })).rejects.toThrow(/warned/);

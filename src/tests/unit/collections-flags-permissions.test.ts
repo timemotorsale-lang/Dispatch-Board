@@ -32,9 +32,13 @@ describe("collections flags", () => {
     expect(resolveCollectionsMode({ COLLECTIONS_MODULE: " review " })).toBe("REVIEW");
   });
 
-  it("forces DRY_RUN in REVIEW mode even if LIVE is requested", () => {
+  it("forces DRY_RUN in every enabled module mode while provider activation is locked", () => {
     expect(resolveSendingMode("SMS", { COLLECTIONS_MODULE: "REVIEW", COLLECTIONS_SMS_SENDING: "LIVE" })).toBe("DRY_RUN");
     expect(resolveSendingMode("EMAIL", { COLLECTIONS_MODULE: "REVIEW", COLLECTIONS_EMAIL_SENDING: "OFF" })).toBe("OFF");
+    for (const mode of ["PILOT", "LIVE"]) {
+      expect(resolveSendingMode("SMS", { COLLECTIONS_MODULE: mode, COLLECTIONS_SMS_SENDING: "LIVE" })).toBe("DRY_RUN");
+      expect(resolveSendingMode("EMAIL", { COLLECTIONS_MODULE: mode, COLLECTIONS_EMAIL_SENDING: "LIVE" })).toBe("DRY_RUN");
+    }
   });
 
   it("keeps sending OFF while the module is OFF", () => {

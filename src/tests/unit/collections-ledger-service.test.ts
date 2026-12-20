@@ -7,12 +7,23 @@ import { loadLedger, postLedgerTransaction } from "@/features/collections/server
 const input = { organizationId: "org", contractId: "contract", accountId: "account", type: "PAYMENT" as const, amountCents: 10000, effectiveDate: "2026-01-08", source: "MANUAL" as const, enteredByUserId: "user", idempotencyKey: "test-key", settings };
 
 describe("shadow ledger service integrity", () => {
-  it("queries historical schedule versions using the end of the Chicago business day", async () => {
-    const schedule = vi.fn().mockResolvedValue({ version: 1, installments: [{ number: 1, dueDate: new Date("2026-01-08"), amountCents: 10000 }] });
-    const db = { servicingContract: { findUniqueOrThrow: vi.fn().mockResolvedValue({ calcMethod: "FIXED_PAYMENT", frequency: "WEEKLY", contractDate: new Date("2026-01-01"), firstDueDate: new Date("2026-01-08"), numberOfPayments: 1, paymentAmountCents: 10000, totalOfPaymentsCents: 10000, amountFinancedCents: 10000, aprBasisPoints: null, sideNoteCents: 0 }) }, paymentSchedule: { findFirst: schedule }, ledgerTransaction: { findMany: vi.fn().mockResolvedValue([]) } };
-    const result = await loadLedger(db as unknown as Prisma.TransactionClient, "contract", settings, "2026-01-09");
-    expect(schedule).toHaveBeenCalledWith(expect.objectContaining({ where: { contractId: "contract", OR: [{ version: 1 }, { createdAt: { lt: new Date("2026-01-10T06:00:00.000Z") } }] }, orderBy: { version: "desc" } }));
-    expect(result.state.daysPastDue).toBe(1);
+  it("uses explicit effective dates and the Chicago recording date for older revisions", async () => {
+    const payment = (dueDate: string) => [{ number: 1, dueDate: new Date(dueDate), amountCents: 10000, principalCents: null, interestCents: null }];
+    const schedules = vi.fn().mockResolvedValue([
+      { version: 1, effectiveDate: null, createdAt: new Date("2026-01-04T12:00:00Z"), installments: payment("2026-01-08") },
+      { version: 2, effectiveDate: null, createdAt: new Date("2026-01-10T05:30:00Z"), installments: payment("2026-01-15") }, // Jan 9 in Chicago
+      { version: 3, effectiveDate: new Date("2026-01-20"), createdAt: new Date("2026-01-11T12:00:00Z"), installments: payment("2026-01-22") }
+    ]);
+    const db = { servicingContract: { findUniqueOrThrow: vi.fn().mockResolvedValue({ calcMethod: "FIXED_PAYMENT", frequency: "WEEKLY", contractDate: new Date("2026-01-01"), firstDueDate: new Date("2026-01-08"), numberOfPayments: 1, paymentAmountCents: 10000, totalOfPaymentsCents: 10000, amountFinancedCents: 10000, aprBasisPoints: null, sideNoteCents: 0 }) }, paymentSchedule: { findMany: schedules }, ledgerTransaction: { findMany: vi.fn().mockResolvedValue([]) } } as unknown as Prisma.TransactionClient;
+    const before = await loadLedger(db, "contract", settings, "2026-01-08");
+    const legacy = await loadLedger(db, "contract", settings, "2026-01-09");
+    const after = await loadLedger(db, "contract", settings, "2026-01-20");
+    expect(before.schedule?.version).toBe(1);
+    expect(legacy.schedule?.version).toBe(2);
+    expect(legacy.state.installments[0].dueDate).toBe("2026-01-15");
+    expect(after.schedule?.version).toBe(3);
+    expect(after.state.installments[0].dueDate).toBe("2026-01-22");
+    expect(schedules).toHaveBeenCalledWith(expect.objectContaining({ where: { contractId: "contract" }, orderBy: { version: "asc" } }));
   });
   it("returns an identical retry but rejects different amounts under the same key", async () => {
     const existing = { ...input, id: "entry", effectiveDate: new Date(input.effectiveDate), referenceNumber: null, reversesTransactionId: null, memo: "" };

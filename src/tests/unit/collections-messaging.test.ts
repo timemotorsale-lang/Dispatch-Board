@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { checkSendRules, classifyInbound, firstNameFrom, isWithinSendWindow, nextSendWindow, renderTemplate, type SendRuleInput } from "@/features/collections/domain/messaging";
+import { checkSendRules, classifyInbound, consentForAddress, firstNameFrom, isWithinSendWindow, nextSendWindow, renderTemplate, type SendRuleInput } from "@/features/collections/domain/messaging";
 import { DEFAULT_COLLECTIONS_SETTINGS } from "@/features/collections/domain/settings";
 import { sendResendEmail, sendTwilioSms, twilioSignatureFor, verifyTwilioSignature, webhookRateLimited } from "@/features/collections/server/providers";
 
@@ -26,6 +26,20 @@ describe("STOP, START and HELP keywords", () => {
   it("doesn't treat normal replies as keywords", () => {
     expect(classifyInbound("I will pay on Friday, sorry it's late")).toBeNull();
     expect(classifyInbound("Can you stop by tomorrow?")).toBeNull();
+  });
+});
+
+describe("recipient-specific consent history", () => {
+  const revoked = { channel: "SMS", address: "(612) 555-0123", status: "REVOKED", recordedAt: "2026-11-20T12:00:00Z" };
+  const granted = { ...revoked, status: "GRANTED" };
+  it("normalizes recipient addresses without reusing consent for changed numbers or channels", () => {
+    const consents = [revoked, { ...granted, address: "+16125550124", recordedAt: "2026-11-21T12:00:00Z" }, { ...granted, channel: "EMAIL", address: "CUSTOMER@EXAMPLE.TEST" }];
+    expect(consentForAddress(consents, "SMS", "+16125550123")).toBe(revoked);
+    expect(consentForAddress(consents, "SMS", "6125550125")).toBeNull();
+    expect(consentForAddress(consents, "EMAIL", "customer@example.test")?.status).toBe("GRANTED");
+  });
+  it("prefers withdrawal over a grant at the same timestamp", () => {
+    expect(consentForAddress([granted, revoked], "SMS", "+16125550123")).toBe(revoked);
   });
 });
 
@@ -117,14 +131,13 @@ describe("Twilio and Resend clients (no network)", () => {
     expect(verifyTwilioSignature({ authToken: undefined, url, params, signature })).toBe(false);
     expect(verifyTwilioSignature({ authToken: "test-token", url, params, signature: null })).toBe(false);
   });
-  it("sends through Twilio's REST API with the messaging service", async () => {
+  it("locks provider transport even with configured credentials and a supplied fetcher", async () => {
     const fetcher = vi.fn(async () => new Response(JSON.stringify({ sid: "SMabc" }), { status: 201 }));
     const result = await sendTwilioSms({ to: "+16125550123", body: "Hi" }, { TWILIO_ACCOUNT_SID: "ACtest", TWILIO_AUTH_TOKEN: "t", TWILIO_MESSAGING_SERVICE_SID: "MGtest", COLLECTIONS_PUBLIC_WEBHOOK_BASE_URL: "https://hooks.example.test/" } as never, fetcher as never);
-    expect(result).toEqual({ ok: true, providerMessageId: "SMabc" });
-    const [url, init] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe("https://api.twilio.com/2010-04-01/Accounts/ACtest/Messages.json");
-    expect(String(init.body)).toContain("MessagingServiceSid=MGtest");
-    expect(String(init.body)).toContain(encodeURIComponent("https://hooks.example.test/api/collections/sms/status"));
+    expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/locked/) });
+    const email = await sendResendEmail({ to: "test@example.test", subject: "test", text: "test" }, { RESEND_API_KEY: "test-key", COLLECTIONS_EMAIL_FROM: "test@example.test" } as never, fetcher as never);
+    expect(email).toMatchObject({ ok: false, error: expect.stringMatching(/locked/) });
+    expect(fetcher).not.toHaveBeenCalled();
   });
   it("reports missing setup instead of sending", async () => {
     const fetcher = vi.fn();

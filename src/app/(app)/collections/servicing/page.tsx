@@ -1,0 +1,28 @@
+import Link from "next/link";
+import { CollectionsFrame } from "@/features/collections/ui/collections-frame";
+import { requireCollectionsPage } from "@/features/collections/server/page-gate";
+import { getServicingWorkbench, SERVICING_FILTERS, type ServicingFilter } from "@/features/collections/server/servicing-workbench";
+import { formatDay } from "@/features/collections/domain/account-ref";
+import { formatCents } from "@/features/collections/domain/money-dates";
+import styles from "@/features/collections/ui/collections.module.css";
+
+export default async function CollectionsServicingPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const user = await requireCollectionsPage("VIEW");
+  const query = await searchParams;
+  const filter = SERVICING_FILTERS.includes(query.filter as ServicingFilter) ? query.filter as ServicingFilter : "all";
+  const d = await getServicingWorkbench(user, filter, Number(query.page));
+  const href = (f: ServicingFilter, p = 1) => `/collections/servicing?filter=${f}&page=${p}`;
+  const filters = [["all", "Open accounts", d.total], ["missing-contract", "Needs contract", d.missingContract], ["has-contract", "Contract recorded", d.hasContract], ["missing-import", "Missing from import", d.missingFromImport]] as const;
+  return <CollectionsFrame section="servicing" title="Servicing workbench" description="Independent servicing preparation · DealerCenter remains the financial source of truth during parallel run.">
+    <div className={styles.actions}>
+      {d.isAdmin && <><Link className={`${styles.button} ${styles.primary}`} href="/collections/openings">Open contract</Link><Link className={styles.button} href="/collections/onboarding">Retail handoff</Link><Link className={styles.button} href="/collections/daily-close">Daily close</Link><Link className={styles.button} href="/collections/accounting">Accounting</Link><Link className={styles.button} href="/collections/cutover-readiness">Parallel-run readiness</Link><Link className={styles.button} href="/collections/ownership">Work ownership</Link><Link className={styles.button} href="/collections/portal-readiness">Portal setup</Link><Link className={styles.button} href="/collections/integrations?sheet=outbox">Provider outbox</Link></>}
+      <Link className={styles.button} href="/collections/reconciliation">Reconcile balances</Link>
+    </div>
+    <p className={styles.muted}>Last committed report: {d.asOfDate ? formatDay(d.asOfDate) : "None"}. A recorded contract is not a verified balance or a cutover approval.</p>
+    <nav className={styles.tabbar} aria-label="Servicing account filters">{filters.map(([key, title, count]) => <Link key={key} className={styles.button} aria-current={filter === key ? "page" : undefined} href={href(key)}>{title} ({count})</Link>)}</nav>
+    <section className={styles.card2}><div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Customer / deal</th><th>Account type</th><th>DealerCenter balance</th><th>Servicing record</th><th>Next action</th></tr></thead><tbody>
+      {d.accounts.map(a => <tr key={a.id}><td><Link href={`/collections/accounts/${a.id}`}>{a.buyerNameRaw}</Link><br/><small>{a.dealNumber ?? "No deal number"}</small></td><td>{a.accountType === "BHPH" ? "BHPH" : "Lease-to-own"}</td><td>{formatCents(a.totalBalanceCents)}{a.missingFromImportAt && <small> (missing from latest report)</small>}</td><td>{a.servicingContract ? `${a.servicingContract.source.replaceAll("_", " ")} / ${a.servicingContract.schedules[0] ? `Schedule v${a.servicingContract.schedules[0].version}` : "No schedule"}` : "No servicing contract"}</td><td><Link className={styles.button} href={`/collections/accounts/${a.id}?view=ledger`}>{a.servicingContract ? "Open ledger" : d.isAdmin ? "Prepare contract" : "View account"}</Link>{a.servicingContract && <> <Link href={`/collections/accounts/${a.id}/financial-documents`}>Documents</Link></>}</td></tr>)}
+    </tbody></table></div>{!d.accounts.length && <p className={styles.empty}>No accounts match this filter.</p>}</section>
+    <div className={styles.actions}><span>{d.filtered} accounts · Page {d.page} of {d.pages}</span>{d.page > 1 && <Link href={href(filter, d.page - 1)}>Previous</Link>}{d.page < d.pages && <Link href={href(filter, d.page + 1)}>Next</Link>}</div>
+  </CollectionsFrame>;
+}

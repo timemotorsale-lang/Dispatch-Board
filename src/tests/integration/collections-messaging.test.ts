@@ -76,19 +76,23 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections messaging (database, no real s
     expect((await handleInboundSms({ From: e164, Body: "Stop", MessageSid: `SM-stop-${ctx.suffix}` })).duplicate).toBe(true);
     expect((await send({ body: "Hi" })).status).toBe("BLOCKED");
     expect((await latestOut()).blockedReason).toMatch(/opted out/);
+    await handleInboundSms({ From: e164, Body: "YES", MessageSid: `SM-yes-${ctx.suffix}` });
+    expect((await send({ body: "Hi" })).status).toBe("BLOCKED");
     await handleInboundSms({ From: e164, Body: "START", MessageSid: `SM-start-${ctx.suffix}` });
     expect((await send({ body: "Hi" })).status).toBe("DRY_RUN");
   });
 
-  it("only accepts signed Twilio webhooks", async () => {
+  it("keeps external webhooks locked even when signed, and preserves the internal evidence workflow", async () => {
     const params = { From: e164, Body: "I can pay Friday", MessageSid: `SM-hook-${ctx.suffix}` };
     const body = new URLSearchParams(params).toString();
     const headers = { "content-type": "application/x-www-form-urlencoded" };
     const unsigned = await inboundRoute(new Request("http://localhost/api/collections/sms/inbound", { method: "POST", headers, body }));
-    expect(unsigned.status).toBe(403);
+    expect(unsigned.status).toBe(404);
     const signature = twilioSignatureFor("test-only-token", "https://hooks.example.test/api/collections/sms/inbound", params);
     const signed = await inboundRoute(new Request("http://localhost/api/collections/sms/inbound", { method: "POST", headers: { ...headers, "x-twilio-signature": signature }, body }));
-    expect(signed.status).toBe(200);
+    expect(signed.status).toBe(404);
+    expect(await prisma.inboundMessage.count({ where: { providerMessageId: params.MessageSid } })).toBe(0);
+    await handleInboundSms(params); // synthetic internal fixture, not a real callback
     expect(await prisma.inboundMessage.count({ where: { providerMessageId: params.MessageSid } })).toBe(1);
   });
 
@@ -143,6 +147,53 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections messaging (database, no real s
     expect(sent).toBe(0); // no actual external sends in REVIEW mode
     expect((await prisma.outboundMessage.findUniqueOrThrow({ where: { id: auto.id } })).status).toBe("DRY_RUN");
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("rejects obsolete recipients and deduplicates simultaneous staff sends", async () => {
+    const wrongRecipient = "+16125550123";
+    await expect(send({ body: "A draft", expectedRecipient: wrongRecipient })).rejects.toThrow(/recipient changed/i);
+    const values = { body: "A draft for the current number", expectedRecipient: e164, requestKey: "manual-test-001" };
+    const before = await prisma.outboundMessage.count({ where: { accountId } });
+    const results = await Promise.all([send(values), send(values)]);
+    expect(results.every(r => r.status === "DRY_RUN")).toBe(true);
+    expect(await prisma.outboundMessage.count({ where: { accountId } })).toBe(before + 1);
+    await expect(send({ ...values, body: "Different message" })).rejects.toThrow();
+  });
+
+  it("deduplicates simultaneous inbound webhook retries", async () => {
+    const params = { From: e164, Body: "I will call tomorrow", MessageSid: `SM-repeat-${ctx.suffix}` };
+    const results = await Promise.all([handleInboundSms(params), handleInboundSms(params)]);
+    expect(results.filter(r => r.duplicate)).toHaveLength(1);
+    expect(await prisma.inboundMessage.count({ where: { providerMessageId: params.MessageSid } })).toBe(1);
+  });
+
+  it("records recipient-specific withdrawals, blocks queued work, and reserves consent grants for managers", async () => {
+    const queued = await prisma.outboundMessage.create({ data: { organizationId: ctx.organizationId, accountId, channel: "SMS", to: e164, renderedBody: "Test", status: "QUEUED" } });
+    const collector = { ...ctx.owner, roles: ["Collections"] } as typeof ctx.owner;
+    const values = { action: "RECORD_CONSENT", channel: "SMS", source: "VERBAL", expectedRecipient: e164, evidence: "Customer asked on the phone" };
+    process.env.COLLECTIONS_MODULE = "LIVE";
+    process.env.COLLECTIONS_SMS_SENDING = "DRY_RUN";
+    try {
+      await expect(runAccountAction(collector, accountId, { ...values, status: "GRANTED" })).rejects.toThrow();
+      await runAccountAction(collector, accountId, { ...values, status: "REVOKED" });
+      expect(await prisma.outboundMessage.findUniqueOrThrow({ where: { id: queued.id } })).toMatchObject({ status: "BLOCKED" });
+      expect((await send({ body: "Hi" })).status).toBe("BLOCKED");
+      await runAccountAction(ctx.owner, accountId, { ...values, status: "GRANTED", evidence: "Customer later explicitly granted consent" });
+      expect((await send({ body: "Hi" })).status).toBe("DRY_RUN");
+    } finally {
+      process.env.COLLECTIONS_MODULE = "REVIEW";
+      process.env.COLLECTIONS_SMS_SENDING = "LIVE";
+    }
+  });
+
+  it("requires current recipient match to reply from an inbox thread", async () => {
+    expect((await getInbox(ctx.owner, { thread: accountId })).replyRecipient).toBe(e164);
+    await prisma.collectionAccount.update({ where: { id: accountId }, data: { primaryPhone: null } });
+    try {
+      expect((await getInbox(ctx.owner, { thread: accountId })).replyRecipient).toBeNull();
+    } finally {
+      await prisma.collectionAccount.update({ where: { id: accountId }, data: { primaryPhone: phone } });
+    }
   });
 
   it("never texts a bankruptcy-frozen account", async () => {

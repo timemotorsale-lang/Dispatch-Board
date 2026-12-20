@@ -6,7 +6,7 @@ import type { AuthenticatedUser } from "@/server/auth/store";
 import { prisma } from "@/server/db/client";
 
 import { collectionsAccess } from "./access";
-import { accountAction } from "./account-service";
+import { accountAction, findAccount } from "./account-service";
 import { INSURANCE_ACTIONS, insuranceAction } from "./insurance-service";
 import { LEDGER_ACTIONS, ledgerAction } from "./ledger-service";
 import { MESSAGE_ACTIONS, messageAction } from "./messaging-service";
@@ -39,13 +39,14 @@ export async function syncAccountTasks(actor: AuthenticatedUser | null, accountI
   const settings = await loadCollectionsSettings(access.organizationId);
   return prisma.$transaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
+    await findAccount(tx, access, accountId);
     return syncCollectionTasks(tx, access.organizationId, settings, { accountIds: [accountId] });
   });
 }
 
 export async function runAccountAction(actor: AuthenticatedUser | null, accountId: string, input: Record<string, unknown>) {
   const action = typeof input.action === "string" ? input.action : "";
-  const handler = HANDLERS[action];
+  const handler = Object.prototype.hasOwnProperty.call(HANDLERS, action) ? HANDLERS[action] : undefined;
   const result = await (handler ? handler(actor, accountId, input) : accountAction(actor, accountId, input));
   if (SYNC_TASKS_AFTER.has(action)) {
     try {

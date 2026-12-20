@@ -54,7 +54,7 @@ async function guard(db: Db, key: IntegrationKey, operation: string, ctx: CallCo
   if (key === "SKIP_TRACE" && String(input.permissiblePurpose ?? "").trim().length === 0) throw new CollectionsError("Record the permissible purpose for this search (for example: collecting on this account).", 400);
   if (key === "GPS" && (operation === "disable" || operation === "enable")) {
     const action = await db.starterDisableAction.findFirst({ where: { id: String(input.approvedActionId ?? ""), organizationId: ctx.organizationId, status: "APPROVED", action: operation === "disable" ? "DISABLE" : "ENABLE" }, select: { accountId: true } });
-    if (!action) throw new CollectionsError("A starter disable or enable must be approved by the owner first.", 403);
+    if (!action || (ctx.accountId && action.accountId !== ctx.accountId)) throw new CollectionsError("A starter disable or enable must be approved by the owner first.", 403);
     if (operation === "disable" && (await db.collectionFlag.findFirst({ where: { accountId: action.accountId, type: "BANKRUPTCY", clearedAt: null }, select: { id: true } }))) throw new CollectionsError("Bankruptcy freeze: no starter disables.", 409);
   }
 }
@@ -72,11 +72,12 @@ export function getIntegration<K extends IntegrationKey>(key: K, options: { db?:
       return async (ctx: CallContext, input: Record<string, unknown> = {}) => {
         const mode = integrationMode(key, options.env);
         if (mode === "OFF") throw new CollectionsError(`${info.name} is turned off. Do it by hand: ${info.fallback}`, 409);
+        if (ctx.accountId && !(await db.collectionAccount.findFirst({ where: { organizationId: ctx.organizationId, id: ctx.accountId }, select: { id: true } }))) throw new CollectionsError("Account is unavailable in this company.", 404);
         const started = Date.now();
         let ok = false, error: string | null = null;
         try {
           await guard(db, key, operation, ctx, input);
-          const fn = target[operation];
+          const fn = Object.hasOwn(target, operation) ? target[operation] : undefined;
           if (!fn) throw new CollectionsError(`${info.name} has no "${operation}" operation.`, 400);
           const result = await fn(ctx, input);
           ok = true;
@@ -114,7 +115,13 @@ const SAMPLE_CALLS: Record<IntegrationKey, { operation: string; input: Record<st
 export async function getIntegrationsHealth(actor: AuthenticatedUser | null) {
   const access = await collectionsAccess(actor, "EDIT_SETTINGS");
   const since = new Date(Date.now() - 30 * 86_400_000);
-  const calls = await prisma.collectionAccountEvent.findMany({ where: { organizationId: access.organizationId, type: "INTEGRATION_CALL", occurredAt: { gte: since } }, orderBy: { occurredAt: "desc" }, take: 2000, select: { after: true, occurredAt: true } });
+  const events = await prisma.collectionAccountEvent.findMany({ where: { organizationId: access.organizationId, type: { in: ["INTEGRATION_CALL", "INTEGRATION_TEST_REQUEST"] }, occurredAt: { gte: since } }, orderBy: { occurredAt: "desc" }, select: { type: true, after: true, occurredAt: true } });
+  const calls = events.flatMap(e => {
+    if (e.type === "INTEGRATION_CALL") return [{ occurredAt: e.occurredAt, after: e.after }];
+    const request = e.after as { action?: string; state?: string; provider?: string; result?: string } | null;
+    if (request?.action !== "RUN") return [];
+    return [{ occurredAt: e.occurredAt, after: { integration: request.provider ?? "", operation: "outbox simulation", mode: "TEST", ok: request.state === "SIMULATED", ms: 0, ...(request.state === "FAILED" ? { error: request.result ?? "Synthetic failure" } : {}) } }];
+  });
   return INTEGRATIONS.map(info => {
     const mine = calls.filter(c => (c.after as { integration?: string } | null)?.integration === info.key);
     const lastOk = mine.find(c => (c.after as { ok?: boolean }).ok);

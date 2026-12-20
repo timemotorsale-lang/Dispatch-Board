@@ -1,12 +1,12 @@
 /**
  * Twilio (texts) and Resend (email) clients, using plain fetch (no new packages).
  *
- * These are only called when the channel's sending mode is LIVE, which requires
- * COLLECTIONS_MODULE=PILOT or LIVE plus COLLECTIONS_SMS_SENDING / COLLECTIONS_EMAIL_SENDING=LIVE.
- * In REVIEW mode, or with DRY_RUN, nothing here runs. Tests replace `fetch`, so they never
- * reach the internet.
+ * The application calls these only when the effective sending mode is LIVE. The
+ * parallel-run release lock currently prevents LIVE in every module mode. Tests replace
+ * `fetch`, so they never reach the internet.
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { COLLECTIONS_LIVE_MESSAGING_LOCKED } from "../config/flags";
 
 export type ProviderResult = { ok: true; providerMessageId: string | null } | { ok: false; error: string };
 
@@ -16,6 +16,7 @@ export function publicWebhookUrl(path: string, env: NodeJS.ProcessEnv = process.
 }
 
 export async function sendTwilioSms(input: { to: string; body: string }, env: NodeJS.ProcessEnv = process.env, fetcher: typeof fetch = fetch): Promise<ProviderResult> {
+  if (COLLECTIONS_LIVE_MESSAGING_LOCKED) return { ok: false, error: "Live messaging is locked until explicit activation review." };
   const sid = env.TWILIO_ACCOUNT_SID?.trim(), token = env.TWILIO_AUTH_TOKEN?.trim();
   const service = env.TWILIO_MESSAGING_SERVICE_SID?.trim(), from = env.TWILIO_FROM_NUMBER?.trim();
   if (!sid || !token || (!service && !from)) return { ok: false, error: "Twilio isn't set up (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and a messaging service or from number)." };
@@ -38,6 +39,7 @@ export async function sendTwilioSms(input: { to: string; body: string }, env: No
 }
 
 export async function sendResendEmail(input: { to: string; subject: string; text: string }, env: NodeJS.ProcessEnv = process.env, fetcher: typeof fetch = fetch): Promise<ProviderResult> {
+  if (COLLECTIONS_LIVE_MESSAGING_LOCKED) return { ok: false, error: "Live messaging is locked until explicit activation review." };
   const apiKey = env.RESEND_API_KEY?.trim();
   const from = env.COLLECTIONS_EMAIL_FROM?.trim() || env.AUTH_EMAIL_FROM?.trim();
   if (!apiKey || !from) return { ok: false, error: "Email isn't set up (RESEND_API_KEY and COLLECTIONS_EMAIL_FROM)." };

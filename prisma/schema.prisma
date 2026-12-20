@@ -2673,6 +2673,7 @@ model MoneyDailyClose {
 }
 
 model Organization {
+  collectionContractOpenings CollectionContractOpening[]
   accountingConsolePilot AccountingConsolePilot?
   shadowJournals AccountingShadowJournal[]
   shadowCloses AccountingShadowClose[]
@@ -3231,6 +3232,7 @@ model UserLocationAccess {
 }
 
 model Customer {
+  collectionContractOpenings CollectionContractOpening[]
   collectionAccounts CollectionAccount[]
   dealWorkflowContexts DealWorkflowContext[]
   id                              String                           @id @default(cuid())
@@ -4501,6 +4503,7 @@ model UnifiedCrmForecastSnapshot {
 }
 
 model Vehicle {
+  collectionContractOpenings CollectionContractOpening[]
   salesDeposits CustomerSalesDeposit[]
   collectionAccounts CollectionAccount[]
   autobodyDrafts AutobodyEstimateDraft[]
@@ -11771,6 +11774,7 @@ enum CollectionTaskLinkStatus {
 
 /// One per DealerCenter contract.
 model CollectionAccount {
+  standaloneOpening CollectionContractOpening?
   id                      String                      @id @default(cuid())
   organizationId          String
   externalAccountId       String
@@ -12681,10 +12685,15 @@ model PaymentSchedule {
   approvedByUserId String?
   createdByUserId  String?
   createdAt        DateTime               @default(now())
+  /// Business date when this approved revision starts affecting the shadow schedule.
+  effectiveDate    DateTime?              @db.Date
+  /// Stable request identity for manual revisions; legacy revisions may not have one.
+  requestKey       String?
   contract         ServicingContract      @relation(fields: [contractId], references: [id], onDelete: Restrict)
   installments     ScheduledInstallment[]
 
   @@unique([contractId, version])
+  @@unique([contractId, requestKey])
   @@index([contractId, isCurrent])
 }
 
@@ -12875,4 +12884,48 @@ model AccountingShadowLine {
   cents          Int
   journal        AccountingShadowJournal @relation(fields: [organizationId, journalId], references: [organizationId, id], onDelete: Restrict, map: "AccountingShadowLine_journal_fkey")
   @@id([organizationId, journalId, position])
+}
+
+/// A separately confirmed signed agreement, deliberately excluded from the imported account portfolio.
+/// The signed terms, identity snapshot and original schedule are immutable; status/attachment are audited.
+enum CollectionContractOpeningStatus {
+  OPEN
+  ATTACHED
+  VOIDED
+}
+
+model CollectionContractOpening {
+  id                    String                          @id @default(cuid())
+  organizationId        String
+  customerId            String
+  vehicleId             String
+  reference             String
+  referenceKey          String
+  signedEvidence        String
+  accountType           CollectionAccountType
+  contractDate          DateTime                        @db.Date
+  identity              Json
+  terms                 Json
+  schedule              Json
+  schedulePolicy        Json
+  confirmationHash      String
+  status                CollectionContractOpeningStatus @default(OPEN)
+  createdByUserId       String
+  createdAt             DateTime                        @default(now())
+  attachedAccountId     String?                         @unique
+  attachedAt            DateTime?
+  attachedByUserId      String?
+  voidedAt              DateTime?
+  voidedByUserId        String?
+  voidReason            String?
+  organization          Organization                    @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  customer              Customer                        @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  vehicle               Vehicle                         @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
+  attachedAccount       CollectionAccount?              @relation(fields: [attachedAccountId], references: [id], onDelete: Restrict)
+
+  @@unique([organizationId, referenceKey])
+  @@index([organizationId, status, createdAt])
+  @@index([organizationId, vehicleId, status])
+  @@index([customerId])
+  @@index([vehicleId])
 }

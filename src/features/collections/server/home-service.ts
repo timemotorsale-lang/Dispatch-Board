@@ -106,6 +106,9 @@ export async function getHome(actor: AuthenticatedUser | null) {
     buckets,
     links: [
       { href: "/collections/accounts", label: "Find an account", show: true },
+      { href: "/collections/servicing", label: "Servicing workbench", show: true },
+      { href: "/collections/ownership", label: "Work ownership", show: isAdmin },
+      { href: "/collections/daily-close", label: "Daily close", show: isAdmin },
       { href: "/collections/dashboard", label: "Dashboard", show: hasCollectionsPermission(access.actor, "VIEW_DASHBOARD") },
       { href: "/collections/reconciliation", label: "Reconciliation", show: hasCollectionsPermission(access.actor, "VIEW_DASHBOARD") },
       { href: "/collections/import", label: "Import", show: hasCollectionsPermission(access.actor, "IMPORT") },

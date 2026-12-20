@@ -52,10 +52,11 @@ export async function recoveryAction(actor: AuthenticatedUser | null, accountId:
   const action = text(input.action, 40);
   const permission: CollectionsPermission = REQUEST_ACTIONS.has(action) ? "REQUEST_DISABLE_OR_REPO" : "APPROVE_DISABLE_OR_REPO";
   const access = await collectionsAccess(actor, permission);
-  const settings = await loadCollectionsSettings(access.organizationId);
   // Letters are built (and stored) before the transaction so file storage never holds a database lock.
-  if (action === "GENERATE_LETTER") return generateLetter(access, accountId, input, settings);
+  if (action === "GENERATE_LETTER") return generateLetter(access, accountId, input, await loadCollectionsSettings(access.organizationId));
   return prisma.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
+    const settings = await loadCollectionsSettings(access.organizationId, tx);
     const account = await findAccount(tx, access, accountId);
     const event = (type: string, before: unknown, after: unknown, why = "") => recordAccountEvent(tx, { organizationId: access.organizationId, accountId, type, userId: access.actor.id, before, after, reason: why });
     const done = async (message: string, extra: Record<string, unknown> = {}) => {
@@ -139,8 +140,8 @@ export async function recoveryAction(actor: AuthenticatedUser | null, accountId:
         await assertNotFrozen(tx, accountId, "starter disables or messages");
         const { message, warnings } = await sendManualTemplateMessage(tx, accountId, access.actor.id, settings, { channel: "SMS", templateKey: "DISABLE_WARNING", body: text(input.body, 2000) || null });
         const reallySent = message.status === "SENT" || message.status === "DELIVERED";
-        await tx.starterDisableAction.update({ where: { id: a.id }, data: { warningMessageId: message.id, warningMethod: "TEXT", ...(reallySent ? { warningSentAt: new Date() } : {}) } });
-        await event("DISABLE_WARNING_SENT", null, { actionId: a.id, messageId: message.id, status: message.status });
+        await tx.starterDisableAction.update({ where: { id: a.id }, data: { warningMessageId: message.id, ...(reallySent ? { warningMethod: "TEXT", warningSentAt: new Date() } : {}) } });
+        await event(reallySent ? "DISABLE_WARNING_SENT" : "DISABLE_WARNING_ATTEMPTED", null, { actionId: a.id, messageId: message.id, status: message.status });
         const words = message.status === "BLOCKED" ? `Not sent: ${message.blockedReason}` : message.status === "DRY_RUN" ? "Saved as a dry run (test mode). Nothing was actually sent, so don't count it as the warning." : message.status === "FAILED" ? `Sending failed: ${message.errorMessage}` : "Warning text sent.";
         return { ok: true as const, message: words, warnings };
       }
@@ -276,7 +277,24 @@ async function generateLetter(access: CollectionsAccess, accountId: string, inpu
     organizationId: access.organizationId, actorId: access.actor.id, ownerType: "COLLECTION_ACCOUNT", ownerId: account.id, ownerLabel: `Collections · ${account.buyerNameRaw}`,
     documentType: `COLLECTIONS_${key}`, fileName: `${key.toLowerCase().replaceAll("_", "-")}-${account.dealNumber ?? account.externalAccountId}-${chicagoToday()}.pdf`, contentType: "application/pdf", bytes
   });
-  const letter = await prisma.collectionLetter.create({ data: { organizationId: access.organizationId, accountId, repoCaseId: caseId, templateKey: key, generatedDocumentId: stored.documentId, isDraftWording, generatedByUserId: access.actor.id } });
-  await recordAccountEvent(prisma, { organizationId: access.organizationId, accountId, type: "LETTER_GENERATED", userId: access.actor.id, after: { letterId: letter.id, templateKey: key, isDraftWording } });
+  // A freeze, changed data or revised wording during PDF creation must not publish a stale notice.
+  const result = await prisma.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
+    const current = await findAccount(tx, access, accountId).catch((err: unknown) => { if (err instanceof CollectionsError) return null; throw err; });
+    const currentSettings = await loadCollectionsSettings(access.organizationId, tx);
+    const currentCustomer = current?.customerId ? await tx.customer.findUnique({ where: { id: current.customerId }, select: { displayName: true } }) : null;
+    if (!current || current.version !== account.version || await isFrozen(tx, accountId)
+      || customer?.displayName !== currentCustomer?.displayName
+      || JSON.stringify(settings.dealership) !== JSON.stringify(currentSettings.dealership)
+      || settings.letterWording[key] !== currentSettings.letterWording[key]) {
+      await tx.documentLibraryDocument.update({ where: { id: stored.documentId }, data: { status: "ARCHIVED", archivedAt: new Date(), updatedByUserId: access.actor.id } });
+      return null;
+    }
+    const letter = await tx.collectionLetter.create({ data: { organizationId: access.organizationId, accountId, repoCaseId: caseId, templateKey: key, generatedDocumentId: stored.documentId, isDraftWording, generatedByUserId: access.actor.id } });
+    await recordAccountEvent(tx, { organizationId: access.organizationId, accountId, type: "LETTER_GENERATED", userId: access.actor.id, after: { letterId: letter.id, templateKey: key, isDraftWording } });
+    return letter;
+  }, { timeout: 30_000 });
+  if (!result) throw new CollectionsError("The account or letter settings changed during generation. Refresh and review before generating a new notice.", 409);
+  const letter = result;
   return { ok: true as const, message: isDraftWording ? `${LETTER_TITLES[key as LetterKey]} generated with DRAFT placeholder wording. Don't mail it until approved wording is added.` : `${LETTER_TITLES[key as LetterKey]} generated. Print it, mail it, then record how it was sent.`, letterId: letter.id, documentId: stored.documentId };
 }
