@@ -7,7 +7,7 @@ import { formatCents } from "../domain/money-dates";
 import { STATUS_LABELS, type AccountStatus } from "../domain/status";
 import type { getAccountLedger } from "../server/ledger-service";
 import type { getAccountUpgrades } from "../server/upgrades-service";
-import { ACCOUNT_VIEWS, type AccountView, type PaymentSheet } from "./account-views";
+import { ACCOUNT_VIEWS, SECTION_SHEETS, sectionSheetFrom, type SectionView, type AccountView, type PaymentSheet } from "./account-views";
 import { DetailsPanel, FlagsPanel, InTabContext, LogContactPanel, MoneyPanel, Timeline, type AccountDetail } from "./account-workspace";
 import { formatWhen, label } from "./client-api";
 import { accountRefs, formatDay, formatPhone } from "../domain/account-ref";
@@ -17,6 +17,8 @@ import { LedgerPanel } from "./ledger-panel";
 import { MessagesPanel } from "./messages-panel";
 import { PromisesPanel } from "./promises-panel";
 import { RecoveryPanel } from "./recovery-panel";
+import { AccountWorkbook } from "./account-workbook";
+import { contactPoints } from "./contact-points";
 import { ChargeOffPanel, ExtensionsAndFeesPanel, SkipPanel } from "./upgrades-panels";
 
 
@@ -24,13 +26,16 @@ type Nav = { from: string; position: number | null; total: number; prevId: strin
 
 const INSURANCE_TONE: Record<string, string> = { VERIFIED: "chipGood", EXPIRING_SOON: "chipWarn", EXPIRED: "chipDanger", MISSING: "chipDanger" };
 
-export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentSheet = "promise", nav }: {
+export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentSheet = "promise", initialSectionSheet, nav }: {
   d: AccountDetail; u: Awaited<ReturnType<typeof getAccountUpgrades>>; l: Awaited<ReturnType<typeof getAccountLedger>>;
-  initialView: AccountView; initialLog: string; initialPaymentSheet?: PaymentSheet; nav: Nav;
+  initialView: AccountView; initialLog: string; initialPaymentSheet?: PaymentSheet; initialSectionSheet?: string; nav: Nav;
 }) {
   const [view, setView] = useState<AccountView>(initialView);
   const [logChannel, setLogChannel] = useState(initialLog);
+  const [callRequest, setCallRequest] = useState(0);
   const [paymentSheet, setPaymentSheet] = useState<PaymentSheet>(initialPaymentSheet);
+  const [sheets, setSheets] = useState<Partial<Record<SectionView, string>>>(() => initialView in SECTION_SHEETS ? { [initialView]: sectionSheetFrom(initialView as SectionView, initialSectionSheet) } : {});
+  const selectSheet = (section: SectionView, sheet: string) => setSheets(previous => ({ ...previous, [section]: sheet }));
   const a = d.account;
   const name = d.customer?.displayName ?? a.buyerNameRaw;
   const frozen = d.activeFlags.some((f: { type: string }) => f.type === "BANKRUPTCY");
@@ -38,6 +43,8 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
   const due: number = d.snapshot?.amountDueCents ?? a.amountDueCents ?? 0;
   const insurance: string = d.insurance?.effectiveStatus ?? (d.insurance ? d.insurance.status : "NONE");
   const phone: string | null = a.primaryPhone ?? null;
+  const documentedPhone = contactPoints("CALL_OUT", a, d.customer)[0];
+  const documentedEmail = contactPoints("EMAIL_OUT", a, d.customer)[0];
   const collector = d.assignedCollectorName ?? (a.assignedCollectorUserId ? "Staff" : "Unassigned");
   const smsConsents = (d.consents as Array<{ channel: string; status: string; recordedAt: string }>).filter(c => c.channel === "SMS").sort((x, y) => y.recordedAt.localeCompare(x.recordedAt));
   const textsAllowed = smsConsents[0]?.status !== "REVOKED";
@@ -46,10 +53,14 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
     setView(next);
     if (anchor) setTimeout(() => document.getElementById(anchor)?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
   };
+  const goSheet = (section: SectionView, sheet: string, anchor?: string) => { selectSheet(section, sheet); go(section, anchor); };
   const goPayment = (sheet: PaymentSheet) => { setPaymentSheet(sheet); go("promises", "promise"); };
   const next = u.insight?.next;
   const score = u.insight?.score ?? null;
 
+  const workbook = (section: SectionView, title: string, pages: Record<string, ReactNode>, visibleSheets: readonly (readonly [string, string])[] = SECTION_SHEETS[section]) => (
+    <AccountWorkbook id={section} title={title} sheets={visibleSheets} selected={sectionSheetFrom(section, sheets[section])} onSelect={key => selectSheet(section, key)} pages={pages} />
+  );
   const panels: Record<AccountView, ReactNode> = {
     overview: (
       <>
@@ -65,12 +76,26 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
         </section>
       </>
     ),
-    contact: <><LogContactPanel key={logChannel} d={d} initialChannel={logChannel || "CALL_OUT"} /><MessagesPanel d={d} /></>,
+    contact: workbook("contact", "Contact and texts", {
+      log: <LogContactPanel key={logChannel + ":" + callRequest} d={d} initialChannel={logChannel || "CALL_OUT"} />,
+      message: <MessagesPanel d={d} part="message" />,
+      consent: <MessagesPanel d={d} part="consent" />,
+      "contact-history": <Timeline d={{ ...d, timeline: d.timeline.filter((t: { kind: string }) => ["contact", "message-out", "message-in"].includes(t.kind)) }} />
+    }),
     promises: <PromisesPanel d={d} sheet={paymentSheet} onSheetChange={setPaymentSheet} extensions={<ExtensionsAndFeesPanel d={d} u={u} />} />,
-    insurance: <InsurancePanel d={d} />,
-    recovery: <><RecoveryPanel d={d} /><SkipPanel d={d} u={u} /><ChargeOffPanel d={d} u={u} /></>,
-    ledger: <LedgerPanel d={d} l={l} />,
-    details: <><FlagsPanel d={d} /><DetailsPanel d={d} /></>,
+    insurance: workbook("insurance", "Insurance", {
+      policy: <InsurancePanel d={d} part="policy" />, proof: <InsurancePanel d={d} part="proof" />, missing: <InsurancePanel d={d} part="missing" />
+    }),
+    recovery: workbook("recovery", "Starter and repo", {
+      starter: <RecoveryPanel d={d} part="starter" />, repo: <RecoveryPanel d={d} part="repo" />, letters: <RecoveryPanel d={d} part="letters" />,
+      skip: <SkipPanel d={d} u={u} />, chargeoff: <ChargeOffPanel d={d} u={u} />
+    }),
+    ledger: workbook("ledger", "Ledger", {
+      contract: <LedgerPanel d={d} l={l} part="contract" />, schedule: <LedgerPanel d={d} l={l} part="schedule" />, entries: <LedgerPanel d={d} l={l} part="entries" />, post: <LedgerPanel d={d} l={l} part="post" />
+    }, SECTION_SHEETS.ledger.filter(([key]) => key === "contract" || (l.contract && (key !== "post" || l.canPost)))),
+    details: workbook("details", "Flags and details", {
+      details: <DetailsPanel d={d} part="details" />, link: <DetailsPanel d={d} part="link" />, flags: <FlagsPanel d={d} />, account: <DetailsPanel d={d} part="account" />
+    }),
     history: <Timeline d={d} />
   };
 
@@ -88,7 +113,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
       </div>
 
       {frozen ? <p className={styles.freeze} role="alert">Bankruptcy freeze: no texts, emails, starter disables, repossession steps or letters. Review with your bankruptcy attorney before doing anything.</p> : null}
-      {a.missingFromImportAt ? <p className={styles.warning}>This account wasn&apos;t in the latest DealerCenter import. <button type="button" className={styles.linkButton} onClick={() => go("details")}>Confirm whether it was paid off, closed, or is still active</button>.</p> : null}
+      {a.missingFromImportAt ? <p className={styles.warning}>This account wasn&apos;t in the latest DealerCenter import. <button type="button" className={styles.linkButton} onClick={() => goSheet("details", "account")}>Confirm whether it was paid off, closed, or is still active</button>.</p> : null}
 
       <section className={styles.strip} aria-label="Account summary">
         <div className={styles.nameBlock}>
@@ -102,9 +127,9 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
       </section>
 
       <div className={styles.actionBar} role="toolbar" aria-label="Account actions">
-        {phone && !frozen ? <a className={`${styles.button} ${styles.primary}`} href={`tel:${phone}`} onClick={() => { setLogChannel("CALL_OUT"); go("contact", "log"); }}>Call</a> : null}
-        {!frozen ? <button type="button" onClick={() => go("contact", "message")}>Text</button> : null}
-        <button type="button" onClick={() => { setLogChannel("CALL_OUT"); go("contact", "log"); }}>Log contact</button>
+        {phone && !frozen ? <a className={`${styles.button} ${styles.primary}`} href={`tel:${phone}`} onClick={() => { setLogChannel("CALL_OUT"); setCallRequest(n => n + 1); goSheet("contact", "log", "log"); }}>Call</a> : null}
+        {!frozen ? <button type="button" onClick={() => goSheet("contact", "message", "message")}>Text</button> : null}
+        <button type="button" onClick={() => { setLogChannel("CALL_OUT"); goSheet("contact", "log", "log"); }}>Log contact</button>
         {!frozen ? <button type="button" onClick={() => goPayment("promise")}>Promise</button> : null}
         <button type="button" onClick={() => goPayment("payment")}>Customer paid</button>
         <details className={styles.menu}>
@@ -112,8 +137,8 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
           <div className={styles.menuList}>
             <button type="button" onClick={() => go("insurance")}>Insurance</button>
             <button type="button" onClick={() => goPayment("extensions")}>Extension, fee or credit</button>
-            <button type="button" onClick={() => go("recovery")}>Starter disable or repo</button>
-            <button type="button" onClick={() => go("recovery", "skip")}>Skip-trace checklist</button>
+            <button type="button" onClick={() => goSheet("recovery", "starter")}>Starter disable or repo</button>
+            <button type="button" onClick={() => goSheet("recovery", "skip", "skip")}>Skip-trace checklist</button>
             <button type="button" onClick={() => go("details")}>Flags and contact details</button>
             <button type="button" onClick={() => go("ledger")}>Servicing ledger</button>
             <button type="button" onClick={() => go("history")}>Full history</button>
@@ -125,13 +150,13 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
         <aside className={styles.aside} aria-label="Customer and vehicle">
           <h2>Customer</h2>
           <dl>
-            <dt>Mobile</dt><dd>{phone ? <a href={`tel:${phone}`}>{formatPhone(phone)}</a> : "Not on file"}</dd>
-            <dt>Email</dt><dd>{a.primaryEmail ?? "Not on file"}</dd>
+            <dt>Mobile</dt><dd>{phone ? <a href={`tel:${phone}`}>{formatPhone(phone)}</a> : documentedPhone ? <>{formatPhone(documentedPhone)} <small>(CRM — confirm before messaging)</small></> : "Not on file"}</dd>
+            <dt>Email</dt><dd>{a.primaryEmail ?? (documentedEmail ? <>{documentedEmail} <small>(CRM — confirm before messaging)</small></> : "Not on file")}</dd>
             <dt>Language</dt><dd>{({ EN: "English", ES: "Spanish", SO: "Somali", SW: "Swahili" } as Record<string, string>)[a.preferredLanguage] ?? a.preferredLanguage}</dd>
             <dt>Texts</dt><dd>{textsAllowed ? "Allowed" : <span className={styles.reasonDanger}>Opted out (STOP)</span>}</dd>
             <dt>Collector</dt><dd>{collector}</dd>
             <dt>Last contact</dt><dd>{formatWhen(a.lastContactAt)}</dd>
-            {d.customer ? null : <><dt>Customer record</dt><dd><button type="button" className={styles.linkButton} onClick={() => go("details")}>Not linked: link now</button></dd></>}
+            {d.customer ? null : <><dt>Customer record</dt><dd><button type="button" className={styles.linkButton} onClick={() => goSheet("details", "link")}>Not linked: link now</button></dd></>}
           </dl>
           <h2>Vehicle</h2>
           <dl>
@@ -145,7 +170,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
               <p>{d.activeFlags.map((f: { id: string; type: string; scope: string | null }) => <span key={f.id} className={`${styles.badge} ${f.type === "BANKRUPTCY" ? styles.badgePurple : styles.badgeWarn}`} style={{ margin: 2 }}>{label(f.type)}{f.scope ? `: ${label(f.scope)}` : ""}</span>)}</p>
             </>
           ) : null}
-          <button type="button" onClick={() => go("details")}>Edit details</button>
+          <button type="button" onClick={() => goSheet("details", "details")}>Edit details</button>
         </aside>
 
         <div style={{ minWidth: 0 }}>

@@ -15,13 +15,13 @@ const TYPES = ["PAYMENT", "LATE_FEE", "FEE", "LATE_FEE_WAIVER", "CREDIT", "ADJUS
 const REVERSAL = new Set(["PAYMENT_REVERSAL", "RETURNED_PAYMENT"]);
 
 /** Account page: the shadow servicing ledger (spec 25). DealerCenter stays the official record in Release 1. */
-export function LedgerPanel({ d, l }: { d: AccountDetail; l: Ledger }) {
+export function LedgerPanel({ d, l, part }: { d: AccountDetail; l: Ledger; part: "contract" | "schedule" | "entries" | "post" }) {
   const { busy, run, feedback } = useAccountAction(d.account.id);
   const [type, setType] = useState("PAYMENT");
   const [method, setMethod] = useState("FIXED_PAYMENT");
   const pendingEntry = useRef<{ id: string; date: string } | null>(null);
   return (
-    <Panel id="ledger" title="Servicing ledger (shadow)" open={false}>
+    <Panel id={"ledger-" + part} title={{ contract: "Contract / balance", schedule: "Payment schedule", entries: "Ledger entries", post: "Record an entry" }[part]} open={false}>
       {feedback}
       <p className={styles.notice}>Official record: <strong>{l.systemOfRecord === "DEALERCENTER" ? "DealerCenter" : l.systemOfRecord}</strong>. This is the app&apos;s own calculation, kept alongside so it can be checked against DealerCenter. Nothing here charges the customer or changes DealerCenter.</p>
       {!l.contract ? (
@@ -46,6 +46,7 @@ export function LedgerPanel({ d, l }: { d: AccountDetail; l: Ledger }) {
         ) : <p className={styles.muted}>No servicing contract yet.</p>
       ) : (
         <>
+          {part === "contract" ? <>
           <dl className={styles.dl}>
             <dt>Contract</dt><dd>{label(l.contract.calcMethod)} · {l.contract.numberOfPayments} {label(l.contract.frequency).toLowerCase()} payments of {formatCents(l.contract.paymentAmountCents)}{l.contract.aprBasisPoints ? ` · ${(l.contract.aprBasisPoints / 100).toFixed(2)}% APR` : ""} · schedule v{l.scheduleVersion}</dd>
             <dt>Total balance</dt><dd>{formatCents(l.state.totalBalanceCents)}</dd>
@@ -56,12 +57,16 @@ export function LedgerPanel({ d, l }: { d: AccountDetail; l: Ledger }) {
             {l.state.chargedOffCents ? <><dt>Charged off / recovered</dt><dd>{formatCents(l.state.chargedOffCents)} / {formatCents(l.state.recoveredCents)}</dd></> : null}
           </dl>
           {l.state.warnings.map(w => <p key={w} className={styles.warning}>{w}</p>)}
-          <details><summary>Schedule ({l.state.installments.length} payments)</summary>
+          </> : null}
+          {part === "schedule" ? <>
+          <div><p>{l.state.installments.length} payments</p>
             <div className={styles.tableWrap}><table className={styles.table}>
               <thead><tr><th scope="col">#</th><th scope="col">Due</th><th scope="col">Amount</th><th scope="col">Paid</th></tr></thead>
               <tbody>{l.state.installments.map(i => <tr key={i.number}><th scope="row">{i.number}</th><td>{formatDay(i.dueDate)}</td><td>{formatCents(i.amountCents)}</td><td>{i.paidCents >= i.amountCents ? `Paid ${i.paidOn ?? ""}` : i.paidCents ? formatCents(i.paidCents) : "—"}</td></tr>)}</tbody>
             </table></div>
-          </details>
+          </div>
+          </> : null}
+          {part === "entries" ? <>
           <h3>Entries (never edited; corrections are reversals)</h3>
           {l.transactions.length ? (
             <ul className={styles.timeline}>
@@ -73,6 +78,8 @@ export function LedgerPanel({ d, l }: { d: AccountDetail; l: Ledger }) {
               ))}
             </ul>
           ) : <p className={styles.muted}>No entries yet.</p>}
+          </> : null}
+          {part === "post" ? <>
           {l.canPost ? (
             <form className={styles.form} onSubmit={event => {
               const f = event.currentTarget, values = formValues(event);
@@ -89,7 +96,8 @@ export function LedgerPanel({ d, l }: { d: AccountDetail; l: Ledger }) {
               <label className={styles.wide}>Memo (reason required for reversals, waivers, credits, adjustments, charge-offs)<input name="memo" /></label>
               <div className={`${styles.actions} ${styles.wide}`}><button disabled={busy}>Record in shadow ledger</button></div>
             </form>
-          ) : null}
+          ) : <p className={styles.muted}>Only authorized staff can post entries.</p>}
+          </> : null}
         </>
       )}
     </Panel>

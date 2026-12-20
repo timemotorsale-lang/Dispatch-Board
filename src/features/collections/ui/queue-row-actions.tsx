@@ -15,7 +15,7 @@ export function QueueRowActions({ accountId, phone, frozen, callRestricted = fal
       {!callRestricted && (phone ? (
         <a className={`${styles.button} ${styles.iconButton}`} href={`tel:${phone}`} aria-label="Call" onClick={() => setTimeout(() => router.push(`${base}&view=contact&log=CALL_OUT`), 400)}>Call</a>
       ) : <Link className={`${styles.button} ${styles.iconButton}`} href={`${base}&view=contact&log=CALL_OUT`} aria-label="Log a call">Log</Link>)}
-      {!textRestricted && <Link className={`${styles.button} ${styles.iconButton}`} href={`${base}&view=contact`} aria-label="Text">Text</Link>}
+      {!textRestricted && <Link className={`${styles.button} ${styles.iconButton}`} href={`${base}&view=contact&sheet=message`} aria-label="Text">Text</Link>}
     </div>
   );
 }

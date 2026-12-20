@@ -129,7 +129,7 @@ export async function getApprovals(actor: AuthenticatedUser | null) {
     prisma.collectionSkipAlert.findMany({ where: { organizationId: org, status: "OPEN", account: visible }, orderBy: { raisedAt: "asc" }, select: { id: true, reasons: true, raisedAt: true, account: acct } })
   ]);
   const row = (kind: string, view: string, a: { id: string; buyerNameRaw: string; dealNumber: string | null; daysPastDue: number }, what: string, status: string, at: Date, amountCents?: number) =>
-    ({ kind, href: `/collections/accounts/${a.id}?view=${view}${view === "promises" ? "&sheet=extensions" : ""}`, name: a.buyerNameRaw, deal: a.dealNumber, daysPastDue: a.daysPastDue, what, status, at: at.toISOString(), amountCents: amountCents ?? null });
+    ({ kind, href: `/collections/accounts/${a.id}?view=${view}${view === "promises" ? "&sheet=extensions" : view === "recovery" ? "&sheet=" + (kind === "Repossession" ? "repo" : kind === "Charge-off" ? "chargeoff" : kind === "Possible skip" ? "skip" : "starter") : ""}`, name: a.buyerNameRaw, deal: a.dealNumber, daysPastDue: a.daysPastDue, what, status, at: at.toISOString(), amountCents: amountCents ?? null });
   const items = [
     ...starter.map(s => row(s.action === "DISABLE" ? "Starter disable" : "Starter re-enable", "recovery", s.account, s.reason, s.status === "APPROVED" ? "Approved: do it in the portal" : "Waiting for approval", s.requestedAt)),
     ...repo.map(r => row("Repossession", "recovery", r.account, "Repo review", r.status === "APPROVED" ? "Approved: assign to TLC" : "Waiting for approval", r.createdAt)),

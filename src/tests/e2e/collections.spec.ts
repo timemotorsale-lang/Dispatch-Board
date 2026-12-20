@@ -109,6 +109,18 @@ test.describe("Collections screens", () => {
     await expect(promise.getByText("$125.00").first()).toBeVisible();
 
     await page.getByRole("tab", { name: "Contact and texts" }).click();
+    const log = page.locator("#log");
+    await expect(log).toBeVisible();
+    await log.getByLabel("How").selectOption("EMAIL_OUT");
+    await expect(log.getByLabel("Email used")).toBeVisible();
+    await expect(log.getByLabel("Phone number used")).toHaveCount(0);
+    await log.getByLabel("Email used").selectOption("__other__");
+    await expect(log.getByLabel("Actual contact detail used")).toBeVisible();
+    await log.getByLabel("How").selectOption("TEXT_OUT");
+    await expect(log.getByLabel("Phone number used")).toBeVisible();
+    await expect(log.getByLabel("Actual contact detail used")).toHaveCount(0);
+    await page.getByRole("tab", { name: "Send message" }).click();
+    await expect(log).toBeHidden();
     const message = page.locator("#message");
     await message.getByLabel("Template").selectOption("PAST_DUE_DAY1");
     await message.getByRole("button", { name: "Preview" }).click();

@@ -42,7 +42,7 @@ export default async function CollectionsAccountPage({ params, searchParams }: P
   const log = typeof query.log === "string" ? (query.log === "1" ? "CALL_OUT" : query.log) : "";
   return (
     <CollectionsFrame section="accounts" title={detail.customer?.displayName ?? detail.account.buyerNameRaw} description={`${detail.account.vehicleDescriptionRaw ?? "Vehicle not listed"}${detail.snapshot?.asOfDate ? ` · DealerCenter data as of ${formatDay(detail.snapshot.asOfDate)}` : ""}`}>
-      <AccountShell key={accountId} d={detail} u={upgrades} l={ledger} initialView={viewFrom(query)} initialLog={log} initialPaymentSheet={paymentSheetFrom(query.sheet)} nav={nav} />
+      <AccountShell key={accountId} d={detail} u={upgrades} l={ledger} initialView={viewFrom(query)} initialLog={log} initialPaymentSheet={paymentSheetFrom(query.sheet)} initialSectionSheet={typeof query.sheet === "string" ? query.sheet : undefined} nav={nav} />
     </CollectionsFrame>
   );
 }

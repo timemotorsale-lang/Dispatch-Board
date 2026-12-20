@@ -10,7 +10,7 @@ import styles from "./collections.module.css";
 type Preview = { to: string | null; body: string; subject: string | null; length: number; maxLength: number; allowed: boolean; reason: string | null; warnings: string[]; languageFallback: boolean; sendingMode: string };
 
 /** Account page: send a text or email (with preview and rule check), and record new consent. */
-export function MessagesPanel({ d }: { d: AccountDetail }) {
+export function MessagesPanel({ d, part }: { d: AccountDetail; part: "message" | "consent" }) {
   const isAdmin = Boolean(d.permissions?.isAdmin);
   const { busy, run, feedback } = useAccountAction(d.account.id);
   const [channel, setChannel] = useState<"SMS" | "EMAIL">("SMS");
@@ -29,10 +29,12 @@ export function MessagesPanel({ d }: { d: AccountDetail }) {
   }
 
   return (
-    <Panel id="message" title="Text or email the customer">
+    <Panel id={part} title={part === "message" ? "Text or email the customer" : "Contact consent"}>
       {feedback}
+      {part === "message" ? <>
       {preview?.sendingMode === "DRY_RUN" || !preview ? <p className={styles.muted}>Test mode: messages are saved as &quot;dry run&quot; and nothing is actually sent until sending is turned on.</p> : null}
-      {optedOut ? <p className={styles.warning}>This customer texted STOP. Texts are blocked until a new consent from the customer is recorded below.</p> : null}
+      {optedOut ? <p className={styles.warning}>This customer texted STOP. Texts are blocked until a new consent from the customer is recorded on the Consent sheet.</p> : null}
+      <p className={styles.muted}>Recipient: {channel === "SMS" ? d.account.primaryPhone || "No Collections phone on file" : d.account.primaryEmail || "No Collections email on file"}. {(!(channel === "SMS" ? d.account.primaryPhone : d.account.primaryEmail) && d.customer) ? "Confirm the linked CRM details in Flags and details before sending." : null}</p>
       <div className={styles.form}>
         <label>Send by<select value={channel} onChange={e => { setChannel(e.target.value as "SMS" | "EMAIL"); setPreview(null); }}><option value="SMS">Text</option><option value="EMAIL">Email</option></select></label>
         <label>Template<select value={templateKey} onChange={e => { setTemplateKey(e.target.value); setBody(""); setPreview(null); }}>
@@ -58,6 +60,8 @@ export function MessagesPanel({ d }: { d: AccountDetail }) {
         </div>
       ) : null}
 
+      </> : null}
+      {part === "consent" ? <>
       {isAdmin ? (
         <>
           <h3>Record new consent from the customer</h3>
@@ -76,6 +80,7 @@ export function MessagesPanel({ d }: { d: AccountDetail }) {
           ))}
         </ul>
       ) : <p className={styles.muted}>Consent: from the contract (no changes recorded).</p>}
+      </> : null}
     </Panel>
   );
 }

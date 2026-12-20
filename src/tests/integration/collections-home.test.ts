@@ -45,7 +45,7 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections home page and approvals (datab
     await runAccountAction(ctx.owner, account.id, { action: "REQUEST_STARTER", kind: "DISABLE", warningMethod: "CALL", warningDate: chicagoToday() });
     const { items } = await getApprovals(ctx.owner);
     const starter = items.find(i => i.kind === "Starter disable")!;
-    expect(starter).toMatchObject({ status: "Waiting for approval", href: `/collections/accounts/${account.id}?view=recovery` });
+    expect(starter).toMatchObject({ status: "Waiting for approval", href: `/collections/accounts/${account.id}?view=recovery&sheet=starter` });
     expect((await getHome(ctx.owner)).decisions.find(d => d.key === "starter")!.count).toBe(1);
   });
 

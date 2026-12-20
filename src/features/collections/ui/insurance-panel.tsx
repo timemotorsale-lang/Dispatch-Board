@@ -11,7 +11,7 @@ type Prefill = { carrier?: string | null; policyNumber?: string | null; effectiv
 const BADGE: Record<string, string> = { VERIFIED: "badgeGood", EXPIRED: "badgeBad", MISSING: "badgeBad", EXPIRING_SOON: "badgeWarn" };
 
 /** Account page: current insurance, add proof (with optional card reading), verify, mark missing. */
-export function InsurancePanel({ d }: { d: AccountDetail }) {
+export function InsurancePanel({ d, part }: { d: AccountDetail; part: "policy" | "proof" | "missing" }) {
   const { busy, run, feedback, setError } = useAccountAction(d.account.id);
   const ins = d.insurance;
   const status: string = ins?.effectiveStatus ?? "UNKNOWN";
@@ -44,8 +44,9 @@ export function InsurancePanel({ d }: { d: AccountDetail }) {
   function reset() { setProofId(""); setProofName(""); setHints([]); setForm({ carrier: "", policyNumber: "", effectiveDate: "", expirationDate: "", lienholderListed: "" }); }
 
   return (
-    <Panel id="insurance" title="Insurance">
+    <Panel id={part} title={part === "policy" ? "Current insurance" : part === "proof" ? "Add proof of insurance" : "Mark insurance missing"}>
       {feedback}
+      {part === "policy" ? <>
       <div className={styles.card}>
         <p><span className={`${styles.badge} ${BADGE[status] ? styles[BADGE[status]] : ""}`}>{status === "UNKNOWN" ? (ins && ins.status !== "MISSING" ? "Not verified yet" : "Nothing on file") : label(status)}</span></p>
         {ins && ins.status !== "MISSING" ? (
@@ -68,6 +69,8 @@ export function InsurancePanel({ d }: { d: AccountDetail }) {
         </form>
       ) : null}
 
+      </> : null}
+      {part === "proof" ? <>
       <h3>Add new proof of insurance</h3>
       {d.textedPhotos?.length ? (
         <div className={styles.actions}>
@@ -97,11 +100,14 @@ export function InsurancePanel({ d }: { d: AccountDetail }) {
         <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy || reading}>Save insurance</button></div>
       </form>
 
+      </> : null}
+      {part === "missing" ? <>
       <h3>Customer has no insurance</h3>
       <form className={styles.form} onSubmit={event => { const f = event.currentTarget; void run("MARK_INSURANCE_MISSING", formValues(event), () => f.reset()); }}>
         <label className={styles.wide}>What happened<input name="notes" required minLength={5} placeholder="Customer says the policy lapsed on 11/1" /></label>
         <div className={`${styles.actions} ${styles.wide}`}><button disabled={busy}>Mark insurance missing</button></div>
       </form>
+      </> : null}
     </Panel>
   );
 }

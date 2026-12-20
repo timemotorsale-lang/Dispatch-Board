@@ -18,7 +18,7 @@ function docLink(accountId: string, documentId: string | null) {
 }
 
 /** Account page: starter disable/enable, repo case with TLC Recovery, and repo letters. */
-export function RecoveryPanel({ d }: { d: AccountDetail }) {
+export function RecoveryPanel({ d, part }: { d: AccountDetail; part: "starter" | "repo" | "letters" }) {
   const { busy, run, feedback } = useAccountAction(d.account.id);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [warningMethod, setWarningMethod] = useState("TEXT");
@@ -40,11 +40,12 @@ export function RecoveryPanel({ d }: { d: AccountDetail }) {
   const openPromises = d.openPromises?.length ?? 0;
 
   return (
-    <Panel id="recovery" title="Starter disable, repossession and letters">
+    <Panel id={part} title={part === "starter" ? "Starter (Advantage GPS)" : part === "repo" ? "Repossession (TLC Recovery)" : "Repossession letters"}>
       {feedback}
       {warnings.map(w => <p key={w} className={styles.warning}>{w}</p>)}
       {frozen ? <p className={styles.freeze}>Bankruptcy freeze: no starter disables, repossession steps or letters. Re-enabling a starter is still allowed.</p> : null}
 
+      {part === "starter" ? <>
       <h3>Starter (Advantage GPS)</h3>
       <p>
         Starter is <strong>{disabled ? "DISABLED" : "enabled"}</strong>{latestDone?.performedInPortalAt ? ` (since ${formatWhen(latestDone.performedInPortalAt)})` : ""}
@@ -96,6 +97,8 @@ export function RecoveryPanel({ d }: { d: AccountDetail }) {
         </form>
       ) : null}
 
+      </> : null}
+      {part === "repo" ? <>
       <h3>Repossession (TLC Recovery)</h3>
       {openCase ? (
         <div className={styles.card}>
@@ -139,6 +142,8 @@ export function RecoveryPanel({ d }: { d: AccountDetail }) {
       ) : null}
       {cases.filter(c => !OPEN_REPO.includes(c.status)).map(c => <p key={c.id} className={styles.muted}>Earlier case: {label(c.status)} {c.outcomeAt ? `on ${formatWhen(c.outcomeAt)}` : ""} {c.outcomeNotes ? `· ${c.outcomeNotes}` : ""}</p>)}
 
+      </> : null}
+      {part === "letters" ? <>
       <h3>Repo letters</h3>
       <p className={styles.muted}>Letters print with a red DRAFT banner until your attorney&apos;s approved wording is added in Settings. Drafts can&apos;t be recorded as sent.</p>
       {isAdmin && !frozen ? (
@@ -169,6 +174,7 @@ export function RecoveryPanel({ d }: { d: AccountDetail }) {
           })}
         </ul>
       ) : <p className={styles.muted}>No letters yet.</p>}
+      </> : null}
     </Panel>
   );
 }
