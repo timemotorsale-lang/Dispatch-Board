@@ -46,7 +46,8 @@ export function CutoverReadinessScreen({ data }: { data: Data }) {
   const [month, setMonth] = useState(months[0]);
   return <>
     <p className={styles.warning}><strong>Financial cutover locked.</strong> No evidence on this screen changes balances, posts entries, or switches the system of record.</p>
-    {data.standalonePending > 0 && <p className={styles.warning}>{data.standalonePending} open standalone contracts are outside the imported portfolio reconciliation. <Link href="/collections/openings">Review and reconcile standalone contracts</Link> before considering cutover.</p>}
+    {data.standalonePending > 0 && <p className={styles.warning}>{data.standalonePending} open standalone contracts are outside the imported portfolio reconciliation. <Link href="/collections/openings">Review standalone contracts</Link> and their <Link href="/collections/standalone-close">daily payment evidence</Link> before considering cutover.</p>}
+    <nav className={styles.actions} aria-label="Supporting cutover worksheets"><Link href="/collections/portfolio">Portfolio coverage</Link><Link href="/collections/standalone-close">Standalone daily close</Link><Link href="/collections/period-control">Shadow posting periods</Link></nav>
     <div className={styles.actions}><button aria-pressed={tab === "months"} className={tab === "months" ? styles.primary : ""} onClick={() => setTab("months")}>Reconciliation coverage ({gate.daysCovered}/{gate.daysNeeded})</button><button aria-pressed={tab === "policy"} className={tab === "policy" ? styles.primary : ""} onClick={() => setTab("policy")}>Policy evidence ({data.topics.filter(t => t.status === "RECORDED").length}/{data.topics.length})</button></div>
     {tab === "months" ? <section className={styles.panel}>
       <h2>Two complete monthly cycles</h2><p>Latest report: {data.reconciliation.asOfDate ?? "None"} · {gate.unexplainedAccounts} accounts not ready · {gate.missingProvenance} missing transaction provenance.</p>

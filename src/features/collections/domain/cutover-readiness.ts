@@ -6,6 +6,7 @@ export const READINESS_TOPICS = [
   { key: "CONTRACT_AND_PAYOFF", label: "Signed contracts, payoff and paid-in-full", owner: "Attorney / accountant", details: "Confirm contract-specific servicing terms, payoff calculation and ownership/title release instructions." },
   { key: "RECOVERY_AND_NOTICES", label: "Fees, extensions, freezes and recovery", owner: "Attorney", details: "Confirm charges, extension agreements, hardship and bankruptcy handling, notices and recovery controls." },
   { key: "DATA_AND_OPERATIONS", label: "Migration completeness and rollback rehearsal", owner: "General Manager / technical lead", details: "Confirm source exports, opening balances, transaction and document completeness, staff training, access and tested rollback." },
+  { key: "STANDALONE_CONTROLS", label: "Standalone portfolio and period controls", owner: "General Manager / accountant", details: "Reconcile standalone contracts separately from imported accounts, resolve possible overlaps, verify daily payment evidence and document calculations, and confirm period freeze and controlled reopening procedures." },
 ] as const;
 
 export type ReadinessTopic = typeof READINESS_TOPICS[number]["key"];

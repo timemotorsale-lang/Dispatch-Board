@@ -19,6 +19,7 @@ import { addDays, chicagoToday, dateOnly, parseBusinessDate, parseMoneyToCents, 
 import type { CollectionsSettings } from "../domain/settings";
 import { collectionsAccess, recordAccountEvent } from "./access";
 import { findAccount, text } from "./account-service";
+import { assertShadowPostingOpen, lockShadowPostingWrites } from "./period-control";
 import { loadCollectionsSettings } from "./settings-store";
 
 type Db = Prisma.TransactionClient;
@@ -69,6 +70,7 @@ export async function postLedgerTransaction(db: Db, input: {
   organizationId: string; contractId: string; accountId: string; type: LedgerTransactionType; amountCents: number; effectiveDate: string; source: LedgerTransactionSource;
   referenceNumber?: string | null; memo?: string; enteredByUserId: string | null; approvedByUserId?: string | null; reversesTransactionId?: string | null; idempotencyKey?: string | null; settings: CollectionsSettings;
 }) {
+  await lockShadowPostingWrites(db, input.organizationId);
   await lockLedgerContract(db, input);
   if (NEEDS_APPROVAL.includes(input.type) && !input.approvedByUserId) throw new CollectionsError("This kind of entry needs an approver.", 403);
   if (input.type !== "ADJUSTMENT" && input.amountCents < 0) throw new CollectionsError("Amounts must be positive (use a reversal or a credit to take money back).");
@@ -95,6 +97,7 @@ export async function postLedgerTransaction(db: Db, input: {
     }
   }
   if (isReversal && await db.ledgerTransaction.findFirst({ where: { reversesTransactionId: input.reversesTransactionId }, select: { id: true } })) throw new CollectionsError("That payment was already reversed.", 409);
+  await assertShadowPostingOpen(db, input.organizationId, input.effectiveDate);
   const tx = await db.ledgerTransaction.create({ data: {
     organizationId: input.organizationId, contractId: input.contractId, accountId: input.accountId, type: input.type, amountCents: input.amountCents,
     effectiveDate: dateOnly(input.effectiveDate), source: input.source, referenceNumber: input.referenceNumber ?? null, memo: input.memo ?? "",
@@ -109,8 +112,9 @@ export async function postLedgerTransaction(db: Db, input: {
 export async function ledgerAction(actor: AuthenticatedUser | null, accountId: string, input: Record<string, unknown>) {
   const action = text(input.action, 40);
   const access = await collectionsAccess(actor, "APPROVE_MONEY");
-  const settings = await loadCollectionsSettings(access.organizationId);
   return prisma.$transaction(async tx => {
+    await lockShadowPostingWrites(tx, access.organizationId);
+    const settings = await loadCollectionsSettings(access.organizationId, tx);
     const account = await findAccount(tx, access, accountId);
     const org = access.organizationId;
     switch (action) {
@@ -124,6 +128,7 @@ export async function ledgerAction(actor: AuthenticatedUser | null, accountId: s
         if (!count || count < 1) throw new CollectionsError("Enter the number of payments.");
         const firstDue = parseBusinessDate(input.firstDueDate), contractDate = parseBusinessDate(input.contractDate) ?? toYmd(account.contractDate);
         if (!firstDue || !contractDate) throw new CollectionsError("Enter the contract date and first due date.");
+        await assertShadowPostingOpen(tx, org, contractDate);
         const payment = money(input.paymentAmount, "payment amount");
         const amountFinanced = money(input.amountFinanced, "amount financed", calcMethod === "SIMPLE_INTEREST");
         const apr = input.apr === undefined || input.apr === "" ? null : Math.round(Number(input.apr) * 100);
@@ -191,6 +196,7 @@ export async function ledgerAction(actor: AuthenticatedUser | null, accountId: s
           }
         }
         if (expectedVersion !== null && expectedVersion !== current.version) throw new CollectionsError("The schedule changed since you opened it. Refresh and review the latest version.", 409);
+        await assertShadowPostingOpen(tx, org, effectiveDate);
         if (effectiveDate < scheduleDate(current, contract.contractDate)) throw new CollectionsError("The effective date cannot precede the latest revision. Review the previously approved schedule first.", 409);
         if (!current.installments.some(i => i.number === from)) throw new CollectionsError("Choose a payment number on the current schedule.");
         // Include posted future-effective transactions in the paid-installment safety check.

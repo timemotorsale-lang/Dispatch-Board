@@ -8,6 +8,7 @@ import { replayLedger, type Installment } from "../domain/ledger";
 import { chicagoToday, dateOnly, toYmd } from "../domain/money-dates";
 import { evaluateRetailMatch } from "../domain/retail-onboarding";
 import { collectionsAccess, recordAccountEvent } from "./access";
+import { assertShadowPostingOpen } from "./period-control";
 import { loadCollectionsSettings } from "./settings-store";
 
 type Db = Prisma.TransactionClient;
@@ -53,7 +54,7 @@ async function prepare(db: Db, org: string, input: Record<string, unknown>): Pro
   const schedule = checked(() => prepareOpeningSchedule(input, chicagoToday(), settings.ledger));
   return { identity: party, reference, signedEvidence, accountType, ...schedule };
 }
-function saved(row: Prisma.CollectionContractOpeningGetPayload<object>): Prepared {
+export function saved(row: Prisma.CollectionContractOpeningGetPayload<object>): Prepared {
   const value: Prepared = { identity: row.identity as unknown as OpeningIdentity, reference: row.reference, signedEvidence: row.signedEvidence, accountType: row.accountType,
     terms: row.terms as unknown as OpeningTerms, installments: row.schedule as unknown as Installment[], policy: row.schedulePolicy as unknown as OpeningSchedule["policy"] };
   if (row.confirmationHash !== fingerprint(value)) throw new CollectionsError("The stored confirmation evidence is inconsistent. Ask the General Manager to review the record.", 409);
@@ -85,7 +86,7 @@ function assessAttachment(openingId: string, p: Prepared, account: Match, latest
 }
 
 const STANDALONE_ENTRY = "STANDALONE_LEDGER_ENTRY";
-async function readStandaloneEntries(db: Db, org: string, openingId: string): Promise<StandaloneEntry[]> {
+export async function readStandaloneEntries(db: Db, org: string, openingId: string): Promise<StandaloneEntry[]> {
   const rows = await db.collectionAccountEvent.findMany({ where: { organizationId: org, accountId: null, type: STANDALONE_ENTRY, after: { path: ["openingId"], equals: openingId } }, orderBy: [{ occurredAt: "asc" }, { id: "asc" }] });
   return rows.map(row => { const entry = row.after as unknown as StandaloneEntry;
     return { id: row.id, type: entry.type, amountCents: entry.amountCents, effectiveDate: entry.effectiveDate, reference: entry.reference, evidence: entry.evidence, reversesTransactionId: entry.reversesTransactionId, postedAt: row.occurredAt.toISOString() };
@@ -154,6 +155,7 @@ export async function contractOpeningAction(actor: AuthenticatedUser | null, inp
         throw new CollectionsError("This signed agreement reference has already been recorded. Review the existing opening, do not create a second one.", 409);
       }
       if (input.confirmationHash !== hash) throw new CollectionsError("The terms, customer, vehicle, or schedule settings changed after preview. Review the updated preview before opening.", 409);
+      await assertShadowPostingOpen(tx, org, p.terms.contractDate);
       const existing = await findExistingImported(tx, org, p.identity);
       if (existing) throw new CollectionsError(`An open imported account already refers to this vehicle (${existing.externalAccountId}). Review its existing account and ledger instead.`, 409);
       if (await tx.collectionContractOpening.findFirst({ where: { organizationId: org, vehicleId: p.identity.vehicleId, status: "OPEN" }, select: { id: true } })) throw new CollectionsError("This vehicle already has an open standalone contract. Review or void that record before opening another.", 409);
@@ -178,6 +180,7 @@ export async function contractOpeningAction(actor: AuthenticatedUser | null, inp
         throw new CollectionsError("That source reference is already recorded for a different entry.", 409);
       }
       if (entry.reversesTransactionId && entries.some(e => e.reversesTransactionId === entry.reversesTransactionId)) throw new CollectionsError("That recorded payment was already returned.", 409);
+      await assertShadowPostingOpen(tx, org, entry.effectiveDate);
       await tx.collectionAccountEvent.create({ data: { organizationId: org, accountId: null, type: STANDALONE_ENTRY, userId: access.actor.id, reason: entry.evidence, occurredAt: new Date(), after: json({ openingId: row.id, ...entry }) } });
       return { ok: true as const, openingId: row.id, message: "Observed evidence recorded in the standalone shadow ledger. No funds were received or returned by this console." };
     }
@@ -186,6 +189,7 @@ export async function contractOpeningAction(actor: AuthenticatedUser | null, inp
       if (row.status === "VOIDED" && row.voidReason === reason) return { ok: true as const, openingId: row.id, message: "This opening was already voided." };
       if (entries.length) throw new CollectionsError("This opening contains payment history. Its evidence must be preserved and reconciled; it cannot be voided.", 409);
       if (row.status !== "OPEN") throw new CollectionsError("Only an unattached opening may be voided. Attached contracts must be corrected through their ledger workflow.", 409);
+      await assertShadowPostingOpen(tx, org, p.terms.contractDate);
       await tx.collectionContractOpening.update({ where: { id: row.id }, data: { status: "VOIDED", voidedAt: new Date(), voidedByUserId: access.actor.id, voidReason: reason } });
       await recordAccountEvent(tx, { organizationId: org, type: "STANDALONE_CONTRACT_VOIDED", userId: access.actor.id, after: { openingId: row.id, confirmationHash: row.confirmationHash }, reason });
       return { ok: true as const, openingId: row.id, message: "Opening voided with its original signed record retained." };
@@ -193,6 +197,7 @@ export async function contractOpeningAction(actor: AuthenticatedUser | null, inp
     const accountId = short(input.accountId);
     if (row.status === "ATTACHED" && row.attachedAccountId === accountId) return { ok: true as const, openingId: row.id, message: "This opening was already attached to the selected account." };
     if (row.status !== "OPEN" || !accountId || !Number.isInteger(input.accountVersion)) throw new CollectionsError("Refresh the opening and the imported account before attaching.", 409);
+    await assertShadowPostingOpen(tx, org, p.terms.contractDate);
     await lockIdentity(tx, org, row.customerId, row.vehicleId);
     const currentIdentity = await identity(tx, org, row.customerId, row.vehicleId);
     if (!currentIdentity || fingerprint(currentIdentity) !== fingerprint(p.identity)) throw new CollectionsError("The canonical customer or vehicle changed after opening. Confirm corrections before attaching; the original signed evidence remains unchanged.", 409);

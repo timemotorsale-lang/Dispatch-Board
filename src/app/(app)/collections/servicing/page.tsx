@@ -14,9 +14,19 @@ export default async function CollectionsServicingPage({ searchParams }: { searc
   const href = (f: ServicingFilter, p = 1) => `/collections/servicing?filter=${f}&page=${p}`;
   const filters = [["all", "Open accounts", d.total], ["missing-contract", "Needs contract", d.missingContract], ["has-contract", "Contract recorded", d.hasContract], ["missing-import", "Missing from import", d.missingFromImport]] as const;
   return <CollectionsFrame section="servicing" title="Servicing workbench" description="Independent servicing preparation · DealerCenter remains the financial source of truth during parallel run.">
+    {d.isAdmin && <nav className={styles.tabbar} aria-label="Servicing worksheets">
+      <Link href="/collections/servicing" aria-current="page">Imported accounts</Link>
+      <Link href="/collections/portfolio">Portfolio</Link>
+      <Link href="/collections/openings">Standalone contracts</Link>
+      <Link href="/collections/onboarding">Retail handoff</Link>
+      <Link href="/collections/daily-close">Imported daily close</Link>
+      <Link href="/collections/standalone-close">Standalone daily close</Link>
+      <Link href="/collections/period-control">Shadow posting periods</Link>
+      <Link href="/collections/accounting">Accounting</Link>
+    </nav>}
     <div className={styles.actions}>
-      {d.isAdmin && <><Link className={`${styles.button} ${styles.primary}`} href="/collections/openings">Open contract</Link><Link className={styles.button} href="/collections/onboarding">Retail handoff</Link><Link className={styles.button} href="/collections/daily-close">Daily close</Link><Link className={styles.button} href="/collections/accounting">Accounting</Link><Link className={styles.button} href="/collections/cutover-readiness">Parallel-run readiness</Link><Link className={styles.button} href="/collections/ownership">Work ownership</Link><Link className={styles.button} href="/collections/portal-readiness">Portal setup</Link><Link className={styles.button} href="/collections/integrations?sheet=outbox">Provider outbox</Link></>}
       <Link className={styles.button} href="/collections/reconciliation">Reconcile balances</Link>
+      {d.isAdmin && <><Link className={styles.button} href="/collections/cutover-readiness">Parallel-run readiness</Link><Link className={styles.button} href="/collections/ownership">Work ownership</Link><Link className={styles.button} href="/collections/portal-readiness">Portal setup</Link><Link className={styles.button} href="/collections/integrations?sheet=outbox">Provider outbox</Link></>}
     </div>
     <p className={styles.muted}>Last committed report: {d.asOfDate ? formatDay(d.asOfDate) : "None"}. A recorded contract is not a verified balance or a cutover approval.</p>
     <nav className={styles.tabbar} aria-label="Servicing account filters">{filters.map(([key, title, count]) => <Link key={key} className={styles.button} aria-current={filter === key ? "page" : undefined} href={href(key)}>{title} ({count})</Link>)}</nav>

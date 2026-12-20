@@ -12,7 +12,7 @@ import { getReconciliation } from "./reconciliation-service";
 
 const EVENT = "CUTOVER_POLICY_EVIDENCE";
 // Advance this revision when calculation or readiness rules change. Settings are bound separately.
-const POLICY_REVISION = "parallel-servicing-2026-12-20-v1";
+const POLICY_REVISION = "parallel-servicing-2026-12-20-v2";
 
 async function currentPolicy(db: Prisma.TransactionClient, org: string) {
   const settings = await loadCollectionsSettings(org, db);

@@ -1,8 +1,10 @@
 import Link from "next/link";
 import { requireCollectionsPage } from "@/features/collections/server/page-gate";
 import { getCustomerPortalReadiness } from "@/features/collections/server/customer-portal-readiness";
+import { getCustomerPortalRehearsals } from "@/features/collections/server/customer-portal-rehearsal";
 import { CollectionsFrame } from "@/features/collections/ui/collections-frame";
 import { CustomerPortalPreparationForm } from "@/features/collections/ui/customer-portal-preparation-form";
+import { CustomerPortalRehearsal } from "@/features/collections/ui/customer-portal-rehearsal";
 import styles from "@/features/collections/ui/collections.module.css";
 
 export default async function CustomerPortalReadinessPage({ searchParams }: { searchParams?: Promise<Record<string, string | string[] | undefined>> }) {
@@ -11,7 +13,7 @@ export default async function CustomerPortalReadinessPage({ searchParams }: { se
   const search = typeof query?.search === "string" ? query.search : undefined;
   const accountId = typeof query?.accountId === "string" ? query.accountId : undefined;
   const page = Number(query?.page);
-  const data = await getCustomerPortalReadiness(user, { search, accountId, page });
+  const [data, runs] = await Promise.all([getCustomerPortalReadiness(user, { search, accountId, page }), getCustomerPortalRehearsals(user)]);
   const url = (p: number, id?: string) => `/collections/portal-readiness?${new URLSearchParams({ search: data.search, page: String(p), ...(id ? { accountId: id } : {}) })}`;
   return <CollectionsFrame section="servicing" title="Customer portal readiness" description="Prepare independently verified customer-account identity and contact evidence for a future portal release.">
     <p><Link href="/collections/servicing">Back to servicing</Link></p>
@@ -31,6 +33,7 @@ export default async function CustomerPortalReadinessPage({ searchParams }: { se
       <CustomerPortalPreparationForm key={`${data.selected.id}:${data.selected.history[0]?.id ?? "new"}:${data.selected.options.map(option => option.fingerprint).join(":")}`} selected={data.selected} today={data.today} />
     </section>}
     {accountId && !data.selected && <p role="alert" className={styles.warning}>This account is unavailable.</p>}
+    <CustomerPortalRehearsal runs={runs} />
     <details className={styles.panel}><summary>Requirements before customer access can be released</summary><ul><li>Separate customer enrollment and one-time-code delivery with verified recipient ownership, expiration, attempt limits and abuse controls.</li><li>Individual, revocable account grants and independent customer sessions with hashed bearer tokens; staff login never grants customer access.</li><li>Reconciled customer-safe balance and document views, approved communications and translations, tested payment provider and no duplicate posting.</li><li>Security and privacy review, demonstrated cross-company and cross-account isolation, and explicit owner authorization.</li></ul></details>
   </CollectionsFrame>;
 }

@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { prisma } from "@/server/db/client";
 import { chicagoToday } from "@/features/collections/domain/money-dates";
 import { getCustomerPortalReadiness, saveCustomerPortalPreparation } from "@/features/collections/server/customer-portal-readiness";
+import { getCustomerPortalRehearsals, saveCustomerPortalRehearsal } from "@/features/collections/server/customer-portal-rehearsal";
 import { createCollectionsTestOrg, RUN_COLLECTIONS_DB } from "./collections-helpers";
 
 describe.skipIf(!RUN_COLLECTIONS_DB)("Customer portal manager preparation (no active customer access)", () => {
@@ -52,5 +53,29 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("Customer portal manager preparation (no ac
     await prisma.customer.create({ data: { organizationId: ctx.organizationId, customerNumber: "shared-customer", displayName: "Other Customer", email: "PORTAL@example.test" } });
     expect((await getCustomerPortalReadiness(ctx.owner, { accountId })).selected?.options.find(o => o.channel === "EMAIL")?.reason).toMatch(/shared/);
     await expect(saveCustomerPortalPreparation(ctx.owner, request)).rejects.toThrow(/unique/);
+  });
+
+  it("persists synthetic rehearsal proof once per request, visible only in its company", async () => {
+    const request = { requestId: "0e34022f-18a1-4c17-8933-bd59bc9a866d" };
+    process.env.COLLECTIONS_MODULE = "LIVE";
+    try {
+      await expect(saveCustomerPortalRehearsal({ ...ctx.owner, roles: ["Collections"] }, request)).rejects.toThrow(/permission/);
+      await expect(getCustomerPortalRehearsals({ ...ctx.owner, roles: ["Collections"] })).rejects.toThrow(/permission/);
+      await expect(saveCustomerPortalRehearsal(ctx.owner, { ...request, accountId })).rejects.toThrow(/Invalid rehearsal/);
+      const [first, retry] = await Promise.all([saveCustomerPortalRehearsal(ctx.owner, request), saveCustomerPortalRehearsal(ctx.owner, request)]);
+      expect(first.passed).toBe(true);
+      expect(first).toEqual(retry);
+      expect(await getCustomerPortalRehearsals(ctx.owner)).toContainEqual(first);
+      expect(await getCustomerPortalRehearsals(other.owner)).not.toContainEqual(first);
+      const audit = await prisma.collectionAccountEvent.findUniqueOrThrow({ where: { id: first.id } });
+      expect(audit.organizationId).toBe(ctx.organizationId);
+      expect(audit.accountId).toBeNull();
+      expect(audit.after).toMatchObject({ syntheticOnly: true, retired: { invitation: { status: "REVOKED" }, grant: { status: "REVOKED" } }, lockout: { invitation: { status: "LOCKED" } } });
+      expect(JSON.stringify(audit.after)).not.toContain(customerId);
+      expect(JSON.stringify(audit.after)).not.toContain(accountId);
+      expect(JSON.stringify(first)).not.toContain("tokenDigest");
+      expect(JSON.stringify(first)).not.toContain("codeDigest");
+      expect(await prisma.outboundMessage.count({ where: { organizationId: ctx.organizationId } })).toBe(0);
+    } finally { process.env.COLLECTIONS_MODULE = "REVIEW"; }
   });
 });

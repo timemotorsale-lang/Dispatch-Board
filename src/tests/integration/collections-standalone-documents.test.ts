@@ -1,0 +1,45 @@
+import { describe, expect, it } from "vitest";
+import { PDFDocument } from "pdf-lib";
+import { prisma } from "@/server/db/client";
+import { contractOpeningAction } from "@/features/collections/server/contract-opening";
+import { generateStandaloneDocument, getStandaloneDocuments } from "@/features/collections/server/standalone-documents";
+import { addDays, chicagoToday } from "@/features/collections/domain/money-dates";
+import { createCollectionsTestOrg, RUN_COLLECTIONS_DB } from "./collections-helpers";
+
+describe.skipIf(!RUN_COLLECTIONS_DB)("standalone evidence documents (isolated DB)", () => {
+  it("uses a single audit generation per review retry, rejects stale evidence and foreign organizations, and never posts money", async () => {
+    const ctx = await createCollectionsTestOrg(), today = chicagoToday(), month = today.slice(0, 7);
+    const customerId = `docs-c-${ctx.suffix}`, vehicleId = `docs-v-${ctx.suffix}`;
+    await prisma.customer.create({ data: { id: customerId, organizationId: ctx.organizationId, customerNumber: customerId, displayName: "Synthetic Customer" } });
+    await prisma.vehicle.create({ data: { id: vehicleId, organizationId: ctx.organizationId, vehicleNumber: vehicleId, stockNumber: vehicleId, stockNumberNormalized: vehicleId.toUpperCase() } });
+    const input = { customerId, vehicleId, reference: `signed-${ctx.suffix}`, signedEvidence: "Synthetic signed agreement", accountType: "BHPH", calcMethod: "FIXED_PAYMENT", frequency: "MONTHLY", contractDate: addDays(today, -10), firstDueDate: addDays(today, 10), numberOfPayments: "3", paymentAmount: "100", totalOfPayments: "250" };
+    const preview = await contractOpeningAction(ctx.owner, { ...input, action: "PREVIEW" });
+    const opened = await contractOpeningAction(ctx.owner, { ...input, action: "OPEN", confirmed: true, confirmationHash: preview.confirmationHash });
+    const openingId = opened.openingId!;
+    const initial = await getStandaloneDocuments(ctx.owner, openingId, month);
+    const request = { kind: "PAYOFF_REVIEW", month, expectedToken: initial.payoff.token };
+    const both = await Promise.all([generateStandaloneDocument(ctx.owner, openingId, request), generateStandaloneDocument(ctx.owner, openingId, request)]);
+    expect(both[0].bytes).toEqual(both[1].bytes);
+    expect((await PDFDocument.load(both[0].bytes)).getTitle()).toContain("INTERNAL STAFF REVIEW");
+    expect((await getStandaloneDocuments(ctx.owner, openingId)).history).toHaveLength(1);
+    const other = await createCollectionsTestOrg();
+    await expect(getStandaloneDocuments(other.owner, openingId)).rejects.toThrow(/not available/);
+    await expect(generateStandaloneDocument(other.owner, openingId, request)).rejects.toThrow(/not available/);
+    await contractOpeningAction(ctx.owner, { action: "PAYMENT", openingId, amount: "100", effectiveDate: today, reference: "Synthetic-Payment", evidence: "Synthetic source receipt", confirmed: true });
+    await expect(generateStandaloneDocument(ctx.owner, openingId, request)).rejects.toThrow(/evidence changed/);
+    const payment = (await getStandaloneDocuments(ctx.owner, openingId)).receipts[0];
+    const paymentRequest = { kind: "PAYMENT_EVIDENCE", month, transactionId: payment.id, expectedToken: payment.token };
+    await generateStandaloneDocument(ctx.owner, openingId, paymentRequest);
+    await contractOpeningAction(ctx.owner, { action: "RETURN", openingId, targetId: payment.id, effectiveDate: today, reference: "Synthetic-Return", evidence: "Synthetic return evidence", confirmed: true });
+    await expect(generateStandaloneDocument(ctx.owner, openingId, paymentRequest)).rejects.toThrow(/not available/);
+    const returned = (await getStandaloneDocuments(ctx.owner, openingId)).receipts.find(x => x.type === "RETURNED_PAYMENT")!;
+    const returnReq = { kind: "RETURN_EVIDENCE", month, transactionId: returned.id, expectedToken: returned.token };
+    await generateStandaloneDocument(ctx.owner, openingId, returnReq);
+    await expect(generateStandaloneDocument(ctx.owner, openingId, { ...returnReq, kind: "PAYMENT_EVIDENCE" })).rejects.toThrow(/not available/);
+    expect((await getStandaloneDocuments(ctx.owner, openingId)).history).toHaveLength(3);
+    expect(await prisma.collectionAccount.count({ where: { organizationId: ctx.organizationId } })).toBe(0);
+    expect(await prisma.ledgerTransaction.count({ where: { organizationId: ctx.organizationId } })).toBe(0);
+    await prisma.collectionContractOpening.update({ where: { id: openingId }, data: { status: "VOIDED", voidReason: "Synthetic fixture only" } });
+    await expect(getStandaloneDocuments(ctx.owner, openingId)).rejects.toThrow(/Only open/);
+  });
+});

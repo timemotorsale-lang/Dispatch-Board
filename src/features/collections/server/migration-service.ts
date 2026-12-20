@@ -24,6 +24,7 @@ import { HISTORY_PROFILES, historyTxType, parseAprBasisPoints, parseCalcMethod, 
 import { MAX_IMPORT_BYTES, parseTable, readTable, type ParsedRow } from "../import/parse";
 import { collectionsAccess, recordAccountEvent } from "./access";
 import { lockLedgerContract } from "./ledger-service";
+import { frozenPostingReason, getShadowPostingFreeze, lockShadowPostingWrites } from "./period-control";
 import { loadCollectionsSettings } from "./settings-store";
 
 
@@ -45,7 +46,6 @@ const fingerprint = (...parts: unknown[]) => createHash("sha256").update(JSON.st
 export async function importHistory(actor: AuthenticatedUser | null, input: { kind: HistoryKind; fileName: string; bytes: Uint8Array; columnMap?: Record<string, string>; dryRun: boolean }): Promise<MigrationReport> {
   const access = await collectionsAccess(actor, "APPROVE_MONEY");
   if (input.bytes.byteLength > MAX_IMPORT_BYTES) throw new CollectionsError("The file is larger than 10 MB.", 413);
-  const settings = await loadCollectionsSettings(access.organizationId);
   const profile = withColumnMap(HISTORY_PROFILES[input.kind], input.columnMap ?? {});
   const table = await readTable(input.bytes, input.fileName);
   const parsed = parseTable(table, profile);
@@ -61,6 +61,7 @@ export async function importHistory(actor: AuthenticatedUser | null, input: { ki
   report.matchedAccounts = externals.length - externals.filter(e => !byExternal.has(e)).length;
 
   if (input.kind === "CONTRACTS") {
+    const settings = await loadCollectionsSettings(access.organizationId);
     const plans: Array<{ account: (typeof accounts)[number]; terms: ContractTerms; schedule: Installment[]; row: ParsedRow }> = [];
     for (const row of parsed.rows) {
       const v = row.values, ext = String(v.externalAccountId);
@@ -81,10 +82,24 @@ export async function importHistory(actor: AuthenticatedUser | null, input: { ki
       try { plans.push({ account, terms, schedule: buildSchedule(terms, { weekendRule: settings.ledger.weekendRule, holidays: settings.ledger.holidays }), row }); }
       catch (e) { report.skipped.push({ account: ext, reason: e instanceof Error ? e.message : "terms don't work" }); }
     }
-    if (input.dryRun) { report.created = plans.length; return report; }
+    if (input.dryRun) {
+      const cutoff = (await getShadowPostingFreeze(prisma, access.organizationId))?.throughDate;
+      for (const p of plans) {
+        const reason = frozenPostingReason(cutoff, p.terms.contractDate);
+        if (reason) report.skipped.push({ account: p.account.externalAccountId, reason });
+        else report.created += 1;
+      }
+      return report;
+    }
     await prisma.$transaction(async tx => {
+      await lockShadowPostingWrites(tx, access.organizationId);
+      const cutoff = (await getShadowPostingFreeze(tx, access.organizationId))?.throughDate;
+      const currentSettings = await loadCollectionsSettings(access.organizationId, tx);
+      if (JSON.stringify(currentSettings.ledger) !== JSON.stringify(settings.ledger)) throw new CollectionsError("Ledger settings changed while the file was prepared. Preview it again.", 409);
       for (const p of plans) {
         if (await tx.servicingContract.findUnique({ where: { accountId: p.account.id }, select: { id: true } })) continue;
+        const reason = frozenPostingReason(cutoff, p.terms.contractDate);
+        if (reason) { report.skipped.push({ account: p.account.externalAccountId, reason }); continue; }
         const v = p.row.values;
         const contract = await tx.servicingContract.create({ data: {
           organizationId: access.organizationId, accountId: p.account.id, accountType: p.account.accountType, calcMethod: p.terms.calcMethod,
@@ -123,6 +138,8 @@ export async function importHistory(actor: AuthenticatedUser | null, input: { ki
   const referenceCounts = new Map<string, number>();
   for (const r of rows) referenceCounts.set(identity(r), (referenceCounts.get(identity(r)) ?? 0) + 1);
   async function processRows(tx: Prisma.TransactionClient) {
+    if (!input.dryRun) await lockShadowPostingWrites(tx, access.organizationId);
+    const cutoff = (await getShadowPostingFreeze(tx, access.organizationId))?.throughDate;
     const groups = new Map<string, Row[]>();
     for (const r of rows) groups.set(r.contractId, [...(groups.get(r.contractId) ?? []), r]);
     for (const [contractId, group] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
@@ -144,6 +161,8 @@ export async function importHistory(actor: AuthenticatedUser | null, input: { ki
         if (prior.some(t => t.type === r.type && t.amountCents === r.amountCents && toYmd(t.effectiveDate) === r.date && (!t.referenceNumber || !t.idempotencyKey?.startsWith("hist:")))) {
           report.skipped.push({ account: r.accountId, reason: `Reference ${r.reference} may overlap an existing non-history entry; review source records.` }); continue;
         }
+        const reason = frozenPostingReason(cutoff, r.date);
+        if (reason) { report.skipped.push({ account: r.accountId, reason }); continue; }
         let reverses: string | null = null;
         if (r.type === "RETURNED_PAYMENT") {
           const reversedIds = new Set(prior.map(t => t.reversesTransactionId));
@@ -179,13 +198,25 @@ export async function loadOpeningBalances(actor: AuthenticatedUser | null, input
   });
   const report: MigrationReport = { kind: "OPENING_BALANCES", dryRun: input.dryRun, headers: [], mapping: {}, rows: contracts.length, matchedAccounts: contracts.length, unmatchedAccounts: [], created: 0, skipped: [], errors: [] };
   const ready = contracts.filter(c => { if (!c.account.snapshots[0]) report.skipped.push({ account: c.account.externalAccountId, reason: "no DealerCenter import yet" }); return Boolean(c.account.snapshots[0]); });
-  if (input.dryRun) { report.created = ready.length; return report; }
+  if (input.dryRun) {
+    const cutoff = (await getShadowPostingFreeze(prisma, access.organizationId))?.throughDate;
+    for (const c of ready) {
+      const reason = frozenPostingReason(cutoff, toYmd(c.account.snapshots[0].asOfDate)!);
+      if (reason) report.skipped.push({ account: c.account.externalAccountId, reason });
+      else report.created += 1;
+    }
+    return report;
+  }
   await prisma.$transaction(async tx => {
+    await lockShadowPostingWrites(tx, access.organizationId);
+    const cutoff = (await getShadowPostingFreeze(tx, access.organizationId))?.throughDate;
     for (const c of [...ready].sort((a, b) => a.id.localeCompare(b.id))) {
       await lockLedgerContract(tx, { contractId: c.id, organizationId: access.organizationId, accountId: c.accountId });
       if (await tx.ledgerTransaction.findFirst({ where: { contractId: c.id }, select: { id: true } })) { report.skipped.push({ account: c.account.externalAccountId, reason: "Ledger already has entries." }); continue; }
       const s = c.account.snapshots[0];
       const date = toYmd(s.asOfDate)!;
+      const reason = frozenPostingReason(cutoff, date);
+      if (reason) { report.skipped.push({ account: c.account.externalAccountId, reason }); continue; }
       const contractBalance = Math.max(0, s.totalBalanceCents - s.lateCents - s.otherCents);
       const base = { organizationId: access.organizationId, contractId: c.id, accountId: c.accountId, effectiveDate: dateOnly(date), source: "IMPORT" as const, enteredByUserId: access.actor.id, memo: `Opening balance from the DealerCenter import of ${date}` };
       await tx.ledgerTransaction.create({ data: { ...base, type: "OPENING_BALANCE", amountCents: contractBalance, idempotencyKey: `open:${c.id}` } });

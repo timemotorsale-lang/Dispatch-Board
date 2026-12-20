@@ -2,14 +2,17 @@ import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import { INTERNAL_DOCUMENT_NOTICE, type FinancialDocumentKind } from "../domain/financial-documents";
 
 export type InternalFinancialDocument = {
-  kind: FinancialDocumentKind; title: string; accountName: string; accountRefs: string; externalAccountId: string; asOf: string;
+  kind: FinancialDocumentKind | "RETURN_EVIDENCE"; title: string; accountName: string; accountRefs: string; externalAccountId: string; asOf: string;
   generatedAt: string; generationId: string; lines: string[];
+  sourceLabel?: string; notice?: string;
 };
 
 /** Lightweight, print-safe staff-only PDF. Every page repeats the restriction and evidence ID. */
 export async function buildFinancialDocumentPdf(data: InternalFinancialDocument) {
   const doc = await PDFDocument.create();
   doc.setTitle(`${data.title} - INTERNAL STAFF REVIEW`);
+  doc.setCreationDate(new Date(data.generatedAt));
+  doc.setModificationDate(new Date(data.generatedAt));
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
   // The built-in font cannot render all Unicode. Preserve unsupported identity/reference
@@ -38,7 +41,7 @@ export async function buildFinancialDocumentPdf(data: InternalFinancialDocument)
     page.drawRectangle({ x: 36, y: 685, width: 540, height: 74, borderColor: rgb(.65, .15, .15), borderWidth: 1.25, color: rgb(1, .95, .94) });
     page.drawText("INTERNAL STAFF REVIEW ONLY", { x: 48, y: 738, font: bold, size: 13, color: rgb(.65, .15, .15) });
     let n = 721;
-    for (const line of wrap(INTERNAL_DOCUMENT_NOTICE)) { page.drawText(line, { x: 48, y: n, size: 10, font }); n -= 13; }
+    for (const line of wrap(data.notice ?? INTERNAL_DOCUMENT_NOTICE)) { page.drawText(line, { x: 48, y: n, size: 10, font }); n -= 13; }
     page.drawText(clean(data.title), { x: 48, y: 662, size: 16, font: bold });
     page.drawText(`As of ${data.asOf} | Evidence ${data.generationId}`, { x: 48, y: 644, size: 9, font });
     page.drawText(`Generated ${data.generatedAt} | Page ${pageNumber}`, { x: 48, y: 30, size: 9, font });
@@ -53,7 +56,7 @@ export async function buildFinancialDocumentPdf(data: InternalFinancialDocument)
     y -= 4;
   };
   draw(`Account: ${data.accountName} | ${data.accountRefs || "No deal/stock recorded"}`);
-  draw(`DealerCenter account: ${data.externalAccountId}`);
+  draw(`${data.sourceLabel ?? "DealerCenter account"}: ${data.externalAccountId}`);
   if ([data.accountName, data.accountRefs, data.externalAccountId, ...data.lines].some(v => /[^\x20-\x7e]/.test(v))) draw("Characters outside the print font are shown using their Unicode [U+...] notation. Verify original names and references in the account record.");
   for (const line of data.lines) draw(line);
   return doc.save();

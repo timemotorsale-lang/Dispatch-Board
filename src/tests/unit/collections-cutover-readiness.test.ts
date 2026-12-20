@@ -22,4 +22,10 @@ describe("Cutover policy evidence", () => {
     expect(isIdenticalReadinessReview(a, { ...a, previousId: "different" })).toBe(false);
     expect(isIdenticalReadinessReview(a, { ...a, findings: "New findings" })).toBe(false);
   });
+  it("requires separate standalone controls evidence without granting authority", () => {
+    const review = parseReadinessReview({ ...input, topic: "STANDALONE_CONTROLS" }, today);
+    expect(review.topic).toBe("STANDALONE_CONTROLS");
+    expect(readinessReviewState(review, hash)).toBe("RECORDED");
+    expect(() => parseReadinessReview({ ...input, topic: "STANDALONE_CONTROLS", action: "APPROVE_CUTOVER" }, today)).toThrow();
+  });
 });

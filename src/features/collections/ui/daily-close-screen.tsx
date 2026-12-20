@@ -30,6 +30,7 @@ export function DailyCloseScreen({ data, today, invalidDate, view }: { data: Dat
         <button type="submit">View day</button>
       </form>
       <Link className={styles.button} href="/collections/accounting">Accounting workbench</Link>
+      <Link className={styles.button} href="/collections/period-control">Posting freeze</Link>
       <a className={styles.button} href={`/api/collections/daily-close?date=${data.date}&format=csv`}>Download unmapped inventory</a>
     </div>
     {invalidDate ? <p className={styles.warning}>Date was invalid or in the future. Showing today.</p> : null}

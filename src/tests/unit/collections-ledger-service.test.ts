@@ -28,7 +28,7 @@ describe("shadow ledger service integrity", () => {
   it("returns an identical retry but rejects different amounts under the same key", async () => {
     const existing = { ...input, id: "entry", effectiveDate: new Date(input.effectiveDate), referenceNumber: null, reversesTransactionId: null, memo: "" };
     const create = vi.fn(), lock = vi.fn().mockResolvedValue([{ id: "contract" }]);
-    const db = { $queryRaw: lock, ledgerTransaction: { findUnique: vi.fn().mockResolvedValue(existing), create } } as unknown as Prisma.TransactionClient;
+    const db = { $executeRaw: vi.fn(), $queryRaw: lock, ledgerTransaction: { findUnique: vi.fn().mockResolvedValue(existing), create } } as unknown as Prisma.TransactionClient;
     expect(await postLedgerTransaction(db, input)).toEqual({ transactionId: "entry", duplicate: true });
     await expect(postLedgerTransaction(db, { ...input, amountCents: 20000 })).rejects.toThrow(/different entry/);
     expect(lock).toHaveBeenCalledTimes(2);
@@ -36,8 +36,16 @@ describe("shadow ledger service integrity", () => {
   });
   it("refuses a reversal dated before payment, even if the payment already exists", async () => {
     const create = vi.fn();
-    const db = { $queryRaw: vi.fn().mockResolvedValue([{ id: "contract" }]), ledgerTransaction: { findFirst: vi.fn().mockResolvedValue({ id: "payment", effectiveDate: new Date("2026-01-09"), type: "PAYMENT", amountCents: 10000 }), create } } as unknown as Prisma.TransactionClient;
+    const db = { $executeRaw: vi.fn(), $queryRaw: vi.fn().mockResolvedValue([{ id: "contract" }]), ledgerTransaction: { findFirst: vi.fn().mockResolvedValue({ id: "payment", effectiveDate: new Date("2026-01-09"), type: "PAYMENT", amountCents: 10000 }), create } } as unknown as Prisma.TransactionClient;
     await expect(postLedgerTransaction(db, { ...input, type: "PAYMENT_REVERSAL", reversesTransactionId: "payment", approvedByUserId: "manager" })).rejects.toThrow(/dated before/);
+    expect(create).not.toHaveBeenCalled();
+  });
+  it("rejects every new entry dated on the inclusive freeze boundary before creating an entry", async () => {
+    const create = vi.fn();
+    const findFirst = vi.fn().mockResolvedValue({ id: "freeze", userId: "manager", occurredAt: new Date(), after: { version: 1, action: "FREEZE", throughDate: input.effectiveDate, priorId: null, reason: "Reviewed opening", evidence: "Report R" } });
+    const db = { $executeRaw: vi.fn(), $queryRaw: vi.fn().mockResolvedValue([{ id: "contract" }]), collectionAccountEvent: { findFirst }, ledgerTransaction: { findUnique: vi.fn().mockResolvedValue(null), create } } as unknown as Prisma.TransactionClient;
+    await expect(postLedgerTransaction(db, input)).rejects.toThrow(/frozen through/);
+    expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { organizationId: "org", accountId: null, type: "SHADOW_POSTING_PERIOD_CONTROL" } }));
     expect(create).not.toHaveBeenCalled();
   });
 });

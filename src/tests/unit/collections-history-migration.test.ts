@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const db = vi.hoisted(() => ({
   collectionAccount: { findMany: vi.fn() }, servicingContract: { findMany: vi.fn() },
-  ledgerTransaction: { findMany: vi.fn(), create: vi.fn() }, $queryRaw: vi.fn(), $transaction: vi.fn(),
+  ledgerTransaction: { findMany: vi.fn(), create: vi.fn() }, collectionAccountEvent: { findFirst: vi.fn() }, $executeRaw: vi.fn(), $queryRaw: vi.fn(), $transaction: vi.fn(),
 }));
 vi.mock("@/server/db/client", () => ({ prisma: db }));
 vi.mock("@/features/collections/server/access", () => ({ collectionsAccess: vi.fn().mockResolvedValue({ organizationId: "org", actor: { id: "owner" } }), recordAccountEvent: vi.fn() }));
@@ -18,6 +18,7 @@ describe("imported payment history identity", () => {
     db.collectionAccount.findMany.mockResolvedValue([{ id: "account", externalAccountId: "A", servicingContract: { id: "contract" } }]);
     db.servicingContract.findMany.mockResolvedValue([{ id: "contract", accountId: "account" }]);
     db.ledgerTransaction.findMany.mockImplementation(async () => []);
+    db.collectionAccountEvent.findFirst.mockResolvedValue(null);
     db.$queryRaw.mockResolvedValue([{ id: "contract" }]);
     db.$transaction.mockImplementation(async fn => fn(db));
     db.ledgerTransaction.create.mockImplementation(async ({ data }) => ({ id: data.idempotencyKey }));
@@ -47,5 +48,17 @@ describe("imported payment history identity", () => {
     expect(result.created).toBe(0);
     expect(result.skipped[0].reason).toMatch(/reconcile/);
     expect(db.ledgerTransaction.create).not.toHaveBeenCalled();
+  });
+  it("reports frozen history entries separately in preview and commit, without importing them", async () => {
+    db.collectionAccountEvent.findFirst.mockResolvedValue({ id: "freeze", userId: "owner", occurredAt: new Date(), after: { version: 1, action: "FREEZE", throughDate: "2026-01-08", priorId: null, evidence: "Report R", reason: "Reviewed" } });
+    const rows = ["A,2026-01-08,100,Payment,R1", "A,2026-01-09,200,Payment,R2"];
+    const preview = await report(rows);
+    expect(preview.created).toBe(1);
+    expect(preview.skipped[0].reason).toMatch(/frozen through/);
+    const committed = await report(rows, false);
+    expect(committed.created).toBe(1);
+    expect(committed.skipped).toEqual(preview.skipped);
+    expect(db.ledgerTransaction.create).toHaveBeenCalledTimes(1);
+    expect(db.ledgerTransaction.create.mock.calls[0][0].data.referenceNumber).toBe("R2");
   });
 });
