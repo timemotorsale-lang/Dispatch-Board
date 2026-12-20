@@ -9,7 +9,8 @@ import styles from "./crm-next-shell.module.css";
 export function goToDealBlocker(message: string, source: HTMLElement, closeDrawer?: () => void) {
   const correction = packetCorrection(message);
   if (!correction) return;
-  const scope = source.closest("section")?.parentElement ?? document.querySelector('[aria-label="Revenue execution desk"]') ?? document;
+  const outsideDesk = source.closest('[aria-label="Outside finance terms and payments"], [aria-label="Outside finance documents"]') ?? document.querySelector('[data-documents-mode="true"]');
+  const scope = outsideDesk ?? source.closest("section")?.parentElement ?? document.querySelector('[aria-label="Revenue execution desk"]') ?? document;
   const editable = 'input:not([readonly]):not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled])';
   const labels = Array.from(scope.querySelectorAll("label"));
   let target: HTMLElement | null = null;
@@ -23,7 +24,7 @@ export function goToDealBlocker(message: string, source: HTMLElement, closeDrawe
     target = customerLabel?.querySelector<HTMLElement>("select") ?? null;
   }
   if (!target) {
-    const sections = Array.from(scope.querySelectorAll<HTMLElement>("section[id]"));
+    const sections = Array.from(scope.querySelectorAll<HTMLElement>("section[id], details[id]"));
     const section = correction.sections.map((token) => sections.find((item) => item.id.includes(token))).find(Boolean);
     target = section?.querySelector<HTMLElement>(editable) ?? section ?? null;
   }
@@ -31,8 +32,10 @@ export function goToDealBlocker(message: string, source: HTMLElement, closeDrawe
   if (!target.closest("aside")) closeDrawer?.();
   const destination = target;
   const workspaceSection = destination.closest<HTMLElement>("[data-deal-workspace-section]");
-  if (workspaceSection?.hidden) window.dispatchEvent(new CustomEvent("deal-workspace-navigate", { detail: workspaceSection.dataset.dealWorkspaceSection }));
-  for (let ancestor = destination.parentElement; ancestor; ancestor = ancestor.parentElement) if (ancestor instanceof HTMLDetailsElement) ancestor.open = true;
+  if (destination.closest('[data-documents-mode="true"]') && !destination.closest('[data-outside-packet]')) {
+    window.dispatchEvent(new CustomEvent("deal-workspace-navigate", { detail: "terms" }));
+  } else if (workspaceSection?.hidden) window.dispatchEvent(new CustomEvent("deal-workspace-navigate", { detail: workspaceSection.dataset.dealWorkspaceSection }));
+  for (let ancestor: HTMLElement | null = destination; ancestor; ancestor = ancestor.parentElement) if (ancestor instanceof HTMLDetailsElement) ancestor.open = true;
   requestAnimationFrame(() => {
     if (!destination.matches(editable)) destination.tabIndex = -1;
     destination.focus({ preventScroll: true });

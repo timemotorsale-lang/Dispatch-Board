@@ -6,7 +6,7 @@ import { isManager } from "@/server/policies/access";
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
 import { normalizeEnterpriseCommand } from "@/server/enterprise-command/domain";
 import { createEnterpriseCommandRepository, type EnterpriseCommandRepository } from "@/server/enterprise-command/repository";
-import { evaluateVehicleOperationsFeature } from "@/server/enterprise-command/service";
+import { describeVehicleOperationsBlock, evaluateVehicleOperationsFeature } from "@/server/enterprise-command/service";
 import { assertVehicleCapability, evaluateVehicleCapability, type VehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
 import { assertAuthenticatedUser } from "@/server/policies/access";
 import { normalizeEvidenceGovernance, normalizeEvidenceUpload, stableEvidenceId, VEHICLE_EVIDENCE_MAX_BYTES } from "./domain";
@@ -70,16 +70,23 @@ async function repairOrderEvidenceAccess(actor: AuthenticatedUser | null, order:
   return { user, grants, now, canView: allowed("REPAIR_ORDER_VIEW") && allowed("VEHICLE_EVIDENCE_VIEW"), canManage: allowed("VEHICLE_EVIDENCE_MANAGE") };
 }
 
-export async function getRepairOrderAttachments(actor: AuthenticatedUser, order: RepairOrderEvidenceContext, includeItems: boolean) {
-  const context = deps({ organizationId: order.organizationId });
+// Repair order evidence belongs to the active shop workflow, not the optional Vehicle 360 workspace.
+async function repairOrderAttachmentRollout(user: AuthenticatedUser, order: RepairOrderEvidenceContext, context: ReturnType<typeof deps>) {
+  const flags = await context.foundationRepository.listFeatureFlags(order.organizationId);
+  return evaluateVehicleOperationsFeature(flags, "SHOP_OPERATIONS", user.id, order.locationId);
+}
+
+export async function getRepairOrderAttachments(actor: AuthenticatedUser, order: RepairOrderEvidenceContext, includeItems: boolean, input: Dependencies = {}) {
+  const context = deps({ ...input, organizationId: order.organizationId });
   const access = await repairOrderEvidenceAccess(actor, order, context);
-  if (!access.canView || !includeItems) return { canView: access.canView, canUpload: false, canGovern: false, items: [] };
-  const flags = access.canManage ? await context.foundationRepository.listFeatureFlags(order.organizationId) : [];
-  const canUpload = access.canManage && evaluateVehicleOperationsFeature(flags, "VEHICLE_360", actor.id, order.locationId).executable;
-  const items = await context.repository.listRepairOrderAttachments(order);
+  if (!access.canView) return { canView: false, canUpload: false, canGovern: false, items: [] };
+  const rollout = access.canManage ? await repairOrderAttachmentRollout(actor, order, context) : null;
+  const canUpload = rollout?.executable === true;
+  const items = includeItems ? await context.repository.listRepairOrderAttachments(order) : [];
   return {
     canView: true,
     canUpload,
+    uploadBlockedReason: !access.canManage ? "Your role has view-only access to repair order evidence." : rollout && !rollout.executable ? describeVehicleOperationsBlock(rollout.reason) : null,
     canGovern: canUpload && isManager(actor),
     items: items.map(item => ({
       id: item.id, fileName: item.fileName, status: item.status, version: item.version, legalHold: item.legalHold,
@@ -97,8 +104,8 @@ export async function uploadRepairOrderAttachment(actor: AuthenticatedUser | nul
   if (!order) throw new Error("Repair order was not found.");
   const access = await repairOrderEvidenceAccess(user, order, context);
   if (!access.canView || !access.canManage) throw new Error("Vehicle capability required: repair order evidence upload.");
-  const flags = await context.foundationRepository.listFeatureFlags(context.organizationId);
-  if (!evaluateVehicleOperationsFeature(flags, "VEHICLE_360", user.id, order.locationId).executable) throw new Error("Uploads are not enabled at this repair order’s location.");
+  const rollout = await repairOrderAttachmentRollout(user, order, context);
+  if (!rollout.executable) throw new Error(`Uploads are not enabled at this repair order's location. ${describeVehicleOperationsBlock(rollout.reason)}`);
   const file = form.get("file");
   if (!(file instanceof File) || !file.size) throw new Error("Choose a document or photo to attach.");
   if (file.size > repairOrderAttachmentMaxBytes) throw new Error("Attachments cannot exceed 9 MB.");
@@ -196,8 +203,8 @@ async function authorizeEvidenceGovernance(actor: AuthenticatedUser | null, evid
   if (!access.canView || !access.canManage || !isManager(user)) throw new Error("Vehicle capability required: repair order attachment retention.");
   if (evidence?.accessLevel === "RESTRICTED") assertVehicleCapability({ actor: user, capability: "VEHICLE_EVIDENCE_RESTRICTED_VIEW", grants: access.grants, locationId: order.locationId, now: access.now });
   if (context.enforceRollout) {
-    const flags = await context.foundationRepository.listFeatureFlags(context.organizationId);
-    if (!evaluateVehicleOperationsFeature(flags, "VEHICLE_360", user.id, order.locationId).executable) throw new Error("Attachment changes are not enabled at this repair order’s location.");
+    const rollout = await repairOrderAttachmentRollout(user, order, context);
+    if (!rollout.executable) throw new Error(`Attachment changes are not enabled at this repair order's location. ${describeVehicleOperationsBlock(rollout.reason)}`);
   }
   return { user, locationId: order.locationId };
 }

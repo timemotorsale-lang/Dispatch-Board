@@ -521,7 +521,7 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
       : <p role="status">Parts invoices are unavailable for this repair order. <Link href={home}>Back to repair task</Link></p>
     : attachmentsOpen
     ? !attachments ? <p role="alert">Attachments could not be loaded. Try opening this repair order again.</p>
-      : attachments.canView ? <RepairOrderAttachments repairOrderId={order.id} repairOrderNumber={order.repairOrderNumber} canUpload={attachments.canUpload} canGovern={attachments.canGovern} items={attachments.items} backHref={repairReviewHref(order.id, selected, { ...context, repairJobId, repairAction })} />
+        : attachments.canView ? <RepairOrderAttachments repairOrderId={order.id} repairOrderNumber={order.repairOrderNumber} canUpload={attachments.canUpload} canGovern={attachments.canGovern} uploadBlockedReason={attachments.uploadBlockedReason} items={attachments.items} backHref={repairReviewHref(order.id, selected, { ...context, repairJobId, repairAction })} />
         : <p role="status">You don’t have access to attachments for this repair order.</p>
     : partsOperationsOpen
       ? partsAccess.parts && !closed ? <section className={styles.recordSummary}>
@@ -575,6 +575,7 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
     activeTool={params.tool}
     canCompose={canCompose}
     canViewAttachments={attachments?.canView}
+    canUploadAttachments={attachments?.canUpload}
     canViewParts={partsAccess.parts && !closed}
     canViewPartsInvoice={partsAccess.invoice}
     repairJobId={repairJobId}

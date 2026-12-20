@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { Camera, Paperclip } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useTransition, type ReactNode } from "react";
 import { repairReviewHref, repairWorkflowLabels, repairWorkflowSteps, type RepairWorkflowStep } from "@/lib/repair-workflow-review";
@@ -44,6 +45,7 @@ type Props = {
   canCompose?: boolean;
   canEditEstimate?: boolean;
   canViewAttachments?: boolean;
+  canUploadAttachments?: boolean;
   canViewParts?: boolean;
   canViewPartsInvoice?: boolean;
   rapid?: boolean;
@@ -71,7 +73,7 @@ type Props = {
 
 export function RepairWorkflowFrame({
   repairOrderId, vehicleId, number, vehicle, vin, stock, location, owner, concern, inventoryRecon,
-  current, selected, closed, returnTo, returnLabel, auxiliary, activeTool, canCompose, canEditEstimate, canViewAttachments, canViewParts, canViewPartsInvoice, rapid, repairJobId, repairAction,
+  current, selected, closed, returnTo, returnLabel, auxiliary, activeTool, canCompose, canEditEstimate, canViewAttachments, canUploadAttachments, canViewParts, canViewPartsInvoice, rapid, repairJobId, repairAction,
   inventoryStage, customerOwned, repairPath, workRouting, canChoosePath, chosenPath, shopView, advisorRepairTab, stageOpen = true, custody, target, vendorAmount, nextAction, inlineNextAction, suppressFooterAction, recordedWork, stepStatus, children,
 }: Props) {
   const router = useRouter();
@@ -112,13 +114,16 @@ export function RepairWorkflowFrame({
     : <Link className={styles.primaryAction} href={actionHref}>{actionLabel}</Link>;
   const activeToolLabel = activeTool === "attachments" ? "Documents & photos" : activeTool === "partsOperations" ? "Parts Operations" : activeTool === "partsInvoice" ? "Parts receipt / invoice" : recordTools.find(([tool]) => tool === activeTool)?.[1];
   const stageToolHref = (tool: string) => repairReviewHref(repairOrderId, stageOpen ? selected : undefined, { ...context, tool, workflow, ...taskContext });
+  const attachmentUploadHref = `${stageToolHref("attachments")}#repair-order-attachments`;
   const rapidHref = repairReviewHref(repairOrderId, undefined, { ...context, workflow: "rapid" });
   const shortcuts = [
     { tool: "attachments", label: "Documents & photos", allowed: canViewAttachments },
     { tool: "partsOperations", label: "Parts Operations", allowed: canViewParts },
   ].filter(item => item.allowed);
-  const shortcutLinks = () => shortcuts.map(({ tool, label }) =>
-    <Link key={tool} aria-current={activeTool === tool ? "page" : undefined} href={stageToolHref(tool)}>{label}</Link>);
+  const shortcutLinks = (inMenu = false) => shortcuts.map(({ tool, label }) =>
+    inMenu && tool === "attachments" && canUploadAttachments
+      ? <Link key={tool} aria-current={activeTool === tool ? "page" : undefined} href={attachmentUploadHref} onClick={() => { if (menu.current) menu.current.open = false; }}><Paperclip size={16} aria-hidden="true" /> Attach document / photo</Link>
+      : <Link key={tool} aria-current={activeTool === tool ? "page" : undefined} href={stageToolHref(tool)}>{label}</Link>);
   const hasPathPanel = canChoosePath || Boolean(workRouting);
   const pathCaption = inventoryRecon ? "Recon path" : "Repair path";
   const pathLabel = canChoosePath ? findReconRepairPath(chosenPath)?.label ?? repairPath : repairPath;
@@ -196,7 +201,7 @@ export function RepairWorkflowFrame({
   const billingHref = `/vehicles/service-billing?${new URLSearchParams({ repairOrderId, returnTo: currentHref })}`;
 
   return <RepairTaskNavigationContext.Provider value={setLiveRepairTask}><section ref={workspace} className={styles.workspace} aria-label="Repair workbench" onChangeCapture={event => {
-    if (!(event.target as HTMLElement).closest("[data-repair-draft-owner]")) dirty.current = true;
+    if (workspace.current?.contains(event.target as Node) && !(event.target as HTMLElement).closest("[data-repair-draft-owner]")) dirty.current = true;
   }} onClickCapture={event => {
     const link = (event.target as HTMLElement).closest("a");
     if (link && !link.getAttribute("href")?.startsWith("#") && !mayLeave()) {
@@ -207,7 +212,10 @@ export function RepairWorkflowFrame({
     <header className={hasPathPanel || pathLabel ? `${styles.header} ${styles.headerWithPath}` : styles.header}>
       <div>
         <Link href={shopView ? workbenchHref : returnTo ?? queueHref}>← {shopView ? "Return to Repair Workbench" : returnTo ? returnLabel ?? "Back to source" : "All Repair Orders"}</Link>
-        <h1>{rapid ? "Rapid Shop Repair" : shopView ? "Repair stages" : "Repair Workbench"}</h1>
+        <div className={styles.headerTitle}>
+          <h1>{rapid ? "Rapid Shop Repair" : shopView ? "Repair stages" : "Repair Workbench"}</h1>
+          {canViewAttachments && canUploadAttachments && <Link className={styles.cameraShortcut} href={attachmentUploadHref} aria-label="Attach documents or take photos" title="Attach documents or take photos"><Camera size={20} aria-hidden="true" /> Attach document / photo</Link>}
+        </div>
         <strong>{vehicle} · {number}</strong>
         <p>{inventoryRecon ? "Inventory recon" : "Customer repair"} · {stock} · VIN {vin || "not recorded"}</p>
         {canEditEstimate && !closed && <Link className="button button-secondary" href={`/prototype/repair-explorer?${new URLSearchParams({ repairOrderId, editEstimate: "1", returnTo: workOrderReturn })}`}>Edit estimate</Link>}
@@ -225,7 +233,7 @@ export function RepairWorkflowFrame({
         <summary ref={trigger}>Tools <span aria-hidden="true">⋮</span></summary>
         <nav aria-label="Repair order tools">
           {canViewPartsInvoice && <Link aria-current={activeTool === "partsInvoice" ? "page" : undefined} href={stageToolHref("partsInvoice")}>Parts receipt / invoice</Link>}
-          {shortcutLinks()}
+          {shortcutLinks(true)}
           {!closed && <>
             <Link href={rapidHref}>Rapid Shop Repair</Link>
             <Link href={lifecycleHref}>Shop &amp; Recon</Link>

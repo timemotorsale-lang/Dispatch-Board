@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "@/tests/helpers/render-with-app-router";
 import { repairWorkflowEvidence } from "@/lib/repair-workflow-evidence";
 import { RepairRecordedWork } from "@/features/prototype/repair-workflow/repair-recorded-work";
 import { RepairWorkflowFrame } from "@/features/prototype/repair-workflow/repair-workflow-frame";
+import { RepairOrderAttachments } from "@/features/prototype/repair-workflow/repair-order-attachments";
 
 const timestamp = new Date("2026-10-18T12:00:00Z");
 function fixture() {
@@ -82,5 +83,35 @@ describe("recorded work visibility", () => {
   it("keeps the selected repair job and progress action when opening attachments", () => {
     const html = renderToStaticMarkup(<RepairWorkflowFrame repairOrderId="selected-ro" vehicleId="vehicle" owner="Advisor Morgan" concern="Brakes" inventoryRecon={false} number="RO-1" vehicle="Ford" stock="406095" location="Shop" current="repair" selected="repair" closed={false} canViewAttachments repairJobId="job-2" repairAction="progress" stepStatus={repairWorkflowEvidence(fixture())}><p>Repair form</p></RepairWorkflowFrame>);
     expect(html).toContain("step=repair&amp;tool=attachments&amp;repairJobId=job-2&amp;repairAction=progress");
+  });
+
+  it.each([true, false])("shows attachment upload shortcuts only when upload is allowed (%s)", canUpload => {
+    const html = renderToStaticMarkup(<RepairWorkflowFrame repairOrderId="selected-ro" vehicleId="vehicle" owner="Advisor Morgan" concern="Brakes" inventoryRecon={false} number="RO-1" vehicle="Ford" stock="406095" location="Shop" current="repair" selected="repair" closed={false} canViewAttachments canUploadAttachments={canUpload} repairJobId="job-2" repairAction="progress" stepStatus={repairWorkflowEvidence(fixture())}><p>Repair form</p></RepairWorkflowFrame>);
+    expect(html).toContain("Documents &amp; photos");
+    if (canUpload) {
+      expect(html).toContain('aria-label="Attach documents or take photos"');
+      expect(html).toContain("Attach document / photo");
+      expect(html.match(/step=repair&amp;tool=attachments&amp;repairJobId=job-2&amp;repairAction=progress#repair-order-attachments/g)).toHaveLength(2);
+    } else {
+      expect(html).not.toContain("Attach documents or take photos");
+      expect(html).not.toContain("Attach document / photo");
+    }
+  });
+
+  it.each([true, false])("keeps the exact order's saved files visible with upload options gated (%s)", canUpload => {
+    const html = renderToStaticMarkup(<RepairOrderAttachments repairOrderId="selected-ro" repairOrderNumber="RO-1" backHref="/vehicles/repair-workbench?repairOrderId=selected-ro&amp;step=repair" canUpload={canUpload} canGovern={false} items={[{id: "photo-1", fileName: "damage.jpg", status: "AVAILABLE", downloadUrl: "/api/vehicle-evidence/photo-1/content", version: 1, legalHold: false, retentionUntil: "2029-12-19", canDelete: false}]} />);
+    expect(html).toContain('id="repair-order-attachments"');
+    expect(html).toContain("Documents and photos for RO-1");
+    expect(html).toContain("damage.jpg");
+    expect(html).toContain("/api/vehicle-evidence/photo-1/content");
+    if (canUpload) {
+      expect(html).toContain("Choose document or photo");
+      expect(html).toContain("Take photo");
+      expect(html).toContain("Attach document or photo");
+    } else {
+      expect(html).not.toContain("Take photo");
+      expect(html).not.toContain("Choose document or photo");
+      expect(html).toContain("Uploads are not available");
+    }
   });
 });

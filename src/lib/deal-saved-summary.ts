@@ -1,4 +1,5 @@
 import { cashCents, cashMoney, cashSaleFacts, cashSaleTotals } from "./cash-retail-sale";
+import { calculateOutsideFinance, outsideFinanceWorksheet, outsideFinanceIssue } from "./outside-finance-worksheet";
 import { calculateLeaseToOwn, leaseAgreementCalculationError, leaseCalculatorInputFromFields } from "./lease-to-own-form-packet";
 import type { SavedDealStatus } from "./saved-deal-status";
 
@@ -31,6 +32,13 @@ export function savedDealSummary(record: SavedDealReviewRecord) {
         {label:"Trade payoff",value:cashMoney(totals.payoff)}, {label:"Taxes",value:cashMoney(totals.tax)}, {label:"Fees",value:cashMoney(totals.fees)});
       highlights.push({label:"Cash sale total",value:cashMoney(totals.total),emphasis:true},
         {label:"Payment entered on worksheet",value:cashMoney(totals.paid)}, {label:"Worksheet balance",value:cashMoney(totals.balance),emphasis:true});
+    } else if (scope === "outside-finance-one-pay" && object(snapshot[`${scope}:outsideWorksheet`]).active === "true") {
+      const terms = fields(snapshot[`${scope}:terms`]), worksheet = outsideFinanceWorksheet(snapshot[`${scope}:outsideWorksheet`]);
+      const issue = outsideFinanceIssue(terms.salePrice || "", terms.downPayment || "", terms.tradePayoff || "", worksheet);
+      if (issue) throw new Error(issue);
+      const t = calculateOutsideFinance(terms.salePrice, terms.downPayment, terms.tradePayoff, worksheet);
+      structure.push({label:"Vehicle price",value:cashMoney(t.sale)}, {label:"Fees",value:cashMoney(t.fees)}, {label:"Products & accessories",value:cashMoney(t.products)}, {label:"Taxes",value:cashMoney(t.taxes)}, {label:"Trade allowance",value:cashMoney(t.amounts.tradeAllowance)}, {label:"Trade payoff",value:cashMoney(t.payoff)}, {label:"Rebate",value:cashMoney(t.amounts.rebate)}, {label:"Down payment",value:cashMoney(t.down)});
+      highlights.push({label:"Total sale obligation",value:cashMoney(t.total),emphasis:true}, {label:"Expected outside funding",value:cashMoney(t.funded),emphasis:true});
     } else if (scope === "lease-to-own" && snapshot[`${scope}:leaseInputs`]) {
       const input = leaseCalculatorInputFromFields(fields(snapshot[`${scope}:leaseInputs`])), result = calculateLeaseToOwn(input);
       const invalid = leaseAgreementCalculationError(input, result);

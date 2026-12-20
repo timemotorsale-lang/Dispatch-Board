@@ -11,6 +11,7 @@ import { PacketFeedback, goToDealBlocker } from "./deal-packet-feedback";
 import { isTemporaryVehicleConflict, RentalVehicleConflictActions, type ConflictingRentalAssignment } from "./rental-vehicle-conflict";
 import { packetCorrection, requestContractPacket } from "@/lib/deal-packet-feedback";
 import { CrmNextVinDecoder, type VinDecoderHandle } from "./crm-next-vin-decoder";
+import { changeOutsideVehicleVin, isOutsideVin, reconcileOutsideCanonicalVehicle, restoreOutsideVehicle, type OutsideVehicleFacts } from "@/lib/outside-finance-vehicle";
 import { RentalPhotoCapture } from "./rental-photo-capture";
 import type { DealCustomerList } from "@/lib/deal-continuity";
 import { DealSavedSummary } from "./deal-saved-summary";
@@ -50,6 +51,7 @@ import type { CrmNextCommandCenter } from "@/server/crm-next/read-model";
 
 import { VehicleSaleFormLibrary } from "./vehicle-sale-form-library";
 import type { CashSaleFacts } from "@/lib/cash-retail-sale";
+import { OUTSIDE_FINANCE_VERSION, OUTSIDE_FINANCE_CHARGES, OUTSIDE_GOVERNMENT_FEES, OUTSIDE_OPTIONAL_PRODUCTS, OUTSIDE_DEALER_FEES, outsideChargeDefault, outsideChargeSelectionAmount, newOutsideFinanceWorksheet, calculateOutsideFinance, outsideFinanceIssue, type OutsideFinanceWorksheet } from "@/lib/outside-finance-worksheet";
 import { CashRetailSaleDesk } from "./cash-retail-sale-desk";
 import styles from "./crm-next-shell.module.css";
 
@@ -679,20 +681,58 @@ function VehicleIdentityDetails({
   );
 }
 
-function TradeInDetails() {
+function OutsideFinanceVehicleDetails({ vehicle, onVehicleChange }: { vehicle: string; onVehicleChange: (value: string) => void }) {
+  const draft = useDealDraft(), canonical = useContext(SharedDealVehicleContext);
+  const decoder = useRef<VinDecoderHandle>(null);
+  const [facts, setFacts] = useDealDraftState("vehicleFacts", () => {
+    const restored = restoreOutsideVehicle(draft?.read("fields"), vehicle);
+    return canonical ? reconcileOutsideCanonicalVehicle(restored, canonical) : restored;
+  });
+  useEffect(() => {
+    if (canonical) setFacts(current => reconcileOutsideCanonicalVehicle(current, canonical));
+  }, [canonical, setFacts]);
+  function edit(key: keyof OutsideVehicleFacts, value: string) {
+    setFacts(current => ({ ...current, [key]: value }));
+  }
+  function editVin(value: string) {
+    if (canonical) return;
+    const next = changeOutsideVehicleVin(facts, value);
+    setFacts(next);
+    onVehicleChange(isOutsideVin(next.vin) ? next.vin : next.stockNumber);
+  }
+  function field(key: keyof OutsideVehicleFacts, label: string, placeholder?: string) {
+    return <label key={key}><span>{label}</span><input value={facts[key]} onChange={event => edit(key, event.target.value)} placeholder={placeholder} /></label>;
+  }
+  return <div className={styles.outsideFinanceVehicleFields} data-deal-state-managed>
+    <label><span>VIN</span><input value={facts.vin} readOnly={Boolean(canonical)} onChange={event => editVin(event.target.value)} onBlur={() => decoder.current?.decodeOnExit()} placeholder="17-character VIN" autoComplete="off" title={canonical ? "Change the assigned vehicle in Customer & Vehicle" : "Press Tab to decode the VIN"} /></label>
+    <label><span>Stock no.</span><input value={facts.stockNumber} readOnly={Boolean(canonical)} onChange={event => { edit("stockNumber", event.target.value); if (!isOutsideVin(facts.vin)) onVehicleChange(event.target.value); }} placeholder="Stock number" title={canonical ? "Stock number from the assigned inventory vehicle" : undefined} /></label>
+    {field("year", "Year")}
+    <CrmNextVinDecoder compact ref={decoder} vin={facts.vin} query={facts.vin} fields={facts} onApply={(values) => {
+      const requestedVin = facts.vin;
+      const { stockNumber, ...remaining } = values;
+      setFacts(current => current.vin === requestedVin ? fillEmptyDecodeFields(current, canonical ? remaining : { ...remaining, ...(stockNumber ? { stockNumber } : {}) }) : current);
+    }} />
+    {field("make", "Make")}{field("model", "Model")}{field("trim", "Trim")}{field("color", "Color")}{field("licensePlate", "Plate")}{field("mileage", "Mileage")}
+    <label><span>Odometer status</span><select value={facts.odometerStatus} onChange={event => edit("odometerStatus", event.target.value)}><option>Actual miles</option><option>Not actual</option><option>Exceeds mechanical limits</option><option>Exempt</option></select></label>
+    {field("lotLocation", "Lot / key location", "Front line, bay, row, key tag")}
+    {canonical && <small className={styles.retailWide}>VIN and stock are linked to the assigned vehicle. Use Customer &amp; Vehicle to change the assignment.</small>}
+  </div>;
+}
+
+function TradeInDetails({ amountsInWorksheet = false }: { amountsInWorksheet?: boolean } = {}) {
   return (
     <div className={styles.retailFieldGrid}>
       <label><span>Trade vehicle search</span><input placeholder="VIN, plate, or customer vehicle" /></label>
-      <label><span>Trade VIN</span><input placeholder="17-character VIN" /></label>
+      <label hidden={amountsInWorksheet}><span>Trade VIN</span><input placeholder="17-character VIN" /></label>
       <label><span>Year</span><input /></label>
       <label><span>Make</span><input /></label>
       <label><span>Model</span><input /></label>
       <label><span>Trim</span><input /></label>
       <label><span>Mileage</span><input /></label>
       <label><span>Title status</span><select><option>Title in hand</option><option>Lien payoff needed</option><option>Duplicate title needed</option><option>Co-owner signature needed</option><option>Manager review</option></select></label>
-      <label><span>Trade allowance</span><input placeholder="$0.00" /></label>
+      <label hidden={amountsInWorksheet}><span>Trade allowance</span><input placeholder="$0.00" /></label>
       <label><span>Trade ACV</span><input placeholder="$0.00" /></label>
-      <label><span>Trade payoff</span><input placeholder="$0.00" /></label>
+      <label hidden={amountsInWorksheet}><span>Trade payoff</span><input placeholder="$0.00" /></label>
       <label><span>Lienholder</span><input /></label>
       <label><span>Payoff good through</span><input type="date" /></label>
       <label><span>Equity status</span><select><option>Positive equity</option><option>Negative equity</option><option>Payoff pending</option><option>No trade</option></select></label>
@@ -4371,28 +4411,41 @@ function WholesaleExecutionDesk({
   );
 }
 
-function OutsideFinanceExecutionDesk({
+export function OutsideFinanceExecutionDesk({
   amount,
   customerPrefill,
   customerName,
+  documentsMode,
   onAmountChange,
   onComplete,
+  onContinueDocuments,
   onSaveDraft,
   onVehicleChange,
+  saveBusy,
   statusKind,
   vehicle
 }: {
   amount: string;
   customerPrefill: CustomerDealPrefill;
   customerName: string;
+  documentsMode: boolean;
   onAmountChange: (value: string) => void;
   onComplete: () => void;
+  onContinueDocuments: () => void;
   onSaveDraft: () => void;
   onVehicleChange: (value: string) => void;
+  saveBusy: boolean;
   statusKind: "idle" | "saving" | "success" | "error";
   vehicle: string;
 }) {
   const getDocumentContext = useContext(DealDocumentContext);
+  const draft = useDealDraft();
+  const [worksheet, setWorksheet] = useDealDraftState("outsideWorksheet", () => {
+    const prior = newOutsideFinanceWorksheet(draft?.read("outside-finance-one-pay:saleLibraryFacts"), Boolean(draft?.read("outside-finance-one-pay:terms") || draft?.read("outside-finance-one-pay:outsideWorksheet")));
+    const fields = draft?.read("fields") as Record<string, unknown> | undefined;
+    const legacyVin = fields?.["outside-finance-one-pay:Trade VIN:0"], legacyAllowance = fields?.["outside-finance-one-pay:Trade allowance:0"];
+    return { ...prior, tradeVin: prior.tradeVin || (typeof legacyVin === "string" ? legacyVin : ""), tradeAllowance: dollarsToCents(prior.tradeAllowance) ? prior.tradeAllowance : typeof legacyAllowance === "string" && legacyAllowance.trim() ? legacyAllowance : prior.tradeAllowance };
+  });
   const [packet, setPacket] = useDealDraftState<Record<string, string>>("packet", {});
   const [evidence, setEvidence] = useDealDraftState<Record<string, string>>("evidence", {});
   const [handoff, setHandoff] = useDealDraftState<Record<string, boolean>>("handoff", {});
@@ -4419,15 +4472,23 @@ function OutsideFinanceExecutionDesk({
     titleException: false
   });
   const [titleAuthorityNeeded, setTitleAuthorityNeeded] = useDealDraftState("titleAuthorityNeeded", false);
+  const [showAllFundingFields, setShowAllFundingFields] = useState(false);
+  const [addedCharges, setAddedCharges] = useDealDraftState<Array<keyof typeof OUTSIDE_FINANCE_CHARGES>>("outsideSelectedCharges", () => (Object.keys({ ...OUTSIDE_GOVERNMENT_FEES, ...OUTSIDE_OPTIONAL_PRODUCTS, ...OUTSIDE_DEALER_FEES }) as Array<keyof typeof OUTSIDE_FINANCE_CHARGES>).filter(key => Boolean(worksheet[key]?.trim() && dollarsToCents(worksheet[key]) !== 0)));
 
+  const salePriceCents = dollarsToCents(terms.salePrice);
+  const downPaymentCents = dollarsToCents(terms.downPayment);
+  const tradePayoffCents = dollarsToCents(terms.tradePayoff);
+  const legacyFundedAmountCents = Math.max(0, (Number.isFinite(salePriceCents) && salePriceCents !== null ? salePriceCents : 0) - (Number.isFinite(downPaymentCents) && downPaymentCents !== null ? downPaymentCents : 0) + (Number.isFinite(tradePayoffCents) && tradePayoffCents !== null ? tradePayoffCents : 0));
+  const expandedWorksheet = worksheet.active === "true";
+  let worksheetTotals: ReturnType<typeof calculateOutsideFinance> | null = null;
+  try { worksheetTotals = calculateOutsideFinance(terms.salePrice, terms.downPayment, terms.tradePayoff, worksheet); } catch { /* invalid input stays editable */ }
+  const worksheetIssue = expandedWorksheet ? outsideFinanceIssue(terms.salePrice, terms.downPayment, terms.tradePayoff, worksheet) : null;
+  const fundedAmountCents = expandedWorksheet ? worksheetTotals?.funded ?? 0 : legacyFundedAmountCents;
   const packetRequirements = OUTSIDE_FINANCE_PACKET_REQUIREMENTS.filter((item) => (
     (item.id !== "personal-references" || !["Cashier's check", "One pay"].includes(funding.fundingPath))
     && (item.id !== "power-of-attorney" || titleAuthorityNeeded || approval.titleException)
   ));
-  const salePriceCents = dollarsToCents(terms.salePrice);
-  const downPaymentCents = dollarsToCents(terms.downPayment);
-  const tradePayoffCents = dollarsToCents(terms.tradePayoff);
-  const fundedAmountCents = Math.max(0, (Number.isFinite(salePriceCents) && salePriceCents !== null ? salePriceCents : 0) - (Number.isFinite(downPaymentCents) && downPaymentCents !== null ? downPaymentCents : 0) + (Number.isFinite(tradePayoffCents) && tradePayoffCents !== null ? tradePayoffCents : 0));
+  if (expandedWorksheet && worksheetTotals && worksheetTotals.protectionProducts) packetRequirements.push({ id: "product-disclosures", label: "Optional product agreements", helper: "Attach the applicable signed warranty/service contract, GAP or other product agreements and selections." });
   const packetCount = packetRequirements.filter((item) => packet[item.id]).length;
   const evidenceCount = OUTSIDE_FINANCE_EVIDENCE_REQUIREMENTS.filter((item) => evidence[item.id]).length;
   const handoffCount = OUTSIDE_FINANCE_HANDOFF_REQUIREMENTS.filter((item) => handoff[item]).length;
@@ -4438,7 +4499,15 @@ function OutsideFinanceExecutionDesk({
   const fundingReady = funding.fundingPath === "One pay"
     ? Boolean(funding.onePayReference.trim())
     : Boolean(funding.lenderName.trim() && funding.approvalNumber.trim());
-  const termsReady = Boolean(terms.salePrice.trim() && terms.expectedFundingDate.trim());
+  const termsReady = Boolean(terms.salePrice.trim() && terms.expectedFundingDate.trim() && !worksheetIssue);
+  const onePay = funding.fundingPath === "One pay";
+  const termsNeedAttention = [
+    !terms.salePrice.trim() && "Sale price",
+    !terms.expectedFundingDate.trim() && "Expected funding date",
+    onePay ? !funding.onePayReference.trim() && "One-pay reference" : !funding.lenderName.trim() && "Lender / bank",
+    !onePay && !funding.approvalNumber.trim() && "Approval / draft #",
+    worksheetIssue
+  ].filter(Boolean);
   const outsideFinanceReady = Boolean(customerName !== "Customer not selected" && vehicle.trim() && fundingReady && termsReady && packetReady && evidenceReady && handoffReady && approvalTriggers === 0);
   const outsideFinanceMissingGates = [
     { label: "Customer selected", ready: customerName !== "Customer not selected" },
@@ -4455,12 +4524,73 @@ function OutsideFinanceExecutionDesk({
     const next = { ...terms, [key]: value };
     setTerms(next);
     if (key === "salePrice" || key === "downPayment" || key === "tradePayoff") {
+      if (expandedWorksheet) {
+        try { const calculated = calculateOutsideFinance(next.salePrice, next.downPayment, next.tradePayoff, worksheet); if (calculated.funded >= 0) onAmountChange(formatCurrency(calculated.funded)); } catch { /* retain prior valid amount */ }
+        return;
+      }
       const nextSalePrice = dollarsToCents(next.salePrice);
       const nextDownPayment = dollarsToCents(next.downPayment);
       const nextTradePayoff = dollarsToCents(next.tradePayoff);
       const nextFundedAmount = Math.max(0, (Number.isFinite(nextSalePrice) && nextSalePrice !== null ? nextSalePrice : 0) - (Number.isFinite(nextDownPayment) && nextDownPayment !== null ? nextDownPayment : 0) + (Number.isFinite(nextTradePayoff) && nextTradePayoff !== null ? nextTradePayoff : 0));
       onAmountChange(formatCurrency(nextFundedAmount));
     }
+  }
+
+  function updateWorksheet(key: keyof OutsideFinanceWorksheet, value: string) {
+    const next = { ...worksheet, [key]: value, active: "true" };
+    setWorksheet(next);
+    try { const calculated = calculateOutsideFinance(terms.salePrice, terms.downPayment, terms.tradePayoff, next); if (calculated.funded >= 0) onAmountChange(formatCurrency(calculated.funded)); } catch { /* retain prior valid amount */ }
+  }
+  function charge(key: keyof typeof OUTSIDE_FINANCE_CHARGES) {
+    return <label key={key}><span>{OUTSIDE_FINANCE_CHARGES[key]}</span><input inputMode="decimal" value={worksheet[key]} onChange={event => updateWorksheet(key, event.target.value)} placeholder="$0.00" /></label>;
+  }
+  function hasEnteredCharge(key: keyof typeof OUTSIDE_FINANCE_CHARGES) {
+    return Boolean(worksheet[key]?.trim() && dollarsToCents(worksheet[key]) !== 0);
+  }
+  function toggleCharge(key: keyof typeof OUTSIDE_FINANCE_CHARGES, checked: boolean) {
+    const wasSelected = hasEnteredCharge(key) || addedCharges.includes(key);
+    if (checked === wasSelected) return;
+    setAddedCharges(current => checked ? [...current.filter(item => item !== key), key] : current.filter(item => item !== key));
+    const nextAmount = outsideChargeSelectionAmount(key, checked);
+    if (nextAmount !== undefined) updateWorksheet(key, nextAmount);
+  }
+  function editChargeAmount(key: keyof typeof OUTSIDE_FINANCE_CHARGES, value: string) {
+    // Typing an amount is an explicit selection. Do not apply the preset over staff input.
+    setAddedCharges(current => current.includes(key) ? current : [...current, key]);
+    updateWorksheet(key, value);
+  }
+  function chargeDropdown(label: string, id: string, catalog: Partial<typeof OUTSIDE_FINANCE_CHARGES>, subtotal: number | undefined) {
+    const keys = Object.keys(catalog) as Array<keyof typeof OUTSIDE_FINANCE_CHARGES>;
+    const selected = keys.filter(key => hasEnteredCharge(key) || addedCharges.includes(key));
+    return <details id={id} className={styles.outsideFinanceDisclosure}>
+      <summary><span className={styles.outsideFinanceChargeSummary}><strong>{label}</strong><small>{selected.length ? `${selected.length} item(s)` : "No items"}</small><strong>{subtotal === undefined ? "Review amounts" : formatCurrency(subtotal)}</strong></span></summary>
+      <div className={styles.outsideFinanceChargeEditor}>
+        {id === "outside-government-fees" ? <small>Check a fee or enter its amount. Fixed MN 2026 fees populate when checked; enter the DVS quote for variable fees. Do not duplicate fees already included in a quote; renewal filing is only for a separate renewal.</small> : id === "outside-dealer-fees" ? <small>Documentation fee is $300 on new deals; edit or uncheck as agreed. Dealer fees are not government fees.</small> : <small>Check or enter the amount of each customer-agreed product. Dealer warranty disclosures remain separate.</small>}
+        <details className={styles.outsideFinanceItemPicker}>
+          <summary>{id === "outside-government-fees" ? "Choose government fees" : id === "outside-dealer-fees" ? "Choose dealer fees" : "Choose products & accessories"}<small>{selected.length} selected</small></summary>
+          <div className={styles.outsideFinanceItemChecklist} role="group" aria-label={`Select ${label}`}>
+            {keys.map(key => {
+              const preset = outsideChargeDefault(key);
+              const checked = selected.includes(key);
+              const name = OUTSIDE_FINANCE_CHARGES[key];
+              return <div key={key} className={styles.outsideFinanceItemOption}>
+                <label className={styles.outsideFinanceItemChoice}>
+                  <input type="checkbox" value={key} aria-label={`Select ${name}`} checked={checked} onChange={event => toggleCharge(key, event.target.checked)} />
+                  <span>{name}</span>
+                </label>
+                <label className={styles.outsideFinanceItemAmount}>
+                  <span className={styles.outsideFinanceAmountLabel}>Amount for {name}</span>
+                  <input inputMode="decimal" aria-label={`Amount for ${name}`} value={checked ? worksheet[key] : ""} placeholder={!checked && preset !== undefined ? `$${preset}` : "Enter amount"} onChange={event => editChargeAmount(key, event.target.value)} />
+                </label>
+                {checked && key === "otherFee" && <label className={styles.outsideFinanceItemDescription}><span>Other fee description</span><input value={worksheet.otherFeeLabel} onChange={event => updateWorksheet("otherFeeLabel", event.target.value)} /></label>}
+                {checked && key === "otherProductPrice" && <label className={styles.outsideFinanceItemDescription}><span>Other product description</span><input value={worksheet.otherProductName} onChange={event => updateWorksheet("otherProductName", event.target.value)} /></label>}
+                {checked && key === "otherEquipment" && <label className={styles.outsideFinanceItemDescription}><span>Other equipment description</span><input value={worksheet.otherEquipmentName} onChange={event => updateWorksheet("otherEquipmentName", event.target.value)} /></label>}
+              </div>;
+            })}
+          </div>
+        </details>
+      </div>
+    </details>;
   }
 
   function captureEvidence(
@@ -4473,79 +4603,91 @@ function OutsideFinanceExecutionDesk({
   }
 
   return (
-    <div className={styles.retailExecutionDesk}>
+    <div className={`${styles.retailExecutionDesk} ${styles.outsideFinanceDesk}`} data-documents-mode={documentsMode || undefined} aria-label={documentsMode ? "Outside finance documents" : "Outside finance terms and payments"}>
       <section className={styles.retailSection} id="outside-funding">
         <header>
-          <span>Funding path</span>
-          <strong>Confirm lender, one-pay, and stipulation authority</strong>
+          <strong>Funding details</strong>
+          <span>{fundingReady ? "Funding details entered" : "Enter the lender or one-pay reference"}</span>
         </header>
+        <details className={styles.outsideFinanceDisclosure}>
+          <summary>Customer details <small>{customerName}</small></summary>
+          <div className={styles.retailFieldGrid}>
+            <label><span>Customer</span><input readOnly value={customerName} /></label>
+            <CustomerIdentityDetails key={JSON.stringify(customerPrefill)} includeCreditFields prefill={customerPrefill} />
+          </div>
+        </details>
         <div className={styles.retailFieldGrid}>
-          <label><span>Customer</span><input readOnly value={customerName} /></label>
-          <CustomerIdentityDetails key={JSON.stringify(customerPrefill)} includeCreditFields prefill={customerPrefill} />
           <label><span>Funding path</span><select value={funding.fundingPath} onChange={(event) => setFunding((current) => ({ ...current, fundingPath: event.target.value }))}><option>Outside finance</option><option>One pay</option><option>Credit union</option><option>Bank draft</option><option>Cashier&apos;s check</option></select></label>
-          <label><span>Lender / bank</span><input value={funding.lenderName} onChange={(event) => setFunding((current) => ({ ...current, lenderName: event.target.value }))} /></label>
-          <label><span>Approval / draft #</span><input value={funding.approvalNumber} onChange={(event) => setFunding((current) => ({ ...current, approvalNumber: event.target.value }))} /></label>
-          <label><span>One-pay reference</span><input value={funding.onePayReference} onChange={(event) => setFunding((current) => ({ ...current, onePayReference: event.target.value }))} placeholder="Wire, receipt, cashier check, or full-pay proof" /></label>
-          <label><span>Lienholder address</span><input value={funding.lienholderAddress} onChange={(event) => setFunding((current) => ({ ...current, lienholderAddress: event.target.value }))} /></label>
-          <label className={styles.retailWide}><span>Stipulations</span><textarea value={funding.stipulations} onChange={(event) => setFunding((current) => ({ ...current, stipulations: event.target.value }))} placeholder="Open lender stipulations, one-pay conditions, callback notes, or funding holds" rows={3} /></label>
+          <label hidden={!showAllFundingFields && onePay && !funding.lenderName}><span>Lender / bank</span><input value={funding.lenderName} onChange={(event) => setFunding((current) => ({ ...current, lenderName: event.target.value }))} /></label>
+          <label hidden={!showAllFundingFields && onePay && !funding.approvalNumber}><span>Approval / draft #</span><input value={funding.approvalNumber} onChange={(event) => setFunding((current) => ({ ...current, approvalNumber: event.target.value }))} /></label>
+          <label hidden={!showAllFundingFields && !onePay && !funding.onePayReference}><span>One-pay reference</span><input value={funding.onePayReference} onChange={(event) => setFunding((current) => ({ ...current, onePayReference: event.target.value }))} placeholder="Wire, receipt, cashier check, or full-pay proof" /></label>
+          <label hidden={!showAllFundingFields && onePay && !funding.lienholderAddress}><span>Lienholder address</span><input value={funding.lienholderAddress} onChange={(event) => setFunding((current) => ({ ...current, lienholderAddress: event.target.value }))} /></label>
+          <label className={styles.retailWide}><span>Stipulations</span><textarea value={funding.stipulations} onChange={(event) => setFunding((current) => ({ ...current, stipulations: event.target.value }))} placeholder="Lender conditions or funding holds, if any" rows={2} /></label>
         </div>
+        <button className={styles.outsideFinanceSecondary} type="button" aria-expanded={showAllFundingFields} onClick={() => setShowAllFundingFields(value => !value)}>{showAllFundingFields ? "Show relevant funding fields only" : "Show all funding fields"}</button>
       </section>
 
-      <section className={styles.retailSection} id="outside-vehicle">
-        <header>
-          <span>Vehicle and title</span>
-          <strong>Bind funding proof to the exact vehicle and lienholder path</strong>
-        </header>
+      <details className={styles.outsideFinanceDisclosure} id="outside-vehicle">
+        <summary>Vehicle, title &amp; insurance <small>{vehicle || "Choose vehicle"}{approval.titleException || approval.insuranceException || approval.lienholderException ? " · Review needed" : ""}</small></summary>
         <div className={styles.retailFieldGrid}>
-          <VehicleIdentityDetails vehicle={vehicle} onVehicleChange={onVehicleChange} />
+          <OutsideFinanceVehicleDetails vehicle={vehicle} onVehicleChange={onVehicleChange} />
           <label><span>Title status</span><select onChange={(event) => setApproval((current) => ({ ...current, titleException: event.target.value !== "Ready" }))}><option>Ready</option><option>Title work pending</option><option>Lien release pending</option><option>Manager exception</option></select></label>
           <label><span>Insurance status</span><select onChange={(event) => setApproval((current) => ({ ...current, insuranceException: event.target.value !== "Verified" }))}><option>Verified</option><option>Binder pending</option><option>Needs lienholder correction</option><option>Manager exception</option></select></label>
           <label><span>Lienholder status</span><select onChange={(event) => setApproval((current) => ({ ...current, lienholderException: event.target.value !== "Recorded" }))}><option>Recorded</option><option>Needs address</option><option>Needs lender confirmation</option><option>Not applicable - one pay</option></select></label>
           <label><span>Title authority</span><select value={titleAuthorityNeeded ? "Needed" : "Not needed"} onChange={(event) => setTitleAuthorityNeeded(event.target.value === "Needed")}><option>Not needed</option><option>Needed</option></select></label>
         </div>
-      </section>
+      </details>
 
-      <section className={styles.retailSection} id="outside-trade">
-        <header>
-          <span>Trade-in info</span>
-          <strong>Capture payoff and title context before outside funding release</strong>
-        </header>
-        <TradeInDetails />
-      </section>
+      <details className={styles.outsideFinanceDisclosure} id="outside-trade">
+        <summary>Trade-in details <small>When applicable</small></summary>
+        {expandedWorksheet && <small>Enter the trade VIN, allowance and payoff in Terms &amp; Payments below.</small>}
+        <TradeInDetails amountsInWorksheet={expandedWorksheet} />
+      </details>
 
-      <section className={styles.retailSection} id="outside-terms">
+      <section className={styles.retailSection} id="outside-terms" data-deal-state-managed>
         <header>
-          <span>Funding terms</span>
-          <strong>Track funded amount and amount due at delivery</strong>
+          <strong>Terms &amp; payments</strong>
+          <span>Enter the agreed amounts</span>
         </header>
         <div className={styles.retailFieldGrid}>
-          <label><span>Sale price</span><input value={terms.salePrice} onChange={(event) => updateTerms("salePrice", event.target.value)} placeholder="$0.00" /></label>
-          <label><span>Down payment</span><input value={terms.downPayment} onChange={(event) => updateTerms("downPayment", event.target.value)} /></label>
-          <label><span>Trade payoff</span><input value={terms.tradePayoff} onChange={(event) => updateTerms("tradePayoff", event.target.value)} /></label>
+          <label><span>Sale price</span><input inputMode="decimal" value={terms.salePrice} onChange={(event) => updateTerms("salePrice", event.target.value)} placeholder="$0.00" /></label>
+          <label><span>Down payment</span><input inputMode="decimal" value={terms.downPayment} onChange={(event) => updateTerms("downPayment", event.target.value)} /></label>
+          <label><span>Trade payoff</span><input inputMode="decimal" value={terms.tradePayoff} onChange={(event) => updateTerms("tradePayoff", event.target.value)} /></label>
           <label><span>Funded amount</span><input readOnly value={formatCurrency(fundedAmountCents)} /></label>
-          <label><span>Amount due at delivery</span><input value={terms.amountDueAtDelivery} onChange={(event) => updateTerms("amountDueAtDelivery", event.target.value)} /></label>
+          <label><span>Amount due at delivery</span><input inputMode="decimal" value={terms.amountDueAtDelivery} onChange={(event) => updateTerms("amountDueAtDelivery", event.target.value)} /></label>
           <label><span>Expected funding date</span><input type="date" value={terms.expectedFundingDate} onChange={(event) => updateTerms("expectedFundingDate", event.target.value)} /></label>
         </div>
-        <div className={styles.rentalSummaryStrip}>
-          <div><span>Funded amount</span><strong>{formatCurrency(fundedAmountCents)}</strong></div>
-          <div><span>Due at delivery</span><strong>{terms.amountDueAtDelivery}</strong></div>
-          <div><span>Funding path</span><strong>{funding.fundingPath}</strong></div>
-          <div><span>Funding date</span><strong>{terms.expectedFundingDate || "Not set"}</strong></div>
-          <button type="button" onClick={() => onAmountChange(formatCurrency(fundedAmountCents))}>Use funded amount</button>
+        {!expandedWorksheet && <p className={styles.outsideFinanceCalculation}>Existing deal totals are unchanged. <button type="button" onClick={() => updateWorksheet("active", "true")}>Enable itemized pricing</button> to apply fees, taxes and products.</p>}
+        <div className={styles.outsideFinanceChargeGroups}>
+          {chargeDropdown("Government fees (title, registration & fees)", "outside-government-fees", OUTSIDE_GOVERNMENT_FEES, worksheetTotals?.government)}
+          {chargeDropdown("Optional products & accessories", "outside-optional-products", OUTSIDE_OPTIONAL_PRODUCTS, worksheetTotals?.products)}
+          {chargeDropdown("Dealer fees", "outside-dealer-fees", OUTSIDE_DEALER_FEES, worksheetTotals ? worksheetTotals.fees - worksheetTotals.government : undefined)}
+          <details id="outside-sales-tax" className={styles.outsideFinanceDisclosure}>
+            <summary><span className={styles.outsideFinanceChargeSummary}><strong>Sales tax</strong><small>{worksheet.vehicleTax.trim() && worksheet.productTax.trim() && worksheet.taxBasis.trim() ? "Quote entered" : "Quote required"}</small><strong>{worksheetTotals ? formatCurrency(worksheetTotals.taxes) : "Review amounts"}</strong></span></summary>
+            <div className={styles.retailFieldGrid}>{charge("vehicleTax")}{charge("productTax")}<label><span>Verified tax basis / quote</span><input value={worksheet.taxBasis} onChange={event => updateWorksheet("taxBasis", event.target.value)} placeholder="Tax quote, jurisdiction or exemption basis" /></label></div>
+          </details>
+          <details id="outside-trade-discounts" className={styles.outsideFinanceDisclosure}>
+            <summary><span className={styles.outsideFinanceChargeSummary}><strong>Trade-in &amp; discounts</strong><small>{worksheet.tradeVin || "When applicable"}</small><strong>{worksheetTotals ? formatCurrency(worksheetTotals.amounts.tradeAllowance + worksheetTotals.amounts.rebate) : "Review amounts"}</strong></span></summary>
+            <div className={styles.retailFieldGrid}>{charge("tradeAllowance")}{charge("rebate")}<label><span>Trade-in VIN</span><input value={worksheet.tradeVin} onChange={event => updateWorksheet("tradeVin", event.target.value)} /></label></div>
+          </details>
         </div>
+        {expandedWorksheet && worksheetTotals && <div className={styles.outsideFinanceTotals}><div><span>Fees</span><strong>{formatCurrency(worksheetTotals.fees)}</strong></div><div><span>Products &amp; accessories</span><strong>{formatCurrency(worksheetTotals.products)}</strong></div><div><span>Taxes</span><strong>{formatCurrency(worksheetTotals.taxes)}</strong></div><div><span>Total sale obligation</span><strong>{formatCurrency(worksheetTotals.total)}</strong></div><div><span>Expected outside funding</span><strong>{formatCurrency(worksheetTotals.funded)}</strong></div></div>}
+        <p className={styles.outsideFinanceCalculation}>{expandedWorksheet ? "Expected funding = vehicle price + fees + products + taxes − trade allowance − rebate + payoff − down payment. Amount due at delivery is a separate tracking field." : "Funded amount = sale price − down payment + trade payoff."} {!worksheetIssue && dollarsToCents(amount) !== fundedAmountCents && <button type="button" onClick={() => onAmountChange(formatCurrency(fundedAmountCents))}>Use funded amount</button>}</p>
+        {!documentsMode && <div className={styles.outsideFinanceActions}>
+          <p role="status">{termsNeedAttention.length ? `To finish terms: ${termsNeedAttention.join(", ")}.` : "Terms entered. Continue to documents when ready."}</p>
+          <button type="button" disabled={saveBusy || statusKind === "saving"} onClick={onSaveDraft}>Save draft</button>
+          <button type="button" className={workspaceStyles.primary} disabled={saveBusy || statusKind === "saving" || !fundingReady || !termsReady} onClick={onContinueDocuments}>{saveBusy ? "Saving…" : "Save & continue to documents"}</button>
+        </div>}
       </section>
 
-      <section className={styles.retailSection} id="outside-packet">
-        <header>
-          <span>Outside finance packet</span>
-          <strong>Funding documents, stipulations, and delivery evidence</strong>
-        </header>
+      <details className={styles.outsideFinanceDisclosure} id="outside-packet" data-outside-packet open={documentsMode || undefined}>
+        <summary>Documents &amp; funding evidence <small>{packetCount}/{packetRequirements.length} documents · {evidenceCount}/{OUTSIDE_FINANCE_EVIDENCE_REQUIREMENTS.length} evidence</small></summary>
         <div className={styles.rentalEvidenceSummary}>
           <div><span>Packet docs</span><strong>{packetCount}/{packetRequirements.length}</strong><small>{packetReady ? "Ready" : "Required before delivery"}</small></div>
           <div><span>Evidence</span><strong>{evidenceCount}/{OUTSIDE_FINANCE_EVIDENCE_REQUIREMENTS.length}</strong><small>{evidenceReady ? "Recorded" : "Required before funding release"}</small></div>
           <div><span>Handoff</span><strong>{handoffCount}/{OUTSIDE_FINANCE_HANDOFF_REQUIREMENTS.length}</strong><small>{handoffReady ? "Ready" : "Required before completion"}</small></div>
         </div>
-        <VehicleSaleFormLibrary pathway="outside-finance-one-pay" customerName={customerName} customerPrefill={customerPrefill} salePrice={terms.salePrice} getDocumentContext={getDocumentContext} loan={{ ...terms, ...funding }} defaults={{ saleDate: todayInputValue() }} sourceFingerprint={JSON.stringify([terms, funding])} legacyForms={OUTSIDE_FINANCE_PACKET_REQUIREMENTS} />
+        <VehicleSaleFormLibrary pathway="outside-finance-one-pay" customerName={customerName} customerPrefill={customerPrefill} salePrice={terms.salePrice} getDocumentContext={getDocumentContext} loan={{ ...terms, ...funding, ...(expandedWorksheet ? { ...worksheet, worksheetVersion: OUTSIDE_FINANCE_VERSION, amountFinanced: formatCurrency(fundedAmountCents) } : {}) }} defaults={{ saleDate: todayInputValue() }} sourceFingerprint={JSON.stringify([terms, funding, worksheet])} legacyForms={OUTSIDE_FINANCE_PACKET_REQUIREMENTS} />
         <div className={styles.rentalEvidenceBoard}>
           <section>
             <h3>Required packet documents</h3>
@@ -4578,13 +4720,10 @@ function OutsideFinanceExecutionDesk({
             </div>
           </section>
         </div>
-      </section>
+      </details>
 
-      <section className={styles.retailSection} id="outside-approval">
-        <header>
-          <span>Approval and funding exceptions</span>
-          <strong>Clear holds before delivery or funded completion</strong>
-        </header>
+      <details className={styles.outsideFinanceDisclosure} id="outside-approval">
+        <summary>Approval &amp; exceptions <small>{approvalTriggers ? `${approvalTriggers} review(s) required` : "No review flags"}</small></summary>
         <div className={styles.rentalReadinessGrid}>
           {[
             ["Delivery before funding", approval.deliveryBeforeFunding],
@@ -4611,13 +4750,10 @@ function OutsideFinanceExecutionDesk({
           <button aria-pressed={approval.deliveryBeforeFunding} type="button" onClick={() => setApproval((current) => ({ ...current, deliveryBeforeFunding: !current.deliveryBeforeFunding }))}>{approval.deliveryBeforeFunding ? "Delivery review active" : "Mark delivery-before-funding review"}</button>
           <button aria-pressed={approval.stipulationOpen} type="button" onClick={() => setApproval((current) => ({ ...current, stipulationOpen: !current.stipulationOpen }))}>{approval.stipulationOpen ? "Stipulation review active" : "Mark stipulation review"}</button>
         </div>
-      </section>
+      </details>
 
-      <section className={styles.retailSection} id="outside-handoff">
-        <header>
-          <span>Funding handoff</span>
-          <strong>Confirm funding, lienholder, title, insurance, and archive</strong>
-        </header>
+      <details className={styles.outsideFinanceDisclosure} id="outside-handoff">
+        <summary>Funding handoff &amp; completion <small>{handoffCount}/{OUTSIDE_FINANCE_HANDOFF_REQUIREMENTS.length} checks · {outsideFinanceReady ? "Ready" : "Not ready"}</small></summary>
         <div className={styles.rentalEvidenceGrid}>
           {OUTSIDE_FINANCE_HANDOFF_REQUIREMENTS.map((item) => (
             <label className={handoff[item] ? styles.rentalEvidenceCaptured : undefined} key={item}>
@@ -4637,7 +4773,7 @@ function OutsideFinanceExecutionDesk({
           <button type="button" onClick={onSaveDraft}>Save outside finance draft</button>
           <button disabled={!outsideFinanceReady || statusKind === "saving"} onClick={onComplete} type="button">{statusKind === "saving" ? "Completing..." : "Complete outside finance packet"}</button>
         </div>
-      </section>
+      </details>
     </div>
   );
 }
@@ -4699,7 +4835,10 @@ function DealStartDesk({
   useEffect(() => {
     if (!packetRequested) return;
     const frame = window.requestAnimationFrame(() => {
-      workspaceRoot.current?.querySelector<HTMLButtonElement>("[data-deal-packet-open]")?.click();
+      const launcher = workspaceRoot.current?.querySelector<HTMLButtonElement>("[data-deal-packet-open]");
+      const disclosure = launcher?.closest<HTMLDetailsElement>("details[data-outside-packet]");
+      if (disclosure) disclosure.open = true;
+      launcher?.click();
       setPacketRequested(false);
     });
     return () => window.cancelAnimationFrame(frame);
@@ -4762,6 +4901,9 @@ function DealStartDesk({
   const testDriveWorkflow = workflow.id === "test-drive";
   const wholesaleWorkflow = workflow.id === "wholesale";
   const outsideFinanceWorkflow = workflow.id === "outside-finance-one-pay";
+  useEffect(() => {
+    if (outsideFinanceWorkflow && requestedSection === "terms" && !executionOpen) setExecutionOpen(true);
+  }, [outsideFinanceWorkflow, requestedSection, executionOpen, setExecutionOpen]);
   const repairOrderId = workspaceParams?.get("repairOrderId")?.trim();
   const repairWorkflow = workflow.id === "repairs";
   const nonRevenueWorkflow = workflow.id === "vehicle-loaner" || testDriveWorkflow || repairWorkflow;
@@ -5190,7 +5332,7 @@ function DealStartDesk({
             </button>
           </section>
         </>
-      ) : (
+      ) : !outsideFinanceWorkflow ? (
         <section className={styles.dealExecutionHeader} aria-label="Open execution desk">
           <div>
             <span className={styles.eyebrow}>Execution desk</span>
@@ -5207,9 +5349,9 @@ function DealStartDesk({
           {!(reviewTestDrive && testDriveWorkflow) && <button type="button" onClick={() => setSummaryOpen(true)}>Checks</button>}
           <button type="button" onClick={() => setExecutionOpen(false)}>Change path</button>
         </section>
-      )}
+      ) : null}
 
-      {executionOpen && !repairWorkflow && !(reviewTestDrive && testDriveWorkflow) ? (
+      {executionOpen && !repairWorkflow && !outsideFinanceWorkflow && !(reviewTestDrive && testDriveWorkflow) ? (
         <nav className={styles.retailSectionJumps} aria-label="Retail sale section jumps">
           {workflow.id === "lease-to-own" ? (
             <>
@@ -5252,16 +5394,6 @@ function DealStartDesk({
               <a href="#wholesale-packet">Packet</a>
               <a href="#wholesale-approval">Approval</a>
               <a href="#wholesale-handoff">Release</a>
-            </>
-          ) : outsideFinanceWorkflow ? (
-            <>
-              <a href="#outside-funding">Funding</a>
-              <a href="#outside-vehicle">Vehicle</a>
-              <a href="#outside-trade">Trade-In</a>
-              <a href="#outside-terms">Terms</a>
-              <a href="#outside-packet">Packet</a>
-              <a href="#outside-approval">Approval</a>
-              <a href="#outside-handoff">Handoff</a>
             </>
           ) : rentalLikeWorkflow ? (
             <>
@@ -5313,7 +5445,7 @@ function DealStartDesk({
           <button type="button" onClick={() => setExecutionOpen(true)}>Open selected desk</button>
         </section>
       ) : (
-      <DealDraftScope key={identity.vehicleId || "unlinked"} name={workflowId}><main className={styles.dealExecutionBody}>
+      <DealDraftScope key={identity.vehicleId || "unlinked"} name={workflowId}><main className={`${styles.dealExecutionBody}${outsideFinanceWorkflow ? ` ${styles.outsideFinanceBody}` : ""}`}>
           {financeWorkflow ? (
             <>
               <div className={styles.dealStartForm}>
@@ -5432,18 +5564,24 @@ function DealStartDesk({
             </>
           ) : outsideFinanceWorkflow ? (
             <>
-              <div className={styles.dealStartForm}>
-                {renderCustomerSelector("Customer / buyer")}
-                <label><span>{FIELD_LABELS.owner}</span><input disabled value={model.userName} /></label>
-              </div>
+              <details className={styles.outsideFinanceDisclosure} hidden={workspaceSection === "documents"}>
+                <summary>Customer selection &amp; assigned staff <small>{effectiveCustomerName} · {model.userName}</small></summary>
+                <div className={styles.dealStartForm}>
+                  {renderCustomerSelector("Customer / buyer")}
+                  <label><span>{FIELD_LABELS.owner}</span><input disabled value={model.userName} /></label>
+                </div>
+              </details>
               <OutsideFinanceExecutionDesk
                 amount={form.amount}
                 customerPrefill={customerPrefill}
                 customerName={effectiveCustomerName}
+                documentsMode={workspaceSection === "documents"}
                 onAmountChange={(value) => update("amount", value)}
                 onComplete={() => void startDeal()}
+                onContinueDocuments={() => void savedDeal?.save().then(saved => { if (saved) { setDocumentEditor(true); navigateWorkspace("documents"); } })}
                 onSaveDraft={saveDraft}
                 onVehicleChange={(value) => update("vehicle", value)}
+                saveBusy={saveState.busy}
                 statusKind={status.kind}
                 vehicle={form.vehicle}
               />

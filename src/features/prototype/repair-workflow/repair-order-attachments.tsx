@@ -1,27 +1,43 @@
 "use client";
 
 import Link from "next/link";
+import { Camera, Paperclip } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useRef, useState, type FormEvent } from "react";
 import { repairOrderAttachmentsEndpoint, repairOrderAttachmentMaxBytes, repairOrderAttachmentTypes } from "@/lib/repair-order-attachments";
+import { PhotoCamera } from "@/features/mobile-capture/photo-camera";
 import styles from "./repair-workflow.module.css";
 
 type Attachment = { id: string; fileName: string; status: string; downloadUrl: string | null; version: number; legalHold: boolean; retentionUntil: string; canDelete: boolean };
 
-export function RepairOrderAttachments({ repairOrderId, repairOrderNumber, backHref, canUpload, canGovern, items }: {
+export function RepairOrderAttachments({ repairOrderId, repairOrderNumber, backHref, canUpload, canGovern, uploadBlockedReason, items }: {
   repairOrderId: string;
   repairOrderNumber: string;
   backHref: string;
   canUpload: boolean;
   canGovern: boolean;
+  uploadBlockedReason?: string | null;
   items: Attachment[];
 }) {
   const router = useRouter();
   const fileInput = useRef<HTMLInputElement>(null);
   const retryKey = useRef("");
   const [file, setFile] = useState<File | null>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; error: boolean } | null>(null);
+
+  function selectFile(candidate: File) {
+    if (!repairOrderAttachmentTypes.some(type => type === candidate.type) || candidate.size > repairOrderAttachmentMaxBytes || !candidate.size) {
+      const message = "Choose a PDF, JPEG, PNG, or WebP file up to 9 MB.";
+      setFeedback({ text: message, error: true });
+      return message;
+    }
+    retryKey.current = "";
+    setFile(candidate);
+    setFeedback(null);
+    setCameraOpen(false);
+  }
 
   async function upload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -84,13 +100,17 @@ export function RepairOrderAttachments({ repairOrderId, repairOrderNumber, backH
     }
   }
 
-  return <section aria-label="Repair order attachments" className={styles.attachmentPanel} data-repair-draft-owner data-repair-form-dirty={Boolean(file) || busy}>
+  return <section id="repair-order-attachments" aria-label="Repair order attachments" className={styles.attachmentPanel} data-repair-draft-owner data-repair-form-dirty={Boolean(file) || busy}>
     <header><div><h2>Repair order attachments</h2><p>Documents and photos for {repairOrderNumber}.</p></div><Link href={backHref}>Back to repair task</Link></header>
     {canUpload ? <form onSubmit={upload}>
-      <label>Document or photo<input ref={fileInput} type="file" accept={repairOrderAttachmentTypes.join(",")} disabled={busy} onChange={event => { retryKey.current = ""; setFile(event.target.files?.[0] ?? null); setFeedback(null); }} required /></label>
+      <input ref={fileInput} type="file" hidden accept={repairOrderAttachmentTypes.join(",")} disabled={busy} onChange={event => { const candidate = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (candidate) selectFile(candidate); }} />
+      <button className={styles.attachmentOption} type="button" disabled={busy} onClick={() => fileInput.current?.click()}><Paperclip size={16} aria-hidden="true" /> Choose document or photo</button>
+      <button className={styles.attachmentOption} type="button" disabled={busy} onClick={() => setCameraOpen(true)}><Camera size={16} aria-hidden="true" /> Take photo</button>
+      {file && <div className={styles.attachmentSelection}><span role="status">Selected: {file.name}</span><button type="button" disabled={busy} onClick={() => { setFile(null); retryKey.current = ""; setFeedback(null); }}>Remove selection</button></div>}
       <button className={styles.primaryAction} disabled={!file || busy} type="submit">{busy ? "Attaching…" : "Attach document or photo"}</button>
       <small>PDF, JPEG, PNG, or WebP up to 9 MB. Staff access only.</small>
-    </form> : <p>Uploads are not available for your role or this location.</p>}
+    </form> : <p role="status">Uploads are not available. {uploadBlockedReason ?? "Your role or location does not have upload access."}</p>}
+    {canUpload && cameraOpen && <PhotoCamera titleText="Take repair order photo" onClose={() => setCameraOpen(false)} onPhoto={selectFile} />}
     {feedback && <p role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
     {items.length ? <ul>{items.map(item => <li key={item.id}>{item.downloadUrl
       ? <a href={item.downloadUrl} target="_blank" rel="noreferrer">{item.fileName}</a>

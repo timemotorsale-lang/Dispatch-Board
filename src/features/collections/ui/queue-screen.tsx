@@ -39,7 +39,7 @@ function daysChip(days: number) {
   return <span className={`${styles.chip} ${cls}`}>{days > 0 ? `${days} day${days === 1 ? "" : "s"} late` : "Current"}</span>;
 }
 
-export function QueueScreen({ tab, counts, rows, totalRows, filters, lastImport, importedToday, summary }: {
+export function QueueScreen({ tab, counts, rows, totalRows, filters, lastImport, importedToday, summary, canImport }: {
   tab: QueueTab;
   counts: Record<QueueTab, number>;
   rows: Row[];
@@ -47,6 +47,7 @@ export function QueueScreen({ tab, counts, rows, totalRows, filters, lastImport,
   filters: { bucket: string; type: string; q: string; status: string; sort?: string; dateField?: string; when?: string; from?: string; to?: string };
   lastImport: { committedAt: string | null; asOfDate: string | null } | null;
   importedToday: boolean;
+  canImport: boolean;
   summary: Summary;
 }) {
   const query = (next: Record<string, string>) => {
@@ -66,7 +67,7 @@ export function QueueScreen({ tab, counts, rows, totalRows, filters, lastImport,
       {!importedToday ? (
         <p className={styles.warning} role="status">
           {lastImport ? `The latest DealerCenter data is from ${formatDay(lastImport.asOfDate)}.` : "No DealerCenter file has been imported yet."}{" "}
-          <Link href="/collections/import">Import today&apos;s file</Link> so the queue is up to date.
+          {canImport ? <><Link href="/collections/import">Import today&apos;s file</Link> so the queue is up to date.</> : "Ask your Collections manager to import the latest file."}
         </p>
       ) : null}
 
@@ -122,7 +123,7 @@ export function QueueScreen({ tab, counts, rows, totalRows, filters, lastImport,
 
       <p className={styles.muted} aria-live="polite">{totalRows} account{totalRows === 1 ? "" : "s"} to work{dateOn ? ` · ${dateLabel}` : ""}{totalRows > rows.length ? `, showing the first ${rows.length}` : ""}.</p>
 
-      {rows.length === 0 ? <p className={styles.empty}>No one to call in this view. Nice work.</p> : (
+      {rows.length === 0 ? <p className={styles.empty}>{!lastImport ? "No imported accounts match this view. Check the import status above." : "No accounts match this view."}</p> : (
         <ul className={styles.callList} aria-label="Accounts to work, most urgent first" style={{ listStyle: "none", margin: 0, padding: 0 }}>
           {rows.map(row => {
             const frozen = row.activeFlags.includes("BANKRUPTCY");

@@ -4,7 +4,7 @@ import { requireCurrentUser } from "@/server/auth/current-user";
 import { getBoardDateInTimeZone, normalizeBoardDate } from "@/server/validation/board-date";
 
 export default async function RepairPrioritiesPage({ searchParams }: {
-  searchParams?: Promise<{ date?: string; linkRow?: string; linkAppointment?: string; returnTo?: string }>;
+  searchParams?: Promise<{ date?: string; linkRow?: string; linkGroup?: string; linkAppointment?: string; returnTo?: string }>;
 }) {
   await requireCurrentUser();
   const params = await searchParams;
@@ -18,11 +18,12 @@ export default async function RepairPrioritiesPage({ searchParams }: {
     }
   }
   return <RepairPriorityQueue
-    key={`${params?.date ?? "today"}:${params?.linkRow ?? ""}:${params?.linkAppointment ?? ""}`}
+    key={`${params?.date ?? "today"}:${params?.linkRow ?? ""}:${params?.linkGroup ?? ""}:${params?.linkAppointment ?? ""}`}
     fixedDate={Boolean(params?.date)}
     initialDate={date}
     initialToday={today}
     linkRow={params?.linkRow}
+    linkGroup={params?.linkGroup}
     linkAppointment={params?.linkAppointment}
     workspaceReturnTo={typeof params?.returnTo === "string" ? params.returnTo : null}
   />;

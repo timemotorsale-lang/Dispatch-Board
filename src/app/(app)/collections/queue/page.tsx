@@ -1,6 +1,6 @@
 import { parseQueueDateFilters, QUEUE_TABS, type QueueTab } from "@/features/collections/domain/queue";
 import { getAssignedStaffQueue, getQueue } from "@/features/collections/server/account-service";
-import { CollectionsError, hasCollectionsPermission } from "@/features/collections/config/permissions";
+import { CollectionsError, collectionsQueueRestriction, hasCollectionsPermission } from "@/features/collections/config/permissions";
 import { requireCurrentUser } from "@/server/auth/current-user";
 import styles from "@/features/collections/ui/collections.module.css";
 import { CollectionsFrame } from "@/features/collections/ui/collections-frame";
@@ -10,7 +10,8 @@ type Search = Promise<Record<string, string | string[] | undefined>>;
 
 export default async function CollectionsQueuePage({ searchParams }: { searchParams?: Search }) {
   const user = await requireCurrentUser();
-  if (!hasCollectionsPermission(user, "VIEW")) {
+  const restriction = collectionsQueueRestriction(user);
+  if (restriction) {
     const assigned = await getAssignedStaffQueue(user).catch((error: unknown) => {
       if (!(error instanceof CollectionsError) || error.status !== 403) throw error;
       return error.message;
@@ -19,7 +20,8 @@ export default async function CollectionsQueuePage({ searchParams }: { searchPar
       return <CollectionsFrame section="queue" title="Today's collections queue"><p role="status">{assigned}</p></CollectionsFrame>;
     }
     const dateTime = new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", dateStyle: "medium", timeStyle: "short" });
-    return <CollectionsFrame section="queue" title="Today's collections queue" description="Read-only view of the open accounts assigned to you.">
+    return <CollectionsFrame section="queue" title="Today's collections queue" description="Assigned accounts only">
+      <p role="status">{restriction} This limited view cannot update accounts.</p>
       {assigned.length === 100 && <p>Showing the first 100 assigned accounts.</p>}
       {assigned.length > 0 ? <ul className={styles.callList} aria-label="Your assigned collections accounts">
         {assigned.map(item => <li key={item.id} className={`${styles.callRow} ${styles.staffQueueRow}`}>
@@ -36,10 +38,14 @@ export default async function CollectionsQueuePage({ searchParams }: { searchPar
   // A date search on its own looks at every open account (current ones too), unless a tab was picked.
   const tab = QUEUE_TABS.some(item => item.key === value("tab")) ? (value("tab") as QueueTab) : dates.dateField && dates.when ? "ALL" : "PAST_DUE";
   const filters = { bucket: value("bucket"), type: value("type"), q: value("q"), status: value("status"), sort: value("sort") === "RISK" ? "RISK" : "", ...dates };
-  const queue = await getQueue(user, { tab, bucket: filters.bucket as never, type: filters.type as never, q: filters.q, status: filters.status, sort: filters.sort as "" | "RISK", ...dates });
+  const queue = await getQueue(user, { tab, bucket: filters.bucket as never, type: filters.type as never, q: filters.q, status: filters.status, sort: filters.sort as "" | "RISK", ...dates }).catch((error: unknown) => {
+    if (!(error instanceof CollectionsError) || error.status !== 403) throw error;
+    return error.message;
+  });
+  if (typeof queue === "string") return <CollectionsFrame section="queue" title="Today's collections queue"><p role="status">{queue}</p></CollectionsFrame>;
   return (
     <CollectionsFrame section="queue" title="Today's collections queue" description="Broken promises first, then reported payments not found, then the most days past due.">
-      <QueueScreen tab={queue.tab} counts={queue.counts} rows={queue.rows} totalRows={queue.totalRows} filters={filters} lastImport={queue.lastImport} importedToday={queue.importedToday} summary={queue.summary} />
+      <QueueScreen tab={queue.tab} counts={queue.counts} rows={queue.rows} totalRows={queue.totalRows} filters={filters} lastImport={queue.lastImport} importedToday={queue.importedToday} summary={queue.summary} canImport={hasCollectionsPermission(user, "IMPORT")} />
     </CollectionsFrame>
   );
 }

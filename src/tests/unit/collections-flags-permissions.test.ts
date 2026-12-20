@@ -8,7 +8,7 @@ import {
   resolveSendingMode,
   resolveSystemOfRecord
 } from "@/features/collections/config/flags";
-import { canOpenCollections, hasCollectionsPermission, resolveCollectionsRole } from "@/features/collections/config/permissions";
+import { canOpenCollections, collectionsQueueRestriction, hasCollectionsPermission, resolveCollectionsRole } from "@/features/collections/config/permissions";
 import type { AuthenticatedUser } from "@/server/auth/store";
 
 function user(overrides: Partial<AuthenticatedUser> = {}): AuthenticatedUser {
@@ -66,6 +66,16 @@ describe("collections permissions", () => {
 
   it("hides the module from everyone when OFF", () => {
     expect(canOpenCollections(owner, "OFF", [])).toBe(false);
+  });
+
+  it("explains why the assigned-only queue is shown and enables the working queue for authorized staff", () => {
+    expect(collectionsQueueRestriction(owner, "OFF", [])).toContain("turned off");
+    expect(collectionsQueueRestriction(collector, "REVIEW", [])).toContain("manager-only");
+    expect(collectionsQueueRestriction(collector, "PILOT", [])).toContain("not included");
+    expect(collectionsQueueRestriction(salesperson, "LIVE", [])).toContain("role does not include");
+    expect(collectionsQueueRestriction(owner, "LIVE", [])).toBeNull();
+    expect(collectionsQueueRestriction(collector, "LIVE", [])).toBeNull();
+    expect(collectionsQueueRestriction(collector, "PILOT", ["collector"])).toBeNull();
   });
 
   it("shows REVIEW mode to admins only", () => {

@@ -5,6 +5,7 @@ import { EMPTY_CASH_SALE } from "@/lib/cash-retail-sale";
 import { saleLibraryCatalog, saleLibraryDefaultIds, validateCashPrintPack } from "@/lib/cash-sale-print-library";
 import { BHPH_FINANCING_VERSION, MN_BHPH_FEE_DEFAULTS, calculateBhphFinancing } from "@/lib/bhph-financing";
 import { BHPH_PAYMENT_VERSION } from "@/lib/bhph-payment";
+import { EMPTY_OUTSIDE_FINANCE_WORKSHEET, OUTSIDE_FINANCE_VERSION } from "@/lib/outside-finance-worksheet";
 import { LIMITED_POA_ID, SECURE_POA_ID, salesDocumentRequirements } from "@/lib/sales-document-pathways";
 import type { AuthenticatedUser } from "@/server/auth/store";
 const actor = { id: "fictional-staff" } as AuthenticatedUser;
@@ -55,6 +56,18 @@ describe("shared vehicle sale form library", () => {
     expect(agreement.getForm().getTextField("noFinance").getText()).toContain("BHPH");
     expect(agreement.getForm().getTextField("docFee").getText()).toBe("$300.00");
     expect(agreement.getForm().getTextField("balance").getText()).not.toBe("1");
+  });
+  it("recalculates outside finance pricing and generates itemized documents instead of trusting the posted funding total", async () => {
+    const loan = { ...EMPTY_OUTSIDE_FINANCE_WORKSHEET, worksheetVersion: OUTSIDE_FINANCE_VERSION, downPayment: "2000", tradePayoff: "0", amountFinanced: "1", docFee: "300", titleFee: "50", registrationFee: "120", plateFee: "20", transferTax: "10", filingFee: "12", technologyFee: "2.25", publicSafetyFee: "3.50", wheelageTax: "20", accessories: "500", remoteStart: "250", warrantyPrice: "800", gapPrice: "400", tireWheelProtection: "300", vehicleTax: "700", productTax: "30", taxBasis: "Synthetic verified quote" };
+    const packet = await generateUnifiedCrmContractPacket(actor, { customerName: "Demo Buyer", salePrice: "10000", vehicle, preparedFormIds: ["sales-agreement", "tax-fee-receipt", "title-registration-application"], sharedSaleLibrary: { pathway: "outside-finance-one-pay", facts, loan } });
+    const agreement = await PDFDocument.load(Buffer.from(packet.documents.find(doc => doc.formId === "sales-agreement")!.contentBase64!, "base64"));
+    expect(agreement.getForm().getTextField("balance").getText()).toBe("$13,517.75");
+    expect(agreement.getForm().getTextField("continuation_1_0").getText()).toContain("$11,517.75");
+    expect(packet.documents.find(doc => doc.formId === "tax-fee-receipt")?.html).toContain("GAP product");
+    expect(packet.documents.find(doc => doc.formId === "title-registration-application")?.html).toContain("Title, transfer &amp; plate fees (total)");
+    expect(packet.documents.find(doc => doc.formId === "tax-fee-receipt")?.html).toContain("Tire &amp; wheel protection");
+    expect(packet.documents.find(doc => doc.formId === "title-registration-application")?.html).toContain("County wheelage tax");
+    await expect(generateUnifiedCrmContractPacket(actor, { customerName: "Demo Buyer", salePrice: "10000", vehicle, sharedSaleLibrary: { pathway: "outside-finance-one-pay", facts, loan: { ...loan, taxBasis: "" } } })).rejects.toThrow("verified vehicle and product taxes");
   });
   it("keeps cash defaults cash-only and allows reusable packs to hold financing form selections", () => {
     expect(saleLibraryDefaultIds("retail-sale", facts).some(id => id.includes("bhph") || id.includes("installment"))).toBe(false);

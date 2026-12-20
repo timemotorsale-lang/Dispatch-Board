@@ -37,6 +37,23 @@
 .rank + span { min-width: 0; }
 .pageHeader { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .8rem; }
 .pageHeader h1 { margin: 0; }
+.daySummary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+  padding: .65rem .85rem;
+  border: 1px solid var(--line-strong);
+  border-radius: .55rem;
+  background: var(--surface-strong);
+}
+.dayMetrics { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.5rem; }
+.dayMetrics > div { display: grid; gap: .15rem; }
+.dayMetrics span, .dayAction small { color: var(--muted); font-size: .8rem; }
+.dayMetrics strong { font-size: .95rem; font-variant-numeric: tabular-nums; }
+.dayAction { display: grid; gap: .2rem; }
+.dayNotice { margin: 0; width: 100%; overflow-wrap: anywhere; }
 .worksheets { display: flex; gap: .25rem; overflow-x: auto; align-items: end; border-bottom: 1px solid var(--line-strong); padding: .2rem .2rem 0; }
 .worksheet {
   flex: 0 0 auto;
@@ -59,6 +76,15 @@
 .worksheet:focus-visible { outline: 2px solid var(--brand-strong); outline-offset: -2px; }
 .worksheet:disabled { opacity: .65; cursor: default; }
 .worksheetCount { font-size: .8em; margin-inline-start: .35rem; color: var(--muted); }
+.worksheet small { font: inherit; font-size: .8em; }
+
+.cardHeader { display: flex; align-items: center; flex-wrap: wrap; gap: .1rem .85rem; min-width: 0; }
+.cardHeader > :is(h2, h3) { flex: 1 1 18rem; min-width: 0; }
+.rowOwner { display: flex; align-items: center; justify-content: flex-end; gap: .4rem; flex-wrap: wrap; }
+.ownerLabel { font-size: .85rem; color: var(--muted); overflow-wrap: anywhere; }
+.rowOwner .badge { padding: .15rem .45rem; font-size: .78rem; }
+.ownershipActions > summary { cursor: pointer; color: var(--brand-strong); font-weight: 600; font-size: .9rem; }
+.ownershipActions > .actions { margin-top: .4rem; }
 
 .cardToggle:hover > span { text-decoration: underline; text-underline-offset: .2em; }
 .cardToggle:focus-visible { outline: 2px solid var(--brand-strong); outline-offset: 3px; border-radius: .2rem; }
@@ -162,6 +188,43 @@
 .group > header p, .editor > p { margin: 0; }
 .group .card { padding: .2rem .65rem; border-radius: .45rem; box-shadow: none; }
 .card:has(.cardToggle[aria-expanded="false"]) { gap: 0; }
+.group[data-highlighted="true"] { outline: 2px solid var(--brand-strong); outline-offset: 2px; }
+.groupHeading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; }
+.groupTitle { flex: 1 1 18rem; min-width: 0; }
+.groupTitle p { font-size: .88rem; color: var(--muted); }
+.groupItems:not([hidden]) { display: grid; gap: .35rem; min-width: 0; }
+.groupActions { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+.groupActions > :is(button, a), .groupMenu > summary, .groupMenu button {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 2.15rem; padding: .3rem .55rem;
+  border: 1px solid var(--line-strong); border-radius: .35rem;
+  background: var(--surface-strong); color: var(--ink); font: inherit; font-size: .87rem; text-decoration: none; cursor: pointer;
+}
+.groupActions > .primary { border-color: var(--brand-strong); background: var(--brand-strong); color: var(--app-primary-text); }
+.groupActions > .groupCollapse { min-width: 2.15rem; font-size: 1.2rem; font-weight: 700; line-height: 1; }
+.groupMenu { position: relative; }
+.groupMenu > summary { list-style: none; }
+.groupMenu > summary::-webkit-details-marker { display: none; }
+.groupMenu > div { position: absolute; right: 0; z-index: 2; min-width: 11rem; display: grid; padding: .3rem; gap: .2rem; border: 1px solid var(--line-strong); border-radius: .4rem; background: var(--surface-strong); box-shadow: 0 .4rem .9rem #0002; }
+.groupMenu button { justify-content: flex-start; border-color: transparent; text-align: left; }
+.groupMenu button:hover, .groupMenu button:focus-visible { border-color: var(--brand-strong); }
+.groupActions button:disabled { opacity: .6; cursor: default; }
+.groupEditor { gap: .5rem; padding: .65rem; }
+.groupEditor h3, .groupEditor p { margin: 0; }
+.groupEditor h3 { font-size: 1.05rem; }
+.groupEditor label.checkOption { display: flex; align-items: center; gap: .45rem; }
+.checkOption input[type="checkbox"] { width: 1.1rem; height: 1.1rem; }
+.groupHint { color: var(--muted); font-size: .9rem; }
+.revisionFields { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, .7fr); align-items: start; }
+.revisionSummary { grid-column: 1 / -1; }
+.revisionFields .revisionSummary { max-width: none; }
+.preview { display: grid; gap: .5rem; border-block-start: 1px solid var(--line-strong); padding-top: .5rem; }
+.previewCounts { display: flex; flex-wrap: wrap; column-gap: .85rem; row-gap: .25rem; font-size: .92rem; }
+.previewDetails summary { cursor: pointer; }
+.previewDetails ul { list-style: none; margin: .35rem 0 0; padding: 0; display: grid; gap: .3rem; max-height: 16rem; overflow: auto; }
+.previewDetails li { display: grid; padding: .35rem .5rem; background: var(--surface-strong); border-radius: .3rem; overflow-wrap: anywhere; }
+.previewDetails small { color: var(--muted); }
+.groupNotice { padding: .5rem .75rem; margin: 0; border-radius: .4rem; background: var(--success-soft); }
 
 .entryFields, .workItem {
   min-width: 0;
@@ -180,6 +243,17 @@
 }
 
 @media (max-width: 640px) {
+  .revisionFields { grid-template-columns: minmax(0, 1fr); }
   .workItem { grid-template-columns: minmax(0, 1fr); align-items: start; }
   .workItem button { justify-self: start; }
+  .groupTitle { flex-basis: 100%; }
+  .groupActions { width: 100%; }
+  .groupActions > .groupCollapse { margin-inline-start: auto; }
+  .groupMenu > div { left: 0; right: auto; }
+  .cardHeader { gap: .1rem; }
+  .cardHeader > :is(h2, h3) { flex-basis: 100%; }
+  .rowOwner { justify-content: flex-start; padding-inline-start: 1.5rem; padding-block-end: .25rem; }
+  .daySummary { align-items: stretch; }
+  .dayMetrics { width: 100%; column-gap: 1rem; }
+  .dayAction { width: 100%; }
 }

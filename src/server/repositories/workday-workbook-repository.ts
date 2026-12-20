@@ -18,9 +18,23 @@ import {
 } from "@prisma/client";
 
 import { prisma } from "@/server/db/client";
+import { INITIAL_MINNEAPOLIS_LOCATION } from "@/server/appointments/location-foundation";
+import { getBoardDateInTimeZone } from "@/server/validation/board-date";
 import { readExternalReportActivity } from "./workday-external-activity";
 
-type WorkdayWorkbookDatabase = Pick<PrismaClient, "enterpriseAuditEvent" | "diagnosticWorkspaceDraft" | "activityEvent" | "boardDay" | "workdayActivitySignal" | "workdayAttentionSession" | "workdayCarryover" | "workdayChecklistItem" | "workdayDailyFocusItem" | "workdayQuickUpdate" | "workdayReportDraft" | "workdayReportSeed" | "workdaySupportAction" | "workdayWorkbook">;
+type WorkdayWorkbookDatabase = Pick<PrismaClient, "enterpriseAuditEvent" | "diagnosticWorkspaceDraft" | "activityEvent" | "boardDay" | "workdayActivitySignal" | "workdayAttentionSession" | "workdayCarryover" | "workdayChecklistItem" | "workdayDailyFocusItem" | "workdayQuickUpdate" | "workdayReportDraft" | "workdayReportSeed" | "workdaySupportAction" | "workdayWorkbook" | "dailyPriorityGroup" | "repairPriority" | "userLocationAccess">;
+
+export type PriorityGroupProgress = {
+  /** Current shared title, independent of the employee's adopted outcome snapshot. */
+  title?: string;
+  total: number;
+  done: number;
+  personalTotal: number;
+  personalDone: number;
+  items: { id: string; label: string; planDate: string; status: string; assignedToMe: boolean; done: boolean; movedFromFocusDate?: boolean }[];
+};
+
+export type PriorityItemProgress = PriorityGroupProgress["items"][number];
 
 const workbookInclude = {
   boardDay: true,
@@ -111,6 +125,8 @@ export type WorkdayAttentionHeartbeatInput = {
 };
 
 export type WorkdayWorkbookRepository = {
+  listPriorityGroupProgress(input: { groupIds: string[]; viewerId: string; ownerId: string }): Promise<Record<string, PriorityGroupProgress>>;
+  listPriorityItemProgress(input: { rowIds: string[]; viewerId: string; ownerId: string }): Promise<Record<string, PriorityItemProgress>>;
   closeWorkbook(input: { closeSnapshot: Prisma.InputJsonValue; closedByUserId: string; id: string }): Promise<void>;
   createChecklistItem(input: { carryoverReady?: boolean; priority?: WorkdayPriority; riskLevel?: WorkdayRiskLevel; riskNote?: string; text: string; workbookId: string } & BringForwardLineageInput): Promise<void>;
   createDailyFocusItem(input: { mustCloseToday: boolean; outcome: string; steps?: string[]; priority: WorkdayPriority; riskLevel: WorkdayRiskLevel; riskNote: string; sortOrder: number; supportNeeded: string; workbookId: string } & BringForwardLineageInput): Promise<void>;
@@ -158,6 +174,58 @@ function boardDateValue(boardDate: string) {
 
 export function createWorkdayWorkbookRepository(database: WorkdayWorkbookDatabase = prisma): WorkdayWorkbookRepository {
   return {
+    async listPriorityItemProgress({ rowIds, viewerId, ownerId }) {
+      if (!rowIds.length) return {};
+      const location = INITIAL_MINNEAPOLIS_LOCATION;
+      const date = new Date(getBoardDateInTimeZone(new Date(), location.timezone));
+      const membership = await database.userLocationAccess.findFirst({ where: {
+        userId: viewerId, locationId: location.id, canViewSchedule: true,
+        validFrom: { lte: date }, OR: [{ validTo: null }, { validTo: { gte: date } }], user: { isActive: true }
+      }, select: { userId: true } });
+      if (!membership) return {};
+      const rows = await database.repairPriority.findMany({
+        where: { id: { in: rowIds }, locationId: location.id },
+        select: { id: true, summary: true, vehicle: true, planDate: true, status: true, ownerUserId: true,
+          task: { select: { status: true, assignedUserId: true } } }
+      });
+      return Object.fromEntries(rows.map((item) => [item.id, {
+        id: item.id,
+        label: [item.vehicle, item.summary].filter(Boolean).join(" · "),
+        planDate: item.planDate,
+        status: item.task?.status ?? item.status,
+        assignedToMe: (item.task?.assignedUserId ?? item.ownerUserId) === ownerId,
+        done: item.task ? item.task.status === "COMPLETED" : item.status === "DONE"
+      }]));
+    },
+    async listPriorityGroupProgress({ groupIds, viewerId, ownerId }) {
+      if (!groupIds.length) return {};
+      const location = INITIAL_MINNEAPOLIS_LOCATION;
+      const date = new Date(getBoardDateInTimeZone(new Date(), location.timezone));
+      const membership = await database.userLocationAccess.findFirst({ where: {
+        userId: viewerId, locationId: location.id, canViewSchedule: true,
+        validFrom: { lte: date }, OR: [{ validTo: null }, { validTo: { gte: date } }], user: { isActive: true }
+      }, select: { userId: true } });
+      if (!membership) return {};
+      const groups = await database.dailyPriorityGroup.findMany({
+        where: { id: { in: groupIds }, locationId: location.id },
+        select: { id: true, title: true, items: { orderBy: [{ groupPosition: "asc" }, { id: "asc" }], select: {
+          id: true, summary: true, vehicle: true, planDate: true, status: true, ownerUserId: true,
+          task: { select: { status: true, assignedUserId: true } }
+        } } }
+      });
+      return Object.fromEntries(groups.map((group) => {
+        const items = group.items.map((item) => ({
+          id: item.id,
+          label: [item.vehicle, item.summary].filter(Boolean).join(" · "),
+          planDate: item.planDate,
+          status: item.task?.status ?? item.status,
+          assignedToMe: (item.task?.assignedUserId ?? item.ownerUserId) === ownerId,
+          done: item.task ? item.task.status === "COMPLETED" : item.status === "DONE"
+        }));
+        const personal = items.filter((item) => item.assignedToMe);
+        return [group.id, { title: group.title, total: items.length, done: items.filter((item) => item.done).length, personalTotal: personal.length, personalDone: personal.filter((item) => item.done).length, items }];
+      }));
+    },
     async closeWorkbook(input) {
       await database.workdayWorkbook.update({
         where: { id: input.id },

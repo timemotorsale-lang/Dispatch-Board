@@ -3,6 +3,7 @@ import { CASH_SALE_FORM_IDS, CASH_SALE_REQUIRED_IDS, CASH_SALE_LABELS, cashSaleF
 import { BHPH_FINANCING_VERSION, bhphFinancingFacts, bhphFinancingIssue, calculateBhphFinancing, bhphFinancingRows, bhphWithoutOptionalPrincipal } from "@/lib/bhph-financing";
 import { BHPH_PAYMENT_VERSION, calculateBhphPayment, bhphPaymentSummary } from "@/lib/bhph-payment";
 import { bhphOptionalProductRows } from "@/lib/bhph-optional-products";
+import { OUTSIDE_FINANCE_VERSION, outsideFinanceWorksheet, outsideFinanceIssue, outsideFinancePaperwork } from "@/lib/outside-finance-worksheet";
 import { cashSalePdf, cashSaleDocumentHtml } from "./cash-retail-sale-documents";
 import { LIMITED_POA_ID, SECURE_POA_ID } from "@/lib/sales-document-pathways";
 import type { Input as SaleLibraryDocumentInput } from "./cash-retail-sale-documents";
@@ -1784,6 +1785,17 @@ export async function generateUnifiedCrmContractPacket(
   let sharedDocumentInput: SaleLibraryDocumentInput | null = null;
   if (shared && sharedFacts && libraryPathway) {
     let pricing: ReturnType<typeof import("@/lib/cash-retail-sale").cashSaleTotals> | undefined;
+    const loan = shared.loan && typeof shared.loan === "object" ? shared.loan as Record<string, unknown> : {};
+    let outsideItemization: Array<[string, string]> | undefined;
+    let outsideFunded: string | undefined;
+    if (libraryPathway === "outside-finance-one-pay" && loan.worksheetVersion === OUTSIDE_FINANCE_VERSION) {
+      const worksheet = outsideFinanceWorksheet(loan), sale = text(input.salePrice, ""), down = text(loan.downPayment, ""), payoff = text(loan.tradePayoff, "");
+      const issue = outsideFinanceIssue(sale, down, payoff, worksheet);
+      if (issue) throw new UnifiedCrmContractPacketError("CONTRACT_PACKET_INVALID", issue);
+      const calculated = outsideFinancePaperwork(sharedFacts, sale, down, payoff, worksheet);
+      Object.assign(sharedFacts, calculated.facts);
+      pricing = calculated.pricing; outsideItemization = calculated.rows; outsideFunded = calculated.funded;
+    }
     if (packetType === "BHPH") {
       const raw = input.bhph as Record<string, unknown>, financing = bhphFinancingFacts(raw.financing);
       const totals = calculateBhphFinancing(bhphInput.salePrice, bhphInput.downPayment, financing);
@@ -1801,8 +1813,7 @@ export async function generateUnifiedCrmContractPacket(
     if (sharedError) throw new UnifiedCrmContractPacketError("CONTRACT_PACKET_INVALID", sharedError);
     if (libraryPathway === "wholesale" && (!sharedFacts.taxOverride || !sharedFacts.taxReason)) throw new UnifiedCrmContractPacketError("CONTRACT_PACKET_INVALID", "Record the actual wholesale sales tax amount (including 0) and its verified tax or resale basis before generating sale paperwork.");
     const credit = ["bhph", "finance", "outside-finance-one-pay"].includes(libraryPathway);
-    const loan = shared.loan && typeof shared.loan === "object" ? shared.loan as Record<string, unknown> : {};
-    sharedDocumentInput = { customerName, dealNumber, salePrice: packetType === "BHPH" ? bhphInput.salePrice : text(input.salePrice, ""), facts: sharedFacts, vehicle, pricing, ...(credit ? { funding: { label: libraryPathway === "bhph" ? "BHPH / in-house financing" : libraryPathway === "finance" ? "Dealer financing" : "Outside financing", amountFinanced: packetType === "BHPH" ? bhphInput.amountFinanced : text(loan.amountFinanced, "See lender agreement"), downPayment: packetType === "BHPH" ? bhphInput.downPayment : text(loan.downPayment, "See signed agreement") } } : {}), ...(packetType === "BHPH" ? { itemization: bhphInput.financingRows } : {}) };
+    sharedDocumentInput = { customerName, dealNumber, salePrice: packetType === "BHPH" ? bhphInput.salePrice : text(input.salePrice, ""), facts: sharedFacts, vehicle, pricing, ...(credit ? { funding: { label: libraryPathway === "bhph" ? "BHPH / in-house financing" : libraryPathway === "finance" ? "Dealer financing" : "Outside financing", amountFinanced: packetType === "BHPH" ? bhphInput.amountFinanced : outsideFunded ?? text(loan.amountFinanced, "See lender agreement"), downPayment: packetType === "BHPH" ? bhphInput.downPayment : text(loan.downPayment, "See signed agreement") } } : {}), ...(packetType === "BHPH" ? { itemization: bhphInput.financingRows } : outsideItemization ? { itemization: outsideItemization } : {}) };
   }
   const rentalInput = dailyRentalFacts(input.dailyRental);
   const requestedLeaseInput = leaseCalculatorInput(input.leaseCalculator);

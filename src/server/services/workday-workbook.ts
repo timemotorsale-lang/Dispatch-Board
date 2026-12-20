@@ -23,6 +23,8 @@ import type { AuthenticatedUser } from "@/server/auth/store";
 import {
   createWorkdayWorkbookRepository,
   type BringForwardLineageInput,
+  type PriorityGroupProgress,
+  type PriorityItemProgress,
   type WorkdayCarryoverInput,
   type WorkdayReportSeedInput,
   type WorkdayWorkbookRecord,
@@ -55,6 +57,58 @@ export const WORKDAY_WORKBOOK_TIME_ZONE = WORKDAY_ACTIVITY_TIME_ZONE;
 
 export function currentWorkdayBoardDate(now = new Date()) {
   return getBoardDateInTimeZone(now, WORKDAY_WORKBOOK_TIME_ZONE);
+}
+
+function priorityGroupFocusId(item: { sourceType: string | null; sourceId: string | null }) {
+  return item.sourceType === dailyPriorityFocusSource && item.sourceId?.startsWith("group:") ? item.sourceId.slice(6) : null;
+}
+
+function priorityItemFocusId(item: { sourceType: string | null; sourceId: string | null }) {
+  return item.sourceType === dailyPriorityFocusSource && !item.sourceId?.startsWith("group:") ? item.sourceId : null;
+}
+
+function isSharedPriorityHref(href?: string | null) {
+  return Boolean(href?.startsWith("/board/repair-priorities?") && (href.includes("linkGroup=") || href.includes("linkRow=")));
+}
+
+function sharedCarryoverHref(workbook: WorkdayWorkbookRecord, carryover: WorkdayWorkbookRecord["carryovers"][number]) {
+  const focus = workbook.dailyFocusItems.find((item) => item.sourceType === dailyPriorityFocusSource && carryover.sourceId === `daily-focus:${item.id}`);
+  return focus?.sourceHref ?? carryover.sourceHref;
+}
+
+function scopedPriorityGroupProgress(item: { steps: string[]; sourceBoardDate: Date | null }, group?: PriorityGroupProgress): PriorityGroupProgress | null {
+  if (!group) return null;
+  const sourceDate = item.sourceBoardDate?.toISOString().slice(0, 10);
+  const selected = new Set(item.steps);
+  // The group remains the team package across dates; personal focus covers the
+  // work chosen for this plan, including an unfinished item later carried away.
+  const items = group.items.map((work) => ({
+    ...work,
+    assignedToMe: work.assignedToMe && (selected.size ? selected.has(work.id) : work.planDate === sourceDate),
+    movedFromFocusDate: work.assignedToMe && selected.has(work.id) && Boolean(sourceDate && work.planDate !== sourceDate)
+  }));
+  const personal = items.filter((work) => work.assignedToMe);
+  return { ...group, personalTotal: personal.length, personalDone: personal.filter((work) => work.done).length, items };
+}
+
+async function assertAssignedPriorityFocuses(
+  items: WorkdayWorkbookRecord["dailyFocusItems"], repository: WorkdayWorkbookRepository, viewerId: string, ownerId: string
+) {
+  const groupIds = [...new Set(items.flatMap((item) => priorityGroupFocusId(item) ?? []))];
+  const rowIds = [...new Set(items.flatMap((item) => priorityItemFocusId(item) ?? []))];
+  const [groups, rows]: [Record<string, PriorityGroupProgress>, Record<string, PriorityItemProgress>] = await Promise.all([
+    groupIds.length ? repository.listPriorityGroupProgress({ groupIds, viewerId, ownerId }) : {},
+    rowIds.length ? repository.listPriorityItemProgress({ rowIds, viewerId, ownerId }) : {}
+  ]);
+  for (const item of items) {
+    const groupId = priorityGroupFocusId(item);
+    const rowId = priorityItemFocusId(item);
+    if (item.sourceType === dailyPriorityFocusSource && (groupId
+      ? !scopedPriorityGroupProgress(item, groups[groupId])?.personalTotal
+      : !rowId || !rows[rowId]?.assignedToMe)) {
+      throw new Error("A shared priority is no longer assigned to you or cannot be verified. Remove it from your focus or review its ownership on Daily Priorities before approving your plan.");
+    }
+  }
 }
 
 type Dependencies = {
@@ -152,6 +206,7 @@ function normalizeSourceLineageFromPayload(payload: Record<string, unknown>, use
   const sourceType = normalizeOptionalText(payload.sourceType, "sourceType", 80);
   const sourceId = normalizeOptionalText(payload.sourceId, "sourceId", 180);
   const sourceHref = normalizeOptionalText(payload.sourceHref, "sourceHref", 500);
+  if (isSharedPriorityHref(sourceHref)) throw new Error("Open Daily Priorities to add this shared work package.");
   const sourceBoardDate = normalizeOptionalBoardDateValue(payload.sourceBoardDate, "sourceBoardDate");
   const hasLineage = Boolean(sourceType || sourceId || sourceHref || sourceBoardDate);
 
@@ -722,7 +777,7 @@ export function buildWorkdayCarryovers(workbook: WorkdayWorkbookRecord, targetBo
   return [
     ...workbook.dailyFocusItems.filter((item) => item.status === WorkdayDailyFocusStatus.CARRY_OVER || item.mustCloseToday && item.status !== WorkdayDailyFocusStatus.DONE).map((item) => ({
       detail: [item.supportNeeded ? `Support needed: ${item.supportNeeded}.` : "", item.riskNote ? `Risk: ${item.riskNote}.` : ""].filter(Boolean).join(" ") || "Daily focus item needs tomorrow ownership.",
-      sourceHref: item.convertedTaskId ? `/tasks/${item.convertedTaskId}` : "/vehicles/coo-workbook/effectiveness-pilot",
+      sourceHref: item.sourceType === dailyPriorityFocusSource ? item.sourceHref : item.convertedTaskId ? `/tasks/${item.convertedTaskId}` : "/vehicles/coo-workbook/effectiveness-pilot",
       sourceId: `daily-focus:${item.id}`,
       sourceType: WorkdayReportSeedSourceType.OPERATING_EXCEPTION,
       targetBoardDate,
@@ -1124,6 +1179,8 @@ function buildBringForwardCandidates(priorWorkbooks: WorkdayWorkbookRecord[], cu
   for (const workbook of priorWorkbooks) {
     const sourceBoardDate = workbook.boardDay.date.toISOString().slice(0, 10);
     for (const item of workbook.dailyFocusItems) {
+      // A shared priority is carried on its own board, never cloned as a manual outcome.
+      if (item.sourceType === dailyPriorityFocusSource) continue;
       if (item.status === WorkdayDailyFocusStatus.DONE || item.convertedTaskId) continue;
       const sourceType = "DAILY_FOCUS";
       const sourceId = item.id;
@@ -1181,6 +1238,7 @@ function buildBringForwardCandidates(priorWorkbooks: WorkdayWorkbookRecord[], cu
     }
 
     for (const item of workbook.carryovers) {
+      if (isSharedPriorityHref(item.sourceHref) || workbook.dailyFocusItems.some((focus) => focus.sourceType === dailyPriorityFocusSource && item.sourceId === `daily-focus:${focus.id}`)) continue;
       if (item.status === WorkdayCarryoverStatus.CONVERTED || item.status === WorkdayCarryoverStatus.DISMISSED || item.convertedTaskId) continue;
       const sourceType = "CARRYOVER";
       const sourceId = item.id;
@@ -1209,7 +1267,9 @@ function toReadModel(
   workbook: WorkdayWorkbookRecord,
   operatingSignals: WorkdayWorkbookOperatingSignals = emptyOperatingSignals,
   incomingCarryovers: WorkdayWorkbookRecord["carryovers"] = [],
-  bringForwardCandidates: WorkdayBringForwardCandidate[] = []
+  bringForwardCandidates: WorkdayBringForwardCandidate[] = [],
+  groupProgress: Record<string, PriorityGroupProgress> = {},
+  rowProgress: Record<string, PriorityItemProgress> = {}
 ) {
   const planning = buildDailyPlanningEngine(workbook);
   const execution = buildExecutionTrackingEngine(workbook);
@@ -1256,7 +1316,7 @@ function toReadModel(
     dailyFocusItems: workbook.dailyFocusItems.map((item) => ({
       id: item.id,
       outcome: item.outcome,
-      steps: item.steps,
+      steps: priorityGroupFocusId(item) ? [] : item.steps,
       mustCloseToday: item.mustCloseToday,
       priority: item.priority,
       riskLevel: item.riskLevel,
@@ -1271,6 +1331,8 @@ function toReadModel(
       sourceId: item.sourceId,
       sourceBoardDate: item.sourceBoardDate ? item.sourceBoardDate.toISOString().slice(0, 10) : null,
       sourceHref: item.sourceHref,
+      ...(priorityGroupFocusId(item) ? { priorityGroupProgress: scopedPriorityGroupProgress(item, groupProgress[priorityGroupFocusId(item)!]) } : {}),
+      ...(priorityItemFocusId(item) ? { priorityItemProgress: rowProgress[priorityItemFocusId(item)!] ?? null } : {}),
       broughtForwardAt: item.broughtForwardAt ? dateToIso(item.broughtForwardAt) : null,
       broughtForwardByUserId: item.broughtForwardByUserId,
       createdAt: dateToIso(item.createdAt),
@@ -1281,7 +1343,7 @@ function toReadModel(
       id: item.id,
       sourceType: item.sourceType,
       sourceId: item.sourceId,
-      sourceHref: item.sourceHref,
+      sourceHref: sharedCarryoverHref(workbook, item),
       title: item.title,
       detail: item.detail,
       status: item.status,
@@ -1453,10 +1515,16 @@ async function getWorkbookByScope(
     userId: user.id
   });
   const incomingCarryovers = priorWorkbooks
-    .flatMap((item) => item.carryovers)
+    .flatMap((previous) => previous.carryovers.map((item) => ({ ...item, sourceHref: sharedCarryoverHref(previous, item) })))
     .filter((item) => item.targetBoardDate.toISOString().slice(0, 10) === date)
     .filter((item) => item.status !== WorkdayCarryoverStatus.DISMISSED && item.status !== WorkdayCarryoverStatus.CONVERTED);
-  return toReadModel(currentWorkbook, operatingSignals, incomingCarryovers, buildBringForwardCandidates(priorWorkbooks, currentWorkbook));
+  const groupIds = [...new Set(currentWorkbook.dailyFocusItems.flatMap((item) => priorityGroupFocusId(item) ?? []))];
+  const rowIds = [...new Set(currentWorkbook.dailyFocusItems.flatMap((item) => priorityItemFocusId(item) ?? []))];
+  const [groupProgress, rowProgress] = await Promise.all([
+    groupIds.length ? repository.listPriorityGroupProgress({ groupIds, viewerId: user.id, ownerId: currentWorkbook.userId }) : {},
+    rowIds.length ? repository.listPriorityItemProgress({ rowIds, viewerId: user.id, ownerId: currentWorkbook.userId }) : {}
+  ]);
+  return toReadModel(currentWorkbook, operatingSignals, incomingCarryovers, buildBringForwardCandidates(priorWorkbooks, currentWorkbook), groupProgress, rowProgress);
 }
 
 export async function getCooWorkbook(
@@ -1680,6 +1748,7 @@ export async function updateWorkbookDailyFocusItem(actor: AuthenticatedUser | nu
   assertWorkbookEditable(user, item.workbook);
   const approveOutcome = normalizeBoolean(payload.approveOutcome, "approveOutcome") ?? false;
   if (approveOutcome) {
+    await assertAssignedPriorityFocuses([item], repository, user.id, item.workbook.userId);
     await recordWorkbookActivity(
       repository,
       user,
@@ -1699,6 +1768,21 @@ export async function updateWorkbookDailyFocusItem(actor: AuthenticatedUser | nu
   const replaceOutcome = normalizeBoolean(payload.replaceOutcome, "replaceOutcome") ?? false;
   if (item.sourceType === dailyPriorityFocusSource && payload.convertedTaskId != null) {
     throw new Error("Replacing the task link is not supported here. Open the shared priority to manage its task.");
+  }
+  const groupId = priorityGroupFocusId(item);
+  if (groupId) {
+    if (replaceOutcome || payload.steps !== undefined || (payload.outcome !== undefined && payload.outcome !== item.outcome)) throw new Error("Edit the shared priority's work items on Daily Priorities.");
+    if (normalizeDailyFocusStatus(payload.status) === WorkdayDailyFocusStatus.DONE) {
+      const group = scopedPriorityGroupProgress(item, (await repository.listPriorityGroupProgress({ groupIds: [groupId], viewerId: user.id, ownerId: item.workbook.userId }))[groupId]);
+      if (!group || group.personalTotal === 0 || group.personalDone !== group.personalTotal) {
+        throw new Error("Complete your assigned work items on Daily Priorities before marking this focus done.");
+      }
+    }
+  }
+  const rowId = priorityItemFocusId(item);
+  if (rowId && normalizeDailyFocusStatus(payload.status) === WorkdayDailyFocusStatus.DONE) {
+    const progress = (await repository.listPriorityItemProgress({ rowIds: [rowId], viewerId: user.id, ownerId: item.workbook.userId }))[rowId];
+    if (!progress?.assignedToMe || !progress.done) throw new Error("Complete your assigned item on Daily Priorities before marking this focus done.");
   }
   await repository.updateDailyFocusItem({
     convertedTaskId: replaceOutcome ? null : normalizeOptionalText(payload.convertedTaskId, "convertedTaskId", 120),
@@ -1975,6 +2059,10 @@ export async function updateWorkbookCarryover(actor: AuthenticatedUser | null, c
   const carryover = await repository.findCarryover(carryoverId.trim());
   if (!carryover) throw new Error("Carryover item not found.");
   assertWorkbookEditable(user, carryover.workbook);
+  if (status === WorkdayCarryoverStatus.CONVERTED || payload.convertedTaskId != null) {
+    const focusSource = carryover.sourceId.startsWith("daily-focus:") ? await repository.findDailyFocusItem(carryover.sourceId.slice("daily-focus:".length)) : null;
+    if (isSharedPriorityHref(carryover.sourceHref) || focusSource?.sourceType === dailyPriorityFocusSource) throw new Error("Open Daily Priorities to manage this shared work package.");
+  }
   await repository.updateCarryover({
     convertedTaskId: normalizeOptionalText(payload.convertedTaskId, "convertedTaskId", 120),
     dismissedReason: normalizeOptionalText(payload.dismissedReason, "dismissedReason", 500),
@@ -2158,7 +2246,10 @@ export async function recordWorkbookOperatingRhythmEvent(actor: AuthenticatedUse
     "";
   if (!eventType) throw new Error("Rhythm action is not supported.");
   if (action === "START_DELAY_EXPLAINED" && !reason) throw new Error("Delay reason is required.");
-  if (action === "START_CONFIRMED") assertDailyFocusMinimum(workbook.dailyFocusItems);
+  if (action === "START_CONFIRMED") {
+    assertDailyFocusMinimum(workbook.dailyFocusItems);
+    await assertAssignedPriorityFocuses(workbook.dailyFocusItems, repository, user.id, workbook.userId);
+  }
   if (action === "START_CONFIRMED" && normalizeBoolean(payload.reviewedPlan, "reviewedPlan") !== true) throw new Error("Review Start The Day before approving and adopting the plan.");
   const approvedFocusIds = new Set(workbook.activitySignals
     .filter((signal) => signal.actionType === "workbook.daily_focus_approved")
