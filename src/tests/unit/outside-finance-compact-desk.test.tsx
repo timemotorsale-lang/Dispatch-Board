@@ -24,6 +24,16 @@ function renderDesk(documentsMode = false, saveBusy = false) {
 beforeEach(() => { fixture.state = { terms, funding, outsideWorksheet: { ...EMPTY_OUTSIDE_FINANCE_WORKSHEET, active: "false" } }; });
 
 describe("compact outside finance desk", () => {
+  it("renders one stock field, a controlled VIN, and compact decoder in the outside vehicle section", () => {
+    const html = renderDesk();
+    const vehicleSection = html.match(/<details[^>]*id="outside-vehicle"[\s\S]*?<\/details>/)?.[0] ?? "";
+    expect(vehicleSection).not.toContain("Vehicle / stock #");
+    expect(vehicleSection.match(/<span>Stock no\.<\/span>/g)).toHaveLength(1);
+    expect(vehicleSection).toContain('placeholder="17-character VIN"');
+    expect(vehicleSection).toContain('value="DEMO-001"');
+    expect(vehicleSection).toContain("Enter a VIN, then press Tab to decode.");
+    expect(vehicleSection).not.toContain("Model year hint");
+  });
   it("keeps pricing, the original calculation, and the document values with optional sections collapsed", () => {
     const html = renderDesk();
     expect(html).toContain('value="$13,500.00"');

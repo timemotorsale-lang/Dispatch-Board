@@ -8452,6 +8452,7 @@
 .outsideFinanceDesk .retailFieldGrid label { gap: 4px; min-width: 0; }
 .outsideFinanceDesk .retailFieldGrid label > span { text-transform: none; letter-spacing: 0; font-size: 13px; font-weight: 650; }
 .outsideFinanceDesk .retailFieldGrid :is(input, select, textarea) { min-width: 0; width: 100%; box-sizing: border-box; }
+.outsideFinanceVehicleFields { display: contents; }
 .outsideFinanceCalculation { margin: 0; font-size: 13px; color: var(--crm-next-muted, #536780); }
 .outsideFinanceCalculation button, .outsideFinanceSecondary { border: 0; color: var(--crm-next-ink, #14263d); background: transparent; text-decoration: underline; cursor: pointer; padding: 5px 0; font: inherit; justify-self: start; }
 .outsideFinanceActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid var(--crm-next-line, #d6dfe9); padding-top: 10px; }

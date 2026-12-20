@@ -11,6 +11,7 @@ import { PacketFeedback, goToDealBlocker } from "./deal-packet-feedback";
 import { isTemporaryVehicleConflict, RentalVehicleConflictActions, type ConflictingRentalAssignment } from "./rental-vehicle-conflict";
 import { packetCorrection, requestContractPacket } from "@/lib/deal-packet-feedback";
 import { CrmNextVinDecoder, type VinDecoderHandle } from "./crm-next-vin-decoder";
+import { changeOutsideVehicleVin, isOutsideVin, reconcileOutsideCanonicalVehicle, restoreOutsideVehicle, type OutsideVehicleFacts } from "@/lib/outside-finance-vehicle";
 import { RentalPhotoCapture } from "./rental-photo-capture";
 import type { DealCustomerList } from "@/lib/deal-continuity";
 import { DealSavedSummary } from "./deal-saved-summary";
@@ -678,6 +679,44 @@ function VehicleIdentityDetails({
       <label><span>Lot / key location</span><input placeholder="Front line, bay, row, key tag" /></label>
     </>
   );
+}
+
+function OutsideFinanceVehicleDetails({ vehicle, onVehicleChange }: { vehicle: string; onVehicleChange: (value: string) => void }) {
+  const draft = useDealDraft(), canonical = useContext(SharedDealVehicleContext);
+  const decoder = useRef<VinDecoderHandle>(null);
+  const [facts, setFacts] = useDealDraftState("vehicleFacts", () => {
+    const restored = restoreOutsideVehicle(draft?.read("fields"), vehicle);
+    return canonical ? reconcileOutsideCanonicalVehicle(restored, canonical) : restored;
+  });
+  useEffect(() => {
+    if (canonical) setFacts(current => reconcileOutsideCanonicalVehicle(current, canonical));
+  }, [canonical, setFacts]);
+  function edit(key: keyof OutsideVehicleFacts, value: string) {
+    setFacts(current => ({ ...current, [key]: value }));
+  }
+  function editVin(value: string) {
+    if (canonical) return;
+    const next = changeOutsideVehicleVin(facts, value);
+    setFacts(next);
+    onVehicleChange(isOutsideVin(next.vin) ? next.vin : next.stockNumber);
+  }
+  function field(key: keyof OutsideVehicleFacts, label: string, placeholder?: string) {
+    return <label key={key}><span>{label}</span><input value={facts[key]} onChange={event => edit(key, event.target.value)} placeholder={placeholder} /></label>;
+  }
+  return <div className={styles.outsideFinanceVehicleFields} data-deal-state-managed>
+    <label><span>VIN</span><input value={facts.vin} readOnly={Boolean(canonical)} onChange={event => editVin(event.target.value)} onBlur={() => decoder.current?.decodeOnExit()} placeholder="17-character VIN" autoComplete="off" title={canonical ? "Change the assigned vehicle in Customer & Vehicle" : "Press Tab to decode the VIN"} /></label>
+    <label><span>Stock no.</span><input value={facts.stockNumber} readOnly={Boolean(canonical)} onChange={event => { edit("stockNumber", event.target.value); if (!isOutsideVin(facts.vin)) onVehicleChange(event.target.value); }} placeholder="Stock number" title={canonical ? "Stock number from the assigned inventory vehicle" : undefined} /></label>
+    {field("year", "Year")}
+    <CrmNextVinDecoder compact ref={decoder} vin={facts.vin} query={facts.vin} fields={facts} onApply={(values) => {
+      const requestedVin = facts.vin;
+      const { stockNumber, ...remaining } = values;
+      setFacts(current => current.vin === requestedVin ? fillEmptyDecodeFields(current, canonical ? remaining : { ...remaining, ...(stockNumber ? { stockNumber } : {}) }) : current);
+    }} />
+    {field("make", "Make")}{field("model", "Model")}{field("trim", "Trim")}{field("color", "Color")}{field("licensePlate", "Plate")}{field("mileage", "Mileage")}
+    <label><span>Odometer status</span><select value={facts.odometerStatus} onChange={event => edit("odometerStatus", event.target.value)}><option>Actual miles</option><option>Not actual</option><option>Exceeds mechanical limits</option><option>Exempt</option></select></label>
+    {field("lotLocation", "Lot / key location", "Front line, bay, row, key tag")}
+    {canonical && <small className={styles.retailWide}>VIN and stock are linked to the assigned vehicle. Use Customer &amp; Vehicle to change the assignment.</small>}
+  </div>;
 }
 
 function TradeInDetails({ amountsInWorksheet = false }: { amountsInWorksheet?: boolean } = {}) {
@@ -4591,7 +4630,7 @@ export function OutsideFinanceExecutionDesk({
       <details className={styles.outsideFinanceDisclosure} id="outside-vehicle">
         <summary>Vehicle, title &amp; insurance <small>{vehicle || "Choose vehicle"}{approval.titleException || approval.insuranceException || approval.lienholderException ? " · Review needed" : ""}</small></summary>
         <div className={styles.retailFieldGrid}>
-          <VehicleIdentityDetails vehicle={vehicle} onVehicleChange={onVehicleChange} />
+          <OutsideFinanceVehicleDetails vehicle={vehicle} onVehicleChange={onVehicleChange} />
           <label><span>Title status</span><select onChange={(event) => setApproval((current) => ({ ...current, titleException: event.target.value !== "Ready" }))}><option>Ready</option><option>Title work pending</option><option>Lien release pending</option><option>Manager exception</option></select></label>
           <label><span>Insurance status</span><select onChange={(event) => setApproval((current) => ({ ...current, insuranceException: event.target.value !== "Verified" }))}><option>Verified</option><option>Binder pending</option><option>Needs lienholder correction</option><option>Manager exception</option></select></label>
           <label><span>Lienholder status</span><select onChange={(event) => setApproval((current) => ({ ...current, lienholderException: event.target.value !== "Recorded" }))}><option>Recorded</option><option>Needs address</option><option>Needs lender confirmation</option><option>Not applicable - one pay</option></select></label>

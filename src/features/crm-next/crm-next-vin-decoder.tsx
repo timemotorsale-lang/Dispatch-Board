@@ -6,14 +6,14 @@ import { applicableDecodeProposals, emptyFieldDecodeProposals, VIN_SPECIFICATION
 import styles from "./crm-next-shell.module.css";
 
 type Props = {
-  vin: string; query: string; fields: Record<string, string>; onApply: (values: Record<string, string>, onlyEmpty?: boolean) => void;
+  vin: string; query: string; fields: Record<string, string>; onApply: (values: Record<string, string>, onlyEmpty?: boolean) => void; compact?: boolean;
 };
 export type VinDecoderHandle = { decodeAndFill: () => void; decodeOnExit: () => void };
 export const CrmNextVinDecoder = forwardRef<VinDecoderHandle, Props>(function CrmNextVinDecoder(props, ref) {
   return <VinDecoderSession key={props.vin || props.query} {...props} ref={ref} />;
 });
 
-const VinDecoderSession = forwardRef<VinDecoderHandle, Props>(function VinDecoderSession({ vin, query, fields, onApply }, ref) {
+const VinDecoderSession = forwardRef<VinDecoderHandle, Props>(function VinDecoderSession({ vin, query, fields, onApply, compact = false }, ref) {
   const [result, setResult] = useState<CrmVehicleDecodeResult | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -54,7 +54,7 @@ const VinDecoderSession = forwardRef<VinDecoderHandle, Props>(function VinDecode
       if (autoFill && decoded.vin && available.length > 0) {
         onApply(Object.fromEntries(available.map((proposal) => [proposal.field, proposal.value])), true);
         setMessage(`${available.length} vehicle field${available.length === 1 ? "" : "s"} populated. Review the decoded specifications.`);
-      } else setMessage(decoded.vin ? "Vehicle identity returned for review." : "Inventory search complete.");
+      } else setMessage(decoded.vin ? compact ? "VIN checked. Existing entries retained." : "Vehicle identity returned for review." : "Inventory search complete.");
     } catch (error) {
       if (!request.signal.aborted) setMessage(error instanceof Error ? error.message : "Vehicle decoding failed. Retry or retain verified manual details.");
     } finally { if (!request.signal.aborted) setBusy(false); }
@@ -67,6 +67,13 @@ const VinDecoderSession = forwardRef<VinDecoderHandle, Props>(function VinDecode
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   const proposals = result ? applicableDecodeProposals(result.proposals, fields) : [];
+  if (compact) return <div className={styles.vinDecoder}>
+    <div className={styles.vinDecoderToolbar}>
+      <button type="button" disabled={busy || !/^[A-HJ-NPR-Z0-9]{17}$/i.test(vin.trim())} onClick={() => void decode(undefined, true)}><ScanLine size={18} aria-hidden="true" />{busy ? "Decoding..." : "Decode VIN"}</button>
+      <span role="status" aria-live="polite">{busy ? "Checking inventory and manufacturer data..." : message || "Enter a VIN, then press Tab to decode."}</span>
+    </div>
+    {result && result.warnings.length > 0 && <ul className={styles.vinDecodeWarnings}>{result.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>}
+  </div>;
   return <div className={styles.vinDecoder}>
     <div className={styles.vinDecoderToolbar}>
       <button type="button" disabled={busy || (!vin.trim() && !query.trim())} onClick={() => void decode()}><ScanLine size={18} aria-hidden="true" />{busy ? "Decoding..." : "Decode VIN"}</button>
