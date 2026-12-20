@@ -7,7 +7,7 @@ import type { AuthenticatedUser } from "@/server/auth/store";
 import { prisma } from "@/server/db/client";
 
 import { hasCollectionsPermission } from "../config/permissions";
-import { addDays, chicagoClock, chicagoDateTime, maskPhone, timeToMinutes, toYmd } from "../domain/money-dates";
+import { addDays, chicagoToday, chicagoClock, chicagoDateTime, maskPhone, timeToMinutes, toYmd } from "../domain/money-dates";
 import { buildQueue, queueReason, queueSummary } from "../domain/queue";
 import { BUCKET_LABELS, BUCKETS } from "../domain/status";
 import { keepRate } from "./dashboard-service";
@@ -27,9 +27,9 @@ export async function getHome(actor: AuthenticatedUser | null) {
   const today = clock.ymd;
   const visible = await visibilityWhere(access);
   const facts = await loadQueueFacts(access);
-  const mine = isAdmin ? facts : facts.filter(f => f.assignedCollectorUserId === access.actor.id || !f.assignedCollectorUserId);
-  const queue = buildQueue(mine, { tab: "PAST_DUE" });
-  const summary = queueSummary(mine, today);
+  // Home totals match the permission-scoped queue that each link opens.
+  const queue = buildQueue(facts, { tab: "PAST_DUE" }, today);
+  const summary = queueSummary(facts, today);
   const since30 = chicagoDateTime(addDays(today, -30), "00:00");
 
   const [lastImport, dailyRun, openTasks, recon, promises30, inbound, unreadCount] = await Promise.all([
@@ -66,11 +66,11 @@ export async function getHome(actor: AuthenticatedUser | null) {
   // Decisions: admins see what's waiting for them; collectors see the status of what they asked for.
   const whose = isAdmin ? {} : { requestedByUserId: access.actor.id };
   const [starter, repo, extensions, adjustments, chargeOffs, skips] = await Promise.all([
-    prisma.starterDisableAction.count({ where: { organizationId: org, status: "REQUESTED", ...whose } }),
-    prisma.repossessionCase.count({ where: { organizationId: org, status: "REVIEW", ...(isAdmin ? {} : { openedByUserId: access.actor.id }) } }),
-    prisma.extensionRequest.count({ where: { organizationId: org, status: "REQUESTED", ...whose } }),
-    prisma.accountAdjustment.count({ where: { organizationId: org, status: "PENDING_APPROVAL", ...(isAdmin ? {} : { enteredByUserId: access.actor.id }) } }),
-    prisma.collectionChargeOff.count({ where: { organizationId: org, status: "REQUESTED", ...whose } }),
+    prisma.starterDisableAction.count({ where: { organizationId: org, account: visible, status: "REQUESTED", ...whose } }),
+    prisma.repossessionCase.count({ where: { organizationId: org, account: visible, status: "REVIEW", ...(isAdmin ? {} : { openedByUserId: access.actor.id }) } }),
+    prisma.extensionRequest.count({ where: { organizationId: org, account: visible, status: "REQUESTED", ...whose } }),
+    prisma.accountAdjustment.count({ where: { organizationId: org, account: visible, status: "PENDING_APPROVAL", ...(isAdmin ? {} : { enteredByUserId: access.actor.id }) } }),
+    prisma.collectionChargeOff.count({ where: { organizationId: org, account: visible, status: "REQUESTED", ...whose } }),
     prisma.collectionSkipAlert.count({ where: { organizationId: org, status: "OPEN", account: visible } })
   ]);
   const decisions = [
@@ -93,6 +93,8 @@ export async function getHome(actor: AuthenticatedUser | null) {
     dataAsOf: toYmd(lastImport?.asOfDate ?? null),
     checklist,
     summary,
+    followUpsToday: facts.filter(f => f.nextActionAt && chicagoToday(new Date(f.nextActionAt)) === today).length,
+    followUpsOverdue: facts.filter(f => f.nextActionAt && chicagoToday(new Date(f.nextActionAt)) < today).length,
     keepRatePercent: keepRate(kept, promises30.filter(p => p.status === "PARTIALLY_KEPT").length, promises30.filter(p => p.status === "BROKEN").length),
     callFirst: queue.rows.slice(0, 6).map(r => ({ id: r.id, name: r.buyerName, daysPastDue: r.daysPastDue, amountDueCents: r.amountDueCents, reason: queueReason(r, today) })),
     firstAccountId: queue.rows[0]?.id ?? null,

@@ -60,7 +60,7 @@ export async function writeDailyMetric(db: Db, organizationId: string, settings:
     db.paymentPromise.count({ where: { organizationId, status: "PARTIALLY_KEPT", ...resolvedToday } }),
     db.paymentPromise.count({ where: { organizationId, status: "BROKEN", ...resolvedToday } }),
     db.repossessionCase.groupBy({ by: ["status"], where: { organizationId, status: { not: "CANCELLED" } }, _count: { _all: true } }),
-    db.insuranceRecord.findMany({ where: { organizationId }, orderBy: { createdAt: "desc" }, distinct: ["accountId"], select: { accountId: true, status: true, expirationDate: true } })
+    db.insuranceRecord.findMany({ where: { organizationId }, orderBy: { createdAt: "desc" }, distinct: ["accountId"], select: { accountId: true, status: true, effectiveDate: true, expirationDate: true } })
   ]);
   const bucketCounts: Record<string, number> = {}, bucketCents: Record<string, number> = {};
   for (const a of accounts) { bucketCounts[a.bucket] = (bucketCounts[a.bucket] ?? 0) + 1; bucketCents[a.bucket] = (bucketCents[a.bucket] ?? 0) + a.totalBalanceCents; }
@@ -68,7 +68,7 @@ export async function writeDailyMetric(db: Db, organizationId: string, settings:
   const insuranceCounts: Record<string, number> = {};
   for (const a of accounts) {
     const r = insuranceByAccount.get(a.id);
-    const status = effectiveInsuranceStatus(r ? { status: r.status, expirationDate: toYmd(r.expirationDate) } : null, today, settings.insuranceExpiringSoonDays);
+    const status = effectiveInsuranceStatus(r ? { status: r.status, effectiveDate: toYmd(r.effectiveDate), expirationDate: toYmd(r.expirationDate) } : null, today, settings.insuranceExpiringSoonDays);
     insuranceCounts[status] = (insuranceCounts[status] ?? 0) + 1;
   }
   const pastDue = accounts.filter(a => a.daysPastDue > 0);

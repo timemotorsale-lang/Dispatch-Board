@@ -16,6 +16,8 @@ import { addDays, chicagoToday, dateOnly, formatCents, parseBusinessDate, parseM
 import type { CollectionsSettings } from "../domain/settings";
 import { ADJUSTMENT_TYPES, adjustmentNeedsApproval, adjustmentOverdue, adjustmentShowsInImport, checkExtensionEligibility, deficiencyCents, SKIP_STEPS, skipSignals, type AdjustmentType, type BalanceBaseline } from "../domain/upgrades";
 import { collectionsAccess, recordAccountEvent } from "./access";
+import { parsePostingEvidence, type PostingEvidenceKind } from "../domain/posting-evidence";
+import { loadPostingEvidence, savePostingEvidence } from "./posting-verification";
 import { findAccount, text } from "./account-service";
 import { loadInsights, RIGHT_PARTY_OUTCOMES } from "./insights-service";
 import { loadCollectionsSettings } from "./settings-store";
@@ -27,14 +29,14 @@ export const UPGRADE_ACTIONS = [
   "REQUEST_EXTENSION", "DECIDE_EXTENSION", "MARK_EXTENSION_APPLIED", "CANCEL_EXTENSION",
   "CONFIRM_SKIP", "DISMISS_SKIP", "LOG_SKIP_TRACE",
   "RECORD_RECOVERY_OUTCOME", "REQUEST_CHARGE_OFF", "DECIDE_CHARGE_OFF", "RECORD_RECOVERY_PAYMENT",
-  "ADD_ADJUSTMENT", "DECIDE_ADJUSTMENT", "MARK_ADJUSTMENT_POSTED", "CANCEL_ADJUSTMENT"
+  "ADD_ADJUSTMENT", "DECIDE_ADJUSTMENT", "MARK_ADJUSTMENT_POSTED", "CANCEL_ADJUSTMENT", "VERIFY_DMS_POSTING"
 ] as const;
 
 const PERMISSION: Record<string, CollectionsPermission> = {
   REQUEST_EXTENSION: "REQUEST_DISABLE_OR_REPO", CANCEL_EXTENSION: "REQUEST_DISABLE_OR_REPO", DECIDE_EXTENSION: "APPROVE_MONEY", MARK_EXTENSION_APPLIED: "APPROVE_MONEY",
   CONFIRM_SKIP: "APPROVE_MONEY", DISMISS_SKIP: "APPROVE_MONEY", LOG_SKIP_TRACE: "LOG_ACTIVITY",
   RECORD_RECOVERY_OUTCOME: "APPROVE_MONEY", REQUEST_CHARGE_OFF: "REQUEST_DISABLE_OR_REPO", DECIDE_CHARGE_OFF: "APPROVE_MONEY", RECORD_RECOVERY_PAYMENT: "APPROVE_MONEY",
-  ADD_ADJUSTMENT: "LOG_ACTIVITY", CANCEL_ADJUSTMENT: "LOG_ACTIVITY", DECIDE_ADJUSTMENT: "APPROVE_MONEY", MARK_ADJUSTMENT_POSTED: "APPROVE_MONEY"
+  ADD_ADJUSTMENT: "LOG_ACTIVITY", CANCEL_ADJUSTMENT: "LOG_ACTIVITY", DECIDE_ADJUSTMENT: "APPROVE_MONEY", MARK_ADJUSTMENT_POSTED: "APPROVE_MONEY", VERIFY_DMS_POSTING: "APPROVE_MONEY"
 };
 const EXT_TYPES: CollectionExtensionType[] = ["EXTENSION", "DEFERRAL", "DUE_DATE_CHANGE"];
 const EXT_LABEL: Record<string, string> = { EXTENSION: "extension", DEFERRAL: "deferral", DUE_DATE_CHANGE: "due-date change" };
@@ -70,6 +72,8 @@ export async function upgradeAction(actor: AuthenticatedUser | null, accountId: 
     const frozen = Boolean(await tx.collectionFlag.findFirst({ where: { accountId, type: "BANKRUPTCY", clearedAt: null }, select: { id: true } }));
     const postTask = async (key: string, title: string, description: string) => openFollowUpTask(tx, { organizationId: org, accountId, key, reason: "POST_IN_DMS", title: `${title}: ${account.buyerNameRaw}${account.dealNumber ? ` (deal ${account.dealNumber})` : ""}`, description, assignedUserId: (await findCollectionsAdminUserId(tx, org, access.actor.id)) ?? access.actor.id });
     const closeTask = (key: string, note: string) => closeFollowUpTask(tx, { organizationId: org, accountId, key, reason: "POST_IN_DMS", note });
+
+    const verify = (kind: PostingEvidenceKind, recordId: string) => savePostingEvidence(tx, { organizationId: org, accountId, actorId: access.actor.id, kind, recordId, evidence: parsePostingEvidence(input, today) });
 
     switch (action) {
       // ---------------- Extensions ----------------
@@ -109,7 +113,9 @@ export async function upgradeAction(actor: AuthenticatedUser | null, accountId: 
       }
       case "MARK_EXTENSION_APPLIED": {
         const r = await tx.extensionRequest.findFirst({ where: { id: text(input.requestId, 100), accountId } });
-        if (!r || r.status !== "APPROVED") throw new CollectionsError("Only an approved request can be marked applied.", 409);
+        if (!r || !["APPROVED", "APPLIED"].includes(r.status)) throw new CollectionsError("Only an approved or previously applied request can be verified.", 409);
+        await verify("extension", r.id);
+        if (r.status === "APPLIED") return { ok: true as const, message: "DealerCenter evidence recorded for the applied extension." };
         await tx.extensionRequest.update({ where: { id: r.id }, data: { status: "APPLIED", appliedAt: new Date(), appliedByUserId: access.actor.id } });
         await closeTask(`extension:${r.id}`, "Posted in DealerCenter.");
         await event("EXTENSION_APPLIED", { requestId: r.id });
@@ -152,9 +158,10 @@ export async function upgradeAction(actor: AuthenticatedUser | null, accountId: 
       case "RECORD_RECOVERY_OUTCOME": {
         const repoCase = await tx.repossessionCase.findFirst({ where: { accountId, status: { in: ["SENT_TO_AUCTION", "RETURNED_TO_INVENTORY"] } }, orderBy: { outcomeAt: "desc" } });
         if (!repoCase) throw new CollectionsError("Record this after the repo outcome is Sent to auction or Returned to inventory.", 409);
+        if (await tx.collectionRecoveryOutcome.findFirst({ where: { organizationId: org, accountId, repoCaseId: repoCase.id }, select: { id: true } })) throw new CollectionsError("A sale outcome already exists for this repo case. Review it instead of posting the sale again.", 409);
         const balances = await latestBalances(tx, accountId);
         const balanceAtRepo = input.balanceAtRepo !== undefined && input.balanceAtRepo !== "" ? cents(input.balanceAtRepo, "balance at repossession", true) : balances.totalBalanceCents;
-        const costs = { repo: cents(input.repoCost ?? "0", "repo cost", true), storage: cents(input.storageCost ?? "0", "storage cost", true), auction: cents(input.auctionCost ?? "0", "auction cost", true), other: cents(input.otherCost ?? "0", "other cost", true) };
+        const costs = { repo: cents(input.repoCost || "0", "repo cost", true), storage: cents(input.storageCost || "0", "storage cost", true), auction: cents(input.auctionCost || "0", "auction cost", true), other: cents(input.otherCost || "0", "other cost", true) };
         const sale = cents(input.salePrice, "sale price", true);
         const deficiency = deficiencyCents({ balanceAtRepoCents: balanceAtRepo, salePriceCents: sale, costsCents: Object.values(costs) });
         const row = await tx.collectionRecoveryOutcome.create({ data: { organizationId: org, accountId, repoCaseId: repoCase.id, balanceAtRepoCents: balanceAtRepo, salePriceCents: sale, repoCostCents: costs.repo, storageCostCents: costs.storage, auctionCostCents: costs.auction, otherCostCents: costs.other, deficiencyCents: deficiency, notes: text(input.notes, 2000), recordedByUserId: access.actor.id } });
@@ -237,7 +244,9 @@ export async function upgradeAction(actor: AuthenticatedUser | null, accountId: 
       }
       case "MARK_ADJUSTMENT_POSTED": {
         const row = await tx.accountAdjustment.findFirst({ where: { id: text(input.adjustmentId, 100), accountId } });
-        if (!row || row.status !== "APPROVED") throw new CollectionsError("Only an approved fee or credit can be marked posted.", 409);
+        if (!row || !["APPROVED", "POSTED_IN_DMS", "CONFIRMED_BY_IMPORT", "NOT_FOUND_IN_IMPORT"].includes(row.status)) throw new CollectionsError("Only an approved or previously posted fee or credit can be verified.", 409);
+        await verify("adjustment", row.id);
+        if (row.status !== "APPROVED") return { ok: true as const, message: "DealerCenter evidence recorded. Existing import status remains unchanged." };
         const baseline = await latestBalances(tx, accountId);
         await tx.accountAdjustment.update({ where: { id: row.id }, data: { status: "POSTED_IN_DMS", postedAt: new Date(), postedByUserId: access.actor.id, baseline: baseline as unknown as Prisma.InputJsonValue } });
         await closeTask(`adjustment:${row.id}`, "Posted in DealerCenter.");
@@ -253,6 +262,26 @@ export async function upgradeAction(actor: AuthenticatedUser | null, accountId: 
         await closeTask(`adjustment:${row.id}`, "Cancelled.");
         await event("ADJUSTMENT_CANCELLED", { adjustmentId: row.id }, why);
         return { ok: true as const, message: "Cancelled." };
+      }
+      case "VERIFY_DMS_POSTING": {
+        const kind = input.kind;
+        const id = text(input.recordId, 100);
+        const scope = { id, organizationId: org, accountId };
+        // These are already-created records; verification is not a new accounting transaction.
+        if (kind === "recovery") {
+          if (!(await tx.collectionRecoveryOutcome.findFirst({ where: scope, select: { id: true } }))) throw new CollectionsError("This repo outcome isn't available.", 404);
+        } else if (kind === "chargeoff") {
+          if (!(await tx.collectionChargeOff.findFirst({ where: { ...scope, status: "APPROVED" }, select: { id: true } }))) throw new CollectionsError("Only an approved charge-off can be verified.", 409);
+        } else if (kind === "recovery-payment") {
+          if (!(await tx.collectionRecoveryPayment.findFirst({ where: { ...scope, chargeOff: { organizationId: org, accountId, status: "APPROVED" } }, select: { id: true } }))) throw new CollectionsError("This recovery payment isn't available.", 404);
+        } else if (kind === "adjustment-review") {
+          if (!(await tx.accountAdjustment.findFirst({ where: { ...scope, status: "NOT_FOUND_IN_IMPORT" }, select: { id: true } }))) throw new CollectionsError("This fee or credit is no longer an import exception.", 409);
+        } else if (kind === "payment-review") {
+          if (!(await tx.customerReportedPayment.findFirst({ where: { ...scope, status: "NOT_FOUND" }, select: { id: true } }))) throw new CollectionsError("This payment is no longer an import exception.", 409);
+        } else throw new CollectionsError("Choose a supported verification record.");
+        await verify(kind, id);
+        if (kind === "recovery" || kind === "chargeoff" || kind === "recovery-payment") await closeTask(kind + ":" + id, "Manager recorded DealerCenter posting evidence.");
+        return { ok: true as const, message: kind.endsWith("-review") ? "Review evidence saved. The import discrepancy remains open until reconciled against authoritative evidence." : "DealerCenter evidence saved; any matching open verification task was closed. No financial balances changed." };
       }
       default:
         throw new CollectionsError("Unknown action.");
@@ -322,13 +351,14 @@ export async function getAccountUpgrades(actor: AuthenticatedUser | null, accoun
   await findAccount(prisma, access, accountId);
   const settings = await loadCollectionsSettings(access.organizationId);
   const [insight] = await prisma.$transaction(tx => loadInsights(tx, access.organizationId, settings, { accountIds: [accountId] }));
-  const [extensions, skipAlerts, skipTrace, outcomes, chargeOffs, adjustments] = await Promise.all([
+  const [extensions, skipAlerts, skipTrace, outcomes, chargeOffs, adjustments, postingEvidence] = await Promise.all([
     prisma.extensionRequest.findMany({ where: { accountId }, orderBy: { createdAt: "desc" }, take: 20 }),
     prisma.collectionSkipAlert.findMany({ where: { accountId }, orderBy: { raisedAt: "desc" }, take: 5 }),
     prisma.collectionSkipTraceEntry.findMany({ where: { accountId }, orderBy: { createdAt: "desc" }, take: 50 }),
     prisma.collectionRecoveryOutcome.findMany({ where: { accountId }, orderBy: { createdAt: "desc" }, take: 5 }),
     prisma.collectionChargeOff.findMany({ where: { accountId }, orderBy: { createdAt: "desc" }, include: { recoveryPayments: { orderBy: { receivedDate: "desc" } } } }),
-    prisma.accountAdjustment.findMany({ where: { accountId }, orderBy: { createdAt: "desc" }, take: 50 })
+    prisma.accountAdjustment.findMany({ where: { accountId }, orderBy: { createdAt: "desc" }, take: 50 }),
+    loadPostingEvidence(prisma, access.organizationId, [accountId])
   ]);
   const iso = (d: Date | null | undefined) => d?.toISOString() ?? null;
   return {
@@ -339,9 +369,10 @@ export async function getAccountUpgrades(actor: AuthenticatedUser | null, accoun
     extensions: extensions.map(e => ({ id: e.id, type: e.type, requestedTerms: e.requestedTerms, newDueDate: toYmd(e.newDueDate), reason: e.reason, eligible: e.eligible, eligibilityNotes: e.eligibilityNotes as string[], status: e.status, decisionReason: e.decisionReason, overrideReason: e.overrideReason, createdAt: e.createdAt.toISOString(), decidedAt: iso(e.decidedAt), appliedAt: iso(e.appliedAt) })),
     skipAlerts: skipAlerts.map(s => ({ id: s.id, status: s.status, reasons: s.reasons as string[], raisedAt: s.raisedAt.toISOString(), decidedAt: iso(s.decidedAt), decisionNote: s.decisionNote })),
     skipTrace: skipTrace.map(s => ({ id: s.id, step: s.step, result: s.result, notes: s.notes, createdAt: s.createdAt.toISOString() })),
-    recoveryOutcomes: outcomes.map(o => ({ id: o.id, balanceAtRepoCents: o.balanceAtRepoCents, salePriceCents: o.salePriceCents, costsCents: o.repoCostCents + o.storageCostCents + o.auctionCostCents + o.otherCostCents, deficiencyCents: o.deficiencyCents, notes: o.notes, createdAt: o.createdAt.toISOString() })),
+    recoveryOutcomes: outcomes.map(o => ({ id: o.id, repoCaseId: o.repoCaseId, balanceAtRepoCents: o.balanceAtRepoCents, salePriceCents: o.salePriceCents, costsCents: o.repoCostCents + o.storageCostCents + o.auctionCostCents + o.otherCostCents, deficiencyCents: o.deficiencyCents, notes: o.notes, createdAt: o.createdAt.toISOString() })),
     chargeOffs: chargeOffs.map(c => ({ id: c.id, status: c.status, amountCents: c.amountCents, recoveredCents: c.recoveredCents, reason: c.reason, overrideReason: c.overrideReason, decisionReason: c.decisionReason, createdAt: c.createdAt.toISOString(), decidedAt: iso(c.decidedAt), payments: c.recoveryPayments.map(p => ({ id: p.id, amountCents: p.amountCents, receivedDate: toYmd(p.receivedDate), method: p.method })) })),
     adjustments: adjustments.map(a => ({ id: a.id, type: a.type, amountCents: a.amountCents, reason: a.reason, status: a.status, decisionReason: a.decisionReason, resolutionNote: a.resolutionNote, createdAt: a.createdAt.toISOString(), postedAt: iso(a.postedAt) })),
+    postingEvidence: Object.fromEntries(Object.entries(postingEvidence).map(([key, value]) => [key.slice(accountId.length + 1), value])),
     canApproveMoney: access.role === "ADMIN"
   };
 }

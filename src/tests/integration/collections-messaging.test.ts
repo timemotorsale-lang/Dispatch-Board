@@ -100,6 +100,35 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections messaging (database, no real s
     expect((await getInbox(ctx.owner, { thread: accountId })).threads.find(t => t.accountId === accountId)?.unread).toBe(0);
   });
 
+  it("shows only saved, non-archived attachments owned by the account and keeps provider metadata private", async () => {
+    const makeDoc = (ownerId: string, fileName: string, status = "RECEIVED") => prisma.documentLibraryDocument.create({ data: {
+      organizationId: ctx.organizationId, ownerType: "COLLECTION_ACCOUNT", ownerId, ownerLabel: "test", documentType: "COLLECTIONS_INSURANCE_PROOF",
+      fileName, status, sensitivity: "RESTRICTED", source: "MANUAL_UPLOAD", retentionCategory: "FINANCIAL_RECORD",
+      storageProvider: "INTERNAL", storageReference: "test/private", createdByUserId: ctx.owner.id
+    } });
+    const [owned, wrongOwner, archived] = await Promise.all([
+      makeDoc(accountId, "my-card.jpg"), makeDoc("other-account", "private-other.jpg"), makeDoc(accountId, "archived.jpg", "ARCHIVED")
+    ]);
+    const url = "https://api.twilio.com/2010-04-01/Accounts/test/Media/test";
+    const message = await prisma.inboundMessage.create({ data: {
+      organizationId: ctx.organizationId, accountId, from: e164, body: "", receivedAt: new Date(Date.now() + 1000),
+      mediaDocumentIds: [
+        { url, savedDocumentId: owned.id }, { url, savedDocumentId: wrongOwner.id }, { url, savedDocumentId: archived.id }, { url, savedDocumentId: null }
+      ]
+    } });
+    const calls = fetchSpy.mock.calls.length;
+    const inbox = await getInbox(ctx.owner, { thread: accountId });
+    expect(inbox.selected?.lastText).toBe("Attachment received");
+    expect(inbox.messages.find(m => m.id === message.id)?.attachments).toEqual([
+      { index: 0, state: "SAVED", documentId: owned.id, fileName: "my-card.jpg" },
+      { index: 1, state: "UNAVAILABLE" }, { index: 2, state: "UNAVAILABLE" }, { index: 3, state: "PENDING" }
+    ]);
+    expect(JSON.stringify(inbox)).not.toContain(url);
+    expect(JSON.stringify(inbox)).not.toContain(wrongOwner.id);
+    expect(JSON.stringify(inbox)).not.toContain(archived.id);
+    expect(fetchSpy.mock.calls).toHaveLength(calls);
+  });
+
   it("creates automatic messages once, and waits for business hours", async () => {
     const settings = await loadCollectionsSettings(ctx.organizationId);
     const run = (iso: string) => prisma.$transaction(tx => queueAutomaticMessages(tx, ctx.organizationId, settings, new Date(iso)));

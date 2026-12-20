@@ -8,7 +8,7 @@ import { getAccountLedger } from "@/features/collections/server/ledger-service";
 import { importHistory, loadOpeningBalances } from "@/features/collections/server/migration-service";
 import { addReconciliationNote, getReconciliation, likelyCauses, requiredReconciliationDates, runReconciliationNow, verifiedReconciliationDates } from "@/features/collections/server/reconciliation-service";
 import { historyTxType, parseAprBasisPoints, parseCalcMethod, parseFrequency } from "@/features/collections/import/history-profiles";
-import { addDays, chicagoToday } from "@/features/collections/domain/money-dates";
+import { addDays, chicagoDateTime, chicagoToday } from "@/features/collections/domain/money-dates";
 
 import { createCollectionsTestOrg, csvWith, fixtureBytes, RUN_COLLECTIONS_DB } from "./collections-helpers";
 
@@ -116,16 +116,21 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("history import, shadow posting and reconci
   });
 
   it("an unexplained balance reduction does not create a payment or report a match", async () => {
-    const [y, m, d] = addDays(today, 1).split("-");
+    const reportDate = addDays(today, 1);
+    const [y, m, d] = reportDate.split("-");
+    // Simulate tomorrow's actual report, rather than bypassing the future-date safety check.
+    const clock = chicagoDateTime(reportDate, "10:00");
     const bytes = csvWith(rows => rows.map(row => (row[0] === "FAKE-1001" ? row.map((cell, i) => (i === 20 ? "$3,850.00" : cell)) : row)));
-    const preview = await previewCollectionsImport(ctx.owner, { fileName: `Active Accounts ${Number(m)}-${Number(d)}-${y}.csv`, bytes });
-    await afterImportCommitted(ctx.owner, await commitCollectionsImport(ctx.owner, preview.runId));
+    const preview = await previewCollectionsImport(ctx.owner, { fileName: `Active Accounts ${Number(m)}-${Number(d)}-${y}.csv`, bytes }, clock);
+    await afterImportCommitted(ctx.owner, await commitCollectionsImport(ctx.owner, preview.runId, clock));
     await runReconciliationNow(ctx.owner);
     const ledger = await getAccountLedger(ctx.owner, await id("FAKE-1001"));
     const inferred = ledger.transactions.filter(t => t.memo.startsWith("Inferred"));
     expect(inferred).toEqual([]);
     const row = (await getReconciliation(ctx.owner, "ALL")).rows.find(r => r.externalAccountId === "FAKE-1001")!;
     expect(row.status).toBe("DIFFERENT");
+    expect(row.asOfDate).toBe(reportDate);
+    expect(row.compared.find(c => c.field === "totalBalance")).toMatchObject({ dms: 385000, module: 400000 });
   });
 
   it("an owner note explains a difference; collectors can't import or add notes", async () => {

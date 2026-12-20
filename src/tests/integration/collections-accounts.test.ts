@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { prisma } from "@/server/db/client";
 import { accountAction, bulkAccountAction, getAccountDetail, getQueue, listAccounts } from "@/features/collections/server/account-service";
 import { commitCollectionsImport, previewCollectionsImport } from "@/features/collections/server/import-service";
+import { queueAccountNavigation, queueContextFromAccount } from "@/features/collections/domain/queue-navigation";
 
 import { createCollectionsTestOrg, fixtureBytes, RUN_COLLECTIONS_DB } from "./collections-helpers";
 
@@ -91,8 +92,16 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections accounts and queue (database)"
     await prisma.collectionsSetting.upsert({ where: { organizationId: ctx.organizationId }, update: { values: { collectorVisibility: "ASSIGNED_ONLY" } }, create: { organizationId: ctx.organizationId, values: { collectorVisibility: "ASSIGNED_ONLY" } } });
     const list = await listAccounts(collector, {});
     expect(list.total).toBe(0);
-    await bulkAccountAction(ctx.owner, { action: "ASSIGN_COLLECTOR", accountIds: [await id("FAKE-1007")], userId: collector.id });
+    const assignedId = await id("FAKE-1007");
+    await bulkAccountAction(ctx.owner, { action: "ASSIGN_COLLECTOR", accountIds: [assignedId], userId: collector.id });
     expect((await listAccounts(collector, {})).total).toBe(1);
+    const context = queueContextFromAccount({ queue: new URLSearchParams({ tab: "ALL", collector: collector.id, sort: "RISK" }).toString() });
+    const assignedQueue = await getQueue(collector, context);
+    expect(assignedQueue.orderIds).toEqual([assignedId]);
+    expect(queueAccountNavigation(context, assignedQueue.orderIds, assignedId, assignedQueue.pageSize, assignedQueue.page)).toMatchObject({ position: 1, total: 1, prevHref: null, nextHref: null });
+    const tamperedContext = queueContextFromAccount({ queue: new URLSearchParams({ tab: "ALL", collector: ctx.owner.id }).toString() });
+    expect((await getQueue(collector, tamperedContext)).orderIds).toEqual([]);
+    await expect(getAccountDetail(collector, await id("FAKE-1001"))).rejects.toThrow(/isn't available/);
   });
 
   it("rejects assignment to unrelated staff and transfers unfinished linked work only once", async () => {

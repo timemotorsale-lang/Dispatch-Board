@@ -204,7 +204,8 @@ export function compareQueue(a: QueueFacts, b: QueueFacts) {
     Number(b.reportedNotFound) - Number(a.reportedNotFound) ||
     b.daysPastDue - a.daysPastDue ||
     b.amountDueCents - a.amountDueCents ||
-    a.buyerName.localeCompare(b.buyerName);
+    a.buyerName.localeCompare(b.buyerName) ||
+    a.id.localeCompare(b.id);
 }
 
 export function buildQueue(all: QueueFacts[], filters: QueueFilters, today = chicagoToday()) {

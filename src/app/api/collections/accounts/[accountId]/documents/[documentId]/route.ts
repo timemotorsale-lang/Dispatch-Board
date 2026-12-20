@@ -1,5 +1,5 @@
-import { readFile } from "node:fs/promises";
-import { normalize, resolve, sep } from "node:path";
+import { readFile, realpath } from "node:fs/promises";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 
 import { getCurrentUser } from "@/server/auth/current-user";
 import { prisma } from "@/server/db/client";
@@ -18,14 +18,15 @@ export async function GET(_request: Request, context: { params: Promise<{ accoun
     const access = await collectionsAccess(await getCurrentUser(), "VIEW");
     const { accountId, documentId } = await context.params;
     await findAccount(prisma, access, accountId);
-    const document = await prisma.documentLibraryDocument.findFirst({ where: { id: documentId, organizationId: access.organizationId, ownerType: "COLLECTION_ACCOUNT", ownerId: accountId } });
+    const document = await prisma.documentLibraryDocument.findFirst({ where: { id: documentId, organizationId: access.organizationId, ownerType: "COLLECTION_ACCOUNT", ownerId: accountId, sensitivity: "RESTRICTED", archivedAt: null, status: { not: "ARCHIVED" } } });
     if (!document) throw new CollectionsError("This document isn't on the account.", 404);
     const runtime = resolveDocumentStorageRuntimeFromEnv();
     const key = document.storageReference.startsWith("local-private://") ? document.storageReference.slice("local-private://".length) : "";
     if (!runtime.localPrivateRoot || !key) throw new CollectionsError("This file is stored where the app can't preview it. Open it from the Document Library.", 409);
-    const root = resolve(runtime.localPrivateRoot);
-    const path = resolve(root, normalize(key));
-    if (!path.startsWith(root + sep)) throw new CollectionsError("This document can't be opened.", 400);
+    const root = await realpath(runtime.localPrivateRoot);
+    const path = await realpath(resolve(root, key));
+    const withinRoot = relative(root, path);
+    if (!withinRoot || isAbsolute(withinRoot) || withinRoot === ".." || withinRoot.startsWith(".." + sep)) throw new CollectionsError("This document can't be opened.", 404);
     const bytes = await readFile(path);
     const type = VIEWABLE.has(document.contentType ?? "") ? document.contentType! : "application/octet-stream";
     const name = document.fileName.replace(/["\r\n]/g, "_");

@@ -91,8 +91,9 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections automations and board tasks (d
     const [link] = await openLinks("FAKE-1013");
     const [y, m, d] = addDays(today, 1).split("-");
     const bytes = csvWith(rows => rows.map(row => (row[0] === "FAKE-1013" ? row.map((cell, i) => (i === 23 ? "0" : i === 25 ? "$0.00" : cell)) : row)));
-    const preview = await previewCollectionsImport(ctx.owner, { fileName: `Active Accounts ${Number(m)}-${Number(d)}-${y}.csv`, bytes });
-    await afterImportCommitted(ctx.owner, await commitCollectionsImport(ctx.owner, preview.runId));
+    const clock = new Date(addDays(today, 1) + "T18:00:00Z");
+    const preview = await previewCollectionsImport(ctx.owner, { fileName: `Active Accounts ${Number(m)}-${Number(d)}-${y}.csv`, bytes }, clock);
+    await afterImportCommitted(ctx.owner, await commitCollectionsImport(ctx.owner, preview.runId, clock));
     const closed = await prisma.collectionTaskLink.findUniqueOrThrow({ where: { id: link.id }, include: { task: true } });
     expect(closed.status).toBe("CLOSED");
     expect(closed.openKey).toBeNull();
@@ -119,8 +120,6 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections automations and board tasks (d
 
   it("creates the import reminder once, and closes it when a file is imported", async () => {
     const other = await createCollectionsTestOrg();
-    const role = await prisma.role.upsert({ where: { name: "General Manager" }, update: {}, create: { name: "General Manager" } });
-    await prisma.userRole.create({ data: { userId: other.owner.id, roleId: role.id } });
     const reminder = () => prisma.$transaction(tx => syncImportReminder(tx, other.organizationId, { due: true }));
     expect((await reminder()).created).toBe(true);
     expect((await reminder()).created).toBe(false);

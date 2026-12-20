@@ -153,7 +153,7 @@ function HistoryImport({ onDone, post, busy }: { onDone: () => void; post: (b: R
         </div>
       ) : null}
       <h3>Opening balances</h3>
-      <p className={styles.muted}>For contracts with no entries yet: start each one from the latest DealerCenter import (balance, late fees and other fees). After that, each daily import posts what changed.</p>
+      <p className={styles.muted}>For contracts with no entries yet: start each one from the latest DealerCenter import (balance, late fees and other fees). Daily imports compare balances; they do not create transactions from balance changes.</p>
       <div className={styles.actions}>
         <button disabled={busy} onClick={() => void post({ action: "OPENING_BALANCES", dryRun: true })}>Check opening balances</button>
         <button disabled={busy} onClick={() => void post({ action: "OPENING_BALANCES", dryRun: false })}>Load opening balances</button>

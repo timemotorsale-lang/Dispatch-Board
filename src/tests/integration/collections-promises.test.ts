@@ -20,8 +20,9 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections promises, plans and reported p
       const e = edits[row[0]];
       return e ? row.map((cell, i) => (i === 23 && e.dpd !== undefined ? e.dpd : i === 25 && e.due !== undefined ? e.due : cell)) : row;
     }));
-    const preview = await previewCollectionsImport(ctx.owner, { fileName: `Active Accounts ${Number(m)}-${Number(d)}-${y}.csv`, bytes });
-    await commitCollectionsImport(ctx.owner, preview.runId);
+    const clock = new Date(asOf + "T18:00:00Z");
+    const preview = await previewCollectionsImport(ctx.owner, { fileName: `Active Accounts ${Number(m)}-${Number(d)}-${y}.csv`, bytes }, clock);
+    await commitCollectionsImport(ctx.owner, preview.runId, clock);
   }
 
   beforeAll(async () => {

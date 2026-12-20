@@ -18,13 +18,14 @@ import { MessagesPanel } from "./messages-panel";
 import { PromisesPanel } from "./promises-panel";
 import { RecoveryPanel } from "./recovery-panel";
 import { AccountWorkbook } from "./account-workbook";
+import { FollowUpPanel } from "./account-follow-up-panel";
 import { contactPoints } from "./contact-points";
 import { ChargeOffPanel, ExtensionsAndFeesPanel, SkipPanel } from "./upgrades-panels";
 
 
-type Nav = { from: string; position: number | null; total: number; prevId: string | null; nextId: string | null };
+type Nav = { position: number | null; total: number; backHref: string; prevHref: string | null; nextHref: string | null; scoped: boolean };
 
-const INSURANCE_TONE: Record<string, string> = { VERIFIED: "chipGood", EXPIRING_SOON: "chipWarn", EXPIRED: "chipDanger", MISSING: "chipDanger" };
+const INSURANCE_TONE: Record<string, string> = { VERIFIED: "chipGood", EXPIRING_SOON: "chipWarn", EXPIRED: "chipDanger", MISSING: "chipDanger", NOT_STARTED: "chipWarn" };
 
 export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentSheet = "promise", initialSectionSheet, nav }: {
   d: AccountDetail; u: Awaited<ReturnType<typeof getAccountUpgrades>>; l: Awaited<ReturnType<typeof getAccountLedger>>;
@@ -48,7 +49,6 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
   const collector = d.assignedCollectorName ?? (a.assignedCollectorUserId ? "Staff" : "Unassigned");
   const smsConsents = (d.consents as Array<{ channel: string; status: string; recordedAt: string }>).filter(c => c.channel === "SMS").sort((x, y) => y.recordedAt.localeCompare(x.recordedAt));
   const textsAllowed = smsConsents[0]?.status !== "REVOKED";
-  const qs = (id: string) => `/collections/accounts/${id}?from=${encodeURIComponent(nav.from)}`;
   const go = (next: AccountView, anchor?: string) => {
     setView(next);
     if (anchor) setTimeout(() => document.getElementById(anchor)?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
@@ -65,6 +65,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
     overview: (
       <>
         <MoneyPanel d={d} />
+        <FollowUpPanel d={d} />
         <section className={styles.panel} aria-labelledby="recent-h">
           <h2 id="recent-h">Recent activity</h2>
           {d.timeline.length ? (
@@ -102,14 +103,14 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
   return (
     <>
       <div className={styles.topbar}>
-        <Link href={`/collections/queue?tab=${encodeURIComponent(nav.from)}`}>← Back to queue</Link>
+        <Link href={nav.backHref}>← Back to queue</Link>
         {nav.position ? (
           <span className={styles.actions}>
             <span className={styles.muted}>{nav.position} of {nav.total} in this queue</span>
-            {nav.prevId ? <Link className={styles.button} href={qs(nav.prevId)} aria-label="Previous account">↑ Previous</Link> : null}
-            {nav.nextId ? <Link className={`${styles.button} ${styles.primary}`} href={qs(nav.nextId)} aria-label="Next account">Next account ↓</Link> : null}
+            {nav.prevHref ? <Link className={styles.button} href={nav.prevHref} aria-label="Previous account">↑ Previous</Link> : null}
+            {nav.nextHref ? <Link className={`${styles.button} ${styles.primary}`} href={nav.nextHref} aria-label="Next account">Next account ↓</Link> : null}
           </span>
-        ) : null}
+        ) : nav.scoped ? <span className={styles.muted}>No longer matches this queue. Return to the filtered list to continue.</span> : null}
       </div>
 
       {frozen ? <p className={styles.freeze} role="alert">Bankruptcy freeze: no texts, emails, starter disables, repossession steps or letters. Review with your bankruptcy attorney before doing anything.</p> : null}
@@ -123,7 +124,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
         <div><span className={styles.stripLabel}>Status</span><span className={`${styles.chip} ${dpd >= 30 ? styles.chipDanger : dpd > 0 ? styles.chipWarn : styles.chipGood}`}>{dpd > 0 ? `${dpd} days late` : "Current"}</span><div className={styles.callSub}>{STATUS_LABELS[a.status as AccountStatus] ?? a.status}</div></div>
         <div><span className={styles.stripLabel}>Amount due</span><span className={styles.stripValue}>{formatCents(due)}</span></div>
         <div><span className={styles.stripLabel}>Next due</span><span className={styles.stripValue} style={{ fontSize: 15 }}>{formatDay(d.snapshot?.paymentDueDate)}</span></div>
-        <div><span className={styles.stripLabel}>Insurance</span><span className={`${styles.chip} ${INSURANCE_TONE[insurance] ? styles[INSURANCE_TONE[insurance]] : styles.chipNeutral}`}>{insurance === "NONE" || insurance === "UNKNOWN" ? "Not on file" : label(insurance)}</span></div>
+        <div><span className={styles.stripLabel}>Insurance</span><span className={`${styles.chip} ${INSURANCE_TONE[insurance] ? styles[INSURANCE_TONE[insurance]] : styles.chipNeutral}`}>{insurance === "NONE" ? "Not on file" : insurance === "UNKNOWN" ? "Not verified" : insurance === "NOT_STARTED" ? "Not yet effective" : label(insurance)}</span></div>
       </section>
 
       <div className={styles.actionBar} role="toolbar" aria-label="Account actions">
@@ -132,6 +133,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
         <button type="button" onClick={() => { setLogChannel("CALL_OUT"); goSheet("contact", "log", "log"); }}>Log contact</button>
         {!frozen ? <button type="button" onClick={() => goPayment("promise")}>Promise</button> : null}
         <button type="button" onClick={() => goPayment("payment")}>Customer paid</button>
+        <button type="button" onClick={() => go("overview", "follow-up")}>Follow-up</button>
         <details className={styles.menu}>
           <summary>More actions ▾</summary>
           <div className={styles.menuList}>
@@ -180,6 +182,10 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
                 <small>Do this next</small>
                 <div style={{ fontWeight: 800, fontSize: 18 }}>{next.action}</div>
                 <div className={styles.callSub}>{next.reason}</div>
+                {u.insight?.factors.length ? <details><summary>Risk evidence</summary>
+                  <ul className={styles.timeline}>{u.insight.factors.map(f => <li key={f.key}><strong>+{f.points}</strong> {f.label}: {f.detail}</li>)}</ul>
+                  <small>Rule-based guidance only; verify evidence before decisions.</small>
+                </details> : null}
               </div>
               {score !== null ? (
                 <div>

@@ -1,7 +1,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
-import { QUEUE_TABS, type QueueTab } from "@/features/collections/domain/queue";
+import { describe, expect, it, vi } from "vitest";
+import { QUEUE_TABS, type QueueFacts, type QueueTab } from "@/features/collections/domain/queue";
+import { queueAccountHref } from "@/features/collections/domain/queue-navigation";
 import { QueueScreen } from "@/features/collections/ui/queue-screen";
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 
 const empty = {
   tab: "PAST_DUE" as const,
@@ -30,5 +33,21 @@ describe("working Collections queue", () => {
     expect(html).toContain("collector=worker-1");
     expect(html).toContain("page=3");
     expect(html).toContain("dateField=due");
+    expect(html).toContain("dateField=followup");
+  });
+  it("includes exactly the same queue context in account, log, and text links", () => {
+    const filters = { ...empty.filters, collector: "worker-1", sort: "RISK", dateField: "followup", when: "today" };
+    const facts: QueueFacts = {
+      id: "account-1", buyerName: "Example Test", dealNumber: null, stockNumber: null,
+      vehicleDescription: null, phone: null, accountType: "BHPH", status: "PAST_DUE", bucket: "D15_30",
+      daysPastDue: 16, amountDueCents: 500, assignedCollectorUserId: "worker-1", lastContactAt: null, nextActionAt: null,
+      customerLinked: true, vehicleLinked: true, missingFromImport: false, activeFlags: [], brokenPromise: false,
+      promiseDueToday: false, reportedNotFound: false, insuranceProblem: false, unreadInbound: 0
+    };
+    const html = renderToStaticMarkup(<QueueScreen {...empty} canImport={false} filters={filters} rows={[{ ...facts, reason: { text: "Call", tone: "neutral" } }]} totalRows={800} page={2} pages={2} />);
+    const href = queueAccountHref(facts.id, { ...filters, tab: "PAST_DUE", page: 2 }).replaceAll("&", "&amp;");
+    expect(html).toContain(`href="${href}"`);
+    expect(html).toContain(`href="${href}&amp;view=contact&amp;log=CALL_OUT"`);
+    expect(html).toContain(`href="${href}&amp;view=contact&amp;sheet=message"`);
   });
 });

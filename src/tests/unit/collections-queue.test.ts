@@ -73,6 +73,8 @@ describe("CSV export safety", () => {
     expect(csvCell("Doe, Pat")).toBe('"Doe, Pat"');
     expect(csvCell('say "hi"')).toBe('"say ""hi"""');
     expect(csvCell("=HYPERLINK(1)")).toBe("'=HYPERLINK(1)");
+    expect(csvCell("  =HYPERLINK(1)")).toBe("'  =HYPERLINK(1)");
+    expect(csvCell("a\rb")).toBe('"a\rb"');
     expect(csvCell(null)).toBe("");
   });
 });

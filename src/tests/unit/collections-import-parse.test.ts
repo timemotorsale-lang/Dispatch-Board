@@ -8,6 +8,7 @@ import { dateFromFileName, parseBusinessDate, parseMoneyToCents, parseWholeNumbe
 import { bucketFor, deriveAccountStatus } from "@/features/collections/domain/status";
 import { parseTable, readTable } from "@/features/collections/import/parse";
 import { buildPreview, nameKey, toImportRecord, type ExistingAccount } from "@/features/collections/import/preview";
+import { resolveActiveAccountsDate } from "@/features/collections/import/report-date";
 import { DEALERCENTER_ACTIVE_ACCOUNTS } from "@/features/collections/import/profiles";
 
 const FIXTURES = join(process.cwd(), "src", "features", "collections", "tests", "fixtures");
@@ -43,6 +44,20 @@ describe("money and dates", () => {
     expect(dateFromFileName("Active Accounts Sep. 4 2026.csv")).toBe("2026-09-04");
     expect(dateFromFileName("Active Accounts February 29, 2026.xlsx")).toBeNull();
     expect(dateFromFileName("accounts.csv")).toBeNull();
+  });
+});
+
+describe("Active Accounts report date", () => {
+  const today = "2026-12-20";
+  it("accepts a named date or an explicit date for an undated export", () => {
+    expect(resolveActiveAccountsDate("Active Accounts December 19, 2026.csv", null, today)).toEqual({ date: "2026-12-19", error: null });
+    expect(resolveActiveAccountsDate("Active Accounts (8).csv", today, today)).toEqual({ date: today, error: null });
+  });
+  it("blocks undated, future, invalid and conflicting dates", () => {
+    expect(resolveActiveAccountsDate("Active Accounts (8).csv", null, today).error).toMatch(/no valid report date/);
+    expect(resolveActiveAccountsDate("Active Accounts 12-21-2026.csv", null, today).error).toMatch(/future/);
+    expect(resolveActiveAccountsDate("Active Accounts.csv", "2026-02-30", today).error).toMatch(/valid/);
+    expect(resolveActiveAccountsDate("Active Accounts 12-19-2026.csv", today, today).error).toMatch(/does not match/);
   });
 });
 

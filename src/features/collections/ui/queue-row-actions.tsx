@@ -6,9 +6,8 @@ import { useRouter } from "next/navigation";
 import styles from "./collections.module.css";
 
 /** Call opens the phone dialer, then the account page with the contact log ready; Text opens the texts tab. */
-export function QueueRowActions({ accountId, phone, frozen, callRestricted = false, textRestricted = false, from = "PAST_DUE" }: { accountId: string; phone: string | null; frozen: boolean; callRestricted?: boolean; textRestricted?: boolean; from?: string }) {
+export function QueueRowActions({ href: base, phone, frozen, callRestricted = false, textRestricted = false }: { href: string; phone: string | null; frozen: boolean; callRestricted?: boolean; textRestricted?: boolean }) {
   const router = useRouter();
-  const base = `/collections/accounts/${accountId}?from=${encodeURIComponent(from)}`;
   if (frozen || (callRestricted && textRestricted)) return <div className={styles.iconButtons}><Link className={`${styles.button} ${styles.iconButton}`} href={base}>Open</Link></div>;
   return (
     <div className={styles.iconButtons}>

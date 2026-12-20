@@ -3,6 +3,7 @@ import Link from "next/link";
 
 import { formatCents } from "../domain/money-dates";
 import { QUEUE_DATE_FIELDS, QUEUE_TABS, QUEUE_WHEN, queueDateRange, type QueueFacts, type QueueTab, type QueueWhen } from "../domain/queue";
+import { queueAccountHref } from "../domain/queue-navigation";
 import { chicagoToday } from "../domain/money-dates";
 import { BUCKET_LABELS, BUCKETS, STATUS_LABELS, type AccountStatus } from "../domain/status";
 import styles from "./collections.module.css";
@@ -23,7 +24,9 @@ const QUICK_DATES = [
   { label: "Due this month", dateField: "due", when: "this_month" },
   { label: "Promises this week", dateField: "promise", when: "this_week" },
   { label: "Contacted today", dateField: "contact", when: "today" },
-  { label: "Never contacted", dateField: "contact", when: "never" }
+  { label: "Never contacted", dateField: "contact", when: "never" },
+  { label: "Follow-ups today", dateField: "followup", when: "today" },
+  { label: "Overdue follow-ups", dateField: "followup", when: "before_today" }
 ] as const;
 
 function rangeText(when: string, from: string, to: string) {
@@ -134,7 +137,7 @@ export function QueueScreen({ tab, counts, rows, totalRows, filters, lastImport,
           {rows.map(row => {
             const frozen = row.activeFlags.includes("BANKRUPTCY");
             const urgent = row.reason.tone === "danger";
-            const href = `/collections/accounts/${row.id}?from=${tab}`;
+            const href = queueAccountHref(row.id, { tab, ...filters, page });
             const flags = row.activeFlags.filter(f => FLAG_LABELS[f]);
             return (
               <li key={row.id} className={`${styles.callRow} ${urgent ? styles.callRowUrgent : ""}`}>
@@ -147,7 +150,7 @@ export function QueueScreen({ tab, counts, rows, totalRows, filters, lastImport,
                 <div>{daysChip(row.daysPastDue)}</div>
                 <div style={{ fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{formatCents(row.amountDueCents)}</div>
                 <div className={row.reason.tone === "danger" ? styles.reasonDanger : row.reason.tone === "warning" ? styles.reasonWarn : styles.reasonNeutral}>{row.reason.text}</div>
-                <QueueRowActions accountId={row.id} phone={row.phone} frozen={frozen} callRestricted={row.activeFlags.includes("ATTORNEY_REPRESENTED") || (row.activeFlags.includes("CONTACT_RESTRICTED") && (!row.activeFlagScopes?.length || row.activeFlagScopes.some(s => ["NO_CONTACT", "ATTORNEY_ONLY", "NO_CALL"].includes(s))))} textRestricted={row.activeFlags.includes("ATTORNEY_REPRESENTED") || (row.activeFlags.includes("CONTACT_RESTRICTED") && (!row.activeFlagScopes?.length || row.activeFlagScopes.some(s => ["NO_CONTACT", "ATTORNEY_ONLY", "NO_TEXT"].includes(s))))} from={tab} />
+                <QueueRowActions href={href} phone={row.phone} frozen={frozen} callRestricted={row.activeFlags.includes("ATTORNEY_REPRESENTED") || (row.activeFlags.includes("CONTACT_RESTRICTED") && (!row.activeFlagScopes?.length || row.activeFlagScopes.some(s => ["NO_CONTACT", "ATTORNEY_ONLY", "NO_CALL"].includes(s))))} textRestricted={row.activeFlags.includes("ATTORNEY_REPRESENTED") || (row.activeFlags.includes("CONTACT_RESTRICTED") && (!row.activeFlagScopes?.length || row.activeFlagScopes.some(s => ["NO_CONTACT", "ATTORNEY_ONLY", "NO_TEXT"].includes(s))))} />
               </li>
             );
           })}

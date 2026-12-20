@@ -2,7 +2,7 @@
 
 import { useCallback, useMemo, useState, type FormEvent } from "react";
 
-import { formatCents } from "../domain/money-dates";
+import { chicagoToday, formatCents } from "../domain/money-dates";
 import { BUCKET_LABELS, BUCKETS, type Bucket } from "../domain/status";
 import styles from "./collections.module.css";
 import { formatDay } from "../domain/account-ref";
@@ -10,7 +10,7 @@ import { formatDay } from "../domain/account-ref";
 type Summary = { totalRows: number; created: number; updated: number; unchanged: number; needsReview: number; errors: number; missing: number; totalBalanceCents: number; bucketCounts: Record<Bucket, number> };
 type Issue = { rowNumber: number | null; message: string };
 type PreviewRow = { rowNumber: number; externalAccountId: string; buyerName: string; dealNumber: string | null; stockNumber: string | null; daysPastDue: number; amountDueCents: number; totalBalanceCents: number; bucket: Bucket; change: "NEW" | "UPDATED" | "UNCHANGED"; needsReview: boolean; reviewReasons: string[] };
-type Preview = { id: string; status: string; fileName: string; asOfDate: string; summary: Summary | null; errors: Issue[]; unknownColumns: string[]; rows: PreviewRow[]; missing: Array<{ id: string; externalAccountId: string; buyerNameRaw: string; dealNumber: string | null }> };
+type Preview = { id: string; fileStored: boolean; status: string; fileName: string; asOfDate: string; summary: Summary | null; errors: Issue[]; unknownColumns: string[]; rows: PreviewRow[]; missing: Array<{ id: string; externalAccountId: string; buyerNameRaw: string; dealNumber: string | null }> };
 export type ImportRunSummary = { id: string; fileName: string; status: string; asOfDate: string | null; createdAt: string; totalRows: number; createdCount: number; updatedCount: number; needsReviewCount: number; errorCount: number; missingCount: number; totalBalanceCents: number; fileStored: boolean };
 
 async function readJson<T>(response: Response): Promise<T> {
@@ -35,6 +35,7 @@ export function ImportScreen({ initialRuns }: { initialRuns: ImportRunSummary[] 
   const [notice, setNotice] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [filter, setFilter] = useState<(typeof FILTERS)[number]["key"]>("ALL");
+  const [issuePage, setIssuePage] = useState(1);
   const [runs, setRuns] = useState<ImportRunSummary[]>(initialRuns);
 
   const loadRuns = useCallback(async () => {
@@ -45,7 +46,7 @@ export function ImportScreen({ initialRuns }: { initialRuns: ImportRunSummary[] 
   async function upload(event: FormEvent) {
     event.preventDefault();
     if (!file) { setError("Choose the DealerCenter file first."); return; }
-    setBusy(true); setError(""); setNotice(""); setPreview(null);
+    setBusy(true); setError(""); setNotice(""); setPreview(null); setFilter("ALL"); setIssuePage(1);
     try {
       const form = new FormData();
       form.set("file", file);
@@ -57,8 +58,15 @@ export function ImportScreen({ initialRuns }: { initialRuns: ImportRunSummary[] 
     finally { setBusy(false); }
   }
 
+  async function openPreview(runId: string) {
+    setBusy(true); setError(""); setNotice(""); setFilter("ALL"); setIssuePage(1);
+    try { setPreview(await readJson<Preview>(await fetch(`/api/collections/import/${runId}`, { cache: "no-store" }))); }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  }
+
   async function commit() {
-    if (!preview) return;
+    if (!preview || preview.errors.length || preview.status !== "PREVIEW") return;
     setBusy(true); setError("");
     try {
       const result = await readJson<{ created: number; updated: number; unchanged: number; needsReview: number; missing: number; dmsPromisesCreated: number }>(await fetch(`/api/collections/import/${preview.id}/commit`, { method: "POST" }));
@@ -98,9 +106,9 @@ export function ImportScreen({ initialRuns }: { initialRuns: ImportRunSummary[] 
             <input type="file" accept=".xlsx,.csv" onChange={event => setFile(event.target.files?.[0] ?? null)} />
           </label>
           <label>
-            Data as of (optional)
-            <input type="date" value={asOfDate} onChange={event => setAsOfDate(event.target.value)} />
-            <small>Leave empty to use the date in the file name, or today.</small>
+            Data as of (required if not dated in file name)
+            <input type="date" max={chicagoToday()} value={asOfDate} onChange={event => setAsOfDate(event.target.value)} />
+            <small>Use the actual report date. Leave empty only if the file name contains that date.</small>
           </label>
           <div className={`${styles.actions} ${styles.wide}`}>
             <button className={styles.primary} type="submit" disabled={busy || !file}>{busy ? "Working…" : "Upload and preview"}</button>
@@ -111,17 +119,24 @@ export function ImportScreen({ initialRuns }: { initialRuns: ImportRunSummary[] 
       {preview ? (
         <section className={styles.panel} aria-labelledby="preview-heading">
           <h2 id="preview-heading">2. Check the preview: {preview.fileName}</h2>
-          <p className={styles.muted}>Data as of {formatDay(preview.asOfDate)}. {preview.status === "FAILED" ? "This file can't be imported." : "Compare the account count and total balance with DealerCenter before confirming."}</p>
+          <p className={styles.muted}>{preview.status === "FAILED" ? "This report cannot update Collections." : <>Data as of {formatDay(preview.asOfDate)}. Compare the account count and total balance with DealerCenter before confirming.</>}</p>
           {preview.errors.length ? (
             <div className={styles.warning} role="alert">
-              <strong>{preview.status === "FAILED" ? "Import blocked." : preview.errors.length + " row issue(s) found."}</strong>{" "}
-              {preview.status === "FAILED" ? "No accounts were changed." : "Rows with problems are skipped."}
-              <ul>{preview.errors.slice(0, 20).map((issue, i) => <li key={i}>{issue.message}</li>)}</ul>
-              {preview.errors.length > 20 ? <p>…and {preview.errors.length - 20} more.</p> : null}
+              <strong>Import blocked: {preview.errors.length} issue(s).</strong>{" "}
+              No accounts were changed. Correct these rows in DealerCenter, export the complete report again, and upload it for a new preview. Invalid rows and duplicate account IDs cannot update balances or mark accounts missing. Only use a complete, unfiltered Active Accounts export.
+              <ul>{preview.errors.slice((issuePage - 1) * 20, issuePage * 20).map((issue, i) => <li key={i}>{issue.message}</li>)}</ul>
+              {preview.errors.length > 20 ? <div className={styles.actions}>
+                <button type="button" disabled={issuePage === 1} onClick={() => setIssuePage(p => p - 1)}>Previous issues</button>
+                <span>Page {issuePage} of {Math.ceil(preview.errors.length / 20)}</span>
+                <button type="button" disabled={issuePage * 20 >= preview.errors.length} onClick={() => setIssuePage(p => p + 1)}>Next issues</button>
+              </div> : null}
             </div>
           ) : null}
+          {preview.status !== "FAILED" && !preview.fileStored ? <p className={styles.warning}>The original was not saved in private storage. Keep the source export securely for audit; ask the administrator to check document storage.</p> : null}
+          {preview.fileStored ? <p><a href={`/api/collections/import/${preview.id}/original`}>Download original report</a></p> : null}
           {preview.status !== "FAILED" && preview.unknownColumns.length ? <p className={styles.muted}>Extra columns ignored: {preview.unknownColumns.join(", ")}.</p> : null}
-          {preview.summary ? (
+          {preview.status === "PREVIEW" && preview.errors.length ? <button type="button" disabled={busy} onClick={cancel}>Cancel blocked preview</button> : null}
+          {preview.summary && !preview.errors.length ? (
             <>
               <div className={styles.tiles}>
                 <div className={styles.tile}>Accounts<strong>{preview.summary.totalRows}</strong></div>
@@ -168,7 +183,7 @@ export function ImportScreen({ initialRuns }: { initialRuns: ImportRunSummary[] 
                 {rows.length === 0 ? <p className={styles.empty}>No rows in this view.</p> : null}
               </div>
               <div className={styles.actions}>
-                <button type="button" className={styles.primary} disabled={busy || preview.status !== "PREVIEW"} onClick={commit}>{busy ? "Saving…" : "Confirm import"}</button>
+                <button type="button" className={styles.primary} disabled={busy || preview.status !== "PREVIEW" || preview.errors.length > 0} onClick={commit}>{busy ? "Saving…" : "Confirm import"}</button>
                 <button type="button" disabled={busy || preview.status !== "PREVIEW"} onClick={cancel}>Cancel</button>
               </div>
             </>
@@ -182,12 +197,17 @@ export function ImportScreen({ initialRuns }: { initialRuns: ImportRunSummary[] 
           <div className={styles.tableWrap}>
             <table className={styles.table}>
               <caption className={styles.srOnly}>Recent imports</caption>
-              <thead><tr><th>Data as of</th><th>File</th><th>Status</th><th className={styles.num}>Accounts</th><th className={styles.num}>Balance</th><th className={styles.num}>Needs review</th><th className={styles.num}>Not in file</th></tr></thead>
+              <thead><tr><th>Data as of</th><th>File</th><th>Status</th><th className={styles.num}>Rows</th><th className={styles.num}>Balance</th><th className={styles.num}>Needs review</th><th className={styles.num}>Not in file</th></tr></thead>
               <tbody>
                 {runs.map(run => (
                   <tr key={run.id}>
-                    <td>{formatDay(run.asOfDate)}</td>
-                    <td>{run.fileName}</td>
+                    <td>{run.status === "FAILED" ? "Not applied" : formatDay(run.asOfDate)}</td>
+                    <td>{run.fileName}
+                      <div className={styles.actions}>
+                        {run.status === "FAILED" || run.status === "PREVIEW" ? <button type="button" disabled={busy} onClick={() => void openPreview(run.id)}>{run.status === "FAILED" ? "View issues" : "Resume preview"}</button> : null}
+                        {run.fileStored ? <a href={`/api/collections/import/${run.id}/original`}>Original report</a> : run.status === "COMMITTED" ? <small>Original not saved</small> : null}
+                      </div>
+                    </td>
                     <td><span className={`${styles.badge} ${run.status === "COMMITTED" ? styles.badgeGood : run.status === "FAILED" ? styles.badgeBad : ""}`}>{run.status.toLowerCase()}</span></td>
                     <td className={styles.num}>{run.totalRows}</td>
                     <td className={styles.num}>{formatCents(run.totalBalanceCents)}</td>

@@ -1,4 +1,4 @@
-import { parseQueueDateFilters, QUEUE_TABS, type QueueTab } from "@/features/collections/domain/queue";
+import { parseQueueContext } from "@/features/collections/domain/queue-navigation";
 import { getAssignedStaffQueue, getQueue } from "@/features/collections/server/account-service";
 import { CollectionsError, collectionsQueueRestriction, hasCollectionsPermission } from "@/features/collections/config/permissions";
 import { requireCurrentUser } from "@/server/auth/current-user";
@@ -34,11 +34,8 @@ export default async function CollectionsQueuePage({ searchParams }: { searchPar
   }
   const query = (await searchParams) ?? {};
   const value = (key: string) => (typeof query[key] === "string" ? (query[key] as string) : "");
-  const dates = parseQueueDateFilters(value);
-  // A date search on its own looks at every open account (current ones too), unless a tab was picked.
-  const tab = QUEUE_TABS.some(item => item.key === value("tab")) ? (value("tab") as QueueTab) : dates.dateField && dates.when ? "ALL" : "PAST_DUE";
-  const filters = { bucket: value("bucket"), type: value("type"), q: value("q"), status: value("status"), collector: value("collector"), sort: value("sort") === "RISK" ? "RISK" : "", ...dates };
-  const queue = await getQueue(user, { tab, bucket: filters.bucket as never, type: filters.type as never, q: filters.q, status: filters.status, collector: filters.collector, page: Number(value("page")) || 1, sort: filters.sort as "" | "RISK", ...dates }).catch((error: unknown) => {
+  const { tab, page, ...filters } = parseQueueContext(value);
+  const queue = await getQueue(user, { tab, page, ...filters }).catch((error: unknown) => {
     if (!(error instanceof CollectionsError) || error.status !== 403) throw error;
     return error.message;
   });

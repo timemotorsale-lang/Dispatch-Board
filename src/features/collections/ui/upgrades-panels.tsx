@@ -9,6 +9,7 @@ import { formValues, Panel, useAccountAction, type AccountDetail } from "./accou
 import { formatWhen, label } from "./client-api";
 import styles from "./collections.module.css";
 import { formatDay } from "../domain/account-ref";
+import { PostingEvidenceControl } from "./posting-verification";
 
 type Upgrades = Awaited<ReturnType<typeof getAccountUpgrades>>;
 
@@ -70,7 +71,7 @@ export function ExtensionsAndFeesPanel({ d, u }: { d: AccountDetail; u: Upgrades
                   <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy}>Save decision</button></div>
                 </form>
               ) : null}
-              {u.canApproveMoney && e.status === "APPROVED" ? <div className={styles.actions}><button disabled={busy} onClick={() => void run("MARK_EXTENSION_APPLIED", { requestId: e.id })}>Entered in DealerCenter: mark applied</button></div> : null}
+              {["APPROVED", "APPLIED"].includes(e.status) ? <PostingEvidenceControl accountId={d.account.id} kind="extension" recordId={e.id} status={e.status} canVerify={u.canApproveMoney} evidence={u.postingEvidence["extension:" + e.id]} /> : null}
             </li>
           ))}
         </ul>
@@ -98,7 +99,8 @@ export function ExtensionsAndFeesPanel({ d, u }: { d: AccountDetail; u: Upgrades
                   <button className={styles.primary} disabled={busy}>Save</button>
                 </form>
               ) : null}
-              {u.canApproveMoney && a.status === "APPROVED" ? <div className={styles.actions}><button disabled={busy} onClick={() => void run("MARK_ADJUSTMENT_POSTED", { adjustmentId: a.id })}>Posted in DealerCenter</button></div> : null}
+              {(["APPROVED", "POSTED_IN_DMS", "CONFIRMED_BY_IMPORT"].includes(a.status) || (a.status === "NOT_FOUND_IN_IMPORT" && u.postingEvidence["adjustment:" + a.id])) ? <PostingEvidenceControl accountId={d.account.id} kind="adjustment" recordId={a.id} status={a.status} canVerify={u.canApproveMoney} evidence={u.postingEvidence["adjustment:" + a.id]} /> : null}
+              {a.status === "NOT_FOUND_IN_IMPORT" ? <PostingEvidenceControl accountId={d.account.id} kind="adjustment-review" recordId={a.id} status={a.status} canVerify={u.canApproveMoney} evidence={u.postingEvidence["adjustment-review:" + a.id]} /> : null}
             </li>
           ))}
         </ul>
@@ -144,7 +146,8 @@ export function SkipPanel({ d, u }: { d: AccountDetail; u: Upgrades }) {
 export function ChargeOffPanel({ d, u }: { d: AccountDetail; u: Upgrades }) {
   const paymentRequests = useRef(new Map<string, string>());
   const { busy, run, feedback } = useAccountAction(d.account.id);
-  const soldOrReturned = (d.repoCases as Array<{ status: string }>).some(c => ["SENT_TO_AUCTION", "RETURNED_TO_INVENTORY"].includes(c.status));
+  const latestSaleCase = (d.repoCases as Array<{ id: string; status: string; outcomeAt: string | null }>).filter(c => ["SENT_TO_AUCTION", "RETURNED_TO_INVENTORY"].includes(c.status)).sort((a, b) => (b.outcomeAt ?? "").localeCompare(a.outcomeAt ?? ""))[0];
+  const soldOrReturned = Boolean(latestSaleCase);
   const relevant = soldOrReturned || u.chargeOffs.length > 0 || u.recoveryOutcomes.length > 0 || d.account.daysPastDue >= u.chargeOffMinDaysPastDue;
   if (!relevant) return null;
   const openChargeOff = u.chargeOffs.find(c => c.status === "REQUESTED" || c.status === "APPROVED");
@@ -153,9 +156,9 @@ export function ChargeOffPanel({ d, u }: { d: AccountDetail; u: Upgrades }) {
       {feedback}
       <p className={styles.muted}>Deficiency and surplus notices follow Minnesota rules: confirm with your attorney before contacting the customer about money owed after a repossession.</p>
       {u.recoveryOutcomes.map(o => (
-        <p key={o.id}>Repo sale {formatCents(o.salePriceCents)} · costs {formatCents(o.costsCents)} · balance then {formatCents(o.balanceAtRepoCents)} → <strong>{o.deficiencyCents >= 0 ? `deficiency ${formatCents(o.deficiencyCents)}` : `surplus ${formatCents(-o.deficiencyCents)}`}</strong> ({formatWhen(o.createdAt)})</p>
+        <div key={o.id}><p>Repo sale {formatCents(o.salePriceCents)} · costs {formatCents(o.costsCents)} · balance then {formatCents(o.balanceAtRepoCents)} → <strong>{o.deficiencyCents >= 0 ? `deficiency ${formatCents(o.deficiencyCents)}` : `surplus ${formatCents(-o.deficiencyCents)}`}</strong> ({formatWhen(o.createdAt)})</p><PostingEvidenceControl accountId={d.account.id} kind="recovery" recordId={o.id} status="RECORDED" canVerify={u.canApproveMoney} evidence={u.postingEvidence["recovery:" + o.id]} /></div>
       ))}
-      {u.canApproveMoney && soldOrReturned ? (
+      {u.canApproveMoney && latestSaleCase && !u.recoveryOutcomes.some(o => o.repoCaseId === latestSaleCase.id) ? (
         <details><summary>Record the sale and costs</summary>
           <form className={styles.form} onSubmit={event => void run("RECORD_RECOVERY_OUTCOME", formValues(event))}>
             <label>Sale price ($)<input name="salePrice" inputMode="decimal" required /></label>
@@ -181,7 +184,8 @@ export function ChargeOffPanel({ d, u }: { d: AccountDetail; u: Upgrades }) {
           ) : null}
           {c.status === "APPROVED" ? (
             <>
-              {c.payments.length ? <ul>{c.payments.map(p => <li key={p.id}>{formatCents(p.amountCents)} on {formatDay(p.receivedDate)} ({label(p.method)})</li>)}</ul> : null}
+              <PostingEvidenceControl accountId={d.account.id} kind="chargeoff" recordId={c.id} status={c.status} canVerify={u.canApproveMoney} evidence={u.postingEvidence["chargeoff:" + c.id]} />
+              {c.payments.length ? <ul>{c.payments.map(p => <li key={p.id}>{formatCents(p.amountCents)} on {formatDay(p.receivedDate)} ({label(p.method)}) <PostingEvidenceControl accountId={d.account.id} kind="recovery-payment" recordId={p.id} status="RECORDED" canVerify={u.canApproveMoney} evidence={u.postingEvidence["recovery-payment:" + p.id]} /></li>)}</ul> : null}
               {u.canApproveMoney ? (
                 <form className={styles.actions} onSubmit={event => { const f = event.currentTarget; const requestId = paymentRequests.current.get(c.id) ?? crypto.randomUUID(); paymentRequests.current.set(c.id, requestId); void run("RECORD_RECOVERY_PAYMENT", { chargeOffId: c.id, ...formValues(event), requestId }, () => { paymentRequests.current.delete(c.id); f.reset(); }); }}>
                   <label>Recovery payment ($)<input name="amount" inputMode="decimal" required /></label>

@@ -34,8 +34,16 @@ export async function generateDailyCarryoverForBoardDate(boardDate: string, boar
   }
   let createdCount = 0;
   let skippedCount = 0;
+  // A Collections reminder already has a persistent account/task link and follows
+  // the collector in active work. Cloning it would create an unlinked duplicate
+  // that could survive cancellation or completion of its authoritative task.
+  const carryoverIds = [...new Set([...latestByUser.values()].flatMap(report => readCarryover(report.sourceSnapshot).map(item => item.id)))];
+  const scheduledFollowUps = new Set(carryoverIds.length ? (await prisma.collectionTaskLink.findMany({
+    where: { taskId: { in: carryoverIds }, reason: "SCHEDULED_FOLLOW_UP" }, select: { taskId: true }
+  })).map(link => link.taskId) : []);
   for (const report of latestByUser.values()) {
     for (const item of readCarryover(report.sourceSnapshot)) {
+      if (scheduledFollowUps.has(item.id)) { skippedCount += 1; continue; }
       const existing = await prisma.task.findUnique({ where: { boardDayId_carryoverSourceTaskId: { boardDayId, carryoverSourceTaskId: item.id } }, select: { id: true } });
       if (existing) { skippedCount += 1; continue; }
       const blocked = item.status === TaskStatus.BLOCKED || item.status === TaskStatus.WAITING_ON_APPROVAL || item.status === TaskStatus.WAITING_ON_PARTS;

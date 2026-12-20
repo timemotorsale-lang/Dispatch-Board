@@ -7,6 +7,7 @@ import type { getInbox } from "../server/messaging-service";
 import { useAccountAction } from "./account-workspace";
 import { formatWhen, label } from "./client-api";
 import styles from "./collections.module.css";
+import { InboxAttachments } from "./inbox-attachments";
 
 type Inbox = Awaited<ReturnType<typeof getInbox>>;
 
@@ -77,7 +78,7 @@ function Thread({ inbox }: { inbox: Inbox }) {
             <span className={styles.bubbleMeta}>{m.direction === "in" ? "Customer" : "Us"} · {formatWhen(m.at)}{m.status ? ` · ${label(m.status)}` : ""}</span>
             <div className={styles.bubble}>
               <span style={{ whiteSpace: "pre-wrap" }}>{m.body}</span>
-              {m.media ? <><br /><span className={styles.badge}>{m.media} photo{m.media === 1 ? "" : "s"} attached</span></> : null}
+              <InboxAttachments attachments={m.attachments ?? []} accountId={selected.accountId} sendingMode={inbox.sendingMode} />
             </div>
             {m.blockedReason ? <span className={styles.error} style={{ display: "block", marginTop: 4 }}>Blocked: {m.blockedReason}</span> : null}
           </li>

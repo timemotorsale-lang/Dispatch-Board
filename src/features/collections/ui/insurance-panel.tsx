@@ -5,16 +5,22 @@ import { useState } from "react";
 import { formValues, Panel, useAccountAction, type AccountDetail } from "./account-workspace";
 import { formatWhen, label, uploadAccountDocument } from "./client-api";
 import styles from "./collections.module.css";
+import { formatDay } from "../domain/account-ref";
+import { chicagoToday } from "../domain/money-dates";
 
 type Prefill = { carrier?: string | null; policyNumber?: string | null; effectiveDate?: string | null; expirationDate?: string | null; lienholderListed?: boolean | null; notes?: string[]; unavailable?: string };
 
-const BADGE: Record<string, string> = { VERIFIED: "badgeGood", EXPIRED: "badgeBad", MISSING: "badgeBad", EXPIRING_SOON: "badgeWarn" };
+const BADGE: Record<string, string> = { VERIFIED: "badgeGood", EXPIRED: "badgeBad", MISSING: "badgeBad", EXPIRING_SOON: "badgeWarn", NOT_STARTED: "badgeWarn" };
 
 /** Account page: current insurance, add proof (with optional card reading), verify, mark missing. */
 export function InsurancePanel({ d, part }: { d: AccountDetail; part: "policy" | "proof" | "missing" }) {
   const { busy, run, feedback, setError } = useAccountAction(d.account.id);
   const ins = d.insurance;
   const status: string = ins?.effectiveStatus ?? "UNKNOWN";
+  const importedStatus = d.snapshot?.dmsInsuranceStatus;
+  const importedDate = d.snapshot?.asOfDate;
+  const canVerify = ins && ins.status !== "VERIFIED" && !["EXPIRED", "MISSING", "NOT_STARTED"].includes(status) && ins.proofDocumentId;
+  const importedProblem = ["EXPIRED", "MISSING", "CANCELLED", "LAPSED"].includes(String(importedStatus ?? "").trim().toUpperCase());
   const [proofId, setProofId] = useState("");
   const [proofName, setProofName] = useState("");
   const [reading, setReading] = useState(false);
@@ -48,21 +54,27 @@ export function InsurancePanel({ d, part }: { d: AccountDetail; part: "policy" |
       {feedback}
       {part === "policy" ? <>
       <div className={styles.card}>
-        <p><span className={`${styles.badge} ${BADGE[status] ? styles[BADGE[status]] : ""}`}>{status === "UNKNOWN" ? (ins && ins.status !== "MISSING" ? "Not verified yet" : "Nothing on file") : label(status)}</span></p>
+        <p><span className={`${styles.badge} ${BADGE[status] ? styles[BADGE[status]] : ""}`}>{status === "UNKNOWN" ? (ins && ins.status !== "MISSING" ? "Not verified yet" : "Nothing on file") : status === "NOT_STARTED" ? "Not yet effective" : label(status)}</span></p>
         {ins && ins.status !== "MISSING" ? (
           <dl className={styles.dl}>
             <dt>Carrier</dt><dd>{ins.carrier ?? "—"}</dd>
             <dt>Policy</dt><dd>{ins.policyNumber ?? "—"}</dd>
-            <dt>Dates</dt><dd>{ins.effectiveDate ?? "?"} to {ins.expirationDate ?? "?"}</dd>
+            <dt>Dates</dt><dd>{formatDay(ins.effectiveDate)} to {formatDay(ins.expirationDate)}</dd>
+            <dt>Recorded</dt><dd>{formatWhen(ins.createdAt)} · {label(ins.source)}</dd>
             <dt>Lienholder listed</dt><dd>{ins.lienholderListed === true ? "Yes" : ins.lienholderListed === false ? "No" : "Not checked"}</dd>
             <dt>Proof</dt><dd>{ins.proofFileName ? <a href={`/api/collections/accounts/${encodeURIComponent(d.account.id)}/documents/${encodeURIComponent(ins.proofDocumentId)}`} target="_blank" rel="noreferrer">{ins.proofFileName}</a> : "No proof uploaded"}</dd>
             <dt>Verified</dt><dd>{ins.verifiedAt ? formatWhen(ins.verifiedAt) : "No"}</dd>
           </dl>
         ) : ins ? <p>Marked missing: {ins.notes}</p> : null}
-        {d.snapshot?.dmsInsuranceStatus ? <p className={styles.muted}>DealerCenter says: {d.snapshot.dmsInsuranceStatus} (for reference only)</p> : null}
+        {status === "NOT_STARTED" ? <p className={styles.warning}>This policy has not started. Confirm coverage for today before treating it as current.</p> : null}
+        {ins && status !== "MISSING" && !ins.proofDocumentId ? <p className={styles.warning}>No proof attached. Use Add proof before asking a manager to verify coverage.</p> : null}
+        {canVerify && !d.permissions?.isAdmin ? <p className={styles.muted}>Awaiting manager verification.</p> : null}
+        <p className={styles.muted}>DealerCenter report: {importedStatus || "No insurance status supplied"}{importedDate ? ` as of ${formatDay(importedDate)}` : ""}. Imported status is not verified proof.</p>
+        {importedDate && importedDate < chicagoToday() ? <p className={styles.muted}>This is an earlier report, not today&apos;s coverage confirmation.</p> : null}
+        {importedProblem && ins?.status === "VERIFIED" && !["EXPIRED", "NOT_STARTED"].includes(status) ? <p className={styles.warning}>The imported report and verified Collections policy disagree. Review the source records before taking action.</p> : null}
       </div>
 
-      {d.permissions?.isAdmin && ins && ins.status !== "VERIFIED" && ins.status !== "MISSING" && ins.proofDocumentId ? (
+      {d.permissions?.isAdmin && canVerify ? (
         <form className={styles.form} onSubmit={event => void run("VERIFY_INSURANCE", { recordId: ins.id, ...formValues(event) })}>
           <label className={styles.wide}><input type="checkbox" name="lienholderConfirmed" value="true" required /> I checked the proof: the dealership is listed as lienholder / loss payee, and the dates are right.</label>
           <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy}>Mark verified</button></div>
@@ -75,15 +87,16 @@ export function InsurancePanel({ d, part }: { d: AccountDetail; part: "policy" |
       {d.textedPhotos?.length ? (
         <div className={styles.actions}>
           <span className={styles.muted}>Photos the customer texted:</span>
+          {!d.canDownloadTextedPhotos && d.textedPhotos.some((p: { savedDocumentId: string | null }) => !p.savedDocumentId) ? <p className={styles.muted}>Provider downloads are off in this mode. Use an already saved photo or upload proof below.</p> : null}
           {d.textedPhotos.map((p: { inboundMessageId: string; mediaIndex: number; receivedAt: string; savedDocumentId: string | null }) => (
-            <button key={`${p.inboundMessageId}-${p.mediaIndex}`} type="button" disabled={busy}
+            <button key={`${p.inboundMessageId}-${p.mediaIndex}`} type="button" disabled={busy || (!p.savedDocumentId && !d.canDownloadTextedPhotos)}
               onClick={async () => { if (p.savedDocumentId) { setProofId(p.savedDocumentId); setProofName(`texted photo ${formatWhen(p.receivedAt)}`); return; } const r = await run("SAVE_TEXTED_PHOTO", { inboundMessageId: p.inboundMessageId, mediaIndex: p.mediaIndex }) as { documentId?: string } | null; if (r?.documentId) { setProofId(r.documentId); setProofName(`texted photo ${formatWhen(p.receivedAt)}`); } }}>
               Use photo from {formatWhen(p.receivedAt)}
             </button>
           ))}
         </div>
       ) : null}
-      <form className={styles.form} onSubmit={event => { event.preventDefault(); void run("ADD_INSURANCE", { ...form, proofDocumentId: proofId, source: proofId ? "CARD_PHOTO" : "PHONE", notes: new FormData(event.currentTarget).get("notes") }, reset); }}>
+      <form className={styles.form} onSubmit={event => { event.preventDefault(); const element = event.currentTarget; void run("ADD_INSURANCE", { ...form, proofDocumentId: proofId, source: proofId ? "CARD_PHOTO" : "PHONE", notes: new FormData(event.currentTarget).get("notes") }, () => { reset(); element.reset(); }); }}>
         <label className={styles.wide}>Card photo or insurer document (PDF, JPEG or PNG)
           <input type="file" accept="application/pdf,image/jpeg,image/png" disabled={reading} onChange={e => void upload(e.target.files?.[0], (e.currentTarget.form?.elements.namedItem("readCard") as HTMLInputElement | null)?.checked ?? false)} />
         </label>

@@ -21,6 +21,7 @@ import { checkSendRules, classifyInbound, firstNameFrom, isWithinSendWindow, nex
 import { addDays, chicagoDateTime, chicagoToday, dateOnly, formatCents, maskPhone, toE164, toYmd } from "../domain/money-dates";
 import type { CollectionsSettings, MessageRuleKey } from "../domain/settings";
 import { effectiveInsuranceStatus } from "../domain/tasks";
+import { inboundAttachmentCount, inboundAttachmentIds, inboxAttachments, type InboxAttachment } from "../domain/inbox-attachments";
 import { collectionsAccess, recordAccountEvent, type CollectionsAccess } from "./access";
 import { findAccount, text, visibilityWhere } from "./account-service";
 import { loadCollectionsSettings } from "./settings-store";
@@ -231,7 +232,7 @@ export async function queueAutomaticMessages(db: Db, organizationId: string, set
   const ids = accounts.map(a => a.id);
   const [promises, insurance, priorInsuranceMsgs] = await Promise.all([
     db.paymentPromise.findMany({ where: { organizationId, accountId: { in: ids }, status: "OPEN", promisedDate: dateOnly(addDays(today, -rules.PROMISE_REMINDER.dayOffset)) }, select: { id: true, accountId: true, promisedAmountCents: true, promisedDate: true } }),
-    db.insuranceRecord.findMany({ where: { organizationId, accountId: { in: ids } }, orderBy: { createdAt: "desc" }, distinct: ["accountId"], select: { id: true, accountId: true, status: true, expirationDate: true, createdAt: true } }),
+    db.insuranceRecord.findMany({ where: { organizationId, accountId: { in: ids } }, orderBy: { createdAt: "desc" }, distinct: ["accountId"], select: { id: true, accountId: true, status: true, effectiveDate: true, expirationDate: true, createdAt: true } }),
     db.outboundMessage.findMany({ where: { organizationId, automationRuleKey: "INSURANCE_NEEDED", status: { not: "BLOCKED" } }, select: { accountId: true, createdAt: true, dedupeKey: true } })
   ]);
 
@@ -254,7 +255,7 @@ export async function queueAutomaticMessages(db: Db, organizationId: string, set
     }
     const ins = insurance.find(r => r.accountId === account.id);
     if (rules.INSURANCE_NEEDED.enabled && ins) {
-      const status = effectiveInsuranceStatus({ status: ins.status, expirationDate: toYmd(ins.expirationDate) }, today, settings.insuranceExpiringSoonDays);
+      const status = effectiveInsuranceStatus({ status: ins.status, effectiveDate: toYmd(ins.effectiveDate), expirationDate: toYmd(ins.expirationDate) }, today, settings.insuranceExpiringSoonDays);
       if (status === "EXPIRED" || status === "MISSING") {
         // First request, then every N days (setting, default 7), at most 3 times per insurance record.
         const prior = priorInsuranceMsgs.filter(m => m.accountId === account.id && m.dedupeKey?.includes(`:${ins.id}:`));
@@ -419,7 +420,7 @@ export async function getInbox(actor: AuthenticatedUser | null, query: { thread?
   const inbound = await prisma.inboundMessage.findMany({
     where: { organizationId: access.organizationId, ...(Object.keys(visible).length ? { OR: [{ accountId: null }, { account: { is: visible } }] } : {}) },
     orderBy: { receivedAt: "desc" }, take: 1000,
-    select: { id: true, accountId: true, from: true, body: true, receivedAt: true, readAt: true, keyword: true, account: { select: { buyerNameRaw: true, dealNumber: true, customer: { select: { displayName: true } } } } }
+    select: { id: true, accountId: true, from: true, body: true, receivedAt: true, readAt: true, keyword: true, mediaDocumentIds: true, account: { select: { buyerNameRaw: true, dealNumber: true, customer: { select: { displayName: true } } } } }
   });
   const threads = new Map<string, { key: string; accountId: string | null; title: string; subtitle: string; lastAt: string; lastText: string; unread: number }>();
   for (const m of inbound) {
@@ -430,20 +431,27 @@ export async function getInbox(actor: AuthenticatedUser | null, query: { thread?
       key, accountId: m.accountId,
       title: m.account ? m.account.customer?.displayName ?? m.account.buyerNameRaw : `Unknown number ${maskPhone(m.from)}`,
       subtitle: m.account ? `Deal ${m.account.dealNumber ?? "—"}` : "Not matched to an account",
-      lastAt: m.receivedAt.toISOString(), lastText: m.body.slice(0, 120), unread: m.readAt ? 0 : 1
+      lastAt: m.receivedAt.toISOString(), lastText: m.body.trim() ? m.body.slice(0, 120) : inboundAttachmentCount(m.mediaDocumentIds) ? "Attachment received" : "", unread: m.readAt ? 0 : 1
     });
   }
   const list = [...threads.values()].sort((a, b) => (b.unread > 0 ? 1 : 0) - (a.unread > 0 ? 1 : 0) || b.lastAt.localeCompare(a.lastAt));
   const selected = query.thread ? threads.get(query.thread) ?? null : list[0] ?? null;
-  let messages: Array<{ id: string; direction: "in" | "out"; at: string; body: string; status?: string; blockedReason?: string | null; media?: number }> = [];
+  let messages: Array<{ id: string; direction: "in" | "out"; at: string; body: string; status?: string; blockedReason?: string | null; media?: number; attachments?: InboxAttachment[] }> = [];
   if (selected) {
-    const inWhere = selected.accountId ? { accountId: selected.accountId } : { organizationId: access.organizationId, accountId: null, from: selected.key.slice(6) };
+    const accountWhere = selected.accountId ? { organizationId: access.organizationId, accountId: selected.accountId, ...(Object.keys(visible).length ? { account: { is: visible } } : {}) } : null;
+    const inWhere = accountWhere ?? { organizationId: access.organizationId, accountId: null, from: selected.key.slice(6) };
     const [ins, outs] = await Promise.all([
       prisma.inboundMessage.findMany({ where: inWhere, orderBy: { receivedAt: "desc" }, take: 200 }),
-      selected.accountId ? prisma.outboundMessage.findMany({ where: { accountId: selected.accountId }, orderBy: { createdAt: "desc" }, take: 200 }) : Promise.resolve([])
+      accountWhere ? prisma.outboundMessage.findMany({ where: accountWhere, orderBy: { createdAt: "desc" }, take: 200 }) : Promise.resolve([])
     ]);
+    const savedIds = [...new Set(ins.flatMap(m => inboundAttachmentIds(m.mediaDocumentIds)))];
+    const docs = selected.accountId && savedIds.length ? await prisma.documentLibraryDocument.findMany({
+      where: { id: { in: savedIds }, organizationId: access.organizationId, ownerType: "COLLECTION_ACCOUNT", ownerId: selected.accountId, sensitivity: "RESTRICTED", archivedAt: null, status: { not: "ARCHIVED" } },
+      select: { id: true, ownerId: true, fileName: true }
+    }) : [];
+    const documents = new Map(docs.map(doc => [doc.id, doc]));
     messages = [
-      ...ins.map(m => ({ id: m.id, direction: "in" as const, at: m.receivedAt.toISOString(), body: m.body, media: Array.isArray(m.mediaDocumentIds) ? m.mediaDocumentIds.length : 0 })),
+      ...ins.map(m => ({ id: m.id, direction: "in" as const, at: m.receivedAt.toISOString(), body: m.body, media: inboundAttachmentCount(m.mediaDocumentIds), attachments: inboxAttachments(m.mediaDocumentIds, m.accountId, documents) })),
       ...outs.map(m => ({ id: m.id, direction: "out" as const, at: m.createdAt.toISOString(), body: m.renderedBody, status: m.status, blockedReason: m.blockedReason }))
     ].sort((a, b) => a.at.localeCompare(b.at));
   }

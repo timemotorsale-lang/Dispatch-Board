@@ -9,6 +9,7 @@ import { getKpis } from "@/features/collections/server/dashboard-service";
 import { commitCollectionsImport, previewCollectionsImport } from "@/features/collections/server/import-service";
 import { handleInboundSms } from "@/features/collections/server/messaging-service";
 import { getPlaybookPage, playbookAction } from "@/features/collections/server/playbook-service";
+import { getPostingQueue } from "@/features/collections/server/posting-verification";
 import { getAccountUpgrades } from "@/features/collections/server/upgrades-service";
 import { addDays, chicagoToday } from "@/features/collections/domain/money-dates";
 
@@ -17,6 +18,7 @@ import { createCollectionsTestOrg, csvWith, fixtureBytes, RUN_COLLECTIONS_DB } f
 describe.skipIf(!RUN_COLLECTIONS_DB)("collections Stage 12 upgrades (database)", () => {
   let ctx: Awaited<ReturnType<typeof createCollectionsTestOrg>>;
   const today = chicagoToday();
+  const verified = (reference: string) => ({ postedDate: today, reference, note: "Checked authoritative entry in DealerCenter", verified: "true" });
   const ids: Record<string, string> = {};
   const act = (external: string, values: Record<string, unknown>, who?: AuthenticatedUser) => runAccountAction(who ?? ctx.owner, ids[external], values) as Promise<{ message: string }>;
   const collector = () => ({ ...ctx.owner, roles: ["Collections"] } as AuthenticatedUser);
@@ -26,7 +28,7 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections Stage 12 upgrades (database)",
 
   beforeAll(async () => {
     ctx = await createCollectionsTestOrg();
-    const preview = await previewCollectionsImport(ctx.owner, { fileName: "first.csv", bytes: fixtureBytes("active-accounts.sample.csv"), asOfDate: today });
+    const preview = await previewCollectionsImport(ctx.owner, { fileName: "first.csv", bytes: fixtureBytes("active-accounts.sample.csv"), asOfDate: addDays(today, -1) });
     await afterImportCommitted(ctx.owner, await commitCollectionsImport(ctx.owner, preview.runId));
     for (const a of await prisma.collectionAccount.findMany({ where: { organizationId: ctx.organizationId } })) ids[a.externalAccountId] = a.id;
   });
@@ -68,7 +70,12 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections Stage 12 upgrades (database)",
     expect(await openReasons("FAKE-1014")).toContain("POST_IN_DMS");
     await run();
     expect(await openReasons("FAKE-1014")).toContain("POST_IN_DMS");
-    await act("FAKE-1014", { action: "MARK_EXTENSION_APPLIED", requestId: request.id });
+    await expect(act("FAKE-1014", { action: "MARK_EXTENSION_APPLIED", requestId: request.id })).rejects.toThrow(/posting date/);
+    await asCollector(async () => { await expect(act("FAKE-1014", { action: "MARK_EXTENSION_APPLIED", requestId: request.id, ...verified("ext-1014") }, collector())).rejects.toThrow(); });
+    await act("FAKE-1014", { action: "MARK_EXTENSION_APPLIED", requestId: request.id, ...verified("ext-1014") });
+    await act("FAKE-1014", { action: "MARK_EXTENSION_APPLIED", requestId: request.id, ...verified("ext-1014") });
+    expect((await getAccountUpgrades(ctx.owner, ids["FAKE-1014"])).postingEvidence["extension:" + request.id]).toMatchObject({ reference: "ext-1014" });
+    expect(await prisma.collectionAccountEvent.count({ where: { accountId: ids["FAKE-1014"], type: "DMS_POSTING_EVIDENCE", reason: "extension:" + request.id } })).toBe(1);
     expect(await openReasons("FAKE-1014")).not.toContain("POST_IN_DMS");
   });
 
@@ -100,6 +107,17 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections Stage 12 upgrades (database)",
     await act("FAKE-1022", payment);
     await expect(act("FAKE-1022", { ...payment, amount: "200" })).rejects.toThrow(/already used/);
     expect((await prisma.collectionChargeOff.findUniqueOrThrow({ where: { id: co.id } })).recoveredCents).toBe(10000);
+    const recoveryPayment = await prisma.collectionRecoveryPayment.findFirstOrThrow({ where: { chargeOffId: co.id } });
+    const verify = { action: "VERIFY_DMS_POSTING", kind: "recovery-payment", recordId: recoveryPayment.id, ...verified("recovery-1022") };
+    await expect(act("FAKE-1019", verify)).rejects.toThrow(/available/);
+    await asCollector(async () => { await expect(act("FAKE-1022", verify, collector())).rejects.toThrow(); });
+    await act("FAKE-1022", verify);
+    await act("FAKE-1022", verify);
+    expect(await prisma.collectionAccountEvent.count({ where: { accountId: ids["FAKE-1022"], type: "DMS_POSTING_EVIDENCE", reason: "recovery-payment:" + recoveryPayment.id } })).toBe(1);
+    await expect(act("FAKE-1022", { ...verify, reference: "unrelated" })).rejects.toThrow(/already saved/);
+    expect(await prisma.collectionTaskLink.count({ where: { accountId: ids["FAKE-1022"], status: "OPEN", openKey: { endsWith: "recovery-payment:" + recoveryPayment.id } } })).toBe(0);
+    expect((await getPostingQueue(ctx.owner)).rows.find(r => r.recordId === recoveryPayment.id)?.evidence).toMatchObject({ reference: "recovery-1022" });
+    expect((await prisma.collectionChargeOff.findUniqueOrThrow({ where: { id: co.id } })).recoveredCents).toBe(10000);
     const kpis = await getKpis(ctx.owner);
     expect(kpis.recoveryPercent).toBeGreaterThan(0);
   });
@@ -112,16 +130,19 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections Stage 12 upgrades (database)",
     expect(fee.status).toBe("PENDING_APPROVAL");
     for (const [ext, adj] of [["FAKE-1019", fee], ["FAKE-1020", credit]] as const) {
       await act(ext, { action: "DECIDE_ADJUSTMENT", adjustmentId: adj.id, decision: "APPROVE", reason: "Approved" });
-      await act(ext, { action: "MARK_ADJUSTMENT_POSTED", adjustmentId: adj.id });
+      await act(ext, { action: "MARK_ADJUSTMENT_POSTED", adjustmentId: adj.id, ...verified("adj-" + ext) });
     }
     // Next import: FAKE-1019's "other" balance goes up by $350 (column 16); FAKE-1020 unchanged.
-    const [y, m, d] = addDays(today, 1).split("-");
+    const [y, m, d] = today.split("-");
     const bytes = csvWith(rows => rows.map(row => (row[0] === "FAKE-1019" ? row.map((cell, i) => (i === 16 ? "$350.00" : cell)) : row)));
     const preview = await previewCollectionsImport(ctx.owner, { fileName: `Active Accounts ${Number(m)}-${Number(d)}-${y}.csv`, bytes });
     await afterImportCommitted(ctx.owner, await commitCollectionsImport(ctx.owner, preview.runId));
     expect((await prisma.accountAdjustment.findUniqueOrThrow({ where: { id: fee.id } })).status).toBe("CONFIRMED_BY_IMPORT");
     expect((await prisma.accountAdjustment.findUniqueOrThrow({ where: { id: credit.id } })).status).toBe("POSTED_IN_DMS");
     await runCollectionsAutomations(ctx.organizationId, { trigger: "IMPORT", actorId: ctx.owner.id, now: new Date(Date.now() + 4 * 86_400_000) });
+    expect((await prisma.accountAdjustment.findUniqueOrThrow({ where: { id: credit.id } })).status).toBe("NOT_FOUND_IN_IMPORT");
+    await act("FAKE-1020", { action: "VERIFY_DMS_POSTING", kind: "adjustment-review", recordId: credit.id, ...verified("adj-FAKE-1020") });
+    expect((await getPostingQueue(ctx.owner)).rows.find(r => r.kind === "adjustment-review" && r.recordId === credit.id)).toMatchObject({ status: "NOT_FOUND_IN_IMPORT", evidence: { reference: "adj-FAKE-1020" } });
     expect((await prisma.accountAdjustment.findUniqueOrThrow({ where: { id: credit.id } })).status).toBe("NOT_FOUND_IN_IMPORT");
   });
 

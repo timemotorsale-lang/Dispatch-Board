@@ -70,6 +70,15 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections insurance (database)", () => {
     await expect(act({ action: "ADD_INSURANCE", expirationDate: addDays(today, 30), proofDocumentId: randomUUID() })).rejects.toThrow(/Upload/);
   });
 
+  it("does not verify a future policy or clear the current coverage reminder", async () => {
+    const documentId = await proof();
+    await act({ action: "ADD_INSURANCE", carrier: "Progressive", effectiveDate: addDays(today, 2), expirationDate: addDays(today, 120), proofDocumentId: documentId });
+    const latest = await prisma.insuranceRecord.findFirstOrThrow({ where: { accountId }, orderBy: { createdAt: "desc" } });
+    await expect(act({ action: "VERIFY_INSURANCE", recordId: latest.id, lienholderConfirmed: true })).rejects.toThrow(/not yet effective/);
+    expect(await insuranceTasks()).toBe(1);
+    expect((await getQueue(ctx.owner, { tab: "INSURANCE" })).rows.some(r => r.id === accountId)).toBe(true);
+  });
+
   it("won't download texted photos while texting isn't live", async () => {
     const inbound = await prisma.inboundMessage.create({ data: { organizationId: ctx.organizationId, accountId, from: "+16125550000", body: "here is my card", mediaDocumentIds: [{ url: "https://api.twilio.com/2010-04-01/Accounts/AC1/Messages/MM1/Media/ME1", contentType: "image/jpeg", savedDocumentId: null }] } });
     await expect(act({ action: "SAVE_TEXTED_PHOTO", inboundMessageId: inbound.id, mediaIndex: 0 })).rejects.toThrow(/turned on/);

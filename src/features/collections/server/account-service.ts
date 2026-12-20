@@ -7,8 +7,10 @@ import type { CollectionAccountType, CollectionContactChannel, CollectionContact
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { prisma } from "@/server/db/client";
 
+import { resolveSendingMode } from "../config/flags";
 import { CollectionsError, hasCollectionsPermission } from "../config/permissions";
 import { chicagoToday, dateOnly, toE164, toYmd } from "../domain/money-dates";
+import { followUpBlockReason, parseFollowUpDate } from "../domain/follow-up";
 import { buildQueue, queueReason, queueSummary, type QueueFacts, type QueueFilters } from "../domain/queue";
 import type { Bucket } from "../domain/status";
 import { effectiveInsuranceStatus } from "../domain/tasks";
@@ -16,8 +18,9 @@ import { collectionsAccess, collectionsStaffQueueScope, recordAccountEvent, type
 import { recalculateAccounts } from "./account-state";
 import { assertAccountDocument } from "./documents";
 import { loadCollectionsSettings } from "./settings-store";
-import { listEligibleCollectionsWorkers, transferOpenCollectionTasks } from "./task-sync";
+import { listEligibleCollectionsWorkers, syncCollectionTasks, transferOpenCollectionTasks } from "./task-sync";
 import { formatDay } from "../domain/account-ref";
+import { collectQueueBatches } from "./queue-batches";
 
 type Db = Prisma.TransactionClient;
 
@@ -62,9 +65,11 @@ export async function loadQueueFacts(access: CollectionsAccess): Promise<QueueFa
   const today = dateOnly(chicagoToday());
   const brokenSince = new Date(Date.now() - 14 * 86_400_000);
   const insuranceSoonDays = (await loadCollectionsSettings(access.organizationId)).insuranceExpiringSoonDays;
-  const accounts = await prisma.collectionAccount.findMany({
-    where: { organizationId: access.organizationId, archivedAt: null, closedStatus: null, ...(await visibilityWhere(access)) },
-    take: 10_000,
+  const scope = { organizationId: access.organizationId, archivedAt: null, closedStatus: null, ...(await visibilityWhere(access)) };
+  return collectQueueBatches((after, limit) => prisma.collectionAccount.findMany({
+    where: { ...scope, ...(after ? { id: { gt: after } } : {}) },
+    orderBy: { id: "asc" },
+    take: limit,
     select: {
       id: true, buyerNameRaw: true, dealNumber: true, stockNumberRaw: true, vehicleDescriptionRaw: true, primaryPhone: true, accountType: true,
       status: true, bucket: true, daysPastDue: true, amountDueCents: true, assignedCollectorUserId: true, lastContactAt: true, nextActionAt: true,
@@ -72,18 +77,17 @@ export async function loadQueueFacts(access: CollectionsAccess): Promise<QueueFa
       flags: { where: { clearedAt: null }, select: { type: true, scope: true } },
       promises: { where: { OR: [{ status: "OPEN" }, { status: "BROKEN", resolvedAt: { gte: brokenSince } }] }, select: { status: true, promisedDate: true, resolvedAt: true } },
       reportedPayments: { where: { status: "NOT_FOUND" }, select: { id: true } },
-      insuranceRecords: { orderBy: { createdAt: "desc" }, take: 1, select: { status: true, expirationDate: true } },
+      insuranceRecords: { orderBy: { createdAt: "desc" }, take: 1, select: { status: true, effectiveDate: true, expirationDate: true } },
       snapshots: { orderBy: [{ asOfDate: "desc" }, { createdAt: "desc" }], take: 1, select: { dmsInsuranceStatus: true, paymentDueDate: true } },
       inboundMessages: { where: { readAt: null }, select: { id: true } }
     }
-  });
-  return accounts.map(account => {
+  }), account => {
     const open = account.promises.filter(p => p.status === "OPEN");
     const broken = account.promises.filter(p => p.status === "BROKEN");
     const latestBroken = broken.reduce<Date | null>((max, p) => (p.resolvedAt && (!max || p.resolvedAt > max) ? p.resolvedAt : max), null);
     const record = account.insuranceRecords[0];
     // Records are append-only, so expired/expiring is worked out from the dates.
-    const insurance = record ? effectiveInsuranceStatus({ status: record.status, expirationDate: toYmd(record.expirationDate) }, chicagoToday(), insuranceSoonDays) : null;
+    const insurance = record ? effectiveInsuranceStatus({ status: record.status, effectiveDate: toYmd(record.effectiveDate), expirationDate: toYmd(record.expirationDate) }, chicagoToday(), insuranceSoonDays) : null;
     const dmsInsurance = (account.snapshots[0]?.dmsInsuranceStatus ?? "").toUpperCase();
     return {
       id: account.id,
@@ -112,7 +116,7 @@ export async function loadQueueFacts(access: CollectionsAccess): Promise<QueueFa
       brokenPromise: Boolean(latestBroken) && open.length === 0,
       promiseDueToday: open.some(p => p.promisedDate.getTime() === today.getTime()),
       reportedNotFound: account.reportedPayments.length > 0,
-      insuranceProblem: insurance ? ["EXPIRED", "MISSING", "EXPIRING_SOON"].includes(insurance) : ["EXPIRED", "MISSING", "CANCELLED", "LAPSED"].includes(dmsInsurance),
+      insuranceProblem: insurance ? ["EXPIRED", "MISSING", "EXPIRING_SOON", "NOT_STARTED"].includes(insurance) : ["EXPIRED", "MISSING", "CANCELLED", "LAPSED"].includes(dmsInsurance),
       unreadInbound: account.inboundMessages.length
     };
   });
@@ -165,7 +169,7 @@ export type AccountSort = keyof typeof SORTS;
 export async function listAccounts(actor: AuthenticatedUser | null, query: { q?: string; sort?: string; dir?: string; page?: number; type?: string; status?: string; includeClosed?: boolean; pageSize?: number }) {
   const access = await collectionsAccess(actor, "VIEW");
   const q = text(query.q, 100);
-  const sortKey = (query.sort && query.sort in SORTS ? query.sort : "dpd") as AccountSort;
+  const sortKey = (query.sort && Object.prototype.hasOwnProperty.call(SORTS, query.sort) ? query.sort : "dpd") as AccountSort;
   const dir: "asc" | "desc" = query.dir === "asc" ? "asc" : "desc";
   const pageSize = Math.min(Math.max(query.pageSize ?? 50, 1), 10_000);
   const page = Math.max(1, Math.floor(query.page ?? 1));
@@ -204,12 +208,15 @@ export async function listAccounts(actor: AuthenticatedUser | null, query: { q?:
 export function csvCell(value: unknown) {
   const s = value === null || value === undefined ? "" : String(value);
   // Prevent spreadsheet formula injection.
-  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
-  return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  const safe = /^(?:[\s\uFEFF]*[=+\-@]|[\t\r\n])/.test(s) ? `'${s}` : s;
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
 export async function exportAccountsCsv(actor: AuthenticatedUser | null, query: Parameters<typeof listAccounts>[1]) {
   const result = await listAccounts(actor, { ...query, page: 1, pageSize: 10_000 });
+  if (result.total > result.accounts.length) throw new CollectionsError("This export exceeds 10,000 accounts. Narrow the filters, then export again.");
+  const access = await collectionsAccess(actor, "VIEW");
+  await recordAccountEvent(prisma, { organizationId: access.organizationId, userId: access.actor.id, type: "COLLECTIONS_EXPORT", reason: "Accounts CSV", after: { count: result.accounts.length, filtered: Boolean(query.q || query.type || query.status), includeClosed: Boolean(query.includeClosed) } });
   const header = ["AccountId", "Customer", "Deal #", "Stock #", "Vehicle", "Type", "Status", "Bucket", "Days past due", "Amount due", "Total balance"];
   const lines = result.accounts.map(a => [a.externalAccountId, a.buyerNameRaw, a.dealNumber, a.stockNumberRaw, a.vehicleDescriptionRaw, a.accountType, a.status, a.bucket, a.daysPastDue, (a.amountDueCents / 100).toFixed(2), (a.totalBalanceCents / 100).toFixed(2)].map(csvCell).join(","));
   return [header.join(","), ...lines].join("\n") + "\n";
@@ -224,7 +231,7 @@ export type TimelineItem = { id: string; at: string; kind: string; title: string
 export async function getAccountDetail(actor: AuthenticatedUser | null, accountId: string) {
   const access = await collectionsAccess(actor, "VIEW");
   const account = await findAccount(prisma, access, accountId);
-  const [snapshot, customer, suggestedCustomer, vehicle, flags, contacts, promises, plans, reported, outbound, inbound, insurance, starter, repoCases, letters, events, users, consents] = await Promise.all([
+  const [snapshot, customer, suggestedCustomer, vehicle, flags, contacts, promises, plans, reported, outbound, inbound, insurance, starter, repoCases, letters, events, users, consents, followUp] = await Promise.all([
     prisma.collectionAccountSnapshot.findFirst({ where: { accountId }, orderBy: [{ asOfDate: "desc" }, { createdAt: "desc" }] }),
     account.customerId ? prisma.customer.findFirst({ where: { id: account.customerId, organizationId: access.organizationId }, select: { id: true, displayName: true, phoneNumber: true, email: true } }) : null,
     account.suggestedCustomerId && !account.customerId ? prisma.customer.findFirst({ where: { id: account.suggestedCustomerId, organizationId: access.organizationId }, select: { id: true, displayName: true } }) : null,
@@ -240,10 +247,14 @@ export async function getAccountDetail(actor: AuthenticatedUser | null, accountI
     prisma.starterDisableAction.findMany({ where: { accountId }, orderBy: { createdAt: "desc" }, take: 20 }),
     prisma.repossessionCase.findMany({ where: { accountId }, orderBy: { createdAt: "desc" }, include: { letters: true, vendor: { select: { name: true } } } }),
     prisma.collectionLetter.findMany({ where: { accountId }, orderBy: { createdAt: "desc" } }),
-    prisma.collectionAccountEvent.findMany({ where: { accountId, type: { in: ["IMPORT_UPDATED", "IMPORT_CREATED", "STATUS_CHANGE", "TYPE_CHANGE", "TYPE_CONFIRMED", "NOT_IN_LATEST_IMPORT", "CLOSURE_CONFIRMED", "CONTACT_INFO_CHANGE", "CUSTOMER_LINKED", "ASSIGNMENT"] } }, orderBy: { occurredAt: "desc" }, take: 100 }),
+    prisma.collectionAccountEvent.findMany({ where: { accountId, type: { in: ["IMPORT_UPDATED", "IMPORT_CREATED", "STATUS_CHANGE", "TYPE_CHANGE", "TYPE_CONFIRMED", "NOT_IN_LATEST_IMPORT", "CLOSURE_CONFIRMED", "CONTACT_INFO_CHANGE", "CUSTOMER_LINKED", "ASSIGNMENT", "NEXT_ACTION"] } }, orderBy: { occurredAt: "desc" }, take: 100 }),
     prisma.user.findMany({ where: { isActive: true, appointmentLocationAccess: { some: { location: { organizationId: access.organizationId } } } }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
-    prisma.contactConsent.findMany({ where: { accountId }, orderBy: { recordedAt: "desc" }, take: 50 })
+    prisma.contactConsent.findMany({ where: { accountId }, orderBy: { recordedAt: "desc" }, take: 50 }),
+    prisma.collectionTaskLink.findFirst({ where: { organizationId: access.organizationId, accountId, reason: "SCHEDULED_FOLLOW_UP", status: "OPEN" }, select: { task: { select: { id: true, status: true, dueAt: true, assignedUserId: true } } } })
   ]);
+  const eligibleOwners = access.role === "ADMIN" || followUp
+    ? await listEligibleCollectionsWorkers(prisma, access.organizationId, new Date(), access.role === "ADMIN" ? undefined : [followUp!.task.assignedUserId])
+    : [];
   const names = new Map(users.map(user => [user.id, user.name]));
   const who = (id: string | null | undefined) => (id ? names.get(id) ?? "Staff" : "System");
   const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
@@ -284,9 +295,10 @@ export async function getAccountDetail(actor: AuthenticatedUser | null, accountI
     reportedPayments: reported.map(r => ({ id: r.id, amountCents: r.amountCents, method: r.method, paidDate: toYmd(r.paidDate), status: r.status, referenceNumber: r.referenceNumber })),
     insurance: latestInsurance ? {
       ...latestInsurance, effectiveDate: toYmd(latestInsurance.effectiveDate), expirationDate: toYmd(latestInsurance.expirationDate), verifiedAt: latestInsurance.verifiedAt?.toISOString() ?? null, createdAt: latestInsurance.createdAt.toISOString(),
-      effectiveStatus: effectiveInsuranceStatus({ status: latestInsurance.status, expirationDate: toYmd(latestInsurance.expirationDate) }, chicagoToday(), (await loadCollectionsSettings(access.organizationId)).insuranceExpiringSoonDays),
+      effectiveStatus: effectiveInsuranceStatus({ status: latestInsurance.status, effectiveDate: toYmd(latestInsurance.effectiveDate), expirationDate: toYmd(latestInsurance.expirationDate) }, chicagoToday(), (await loadCollectionsSettings(access.organizationId)).insuranceExpiringSoonDays),
       proofFileName: latestInsurance.proofDocumentId ? (await prisma.documentLibraryDocument.findUnique({ where: { id: latestInsurance.proofDocumentId }, select: { fileName: true } }))?.fileName ?? "proof" : null
     } : null,
+    canDownloadTextedPhotos: resolveSendingMode("SMS") === "LIVE",
     textedPhotos: inbound.flatMap(m => (Array.isArray(m.mediaDocumentIds) ? (m.mediaDocumentIds as Array<{ savedDocumentId?: string | null }>) : []).map((media, index) => ({ inboundMessageId: m.id, mediaIndex: index, receivedAt: m.receivedAt.toISOString(), savedDocumentId: media?.savedDocumentId ?? null }))),
     starterActions: starter.map(s => ({ id: s.id, action: s.action, status: s.status, reason: s.reason, warningMethod: s.warningMethod, warningSentAt: s.warningSentAt?.toISOString() ?? null, warningMessageId: s.warningMessageId, deviceSerial: s.deviceSerial, requestedAt: s.requestedAt.toISOString(), approvedAt: s.approvedAt?.toISOString() ?? null, performedInPortalAt: s.performedInPortalAt?.toISOString() ?? null })),
     letters: letters.map(l => ({ id: l.id, templateKey: l.templateKey, repoCaseId: l.repoCaseId, documentId: l.generatedDocumentId, isDraftWording: l.isDraftWording, sentAt: l.sentAt?.toISOString() ?? null, sentMethod: l.sentMethod, certifiedTrackingNumber: l.certifiedTrackingNumber, createdAt: l.createdAt.toISOString() })),
@@ -295,7 +307,8 @@ export async function getAccountDetail(actor: AuthenticatedUser | null, accountI
     consents: consents.map(c => ({ channel: c.channel, address: c.address, status: c.status, source: c.source, recordedAt: c.recordedAt.toISOString() })),
     timeline,
     assignedCollectorName: account.assignedCollectorUserId ? who(account.assignedCollectorUserId) : null,
-    collectors: access.role === "ADMIN" ? (await listEligibleCollectionsWorkers(prisma, access.organizationId)).map(({ id, name }) => ({ id, name })) : [],
+    followUpTask: followUp ? { id: followUp.task.id, status: followUp.task.status, dueAt: followUp.task.dueAt.toISOString(), assignedUserName: who(followUp.task.assignedUserId), ownerEligible: eligibleOwners.some(u => u.id === followUp.task.assignedUserId) } : null,
+    collectors: access.role === "ADMIN" ? eligibleOwners.map(({ id, name }) => ({ id, name })) : [],
     permissions: {
       isAdmin: access.role === "ADMIN",
       canClearFlag: hasCollectionsPermission(access.actor, "CLEAR_FLAG"),
@@ -337,9 +350,10 @@ export async function accountAction(actor: AuthenticatedUser | null, accountId: 
   if (!permission) throw new CollectionsError("Unknown action.");
   const access = await collectionsAccess(actor, permission);
   return prisma.$transaction(async tx => {
-    if (action === "ASSIGN_COLLECTOR") await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
+    if (["ASSIGN_COLLECTOR", "SET_NEXT_ACTION", "SET_FLAG", "CLEAR_FLAG", "CONFIRM_MISSING"].includes(action)) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
     const account = await findAccount(tx, access, accountId);
     const event = (type: string, before: unknown, after: unknown, reason = "") => recordAccountEvent(tx, { organizationId: access.organizationId, accountId, type, userId: access.actor.id, before, after, reason });
+    const syncScheduled = async () => syncCollectionTasks(tx, access.organizationId, await loadCollectionsSettings(access.organizationId, tx), { accountIds: [accountId], fallbackUserId: access.actor.id, scheduledOnly: true });
 
     switch (action) {
       case "LOG_CONTACT": {
@@ -347,11 +361,32 @@ export async function accountAction(actor: AuthenticatedUser | null, accountId: 
         return { ok: true, message: "Contact logged.", contactId: attempt.id };
       }
       case "SET_NEXT_ACTION": {
-        const when = input.nextActionAt ? new Date(String(input.nextActionAt)) : null;
-        if (when && Number.isNaN(when.getTime())) throw new CollectionsError("Choose a valid date.");
-        await tx.collectionAccount.update({ where: { id: accountId }, data: { nextActionAt: when, version: { increment: 1 } } });
-        await event("NEXT_ACTION", { nextActionAt: account.nextActionAt }, { nextActionAt: when });
-        return { ok: true, message: when ? "Next action date saved." : "Next action date cleared." };
+        let when: Date | null;
+        try { when = parseFollowUpDate(input.nextActionAt); }
+        catch (error) { throw new CollectionsError(error instanceof Error ? error.message : "Choose a valid follow-up date."); }
+        const previous = account.nextActionAt?.toISOString() ?? null;
+        const next = when?.toISOString() ?? null;
+        if ("expectedNextActionAt" in input && input.expectedNextActionAt !== previous && previous !== next) {
+          throw new CollectionsError("Another staff member changed the follow-up. Reopen the account and try again.", 409);
+        }
+        if (when) {
+          const flags = await tx.collectionFlag.findMany({ where: { organizationId: access.organizationId, accountId, clearedAt: null }, select: { type: true } });
+          const blocked = followUpBlockReason(account, flags.map(f => f.type));
+          if (blocked) throw new CollectionsError(blocked, 409);
+          if (chicagoToday(when) < chicagoToday() && previous !== next) throw new CollectionsError("Choose today or a future follow-up date.");
+          if (previous === next && await tx.collectionTaskLink.findFirst({ where: { organizationId: access.organizationId, accountId, reason: "SCHEDULED_FOLLOW_UP", status: "OPEN", task: { status: "COMPLETED" } }, select: { id: true } })) {
+            throw new CollectionsError("This reminder was completed on the Dispatch Board. Mark it complete here before scheduling the same date again, or choose a different date.", 409);
+          }
+        }
+        if (previous !== next) {
+          const reason = when ? `Follow-up ${previous ? "rescheduled" : "scheduled"} for ${formatDay(chicagoToday(when))}.` : input.resolution === "COMPLETE" ? "Follow-up marked complete." : "Scheduled follow-up removed.";
+          await tx.collectionAccount.update({ where: { id: accountId }, data: { nextActionAt: when, version: { increment: 1 } } });
+          await event("NEXT_ACTION", { nextActionAt: account.nextActionAt }, { nextActionAt: when }, reason);
+        }
+        await syncScheduled();
+        const saved = await tx.collectionAccount.findUniqueOrThrow({ where: { id: accountId }, select: { nextActionAt: true } });
+        const linked = await tx.collectionTaskLink.findFirst({ where: { organizationId: access.organizationId, accountId, reason: "SCHEDULED_FOLLOW_UP", status: "OPEN", task: { status: { not: "COMPLETED" } } }, select: { taskId: true } });
+        return { ok: true, message: saved.nextActionAt ? linked ? "Follow-up saved and linked to the Dispatch Board." : "Follow-up date saved. No active reminder; review the account status and assign an eligible Collections owner." : when ? "The previous reminder was already completed on the board. Schedule another follow-up if needed." : input.resolution === "COMPLETE" ? "Follow-up completed." : "Follow-up cleared.", nextActionAt: saved.nextActionAt?.toISOString() ?? null, taskId: linked?.taskId ?? null };
       }
       case "SET_FLAG": {
         const type = oneOf(input.type, FLAG_TYPES, "flag");
@@ -371,6 +406,7 @@ export async function accountAction(actor: AuthenticatedUser | null, accountId: 
         });
         await event("FLAG_SET", null, { flagId: flag.id, type, scope }, reason);
         await afterChange(tx, access, accountId);
+        if (account.nextActionAt && ["BANKRUPTCY", "DECEASED"].includes(type)) await syncScheduled();
         return { ok: true, message: type === "BANKRUPTCY" ? "Bankruptcy flag set. The account is fully frozen: no texts, emails, disables, repos or letters." : "Flag set." };
       }
       case "CLEAR_FLAG": {
@@ -387,6 +423,7 @@ export async function accountAction(actor: AuthenticatedUser | null, accountId: 
         await tx.collectionFlag.update({ where: { id: flag.id }, data: { clearedAt: new Date(), clearedByUserId: access.actor.id, clearReason: reason, clearDocumentId } });
         await event("FLAG_CLEARED", { flagId: flag.id, type: flag.type }, { cleared: true, clearDocumentId }, reason);
         await afterChange(tx, access, accountId);
+        if (account.nextActionAt && ["BANKRUPTCY", "DECEASED"].includes(flag.type)) await syncScheduled();
         return { ok: true, message: "Flag cleared." };
       }
       case "CHANGE_TYPE": {
@@ -443,6 +480,7 @@ export async function accountAction(actor: AuthenticatedUser | null, accountId: 
         }
         await event("CLOSURE_CONFIRMED", { missingFromImportAt: account.missingFromImportAt, closedStatus: account.closedStatus }, { resolution }, reason);
         await afterChange(tx, access, accountId);
+        if (account.nextActionAt && resolution !== "STILL_ACTIVE") await syncScheduled();
         return { ok: true, message: resolution === "STILL_ACTIVE" ? "Kept as active." : `Marked ${resolution === "PAID_OFF" ? "paid off" : "closed"}.` };
       }
       case "ASSIGN_COLLECTOR": {
@@ -452,6 +490,7 @@ export async function accountAction(actor: AuthenticatedUser | null, accountId: 
           await event("ASSIGNMENT", { assignedCollectorUserId: account.assignedCollectorUserId }, { assignedCollectorUserId: userId });
         }
         await transferOpenCollectionTasks(tx, access.organizationId, [accountId], userId, access.actor.id);
+        if (account.nextActionAt) await syncScheduled();
         return { ok: true, message: "Collector assigned." };
       }
     }
@@ -474,7 +513,7 @@ export async function bulkAccountAction(actor: AuthenticatedUser | null, input: 
   const access = await collectionsAccess(actor, action === "CHANGE_TYPE" ? "CHANGE_ACCOUNT_TYPE" : "EDIT_SETTINGS");
   return prisma.$transaction(async tx => {
     if (action === "ASSIGN_COLLECTOR") await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
-    const accounts = await tx.collectionAccount.findMany({ where: { organizationId: access.organizationId, id: { in: ids } }, select: { id: true, accountType: true, assignedCollectorUserId: true } });
+    const accounts = await tx.collectionAccount.findMany({ where: { organizationId: access.organizationId, id: { in: ids } }, select: { id: true, accountType: true, assignedCollectorUserId: true, nextActionAt: true } });
     if (accounts.length !== ids.length) throw new CollectionsError("Some selected accounts aren't available. Refresh and try again.", 409);
     let changed = 0;
     if (action === "CHANGE_TYPE") {
@@ -493,6 +532,8 @@ export async function bulkAccountAction(actor: AuthenticatedUser | null, input: 
         changed += 1;
       }
       await transferOpenCollectionTasks(tx, access.organizationId, ids, userId, access.actor.id);
+      const scheduled = accounts.filter(a => a.nextActionAt).map(a => a.id);
+      if (scheduled.length) await syncCollectionTasks(tx, access.organizationId, await loadCollectionsSettings(access.organizationId, tx), { accountIds: scheduled, fallbackUserId: access.actor.id, scheduledOnly: true });
     }
     return { ok: true as const, message: `${changed} account(s) updated.`, changed };
   }, { timeout: 60_000 });
