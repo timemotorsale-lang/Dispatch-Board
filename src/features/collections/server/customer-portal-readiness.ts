@@ -5,6 +5,7 @@ import { CollectionsError } from "../config/permissions";
 import { chicagoToday } from "../domain/money-dates";
 import { normalizedPortalRecipient, parsePortalPreparationInput, portalBindingFingerprint, portalPreparationState, type PortalBinding, type PortalChannel, type PortalPreparationReview } from "../domain/customer-portal";
 import { collectionsAccess } from "./access";
+import type { PortalCredentialScope } from "../domain/customer-portal-credentials";
 
 const EVENT = "CUSTOMER_PORTAL_PREPARATION";
 const accountSelect = {
@@ -76,6 +77,24 @@ function readReview(value: Prisma.JsonValue | null): PortalPreparationReview | n
 async function historyFor(db: Db, organizationId: string, accountId: string) {
   const records = await db.collectionAccountEvent.findMany({ where: { organizationId, accountId, type: EVENT }, orderBy: [{ occurredAt: "desc" }, { id: "desc" }], take: 30, select: { id: true, userId: true, occurredAt: true, after: true } });
   return records.flatMap(row => { const review = readReview(row.after); return review ? [{ id: row.id, recordedAt: row.occurredAt.toISOString(), userId: row.userId, review }] : []; });
+}
+
+/** Credential paths share the same transaction lock as preparation writes.
+ * Unlike display history, an unreadable newest record must fail closed. No
+ * contact or customer details are exposed by the result. */
+export async function loadCurrentPortalCredentialScope(db: Db, organizationId: string, accountId: string): Promise<PortalCredentialScope | null> {
+  await db.$queryRaw`SELECT "id" FROM "CollectionAccount" WHERE "id" = ${accountId} AND "organizationId" = ${organizationId} FOR SHARE`;
+  const linked = await db.collectionAccount.findFirst({ where: { id: accountId, organizationId }, select: { customerId: true } });
+  if (!linked?.customerId) return null;
+  await db.$queryRaw`SELECT "id" FROM "Customer" WHERE "id" = ${linked.customerId} AND "organizationId" = ${organizationId} FOR SHARE`;
+  const account = await db.collectionAccount.findFirst({ where: { id: accountId, organizationId }, select: accountSelect });
+  if (!account || account.customerId !== linked.customerId) return null;
+  const record = await db.collectionAccountEvent.findFirst({ where: { organizationId, accountId, type: EVENT }, orderBy: [{ occurredAt: "desc" }, { id: "desc" }], select: { id: true, after: true } });
+  const current = readReview(record?.after ?? null);
+  if (!record || !current || current.action !== "PREPARE" || !current.channel || current.customerId !== account.customerId || !current.contactFingerprint) return null;
+  const { binding } = bindingFor(account, current.channel);
+  if (!binding || portalBindingFingerprint(binding) !== current.contactFingerprint || await addressShared(db, binding) || await recipientOptedOut(db, binding)) return null;
+  return { organizationId, accountId, customerId: binding.customerId, preparationId: record.id, contactFingerprint: current.contactFingerprint, channel: binding.channel };
 }
 
 export async function getCustomerPortalReadiness(actor: AuthenticatedUser | null, query: { search?: string; accountId?: string; page?: number } = {}) {

@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { createHash } from "node:crypto";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { prisma } from "@/server/db/client";
 import { collectionsAccess } from "./access";
@@ -8,8 +9,8 @@ import type { OpeningIdentity, StandaloneEntry } from "../domain/contract-openin
 import { buildPortfolio, standalonePortfolioProjection, type PortfolioFilter, type ImportedPortfolioRow, type StandalonePortfolioRow } from "../domain/portfolio-report";
 
 /** Manager-only financial evidence report. One repeatable-read snapshot means an attachment cannot be counted on both sides of the same report. */
-export async function getCollectionsPortfolio(actor: AuthenticatedUser | null, filter: PortfolioFilter, page: number, search: string) {
-  return prisma.$transaction(async tx => {
+export async function getCollectionsPortfolio(actor: AuthenticatedUser | null, filter: PortfolioFilter, page: number, search: string, transaction?: Prisma.TransactionClient) {
+  const read = async (tx: Prisma.TransactionClient) => {
     const { organizationId: org } = await collectionsAccess(actor, "APPROVE_MONEY", tx);
     const asOf = chicagoToday();
     const reportScope = { organizationId: org, profileKey: "DEALERCENTER_ACTIVE_ACCOUNTS", status: "COMMITTED" as const };
@@ -52,8 +53,10 @@ export async function getCollectionsPortfolio(actor: AuthenticatedUser | null, f
         vin: typeof identity?.vin === "string" ? identity.vin : null, stockNumber: typeof identity?.stockNumber === "string" ? identity.stockNumber : null,
         projection };
     });
-    return { ...buildPortfolio(imported, standalone, latest?.id ?? null, filter, page, search), reportDate: toYmd(latest?.asOfDate), asOf };
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30_000 });
+    const evidenceFingerprint = createHash("sha256").update(JSON.stringify({ latest: latest?.id ?? null, imported: [...imported].sort((a, b) => a.id.localeCompare(b.id)), standalone: [...standalone].sort((a, b) => a.id.localeCompare(b.id)), openings: openings.map(o => [o.id, o.confirmationHash]).sort(), entryIds: events.map(e => e.id).sort() })).digest("hex");
+    return { ...buildPortfolio(imported, standalone, latest?.id ?? null, filter, page, search), reportDate: toYmd(latest?.asOfDate), asOf, evidenceFingerprint };
+  };
+  return transaction ? read(transaction) : prisma.$transaction(read, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30_000 });
 }
 
 

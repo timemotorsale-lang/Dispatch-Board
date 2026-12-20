@@ -199,15 +199,15 @@ async function buildRows(db: Db, organizationId: string, settings: CollectionsSe
 }
 
 /** Reconciliation screen: today's comparison, the daily match-rate history and the cutover gate. */
-export async function getReconciliation(actor: AuthenticatedUser | null, filter: ReconciliationFilter = "DIFFERENT", page = 1) {
-  const access = await collectionsAccess(actor, "VIEW_DASHBOARD");
-  const settings = await loadCollectionsSettings(access.organizationId);
-  const visible = await visibilityWhere(access);
+export async function getReconciliation(actor: AuthenticatedUser | null, filter: ReconciliationFilter = "DIFFERENT", page = 1, transaction?: Db) {
+  const access = await collectionsAccess(actor, "VIEW_DASHBOARD", transaction ?? prisma);
   const admin = access.role === "ADMIN";
   const today = chicagoToday();
   const required = requiredReconciliationDates(today);
-  const { rows, run, history, imports, reviews, currentEvidenceIds, historyValidation } = await prisma.$transaction(async tx => {
+  const read = async (tx: Db) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
+    const settings = await loadCollectionsSettings(access.organizationId, tx);
+    const visible = await visibilityWhere(access, tx);
     const run = await latestImport(tx, access.organizationId);
     const allEvidence = admin ? (await loadSourceEvidence(tx, access.organizationId)).active : undefined;
     const collisions = collidingNativeReferenceIds(await loadNativeReferences(tx, access.organizationId));
@@ -217,7 +217,8 @@ export async function getReconciliation(actor: AuthenticatedUser | null, filter:
     const reviews = await loadReviews(tx, access.organizationId, rows.map(r => r.accountId));
     const historyValidation = admin ? { changes: await historicalLedgerChanges(tx, access.organizationId, required[0]), duplicateNativeReferences: collisions.size > 0, ledgerPolicyKey: hash(settings.ledger) } : undefined;
     return { rows, run, history, imports, reviews, currentEvidenceIds: new Set([...(allEvidence?.values() ?? [])].map(e => e.id)), historyValidation };
-  }, { timeout: 120_000 });
+  };
+  const { rows, run, history, imports, reviews, currentEvidenceIds, historyValidation } = transaction ? await read(transaction) : await prisma.$transaction(read, { timeout: 120_000 });
   const evidence = history.map(h => ({ ...(h.after as Evidence), recordedAt: h.occurredAt.toISOString() })).filter(s => s?.date);
   const byDate = new Map<string, Evidence>();
   for (const s of evidence) if (!byDate.has(s.date)) byDate.set(s.date, s);
@@ -243,6 +244,7 @@ export async function getReconciliation(actor: AuthenticatedUser | null, filter:
     today,
     systemOfRecord: resolveSystemOfRecord(),
     asOfDate: toYmd(run?.asOfDate ?? null),
+    evidenceFingerprint: admin ? hash({ runId: run?.id ?? null, rows: reviewedRows.map(row => [row.accountId, row.comparisonKey, row.reviewHistory[0]?.id ?? null]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))), evidence: [...currentEvidenceIds].sort(), history: days, coverage }) : null,
     fresh,
     counts,
     matchRatePercent: counts.all ? Math.round((counts.matched / counts.all) * 1000) / 10 : null,

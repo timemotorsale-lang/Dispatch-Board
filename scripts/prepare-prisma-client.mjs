@@ -37,19 +37,6 @@ function isWindowsPrismaRenameLock(output) {
     && output.includes(prismaEngineName);
 }
 
-async function hasUsableGeneratedClient() {
-  try {
-    const [engine, indexJs, schema] = await Promise.all([
-      fs.stat(path.join(prismaClientDir, prismaEngineName)),
-      fs.stat(path.join(prismaClientDir, "index.js")),
-      fs.stat(path.join(prismaClientDir, "schema.prisma"))
-    ]);
-    return engine.isFile() && indexJs.isFile() && schema.isFile();
-  } catch {
-    return false;
-  }
-}
-
 async function removeStaleEngineTemps() {
   try {
     const entries = await fs.readdir(prismaClientDir);
@@ -91,10 +78,8 @@ for (let attempt = 1; attempt <= attempts; attempt += 1) {
     continue;
   }
 
-  if (await hasUsableGeneratedClient()) {
-    console.warn("Prisma generate hit a Windows file lock, but prisma validate passed and an existing generated client is usable. Continuing so the local build can verify the application package. Stop the dev server and run npm run db:generate before production release signoff.");
-    process.exit(0);
-  }
-
+  // Generation can partially overwrite the existing output before failing.
+  // File presence (or even a matching schema) cannot prove a complete client.
+  console.error("Prisma generation did not complete. Stop local dev servers holding the engine, then rerun the build or typecheck. This check cannot certify the existing client.");
   process.exit(result.code);
 }

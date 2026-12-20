@@ -23,10 +23,15 @@ export default async function CollectionsServicingPage({ searchParams }: { searc
       <Link href="/collections/standalone-close">Standalone daily close</Link>
       <Link href="/collections/period-control">Shadow posting periods</Link>
       <Link href="/collections/accounting">Accounting</Link>
+      <Link href="/collections/standalone-accounting">Standalone accounting</Link>
+      <Link href="/collections/settlement">Settlement</Link>
+      <Link href="/collections/contract-completion">Contract completion</Link>
     </nav>}
     <div className={styles.actions}>
       <Link className={styles.button} href="/collections/reconciliation">Reconcile balances</Link>
+      <Link className={styles.button} href="/collections/disputes">Disputes</Link>
       {d.isAdmin && <><Link className={styles.button} href="/collections/cutover-readiness">Parallel-run readiness</Link><Link className={styles.button} href="/collections/ownership">Work ownership</Link><Link className={styles.button} href="/collections/portal-readiness">Portal setup</Link><Link className={styles.button} href="/collections/integrations?sheet=outbox">Provider outbox</Link></>}
+      {d.isAdmin && <><Link className={styles.button} href="/collections/migration-readiness">Migration readiness</Link><Link className={styles.button} href="/collections/cutover-packet">Cutover planning</Link></>}
     </div>
     <p className={styles.muted}>Last committed report: {d.asOfDate ? formatDay(d.asOfDate) : "None"}. A recorded contract is not a verified balance or a cutover approval.</p>
     <nav className={styles.tabbar} aria-label="Servicing account filters">{filters.map(([key, title, count]) => <Link key={key} className={styles.button} aria-current={filter === key ? "page" : undefined} href={href(key)}>{title} ({count})</Link>)}</nav>

@@ -3232,6 +3232,7 @@ model UserLocationAccess {
 }
 
 model Customer {
+  collectionsPortalInvitations CollectionsPortalInvitation[]
   collectionContractOpenings CollectionContractOpening[]
   collectionAccounts CollectionAccount[]
   dealWorkflowContexts DealWorkflowContext[]
@@ -11774,6 +11775,7 @@ enum CollectionTaskLinkStatus {
 
 /// One per DealerCenter contract.
 model CollectionAccount {
+  portalInvitations CollectionsPortalInvitation[]
   standaloneOpening CollectionContractOpening?
   id                      String                      @id @default(cuid())
   organizationId          String
@@ -11852,6 +11854,7 @@ model CollectionAccount {
   taskLinks               CollectionTaskLink[]
 
   @@unique([organizationId, externalAccountId])
+  @@unique([id, organizationId])
   @@index([organizationId, status])
   @@index([organizationId, daysPastDue])
   @@index([organizationId, nextActionAt])
@@ -12928,4 +12931,72 @@ model CollectionContractOpening {
   @@index([organizationId, vehicleId, status])
   @@index([customerId])
   @@index([vehicleId])
+}
+
+// Dedicated customer credentials; never stored in staff sessions or account-event JSON.
+enum CollectionsPortalInvitationState {
+  PENDING
+  CONSUMED
+  LOCKED
+  REVOKED
+  EXPIRED
+}
+
+model CollectionsPortalInvitation {
+  id                 String @id
+  organizationId     String
+  customerId         String
+  accountId          String
+  preparationId      String
+  contactFingerprint String
+  channel            String
+  tokenDigest        String? @unique
+  status             CollectionsPortalInvitationState @default(PENDING)
+  createdAt          DateTime
+  expiresAt          DateTime
+  consumedAt         DateTime?
+  revokedAt          DateTime?
+  issuedByUserId     String
+  customer           Customer @relation(fields: [customerId, organizationId], references: [id, organizationId], onDelete: Restrict)
+  account            CollectionAccount @relation(fields: [accountId, organizationId], references: [id, organizationId], onDelete: Restrict)
+  challenge          CollectionsPortalChallenge?
+  grant              CollectionsPortalGrant?
+
+  @@index([organizationId, accountId, customerId, createdAt], map: "CollectionsPortalInvitation_org_account_customer_created_idx")
+  @@index([status, expiresAt])
+}
+
+model CollectionsPortalChallenge {
+  invitationId String @id
+  keyId        String
+  codeDigest   String?
+  attempts     Int @default(0)
+  expiresAt    DateTime
+  consumedAt   DateTime?
+  invitation   CollectionsPortalInvitation @relation(fields: [invitationId], references: [id], onDelete: Cascade)
+}
+
+model CollectionsPortalGrant {
+  id           String @id
+  invitationId String @unique
+  createdAt    DateTime
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  invitation   CollectionsPortalInvitation @relation(fields: [invitationId], references: [id], onDelete: Cascade)
+  sessions     CollectionsPortalSession[]
+
+  @@index([expiresAt])
+}
+
+model CollectionsPortalSession {
+  id           String @id
+  grantId      String
+  tokenDigest  String? @unique
+  createdAt    DateTime
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  grant        CollectionsPortalGrant @relation(fields: [grantId], references: [id], onDelete: Cascade)
+
+  @@index([grantId])
+  @@index([expiresAt])
 }

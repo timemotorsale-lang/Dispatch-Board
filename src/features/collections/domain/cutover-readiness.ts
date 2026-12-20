@@ -7,6 +7,7 @@ export const READINESS_TOPICS = [
   { key: "RECOVERY_AND_NOTICES", label: "Fees, extensions, freezes and recovery", owner: "Attorney", details: "Confirm charges, extension agreements, hardship and bankruptcy handling, notices and recovery controls." },
   { key: "DATA_AND_OPERATIONS", label: "Migration completeness and rollback rehearsal", owner: "General Manager / technical lead", details: "Confirm source exports, opening balances, transaction and document completeness, staff training, access and tested rollback." },
   { key: "STANDALONE_CONTROLS", label: "Standalone portfolio and period controls", owner: "General Manager / accountant", details: "Reconcile standalone contracts separately from imported accounts, resolve possible overlaps, verify daily payment evidence and document calculations, and confirm period freeze and controlled reopening procedures." },
+  { key: "SETTLEMENT_AND_HANDOFF", label: "Deposit settlement and servicing handoff", owner: "General Manager / accountant", details: "Review independently confirmed deposit batches, unmatched funds, draft accounting journals, completion evidence, migrated source files, and the actual rollback and 30-day overlap plan. A planning packet is not evidence of execution." },
 ] as const;
 
 export type ReadinessTopic = typeof READINESS_TOPICS[number]["key"];
@@ -27,7 +28,9 @@ export function parseReadinessReview(input: Record<string, unknown>, today: stri
   return { topic, action: input.action, reviewer: required(input.reviewer, "reviewer name", 2, 160), reference: required(input.reference, "evidence reference", 3, 250), reviewedDate, findings: required(input.findings, "review findings", 5, 2000), policyFingerprint: input.policyFingerprint, previousId: input.previousId };
 }
 
-export function readinessReviewState(review: ReadinessReview | null, fingerprint: string) {
+export type ReadinessReviewState = "MISSING" | "WITHDRAWN" | "RECORDED" | "STALE";
+
+export function readinessReviewState(review: ReadinessReview | null, fingerprint: string): ReadinessReviewState {
   if (!review) return "MISSING";
   if (review.action === "WITHDRAW") return "WITHDRAWN";
   return review.policyFingerprint === fingerprint ? "RECORDED" : "STALE";
