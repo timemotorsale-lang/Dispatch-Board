@@ -93,7 +93,16 @@ test.describe("Collections screens", () => {
     await expect(page.getByLabel("Do this next")).toBeVisible();
     await page.getByRole("button", { name: "Promise", exact: true }).click();
     const promise = page.locator("#promise");
+    await expect(page.getByRole("tab", { name: /Add promise/ })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tabpanel", { name: "Record payment" })).toBeHidden();
     await promise.getByLabel("Amount ($)").first().fill("125");
+    await page.getByRole("button", { name: "Customer paid", exact: true }).click();
+    await expect(page.getByRole("tabpanel", { name: "Record payment" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Save promise" })).toBeHidden();
+    await page.getByRole("tab", { name: /Payment plans/ }).click();
+    await expect(page.getByRole("button", { name: "Save plan" })).toBeVisible();
+    await page.getByRole("button", { name: "Promise", exact: true }).click();
+    await expect(promise.getByLabel("Amount ($)").first()).toHaveValue("125");
     await promise.getByLabel("Promised date").fill(new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10));
     await promise.getByRole("button", { name: "Save promise" }).click();
     await expect(promise.getByRole("status")).toBeVisible();

@@ -7,7 +7,7 @@ import { formatCents } from "../domain/money-dates";
 import { STATUS_LABELS, type AccountStatus } from "../domain/status";
 import type { getAccountLedger } from "../server/ledger-service";
 import type { getAccountUpgrades } from "../server/upgrades-service";
-import { ACCOUNT_VIEWS, type AccountView } from "./account-views";
+import { ACCOUNT_VIEWS, type AccountView, type PaymentSheet } from "./account-views";
 import { DetailsPanel, FlagsPanel, InTabContext, LogContactPanel, MoneyPanel, Timeline, type AccountDetail } from "./account-workspace";
 import { formatWhen, label } from "./client-api";
 import { accountRefs, formatDay, formatPhone } from "../domain/account-ref";
@@ -24,12 +24,13 @@ type Nav = { from: string; position: number | null; total: number; prevId: strin
 
 const INSURANCE_TONE: Record<string, string> = { VERIFIED: "chipGood", EXPIRING_SOON: "chipWarn", EXPIRED: "chipDanger", MISSING: "chipDanger" };
 
-export function AccountShell({ d, u, l, initialView, initialLog, nav }: {
+export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentSheet = "promise", nav }: {
   d: AccountDetail; u: Awaited<ReturnType<typeof getAccountUpgrades>>; l: Awaited<ReturnType<typeof getAccountLedger>>;
-  initialView: AccountView; initialLog: string; nav: Nav;
+  initialView: AccountView; initialLog: string; initialPaymentSheet?: PaymentSheet; nav: Nav;
 }) {
   const [view, setView] = useState<AccountView>(initialView);
   const [logChannel, setLogChannel] = useState(initialLog);
+  const [paymentSheet, setPaymentSheet] = useState<PaymentSheet>(initialPaymentSheet);
   const a = d.account;
   const name = d.customer?.displayName ?? a.buyerNameRaw;
   const frozen = d.activeFlags.some((f: { type: string }) => f.type === "BANKRUPTCY");
@@ -45,6 +46,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, nav }: {
     setView(next);
     if (anchor) setTimeout(() => document.getElementById(anchor)?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
   };
+  const goPayment = (sheet: PaymentSheet) => { setPaymentSheet(sheet); go("promises", "promise"); };
   const next = u.insight?.next;
   const score = u.insight?.score ?? null;
 
@@ -64,7 +66,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, nav }: {
       </>
     ),
     contact: <><LogContactPanel key={logChannel} d={d} initialChannel={logChannel || "CALL_OUT"} /><MessagesPanel d={d} /></>,
-    promises: <><PromisesPanel d={d} /><ExtensionsAndFeesPanel d={d} u={u} /></>,
+    promises: <PromisesPanel d={d} sheet={paymentSheet} onSheetChange={setPaymentSheet} extensions={<ExtensionsAndFeesPanel d={d} u={u} />} />,
     insurance: <InsurancePanel d={d} />,
     recovery: <><RecoveryPanel d={d} /><SkipPanel d={d} u={u} /><ChargeOffPanel d={d} u={u} /></>,
     ledger: <LedgerPanel d={d} l={l} />,
@@ -103,13 +105,13 @@ export function AccountShell({ d, u, l, initialView, initialLog, nav }: {
         {phone && !frozen ? <a className={`${styles.button} ${styles.primary}`} href={`tel:${phone}`} onClick={() => { setLogChannel("CALL_OUT"); go("contact", "log"); }}>Call</a> : null}
         {!frozen ? <button type="button" onClick={() => go("contact", "message")}>Text</button> : null}
         <button type="button" onClick={() => { setLogChannel("CALL_OUT"); go("contact", "log"); }}>Log contact</button>
-        {!frozen ? <button type="button" onClick={() => go("promises", "promise")}>Promise</button> : null}
-        <button type="button" onClick={() => go("promises", "promise")}>Customer paid</button>
+        {!frozen ? <button type="button" onClick={() => goPayment("promise")}>Promise</button> : null}
+        <button type="button" onClick={() => goPayment("payment")}>Customer paid</button>
         <details className={styles.menu}>
           <summary>More actions ▾</summary>
           <div className={styles.menuList}>
             <button type="button" onClick={() => go("insurance")}>Insurance</button>
-            <button type="button" onClick={() => go("promises", "extensions")}>Extension, fee or credit</button>
+            <button type="button" onClick={() => goPayment("extensions")}>Extension, fee or credit</button>
             <button type="button" onClick={() => go("recovery")}>Starter disable or repo</button>
             <button type="button" onClick={() => go("recovery", "skip")}>Skip-trace checklist</button>
             <button type="button" onClick={() => go("details")}>Flags and contact details</button>
