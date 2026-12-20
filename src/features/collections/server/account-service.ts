@@ -16,6 +16,7 @@ import { collectionsAccess, collectionsStaffQueueScope, recordAccountEvent, type
 import { recalculateAccounts } from "./account-state";
 import { assertAccountDocument } from "./documents";
 import { loadCollectionsSettings } from "./settings-store";
+import { listEligibleCollectionsWorkers, transferOpenCollectionTasks } from "./task-sync";
 import { formatDay } from "../domain/account-ref";
 
 type Db = Prisma.TransactionClient;
@@ -68,7 +69,7 @@ export async function loadQueueFacts(access: CollectionsAccess): Promise<QueueFa
       id: true, buyerNameRaw: true, dealNumber: true, stockNumberRaw: true, vehicleDescriptionRaw: true, primaryPhone: true, accountType: true,
       status: true, bucket: true, daysPastDue: true, amountDueCents: true, assignedCollectorUserId: true, lastContactAt: true, nextActionAt: true,
       customerId: true, vehicleId: true, missingFromImportAt: true, riskScore: true,
-      flags: { where: { clearedAt: null }, select: { type: true } },
+      flags: { where: { clearedAt: null }, select: { type: true, scope: true } },
       promises: { where: { OR: [{ status: "OPEN" }, { status: "BROKEN", resolvedAt: { gte: brokenSince } }] }, select: { status: true, promisedDate: true, resolvedAt: true } },
       reportedPayments: { where: { status: "NOT_FOUND" }, select: { id: true } },
       insuranceRecords: { orderBy: { createdAt: "desc" }, take: 1, select: { status: true, expirationDate: true } },
@@ -106,6 +107,7 @@ export async function loadQueueFacts(access: CollectionsAccess): Promise<QueueFa
       vehicleLinked: Boolean(account.vehicleId),
       missingFromImport: Boolean(account.missingFromImportAt),
       activeFlags: account.flags.map(flag => flag.type),
+      activeFlagScopes: account.flags.flatMap(flag => flag.scope ? [flag.scope] : []),
       // Broken counts until a newer promise is made (an open promise replaces it).
       brokenPromise: Boolean(latestBroken) && open.length === 0,
       promiseDueToday: open.some(p => p.promisedDate.getTime() === today.getTime()),
@@ -131,11 +133,20 @@ export async function getQueue(actor: AuthenticatedUser | null, filters: QueueFi
   const facts = await loadQueueFacts(access);
   const today = chicagoToday();
   const queue = buildQueue(facts, filters, today);
-  const lastImport = await prisma.collectionsImportRun.findFirst({ where: { organizationId: access.organizationId, status: "COMMITTED" }, orderBy: { committedAt: "desc" }, select: { committedAt: true, asOfDate: true } });
+  const assignedOnly = access.role === "COLLECTOR" && Boolean((await visibilityWhere(access)).assignedCollectorUserId);
+  const [lastImport, collectors] = await Promise.all([
+    prisma.collectionsImportRun.findFirst({ where: { organizationId: access.organizationId, status: "COMMITTED" }, orderBy: [{ asOfDate: "desc" }, { committedAt: "desc" }, { id: "desc" }], select: { committedAt: true, asOfDate: true } }),
+    listEligibleCollectionsWorkers(prisma, access.organizationId, new Date(), assignedOnly ? [access.actor.id] : undefined)
+  ]);
+  const pageSize = 500;
+  const pages = Math.max(1, Math.ceil(queue.rows.length / pageSize));
+  const page = Math.max(1, Math.min(pages, Number.isFinite(filters.page) ? Math.floor(filters.page!) : 1));
   return {
     ...queue,
-    rows: queue.rows.slice(0, 500).map(row => ({ ...row, reason: queueReason(row, today) })),
+    rows: queue.rows.slice((page - 1) * pageSize, page * pageSize).map(row => ({ ...row, reason: queueReason(row, today) })),
     totalRows: queue.rows.length,
+    page, pageSize, pages,
+    collectors: [...(assignedOnly ? [] : [{ id: "unassigned", name: "Unassigned" }]), ...collectors.map(({ id, name }) => ({ id, name }))],
     /** Every account id in this view, in queue order (for "3 of 126" and next/previous on the account page). */
     orderIds: queue.rows.map(row => row.id),
     summary: queueSummary(facts, today),
@@ -283,7 +294,8 @@ export async function getAccountDetail(actor: AuthenticatedUser | null, accountI
     repoCases: repoCases.map(r => ({ id: r.id, status: r.status, vendorName: r.vendor?.name ?? null, taskId: r.taskId, inventoryTaskId: r.inventoryTaskId, storageFeeCents: r.storageFeeCents, repoFeeCents: r.repoFeeCents, personalPropertyNotes: r.personalPropertyNotes, outcomeAt: r.outcomeAt?.toISOString() ?? null, storageLocation: r.storageLocation, assignedAt: r.assignedAt?.toISOString() ?? null, recoveredAt: r.recoveredAt?.toISOString() ?? null, outcomeNotes: r.outcomeNotes, letters: r.letters.map(l => ({ id: l.id, templateKey: l.templateKey, sentAt: l.sentAt?.toISOString() ?? null, sentMethod: l.sentMethod, certifiedTrackingNumber: l.certifiedTrackingNumber, isDraftWording: l.isDraftWording })) })),
     consents: consents.map(c => ({ channel: c.channel, address: c.address, status: c.status, source: c.source, recordedAt: c.recordedAt.toISOString() })),
     timeline,
-    collectors: users,
+    assignedCollectorName: account.assignedCollectorUserId ? who(account.assignedCollectorUserId) : null,
+    collectors: access.role === "ADMIN" ? (await listEligibleCollectionsWorkers(prisma, access.organizationId)).map(({ id, name }) => ({ id, name })) : [],
     permissions: {
       isAdmin: access.role === "ADMIN",
       canClearFlag: hasCollectionsPermission(access.actor, "CLEAR_FLAG"),
@@ -325,6 +337,7 @@ export async function accountAction(actor: AuthenticatedUser | null, accountId: 
   if (!permission) throw new CollectionsError("Unknown action.");
   const access = await collectionsAccess(actor, permission);
   return prisma.$transaction(async tx => {
+    if (action === "ASSIGN_COLLECTOR") await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
     const account = await findAccount(tx, access, accountId);
     const event = (type: string, before: unknown, after: unknown, reason = "") => recordAccountEvent(tx, { organizationId: access.organizationId, accountId, type, userId: access.actor.id, before, after, reason });
 
@@ -434,8 +447,11 @@ export async function accountAction(actor: AuthenticatedUser | null, accountId: 
       }
       case "ASSIGN_COLLECTOR": {
         const userId = await assertStaff(tx, access, text(input.userId, 100));
-        await tx.collectionAccount.update({ where: { id: accountId }, data: { assignedCollectorUserId: userId, version: { increment: 1 } } });
-        await event("ASSIGNMENT", { assignedCollectorUserId: account.assignedCollectorUserId }, { assignedCollectorUserId: userId });
+        if (account.assignedCollectorUserId !== userId) {
+          await tx.collectionAccount.update({ where: { id: accountId }, data: { assignedCollectorUserId: userId, version: { increment: 1 } } });
+          await event("ASSIGNMENT", { assignedCollectorUserId: account.assignedCollectorUserId }, { assignedCollectorUserId: userId });
+        }
+        await transferOpenCollectionTasks(tx, access.organizationId, [accountId], userId, access.actor.id);
         return { ok: true, message: "Collector assigned." };
       }
     }
@@ -444,9 +460,8 @@ export async function accountAction(actor: AuthenticatedUser | null, accountId: 
 }
 
 async function assertStaff(db: Db, access: CollectionsAccess, userId: string) {
-  const now = new Date();
-  const user = await db.user.findFirst({ where: { id: userId, isActive: true, appointmentLocationAccess: { some: { location: { organizationId: access.organizationId }, validFrom: { lte: now }, OR: [{ validTo: null }, { validTo: { gte: now } }] } } }, select: { id: true } });
-  if (!user) throw new CollectionsError("Choose active staff in this company.");
+  const [user] = await listEligibleCollectionsWorkers(db, access.organizationId, new Date(), [userId]);
+  if (!user) throw new CollectionsError("Choose active Collections staff with current access to this company.");
   return user.id;
 }
 
@@ -458,6 +473,7 @@ export async function bulkAccountAction(actor: AuthenticatedUser | null, input: 
   if (action !== "CHANGE_TYPE" && action !== "ASSIGN_COLLECTOR") throw new CollectionsError("Unknown bulk action.");
   const access = await collectionsAccess(actor, action === "CHANGE_TYPE" ? "CHANGE_ACCOUNT_TYPE" : "EDIT_SETTINGS");
   return prisma.$transaction(async tx => {
+    if (action === "ASSIGN_COLLECTOR") await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
     const accounts = await tx.collectionAccount.findMany({ where: { organizationId: access.organizationId, id: { in: ids } }, select: { id: true, accountType: true, assignedCollectorUserId: true } });
     if (accounts.length !== ids.length) throw new CollectionsError("Some selected accounts aren't available. Refresh and try again.", 409);
     let changed = 0;
@@ -476,6 +492,7 @@ export async function bulkAccountAction(actor: AuthenticatedUser | null, input: 
         await recordAccountEvent(tx, { organizationId: access.organizationId, accountId: account.id, type: "ASSIGNMENT", userId: access.actor.id, before: { assignedCollectorUserId: account.assignedCollectorUserId }, after: { assignedCollectorUserId: userId } });
         changed += 1;
       }
+      await transferOpenCollectionTasks(tx, access.organizationId, ids, userId, access.actor.id);
     }
     return { ok: true as const, message: `${changed} account(s) updated.`, changed };
   }, { timeout: 60_000 });

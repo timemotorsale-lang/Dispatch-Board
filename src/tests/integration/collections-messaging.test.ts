@@ -48,20 +48,24 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections messaging (database, no real s
   });
 
   it("REVIEW mode turns sending into a dry run, even when SMS sending says LIVE", async () => {
+    const before = await prisma.collectionAccount.findUniqueOrThrow({ where: { id: accountId }, select: { lastContactAt: true } });
     const result = await send({ templateKey: "PAST_DUE_DAY1" });
     expect(result.status).toBe("DRY_RUN");
     const message = await latestOut();
     expect(message.renderedBody).toMatch(/^Hi [A-Z][a-z]+, this is Time Motor Sales(, Inc)?\./);
     expect(message.renderedBody).toMatch(/Reply STOP to opt out\.$/);
     expect(message.to).toBe(e164);
+    expect((await prisma.collectionAccount.findUniqueOrThrow({ where: { id: accountId }, select: { lastContactAt: true } })).lastContactAt).toEqual(before.lastContactAt);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it("saves a blocked message with the reason when sending is OFF", async () => {
+    const before = await prisma.collectionAccount.findUniqueOrThrow({ where: { id: accountId }, select: { lastContactAt: true } });
     process.env.COLLECTIONS_SMS_SENDING = "OFF";
     try {
       expect((await send({ body: "Hi, please call us." })).status).toBe("BLOCKED");
       expect((await latestOut()).blockedReason).toMatch(/turned off/);
+      expect((await prisma.collectionAccount.findUniqueOrThrow({ where: { id: accountId }, select: { lastContactAt: true } })).lastContactAt).toEqual(before.lastContactAt);
     } finally { process.env.COLLECTIONS_SMS_SENDING = "LIVE"; }
   });
 
@@ -107,7 +111,7 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections messaging (database, no real s
     expect(auto.scheduledFor?.toISOString()).toBe("2026-11-21T16:00:00.000Z");
     expect((await run("2026-11-21T14:25:00Z")).created).toBe(0); // idempotent
     const sent = await prisma.$transaction(tx => dispatchQueuedMessages(tx, ctx.organizationId, settings, new Date("2026-11-21T16:05:00Z")));
-    expect(sent).toBeGreaterThanOrEqual(1);
+    expect(sent).toBe(0); // no actual external sends in REVIEW mode
     expect((await prisma.outboundMessage.findUniqueOrThrow({ where: { id: auto.id } })).status).toBe("DRY_RUN");
     expect(fetchSpy).not.toHaveBeenCalled();
   });
@@ -116,5 +120,15 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections messaging (database, no real s
     await runAccountAction(ctx.owner, accountId, { action: "SET_FLAG", type: "BANKRUPTCY", reason: "Customer reported a filing" });
     expect((await send({ body: "Hi" })).status).toBe("BLOCKED");
     expect((await latestOut()).blockedReason).toMatch(/Bankruptcy/);
+    const result = await handleInboundSms({ From: e164, Body: "HELP", MessageSid: `SM-frozen-help-${ctx.suffix}` });
+    expect(result).toMatchObject({ stored: true, replies: 0 });
+    expect(await latestOut()).toMatchObject({ status: "BLOCKED", automationRuleKey: "KEYWORD_HELP" });
+  });
+
+  it("blocks a queued message rather than delivering to an obsolete recipient", async () => {
+    const settings = await loadCollectionsSettings(ctx.organizationId);
+    const queued = await prisma.outboundMessage.create({ data: { organizationId: ctx.organizationId, accountId, channel: "SMS", to: "+16125550123", renderedBody: "Test", status: "QUEUED", automationRuleKey: "PAST_DUE_DAY1", scheduledFor: new Date("2026-11-21T16:00:00Z") } });
+    await prisma.$transaction(tx => dispatchQueuedMessages(tx, ctx.organizationId, settings, new Date("2026-11-21T16:05:00Z")));
+    expect(await prisma.outboundMessage.findUniqueOrThrow({ where: { id: queued.id } })).toMatchObject({ status: "BLOCKED", blockedReason: expect.stringMatching(/recipient changed/) });
   });
 });

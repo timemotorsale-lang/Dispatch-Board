@@ -25,6 +25,7 @@ import { resolveOutcomes, type ResolutionSummary } from "./promise-service";
 import { dispatchQueuedMessages, queueAutomaticMessages, type AutomaticMessageSummary } from "./messaging-service";
 import { saveRiskScores } from "./insights-service";
 import { reconcileOrganization, shadowPostFromImports } from "./reconciliation-service";
+import { seedCollectionsForOrganization } from "./seed";
 import { loadCollectionsSettings } from "./settings-store";
 import { matchAdjustments, raiseSkipAlerts } from "./upgrades-service";
 import { syncCollectionTasks, syncImportReminder, type TaskSyncResult } from "./task-sync";
@@ -34,6 +35,7 @@ type Db = Prisma.TransactionClient;
 export type AutomationTrigger = "IMPORT" | "DAILY" | "REMINDER_CHECK";
 export type AutomationResult = {
   trigger: AutomationTrigger;
+  skipped?: "ALREADY_COMPLETED" | "SUPERSEDED";
   recalculated: number;
   resolution: ResolutionSummary;
   tasks: TaskSyncResult;
@@ -91,17 +93,34 @@ async function postSummary(db: Db, now: Date, actorId: string | null, organizati
   await db.activityEvent.create({ data: { boardDayId: boardDay.id, actorUserId: actorId, eventType: "COLLECTIONS_SUMMARY", message, metadata: { organizationId, ...(metadata as object) } } });
 }
 
+function skippedRun(trigger: AutomationTrigger, skipped: NonNullable<AutomationResult["skipped"]>): AutomationResult {
+  return { trigger, skipped, recalculated: 0,
+    resolution: { promisesKept: 0, promisesPartial: 0, promisesBroken: 0, reportedConfirmed: 0, reportedNotFound: 0, plansBroken: 0, plansCompleted: 0, changedAccountIds: [], brokenAccountIds: [], partialAccountIds: [], notFoundAccountIds: [] },
+    tasks: { created: {}, createdTotal: 0, closed: 0, completedByStaff: 0, skippedNoAssignee: 0 },
+    reminder: { created: false, closed: 0, importedToday: false }, messages: { created: 0, blocked: 0, queued: 0, sent: 0, skipped },
+    summaryPosted: false, skipAlertsRaised: 0, adjustments: { confirmed: 0, notFound: 0 }, riskScored: 0, reconciliation: null };
+}
+
 /** Run every automation step for one organization. */
 export async function runCollectionsAutomations(
   organizationId: string,
   options: { trigger: AutomationTrigger; now?: Date; actorId?: string | null; importRunId?: string | null; settings?: CollectionsSettings }
 ): Promise<AutomationResult> {
   const now = options.now ?? new Date();
-  const settings = options.settings ?? (await loadCollectionsSettings(organizationId));
   const clock = chicagoClock(now);
   const today = clock.ymd;
   return prisma.$transaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${organizationId}`}))`;
+    const markerType = options.trigger === "DAILY" ? "DAILY_AUTOMATION_RUN" : options.trigger === "IMPORT" && options.importRunId ? "IMPORT_AUTOMATION_RUN" : null;
+    const markerReason = options.trigger === "DAILY" ? today : options.importRunId;
+    if (markerType && markerReason && await tx.collectionAccountEvent.findFirst({ where: { organizationId, type: markerType, reason: markerReason }, select: { id: true } })) return skippedRun(options.trigger, "ALREADY_COMPLETED");
+    if (options.trigger === "IMPORT" && options.importRunId) {
+      const latest = await tx.collectionsImportRun.findFirst({ where: { organizationId, status: "COMMITTED" }, orderBy: [{ asOfDate: "desc" }, { committedAt: "desc" }, { id: "desc" }], select: { id: true } });
+      if (latest?.id !== options.importRunId) return skippedRun(options.trigger, "SUPERSEDED");
+      // Seed under the same lock, so a failed first import can be retried atomically.
+      await seedCollectionsForOrganization(tx, organizationId);
+    }
+    const settings = options.settings ?? (await loadCollectionsSettings(organizationId, tx));
     const recalculated = (await recalculateAccounts(tx, organizationId, settings)).changed;
     const resolution = await resolveOutcomes(tx, organizationId, settings, today);
     // Stage 12: possible-skip alerts and fee/credit matching (both only flag things for a person).
@@ -115,7 +134,7 @@ export async function runCollectionsAutomations(
     const risk = await saveRiskScores(tx, organizationId, settings, today);
     // Stage 15: shadow ledger posting and reconciliation against DealerCenter (only checks; DealerCenter stays the record).
     const hasContracts = await tx.servicingContract.count({ where: { organizationId } });
-    const reconciliation = hasContracts ? { shadow: await shadowPostFromImports(tx, organizationId, settings), summary: await reconcileOrganization(tx, organizationId, settings, today) } : null;
+    const reconciliation = hasContracts ? { shadow: await shadowPostFromImports(tx, organizationId), summary: await reconcileOrganization(tx, organizationId, settings, today) } : null;
 
     const somethingNew = tasks.createdTotal > 0 || resolution.promisesBroken > 0 || resolution.promisesKept > 0 || resolution.reportedNotFound > 0;
     let summaryPosted = false;
@@ -123,8 +142,8 @@ export async function runCollectionsAutomations(
       await postSummary(tx, now, options.actorId ?? null, organizationId, summaryMessage(tasks.created, resolution), { source: "COLLECTIONS", trigger: options.trigger, tasksCreated: tasks.created, tasksClosed: tasks.closed, promisesBroken: resolution.promisesBroken, promisesKept: resolution.promisesKept });
       summaryPosted = true;
     }
-    if (options.trigger === "DAILY") {
-      await tx.collectionAccountEvent.create({ data: { organizationId, type: "DAILY_AUTOMATION_RUN", reason: today, after: { tasksCreated: tasks.createdTotal, tasksClosed: tasks.closed, reminderCreated: reminder.created } } });
+    if (markerType && markerReason) {
+      await tx.collectionAccountEvent.create({ data: { organizationId, type: markerType, reason: markerReason, after: { tasksCreated: tasks.createdTotal, tasksClosed: tasks.closed, reminderCreated: reminder.created } } });
     }
     return { trigger: options.trigger, recalculated, resolution, tasks, reminder, messages, summaryPosted, skipAlertsRaised: skip.raised, adjustments, riskScored: risk.scored, reconciliation };
   }, { timeout: 120_000, maxWait: 20_000 });
@@ -140,17 +159,29 @@ export async function runScheduledCollections(now = new Date()) {
   const mode = resolveCollectionsMode();
   if (mode === "OFF") return { mode, ran: [] as Array<{ organizationId: string; action: string }> };
   const clock = chicagoClock(now);
-  const organizations = await prisma.collectionsSetting.findMany({ select: { organizationId: true } });
+  const [configured, pending] = await Promise.all([
+    prisma.collectionsSetting.findMany({ select: { organizationId: true } }),
+    prisma.collectionAccountEvent.findMany({ where: { type: "IMPORT_AUTOMATION_PENDING" }, distinct: ["organizationId"], select: { organizationId: true } })
+  ]);
+  const organizations = [...new Set([...configured, ...pending].map(o => o.organizationId))];
   const ran: Array<{ organizationId: string; action: string; error?: string }> = [];
-  for (const { organizationId } of organizations) {
+  for (const organizationId of organizations) {
     try {
+      const latest = await prisma.collectionsImportRun.findFirst({ where: { organizationId, status: "COMMITTED" }, orderBy: [{ asOfDate: "desc" }, { committedAt: "desc" }, { id: "desc" }], select: { id: true, committedByUserId: true } });
+      if (latest) {
+        const events = await prisma.collectionAccountEvent.findMany({ where: { organizationId, reason: latest.id, type: { in: ["IMPORT_AUTOMATION_PENDING", "IMPORT_AUTOMATION_RUN"] } }, select: { type: true } });
+        if (events.some(e => e.type === "IMPORT_AUTOMATION_PENDING") && !events.some(e => e.type === "IMPORT_AUTOMATION_RUN")) {
+          const result = await runCollectionsAutomations(organizationId, { trigger: "IMPORT", now, importRunId: latest.id, actorId: latest.committedByUserId });
+          ran.push({ organizationId, action: result.skipped ? `IMPORT_RETRY_${result.skipped}` : "IMPORT_RETRIED" });
+        }
+      }
       const settings = await loadCollectionsSettings(organizationId);
       const dailyDue = isDailyRunDue(clock, timeToMinutes(settings.automationRunTime));
       const reminderDue = isDailyRunDue(clock, timeToMinutes(settings.importReminderTime));
       const alreadyRan = dailyDue && (await prisma.collectionAccountEvent.findFirst({ where: { organizationId, type: "DAILY_AUTOMATION_RUN", reason: clock.ymd }, select: { id: true } }));
       if (dailyDue && !alreadyRan) {
-        await runCollectionsAutomations(organizationId, { trigger: "DAILY", now, settings });
-        ran.push({ organizationId, action: "DAILY" });
+        const result = await runCollectionsAutomations(organizationId, { trigger: "DAILY", now, settings });
+        ran.push({ organizationId, action: result.skipped ? "DAILY_ALREADY_RUN" : "DAILY" });
       } else if (reminderDue) {
         const reminder = await prisma.$transaction(async tx => {
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${organizationId}`}))`;

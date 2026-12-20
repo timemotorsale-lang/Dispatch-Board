@@ -12,7 +12,7 @@
  */
 import { createHash } from "node:crypto";
 
-import type { LedgerTransactionType } from "@prisma/client";
+import type { LedgerTransactionType, Prisma } from "@prisma/client";
 
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { prisma } from "@/server/db/client";
@@ -23,6 +23,7 @@ import { chicagoToday, dateOnly, toYmd } from "../domain/money-dates";
 import { HISTORY_PROFILES, historyTxType, parseAprBasisPoints, parseCalcMethod, parseFrequency, withColumnMap, type HistoryKind } from "../import/history-profiles";
 import { MAX_IMPORT_BYTES, parseTable, readTable, type ParsedRow } from "../import/parse";
 import { collectionsAccess, recordAccountEvent } from "./access";
+import { lockLedgerContract } from "./ledger-service";
 import { loadCollectionsSettings } from "./settings-store";
 
 
@@ -101,7 +102,7 @@ export async function importHistory(actor: AuthenticatedUser | null, input: { ki
     return report;
   }
 
-  // PAYMENTS: historical entries, bulk-inserted; the fingerprint makes re-imports a no-op.
+  // PAYMENTS: source reference plus normalized transaction fields, never spreadsheet row position.
   const contracts = await prisma.servicingContract.findMany({ where: { organizationId: access.organizationId, accountId: { in: accounts.map(a => a.id) } }, select: { id: true, accountId: true } });
   const contractByAccount = new Map(contracts.map(c => [c.accountId, c.id]));
   type Row = { contractId: string; accountId: string; type: LedgerTransactionType; amountCents: number; date: string; reference: string | null; method: string | null; key: string };
@@ -114,33 +115,55 @@ export async function importHistory(actor: AuthenticatedUser | null, input: { ki
     if (!contractId) { report.skipped.push({ account: ext, reason: "no contract yet: import the contracts file first" }); continue; }
     const amount = Number(v.amount);
     const type = historyTxType(v.type, amount) as LedgerTransactionType;
-    rows.push({ contractId, accountId: account.id, type, amountCents: Math.abs(amount), date: String(v.date), reference: v.reference ? String(v.reference) : null, method: v.method ? String(v.method) : null, key: `hist:${access.organizationId}:${fingerprint(ext, v.date, v.amount, v.type ?? "", v.reference ?? "", row.rowNumber)}` });
+    const reference = v.reference ? String(v.reference).trim() : "";
+    if (!reference) { report.skipped.push({ account: ext, reason: `Row ${row.rowNumber}: no source reference; cannot distinguish duplicate from separate payment.` }); continue; }
+    rows.push({ contractId, accountId: account.id, type, amountCents: Math.abs(amount), date: String(v.date), reference, method: v.method ? String(v.method) : null, key: `hist:${access.organizationId}:${fingerprint(ext, String(v.date), Math.abs(amount), type, reference)}` });
   }
-  if (input.dryRun) { report.created = rows.length; return report; }
-  await prisma.$transaction(async tx => {
-    // Returned payments point at the latest earlier payment of the same amount on that contract.
-    const sorted = [...rows].sort((a, b) => a.date.localeCompare(b.date));
-    const inserted: Array<{ id: string; contractId: string; type: string; amountCents: number; date: string }> = [];
-    for (const r of sorted) {
-      if (await tx.ledgerTransaction.findUnique({ where: { idempotencyKey: r.key }, select: { id: true } })) continue;
-      let reverses: string | null = null;
-      if (r.type === "RETURNED_PAYMENT") {
-        const reversedIds = new Set((await tx.ledgerTransaction.findMany({ where: { contractId: r.contractId, reversesTransactionId: { not: null } }, select: { reversesTransactionId: true } })).map(x => x.reversesTransactionId));
-        const pool = [...inserted, ...(await tx.ledgerTransaction.findMany({ where: { contractId: r.contractId, type: "PAYMENT", amountCents: r.amountCents }, select: { id: true, contractId: true, type: true, amountCents: true, effectiveDate: true } })).map(t => ({ ...t, date: toYmd(t.effectiveDate)! }))];
-        const target = pool.filter(t => t.contractId === r.contractId && t.type === "PAYMENT" && t.amountCents === r.amountCents && t.date <= r.date && !reversedIds.has(t.id)).sort((a, b) => b.date.localeCompare(a.date))[0];
-        if (!target) { report.skipped.push({ account: r.accountId, reason: `returned payment on ${r.date} has no matching earlier payment` }); continue; }
-        reverses = target.id;
+  const identity = (r: Row) => JSON.stringify([r.contractId, r.type, r.reference]);
+  const referenceCounts = new Map<string, number>();
+  for (const r of rows) referenceCounts.set(identity(r), (referenceCounts.get(identity(r)) ?? 0) + 1);
+  async function processRows(tx: Prisma.TransactionClient) {
+    const groups = new Map<string, Row[]>();
+    for (const r of rows) groups.set(r.contractId, [...(groups.get(r.contractId) ?? []), r]);
+    for (const [contractId, group] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
+      if (!input.dryRun) await lockLedgerContract(tx, { contractId, organizationId: access.organizationId, accountId: group[0].accountId });
+      const prior = await tx.ledgerTransaction.findMany({ where: { contractId }, select: { id: true, type: true, amountCents: true, effectiveDate: true, referenceNumber: true, reversesTransactionId: true, idempotencyKey: true, source: true } });
+      if (prior.some(t => t.type === "OPENING_BALANCE" || t.idempotencyKey?.startsWith("shadow:"))) {
+        report.skipped.push({ account: group[0].accountId, reason: "Opening balance or inferred history already exists; reconcile before importing payment history." });
+        continue;
       }
-      const created = await tx.ledgerTransaction.create({ data: {
-        organizationId: access.organizationId, contractId: r.contractId, accountId: r.accountId, type: r.type, amountCents: r.amountCents, effectiveDate: dateOnly(r.date),
-        source: "IMPORT", referenceNumber: r.reference, memo: `Imported from DealerCenter history${r.method ? ` (${r.method})` : ""}`, enteredByUserId: access.actor.id,
-        approvedByUserId: ["RETURNED_PAYMENT", "LATE_FEE_WAIVER", "CREDIT"].includes(r.type) ? access.actor.id : null, reversesTransactionId: reverses, idempotencyKey: r.key
-      }, select: { id: true } });
-      inserted.push({ id: created.id, contractId: r.contractId, type: r.type, amountCents: r.amountCents, date: r.date });
-      report.created += 1;
+      // Even one reused reference with conflicting details must not silently discard or double-post money.
+      for (const r of group.sort((a, b) => a.date.localeCompare(b.date) || Number(a.type === "RETURNED_PAYMENT") - Number(b.type === "RETURNED_PAYMENT") || a.key.localeCompare(b.key))) {
+        if ((referenceCounts.get(identity(r)) ?? 0) > 1) { report.skipped.push({ account: r.accountId, reason: `Reference ${r.reference} appears more than once for ${r.type}; review source records.` }); continue; }
+        const matches = prior.filter(t => t.type === r.type && t.referenceNumber === r.reference);
+        if (matches.length) {
+          const exact = matches.length === 1 && matches[0].amountCents === r.amountCents && toYmd(matches[0].effectiveDate) === r.date;
+          report.skipped.push({ account: r.accountId, reason: exact ? `Reference ${r.reference} already recorded.` : `Reference ${r.reference} conflicts with existing history; review source records.` });
+          continue;
+        }
+        if (prior.some(t => t.type === r.type && t.amountCents === r.amountCents && toYmd(t.effectiveDate) === r.date && (!t.referenceNumber || !t.idempotencyKey?.startsWith("hist:")))) {
+          report.skipped.push({ account: r.accountId, reason: `Reference ${r.reference} may overlap an existing non-history entry; review source records.` }); continue;
+        }
+        let reverses: string | null = null;
+        if (r.type === "RETURNED_PAYMENT") {
+          const reversedIds = new Set(prior.map(t => t.reversesTransactionId));
+          const candidates = prior.filter(t => t.type === "PAYMENT" && t.amountCents === r.amountCents && toYmd(t.effectiveDate)! <= r.date && !reversedIds.has(t.id));
+          if (candidates.length !== 1) { report.skipped.push({ account: r.accountId, reason: `Returned payment on ${r.date} needs one unambiguous earlier payment; found ${candidates.length}.` }); continue; }
+          reverses = candidates[0].id;
+        }
+        const created = input.dryRun ? { id: r.key } : await tx.ledgerTransaction.create({ data: {
+          organizationId: access.organizationId, contractId: r.contractId, accountId: r.accountId, type: r.type, amountCents: r.amountCents, effectiveDate: dateOnly(r.date),
+          source: "IMPORT", referenceNumber: r.reference, memo: `Imported from DealerCenter history${r.method ? ` (${r.method})` : ""}`, enteredByUserId: access.actor.id,
+          approvedByUserId: ["RETURNED_PAYMENT", "LATE_FEE_WAIVER", "CREDIT"].includes(r.type) ? access.actor.id : null, reversesTransactionId: reverses, idempotencyKey: r.key
+        }, select: { id: true } });
+        prior.push({ id: created.id, type: r.type, amountCents: r.amountCents, effectiveDate: dateOnly(r.date), referenceNumber: r.reference, reversesTransactionId: reverses, idempotencyKey: r.key, source: "IMPORT" });
+        report.created += 1;
+      }
     }
-    await recordAccountEvent(tx, { organizationId: access.organizationId, type: "LEDGER_MIGRATION", userId: access.actor.id, after: { kind: "PAYMENTS", fileName: input.fileName, created: report.created } });
-  }, { timeout: 300_000 });
+    if (!input.dryRun) await recordAccountEvent(tx, { organizationId: access.organizationId, type: "LEDGER_MIGRATION", userId: access.actor.id, after: { kind: "PAYMENTS", fileName: input.fileName, created: report.created } });
+  }
+  if (input.dryRun) await processRows(prisma);
+  else await prisma.$transaction(processRows, { timeout: 300_000 });
   return report;
 }
 
@@ -158,7 +181,9 @@ export async function loadOpeningBalances(actor: AuthenticatedUser | null, input
   const ready = contracts.filter(c => { if (!c.account.snapshots[0]) report.skipped.push({ account: c.account.externalAccountId, reason: "no DealerCenter import yet" }); return Boolean(c.account.snapshots[0]); });
   if (input.dryRun) { report.created = ready.length; return report; }
   await prisma.$transaction(async tx => {
-    for (const c of ready) {
+    for (const c of [...ready].sort((a, b) => a.id.localeCompare(b.id))) {
+      await lockLedgerContract(tx, { contractId: c.id, organizationId: access.organizationId, accountId: c.accountId });
+      if (await tx.ledgerTransaction.findFirst({ where: { contractId: c.id }, select: { id: true } })) { report.skipped.push({ account: c.account.externalAccountId, reason: "Ledger already has entries." }); continue; }
       const s = c.account.snapshots[0];
       const date = toYmd(s.asOfDate)!;
       const contractBalance = Math.max(0, s.totalBalanceCents - s.lateCents - s.otherCents);

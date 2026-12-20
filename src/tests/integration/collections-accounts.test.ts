@@ -16,6 +16,8 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections accounts and queue (database)"
     collector = { ...ctx.owner, id: `${ctx.owner.id}-collector`, name: "Test Collector", email: `${ctx.owner.id}-c@example.test`, roles: ["Collections"] };
     await prisma.user.create({ data: { id: collector.id, name: collector.name, email: collector.email, passwordHash: "isolated-test-only" } });
     await prisma.userLocationAccess.create({ data: { userId: collector.id, locationId: ctx.locationId, validFrom: new Date("2020-01-01") } });
+    const role = await prisma.role.upsert({ where: { name: "Collections" }, update: {}, create: { name: "Collections" } });
+    await prisma.userRole.create({ data: { userId: collector.id, roleId: role.id } });
     const preview = await previewCollectionsImport(ctx.owner, { fileName: "Active Accounts 11-15-2026.csv", bytes: fixtureBytes("active-accounts.sample.csv") });
     await commitCollectionsImport(ctx.owner, preview.runId);
     // LIVE so the collector role is visible; REVIEW mode would (correctly) hide it from non-admins.
@@ -91,5 +93,24 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections accounts and queue (database)"
     expect(list.total).toBe(0);
     await bulkAccountAction(ctx.owner, { action: "ASSIGN_COLLECTOR", accountIds: [await id("FAKE-1007")], userId: collector.id });
     expect((await listAccounts(collector, {})).total).toBe(1);
+  });
+
+  it("rejects assignment to unrelated staff and transfers unfinished linked work only once", async () => {
+    const accountId = await id("FAKE-1008");
+    const unrelatedId = `${ctx.owner.id}-unrelated`;
+    await prisma.user.create({ data: { id: unrelatedId, name: "Other Staff", email: `${unrelatedId}@example.test`, passwordHash: "isolated-test-only" } });
+    await prisma.userLocationAccess.create({ data: { userId: unrelatedId, locationId: ctx.locationId, validFrom: new Date("2020-01-01") } });
+    await expect(accountAction(ctx.owner, accountId, { action: "ASSIGN_COLLECTOR", userId: unrelatedId })).rejects.toThrow(/Collections staff/);
+    await expect(bulkAccountAction(ctx.owner, { action: "ASSIGN_COLLECTOR", userId: unrelatedId, accountIds: [accountId] })).rejects.toThrow(/Collections staff/);
+    const date = new Date("2026-12-19");
+    const boardDay = await prisma.boardDay.upsert({ where: { date }, update: {}, create: { date } });
+    const task = await prisma.task.create({ data: { boardDayId: boardDay.id, title: "Test account task", dueAt: date, sourceType: "COLLECTIONS", workflowArea: "COLLECTIONS", assignedUserId: ctx.owner.id } });
+    // Use a closed link reason if the import has already created an occurrence; this is a direct test of the transfer contract.
+    await prisma.collectionTaskLink.create({ data: { organizationId: ctx.organizationId, accountId, taskId: task.id, reason: "TWO_WEEK_FOLLOW_UP", openKey: `${ctx.organizationId}:${accountId}:test-transfer` } });
+    await accountAction(ctx.owner, accountId, { action: "ASSIGN_COLLECTOR", userId: collector.id });
+    await accountAction(ctx.owner, accountId, { action: "ASSIGN_COLLECTOR", userId: collector.id });
+    expect(await prisma.task.findUnique({ where: { id: task.id } })).toMatchObject({ assignedUserId: collector.id, status: "NOT_STARTED" });
+    expect(await prisma.activityEvent.count({ where: { taskId: task.id, eventType: "ASSIGNMENT_CHANGED" } })).toBe(1);
+    expect(await prisma.collectionAccountEvent.count({ where: { accountId, type: "ASSIGNMENT" } })).toBe(1);
   });
 });

@@ -165,11 +165,13 @@ export function replayLedger(terms: ContractTerms, schedule: Installment[], tran
   const warnings: string[] = [];
   const reversedIds = new Set<string>();
   for (const t of transactions) {
+    // A future reversal must not change the balance on a historical statement.
+    if (t.effectiveDate > asOf) continue;
     if ((t.type === "PAYMENT_REVERSAL" || t.type === "RETURNED_PAYMENT") && t.reversesTransactionId) {
       const target = transactions.find(x => x.id === t.reversesTransactionId);
       if (!target) warnings.push(`Reversal ${t.id} points at a transaction that isn't on this contract.`);
       else if (!REVERSIBLE_TYPES.includes(target.type)) warnings.push(`Reversal ${t.id} points at a ${target.type}, which can't be reversed.`);
-      else if (target.effectiveDate > asOf) continue;
+      else if (target.effectiveDate > t.effectiveDate) warnings.push(`Reversal ${t.id} predates the transaction it reverses.`);
       else reversedIds.add(target.id);
     }
   }

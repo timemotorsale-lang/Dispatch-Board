@@ -43,6 +43,8 @@ export async function createCollectionsTestOrg() {
   const ownerId = `coll-owner-${suffix}`;
   await prisma.user.create({ data: { id: ownerId, name: "Test Owner", email: `${ownerId}@example.test`, passwordHash: "isolated-test-only" } });
   await prisma.userLocationAccess.create({ data: { userId: ownerId, locationId: location.id, validFrom: new Date("2020-01-01") } });
+  const ownerRole = await prisma.role.upsert({ where: { name: "General Manager" }, update: {}, create: { name: "General Manager" } });
+  await prisma.userRole.create({ data: { userId: ownerId, roleId: ownerRole.id } });
   const owner: AuthenticatedUser = { id: ownerId, name: "Test Owner", email: `${ownerId}@example.test`, isActive: true, roles: ["General Manager"], duties: { all: [], direct: [], roleDefaults: [] } };
   return { organizationId, owner, suffix, locationId: location.id };
 }

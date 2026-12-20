@@ -6,7 +6,7 @@ import { afterImportCommitted } from "@/features/collections/server/after-import
 import { commitCollectionsImport, previewCollectionsImport } from "@/features/collections/server/import-service";
 import { getAccountLedger } from "@/features/collections/server/ledger-service";
 import { importHistory, loadOpeningBalances } from "@/features/collections/server/migration-service";
-import { addReconciliationNote, getReconciliation, likelyCauses, runReconciliationNow } from "@/features/collections/server/reconciliation-service";
+import { addReconciliationNote, getReconciliation, likelyCauses, requiredReconciliationDates, runReconciliationNow, verifiedReconciliationDates } from "@/features/collections/server/reconciliation-service";
 import { historyTxType, parseAprBasisPoints, parseCalcMethod, parseFrequency } from "@/features/collections/import/history-profiles";
 import { addDays, chicagoToday } from "@/features/collections/domain/money-dates";
 
@@ -22,6 +22,20 @@ describe("history file helpers (no database)", () => {
     expect(parseCalcMethod("Precomputed")).toBe("FIXED_PAYMENT");
     expect([parseAprBasisPoints("18%"), parseAprBasisPoints("0.18"), parseAprBasisPoints("")]).toEqual([1800, 1800, null]);
     expect(["Payment", "NSF Return", "Late Charge", "Late Fee Waived", "Payoff", "Repo Fee", "Returned Check Fee"].map(t => historyTxType(t, 100))).toEqual(["PAYMENT", "RETURNED_PAYMENT", "LATE_FEE", "LATE_FEE_WAIVER", "PAYOFF", "FEE", "FEE"]);
+  });
+  it("requires distinct committed import evidence on each day of two full months", () => {
+    const dates = requiredReconciliationDates("2026-12-19");
+    expect(dates[0]).toBe("2026-10-01");
+    expect(dates.at(-1)).toBe("2026-11-30");
+    expect(dates).not.toContain("2026-11-29"); // Sunday
+    const required = ["2026-10-01", "2026-10-02"];
+    const imports = [{ id: "new", date: required[0] }, { id: "old", date: required[0] }, { id: "two", date: required[1] }];
+    const proof = { date: required[0], accounts: 2, matched: 2, differences: 0, matchRatePercent: 100, evidenceVersion: 2, fresh: true, complete: true, importRunId: "new" };
+    expect(verifiedReconciliationDates(required, imports, [proof, { ...proof, date: required[1] }])).toEqual([required[0]]); // same run can't satisfy two dates
+    expect(verifiedReconciliationDates(required, imports, [{ ...proof, importRunId: "old" }, { ...proof, date: required[1], importRunId: "two", fresh: false }])).toEqual([]);
+    expect(verifiedReconciliationDates(required, imports, [{ ...proof, complete: false }, { ...proof, date: required[1], importRunId: "two", accounts: 0, matched: 0 }])).toEqual([]);
+    expect(verifiedReconciliationDates(required, imports, [{ ...proof, evidenceVersion: undefined }])).toEqual([]);
+    expect(verifiedReconciliationDates(required, imports, [proof, { ...proof, date: required[1], importRunId: "two" }])).toEqual(required);
   });
   it("explains likely causes in plain English", () => {
     const causes = likelyCauses([{ field: "daysPastDue", dms: 8, module: 7, difference: 1 }, { field: "amountDue", dms: 30000, module: 15000, difference: 15000 }], { nextDueCents: 15000, lateDms: 0, inferredOnly: false });
@@ -68,15 +82,18 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("history import, shadow posting and reconci
     const history = enc([
       "AccountId,PaymentDate,Amount,Type,Reference",
       `FAKE-1004,${addDays(today, -21)},$225.00,Payment,R1`,
-      `FAKE-1004,${addDays(today, -14)},$225.00,Payment,R2`,
-      `FAKE-1004,${addDays(today, -12)},$225.00,NSF Return,R2-NSF`,
+      `FAKE-1004,${addDays(today, -14)},$250.00,Payment,R2`,
+      `FAKE-1004,${addDays(today, -12)},$250.00,NSF Return,R2-NSF`,
       `FAKE-1004,${addDays(today, -12)},$25.00,Returned Check Fee,F1`
     ].join("\n"));
     expect((await importHistory(ctx.owner, { kind: "PAYMENTS", fileName: "payments.csv", bytes: history, dryRun: false })).created).toBe(4);
     expect((await importHistory(ctx.owner, { kind: "PAYMENTS", fileName: "payments.csv", bytes: history, dryRun: false })).created).toBe(0);
     const ledger = await getAccountLedger(ctx.owner, await id("FAKE-1004"));
-    expect(ledger.transactions.filter(t => t.reversed).map(t => t.amountCents)).toEqual([22500]);
+    expect(ledger.transactions.filter(t => t.reversed).map(t => t.amountCents)).toEqual([25000]);
     expect(ledger.state).toMatchObject({ feesCents: 2500, daysPastDue: 14 }); // payment 2 bounced: #2 (due 14 days ago) is unpaid
+    const reordered = enc(new TextDecoder().decode(history).split("\n").filter(Boolean).reduce<string[]>((acc, line, index) => index === 0 ? [line] : [acc[0], line, ...acc.slice(1)], []).join("\n"));
+    expect((await importHistory(ctx.owner, { kind: "PAYMENTS", fileName: "payments-reordered.csv", bytes: reordered, dryRun: true })).created).toBe(0);
+    expect((await importHistory(ctx.owner, { kind: "PAYMENTS", fileName: "payments-reordered.csv", bytes: reordered, dryRun: false })).created).toBe(0);
   });
 
   it("opening balances start the other contracts from DealerCenter's numbers; reconciliation compares them", async () => {
@@ -98,7 +115,7 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("history import, shadow posting and reconci
     expect(all.gate).toMatchObject({ met: false, lockedInRelease1: true });
   });
 
-  it("each daily import posts what changed (inferred) exactly once, and stays matched", async () => {
+  it("an unexplained balance reduction does not create a payment or report a match", async () => {
     const [y, m, d] = addDays(today, 1).split("-");
     const bytes = csvWith(rows => rows.map(row => (row[0] === "FAKE-1001" ? row.map((cell, i) => (i === 20 ? "$3,850.00" : cell)) : row)));
     const preview = await previewCollectionsImport(ctx.owner, { fileName: `Active Accounts ${Number(m)}-${Number(d)}-${y}.csv`, bytes });
@@ -106,9 +123,9 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("history import, shadow posting and reconci
     await runReconciliationNow(ctx.owner);
     const ledger = await getAccountLedger(ctx.owner, await id("FAKE-1001"));
     const inferred = ledger.transactions.filter(t => t.memo.startsWith("Inferred"));
-    expect(inferred.map(t => [t.type, t.amountCents])).toEqual([["PAYMENT", 15000]]);
+    expect(inferred).toEqual([]);
     const row = (await getReconciliation(ctx.owner, "ALL")).rows.find(r => r.externalAccountId === "FAKE-1001")!;
-    expect(row.status).toBe("MATCHED");
+    expect(row.status).toBe("DIFFERENT");
   });
 
   it("an owner note explains a difference; collectors can't import or add notes", async () => {

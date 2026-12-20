@@ -97,6 +97,17 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections starter disable, repo and lett
     await expect(act("FAKE-1022", { action: "GENERATE_LETTER", templateKey: "PRE_REPO_NOTICE" })).rejects.toThrow(/Bankruptcy/);
   });
 
+  it("freezes already-assigned recovery cases and approved unsent letters, while still allowing cancellation", async () => {
+    const c = await openCase("FAKE-1025");
+    await act("FAKE-1025", { action: "SET_FLAG", type: "BANKRUPTCY", reason: "Chapter 13 filed after assignment" });
+    const letter = await prisma.collectionLetter.create({ data: { organizationId: ctx.organizationId, accountId: ids["FAKE-1025"], templateKey: "PRE_REPO_NOTICE", isDraftWording: false, generatedByUserId: ctx.owner.id } });
+    await expect(act("FAKE-1025", { action: "UPDATE_REPO", caseId: c.id, status: "LOCATED" })).rejects.toThrow(/Bankruptcy/);
+    await expect(act("FAKE-1025", { action: "REPO_OUTCOME", caseId: c.id, outcome: "RETURNED_TO_INVENTORY" })).rejects.toThrow(/Bankruptcy/);
+    await expect(act("FAKE-1025", { action: "RECORD_LETTER_SENT", letterId: letter.id, sentMethod: "FIRST_CLASS" })).rejects.toThrow(/Bankruptcy/);
+    await act("FAKE-1025", { action: "CANCEL_REPO", caseId: c.id, reason: "Bankruptcy freeze" });
+    expect((await openCase("FAKE-1025")).status).toBe("CANCELLED");
+  });
+
   it("a draft letter can't be recorded as sent; an approved one needs the tracking number for certified mail", async () => {
     const draft = await prisma.collectionLetter.create({ data: { organizationId: ctx.organizationId, accountId: ids["FAKE-1021"], templateKey: "PRE_REPO_NOTICE", isDraftWording: true, generatedByUserId: ctx.owner.id } });
     await expect(act("FAKE-1021", { action: "RECORD_LETTER_SENT", letterId: draft.id, sentMethod: "CERTIFIED", trackingNumber: "9400000000000" })).rejects.toThrow(/DRAFT/);

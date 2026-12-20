@@ -211,7 +211,7 @@ export async function commitCollectionsImport(actor: AuthenticatedUser | null, r
   const access = await collectionsAccess(actor, "IMPORT");
   const settings = await loadCollectionsSettings(access.organizationId);
   return prisma.$transaction(async tx => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-import:${access.organizationId}`}))`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
     const run = await tx.collectionsImportRun.findFirst({ where: { id: runId, organizationId: access.organizationId } });
     if (!run) throw new CollectionsError("This import isn't available.", 404);
     if (run.status !== "PREVIEW") throw new CollectionsError(`This import is already ${run.status.toLowerCase()}. Upload the file again to start over.`, 409);
@@ -347,6 +347,7 @@ export async function commitCollectionsImport(actor: AuthenticatedUser | null, r
         needsReviewCount: result.needsReview, missingCount: result.missing, previewRows: Prisma.DbNull
       }
     });
+    await recordAccountEvent(tx, { organizationId: access.organizationId, type: "IMPORT_AUTOMATION_PENDING", reason: runId, userId: access.actor.id, after: { importRunId: runId } });
     return result;
   }, { timeout: 120_000, maxWait: 10_000 });
 }

@@ -65,9 +65,12 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections shadow ledger (database)", () 
 
   it("a reschedule is a new schedule version, and moves the due dates", async () => {
     const before = await ledger();
+    await expect(act({ action: "RESCHEDULE", fromInstallment: "1", shiftDays: "28", reason: "Attempt to move paid installment" })).rejects.toThrow(/paid and partially paid/);
+    await expect(act({ action: "RESCHEDULE", fromInstallment: "999", shiftDays: "28", reason: "Invalid installment number" })).rejects.toThrow(/payment number/);
     await act({ action: "RESCHEDULE", fromInstallment: "2", shiftDays: "28", reason: "Approved extension: hospital stay" });
     const after = await ledger();
     expect(after.scheduleVersion).toBe(2);
+    expect(after.state.installments[0].dueDate).toBe(before.state.installments[0].dueDate);
     expect(after.state.daysPastDue).toBeLessThan(before.state.daysPastDue + 1);
     expect(await prisma.paymentSchedule.count({ where: { contract: { accountId } } })).toBe(2);
   });

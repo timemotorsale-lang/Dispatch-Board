@@ -92,6 +92,20 @@ describe("fixed-payment replay", () => {
 
 describe("reversals and returned payments", () => {
   const s = buildSchedule(fixed);
+  it.each(["PAYMENT_REVERSAL", "RETURNED_PAYMENT"] as const)("does not apply a future %s to an earlier statement", type => {
+    const payment = tx("PAYMENT", 10000, "2026-01-08");
+    const reversal = tx(type, 10000, "2026-01-12", { reversesTransactionId: payment.id });
+    const before = replayLedger(fixed, s, [payment, reversal], "2026-01-11");
+    expect(before).toMatchObject({ totalBalanceCents: 89500, pastDueCents: 0, reversed: [] });
+    expect(replayLedger(fixed, s, [payment, reversal], "2026-01-12")).toMatchObject({ totalBalanceCents: 99500, pastDueCents: 10000, reversed: [payment.id] });
+  });
+  it("flags and ignores a reversal with an effective date before its payment", () => {
+    const payment = tx("PAYMENT", 10000, "2026-01-08");
+    const reversal = tx("PAYMENT_REVERSAL", 10000, "2026-01-07", { reversesTransactionId: payment.id });
+    const state = replayLedger(fixed, s, [payment, reversal], "2026-01-12");
+    expect(state).toMatchObject({ totalBalanceCents: 89500, reversed: [] });
+    expect(state.warnings).toEqual([expect.stringContaining("predates")]);
+  });
   it("a reversal cancels the payment and later payments are re-split", () => {
     const p1 = tx("PAYMENT", 10000, "2026-01-08"), p2 = tx("PAYMENT", 10000, "2026-01-15");
     const rev = tx("PAYMENT_REVERSAL", 10000, "2026-01-16", { reversesTransactionId: p1.id });

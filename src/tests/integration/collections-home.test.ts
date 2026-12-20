@@ -22,6 +22,7 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections home page and approvals (datab
   it("shows today's checklist, call-first list, decisions and buckets", async () => {
     const home = await getHome(ctx.owner);
     expect(home.checklist.find(c => c.key === "import")).toMatchObject({ state: "done" });
+    expect(home.checklist.find(c => c.key === "automation")).toMatchObject({ state: "done" });
     expect(home.toCall).toBeGreaterThan(10);
     expect(home.callFirst.length).toBeGreaterThan(0);
     expect(home.callFirst[0].reason.text.length).toBeGreaterThan(0);
@@ -29,6 +30,14 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections home page and approvals (datab
     expect(home.buckets.reduce((s, b) => s + b.count, 0)).toBe(30);
     expect(home.decisions.map(d => d.key)).toEqual(["starter", "repo", "extensions", "adjustments", "chargeoffs", "skips"]);
     expect(home.links.map(l => l.href)).toContain("/collections/settings");
+  });
+
+  it("does not mark automation or reconciliation done based on today's commit alone", async () => {
+    const run = await prisma.collectionsImportRun.findFirstOrThrow({ where: { organizationId: ctx.organizationId, status: "COMMITTED" } });
+    // Isolated fixture: remove success evidence, not the import itself.
+    await prisma.collectionAccountEvent.deleteMany({ where: { organizationId: ctx.organizationId, type: "IMPORT_AUTOMATION_RUN", reason: run.id } });
+    expect((await getHome(ctx.owner)).checklist.find(c => c.key === "automation")).toMatchObject({ state: "problem" });
+    expect((await getHome(ctx.owner)).checklist.find(c => c.key === "recon")).toMatchObject({ state: "problem" });
   });
 
   it("lists pending decisions oldest first, linking to the right account section", async () => {

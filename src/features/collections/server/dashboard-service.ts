@@ -42,6 +42,8 @@ export async function getDashboard(actor: AuthenticatedUser | null) {
   const today = chicagoToday();
   const dayStart = chicagoDateTime(today, "00:00");
   const visible = await visibilityWhere(access);
+  const isAdmin = access.role === "ADMIN";
+  const assignedOnly = Boolean(visible.assignedCollectorUserId);
   const since = (days: number) => chicagoDateTime(addDays(today, -days), "00:00");
   const [accounts, brokenToday, lastImport, metrics, contacts, messages, users, promiseRows] = await Promise.all([
     prisma.collectionAccount.findMany({
@@ -53,11 +55,11 @@ export async function getDashboard(actor: AuthenticatedUser | null) {
         inboundMessages: { where: { readAt: null }, select: { id: true } } }
     }),
     prisma.paymentPromise.count({ where: { organizationId: org, status: "BROKEN", resolvedAt: { gte: dayStart }, account: visible } }),
-    prisma.collectionsImportRun.findFirst({ where: { organizationId: org, status: "COMMITTED" }, orderBy: { committedAt: "desc" }, select: { committedAt: true, asOfDate: true, totalRows: true } }),
-    prisma.collectionsDailyMetric.findMany({ where: { organizationId: org, metricDate: { gte: new Date(`${addDays(today, -7 * 13)}T00:00:00Z`) } }, orderBy: { metricDate: "asc" } }),
-    prisma.collectionContactAttempt.findMany({ where: { organizationId: org, occurredAt: { gte: since(13) }, account: visible }, select: { occurredAt: true, userId: true } }),
-    prisma.outboundMessage.findMany({ where: { organizationId: org, createdAt: { gte: since(13) }, sentByUserId: { not: null }, status: { not: "BLOCKED" }, account: visible }, select: { createdAt: true, sentByUserId: true } }),
-    prisma.user.findMany({ where: { appointmentLocationAccess: { some: { location: { organizationId: org } } } }, select: { id: true, name: true } }),
+    prisma.collectionsImportRun.findFirst({ where: { organizationId: org, status: "COMMITTED" }, orderBy: [{ asOfDate: "desc" }, { committedAt: "desc" }, { id: "desc" }], select: { committedAt: true, asOfDate: true } }),
+    assignedOnly ? Promise.resolve([]) : prisma.collectionsDailyMetric.findMany({ where: { organizationId: org, metricDate: { gte: new Date(`${addDays(today, -7 * 13)}T00:00:00Z`) } }, orderBy: { metricDate: "asc" } }),
+    prisma.collectionContactAttempt.findMany({ where: { organizationId: org, occurredAt: { gte: since(13) }, account: visible, ...(isAdmin ? {} : { userId: access.actor.id }) }, select: { occurredAt: true, userId: true } }),
+    prisma.outboundMessage.findMany({ where: { organizationId: org, createdAt: { gte: since(13) }, sentByUserId: isAdmin ? { not: null } : access.actor.id, status: { in: ["SENT", "DELIVERED"] }, account: visible }, select: { createdAt: true, sentByUserId: true } }),
+    isAdmin ? prisma.user.findMany({ where: { appointmentLocationAccess: { some: { location: { organizationId: org } } } }, select: { id: true, name: true } }) : Promise.resolve([{ id: access.actor.id, name: access.actor.name }]),
     prisma.paymentPromise.findMany({ where: { organizationId: org, account: visible, OR: [{ createdAt: { gte: since(90) } }, { resolvedAt: { gte: since(90) } }] }, select: { createdAt: true, resolvedAt: true, status: true } })
   ]);
 
@@ -147,16 +149,18 @@ export async function getKpis(actor: AuthenticatedUser | null) {
   const settings = await loadCollectionsSettings(org);
   const today = chicagoToday();
   const visible = await visibilityWhere(access);
+  const ownContact = access.role === "COLLECTOR" ? { userId: access.actor.id } : {};
+  const ownPromise = access.role === "COLLECTOR" ? { takenByUserId: access.actor.id } : {};
   const since = (days: number) => chicagoDateTime(addDays(today, -days), "00:00");
   const [accounts, attempts30, promises30, extensions, chargeOffs] = await Promise.all([
     prisma.collectionAccount.findMany({
       where: { organizationId: org, archivedAt: null, ...visible },
       select: { id: true, daysPastDue: true, bucket: true, closedStatus: true,
         snapshots: { where: { asOfDate: { gte: new Date(`${addDays(today, -200)}T00:00:00Z`) } }, orderBy: { asOfDate: "asc" }, select: { asOfDate: true, daysPastDue: true } },
-        contactAttempts: { where: { occurredAt: { gte: since(120) } }, orderBy: { occurredAt: "asc" }, select: { occurredAt: true } } }
+        contactAttempts: { where: { occurredAt: { gte: since(120) }, ...ownContact }, orderBy: { occurredAt: "asc" }, select: { occurredAt: true } } }
     }),
-    prisma.collectionContactAttempt.findMany({ where: { organizationId: org, occurredAt: { gte: since(30) }, account: visible }, select: { accountId: true, outcome: true } }),
-    prisma.paymentPromise.findMany({ where: { organizationId: org, resolvedAt: { gte: since(30) }, status: { in: ["KEPT", "PARTIALLY_KEPT", "BROKEN"] }, account: visible }, select: { status: true } }),
+    prisma.collectionContactAttempt.findMany({ where: { organizationId: org, occurredAt: { gte: since(30) }, account: visible, ...ownContact }, select: { accountId: true, outcome: true } }),
+    prisma.paymentPromise.findMany({ where: { organizationId: org, resolvedAt: { gte: since(30) }, status: { in: ["KEPT", "PARTIALLY_KEPT", "BROKEN"] }, account: visible, ...ownPromise }, select: { status: true } }),
     prisma.extensionRequest.findMany({ where: { organizationId: org, status: "APPLIED", appliedAt: { gte: since(365), lte: since(30) }, account: visible }, select: { accountId: true, appliedAt: true } }),
     prisma.collectionChargeOff.findMany({ where: { organizationId: org, status: "APPROVED", decidedAt: { gte: since(365) }, account: visible }, select: { amountCents: true, recoveredCents: true } })
   ]);

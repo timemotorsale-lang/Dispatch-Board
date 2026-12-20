@@ -3,12 +3,9 @@
  * Release 1 (SYSTEM_OF_RECORD is locked), so this only *checks* the app's own ledger
  * against DealerCenter; it never changes DealerCenter or what a customer owes.
  *
- * Shadow posting: each daily Active Accounts import is compared with the one before it.
- *   - late-fee balance went up  -> LATE_FEE of the increase
- *   - other-fee balance went up -> FEE of the increase
- *   - total balance went down (after those fees) -> PAYMENT of the difference
- * These are clearly marked "inferred". A real payment-history import (migration-service) is
- * more exact; inference only runs for imports after the last imported history entry.
+ * Active Accounts snapshots are balance evidence, not transaction evidence. Never
+ * synthesize payments, fees or credits from changes in those balances. Existing
+ * inferred entries remain in the audit trail but cannot establish cutover readiness.
  *
  * Reconciliation: for every account with a contract, the ledger replayed to the import's
  * date is compared with DealerCenter's total balance, amount due, days past due and late fees.
@@ -25,7 +22,7 @@ import { addDays, chicagoToday, toYmd } from "../domain/money-dates";
 import type { CollectionsSettings } from "../domain/settings";
 import { collectionsAccess, recordAccountEvent } from "./access";
 import { findAccount, text, visibilityWhere } from "./account-service";
-import { loadLedger, postLedgerTransaction } from "./ledger-service";
+import { loadLedger } from "./ledger-service";
 import { loadCollectionsSettings } from "./settings-store";
 
 type Db = Prisma.TransactionClient;
@@ -50,51 +47,58 @@ export function likelyCauses(compared: Compared[], context: { nextDueCents: numb
   return causes;
 }
 
-/** Post the changes implied by consecutive DealerCenter imports into the shadow ledger. Idempotent per import. */
-export async function shadowPostFromImports(db: Db, organizationId: string, settings: CollectionsSettings) {
-  const contracts = await db.servicingContract.findMany({ where: { organizationId, status: "ACTIVE" }, select: { id: true, accountId: true } });
-  let posted = 0;
-  for (const c of contracts) {
-    const lastHistory = await db.ledgerTransaction.findFirst({ where: { contractId: c.id, source: "IMPORT", NOT: { idempotencyKey: { startsWith: "shadow:" } } }, orderBy: { effectiveDate: "desc" }, select: { effectiveDate: true } });
-    if (!lastHistory) continue; // the ledger needs a starting point (history or opening balance) first
-    const from = toYmd(lastHistory.effectiveDate)!;
-    const snaps = await db.collectionAccountSnapshot.findMany({ where: { accountId: c.accountId, asOfDate: { gte: new Date(`${from}T00:00:00Z`) } }, orderBy: [{ asOfDate: "asc" }, { createdAt: "asc" }], select: { id: true, asOfDate: true, totalBalanceCents: true, lateCents: true, otherCents: true } });
-    for (let i = 1; i < snaps.length; i += 1) {
-      const prev = snaps[i - 1], now = snaps[i];
-      if (toYmd(now.asOfDate)! <= from) continue;
-      const date = toYmd(now.asOfDate)!;
-      const late = now.lateCents - prev.lateCents, other = now.otherCents - prev.otherCents;
-      const payment = prev.totalBalanceCents - now.totalBalanceCents + Math.max(0, late) + Math.max(0, other);
-      const base = { organizationId, contractId: c.id, accountId: c.accountId, effectiveDate: date, source: "IMPORT" as const, enteredByUserId: null, settings };
-      const memo = `Inferred from the DealerCenter import of ${date}`;
-      for (const [type, amount, suffix] of [["LATE_FEE", late, "late"], ["FEE", other, "fee"], ["PAYMENT", payment, "pay"]] as const) {
-        if (amount <= 0) continue;
-        const r = await postLedgerTransaction(db, { ...base, type, amountCents: amount, memo, idempotencyKey: `shadow:${now.id}:${suffix}` });
-        if (!r.duplicate) posted += 1;
-      }
-    }
+/** Retain legacy inferred entries for audit; never manufacture new transactions. */
+export async function shadowPostFromImports(db: Db, organizationId: string) {
+  const legacyInferred = await db.ledgerTransaction.count({ where: { organizationId, idempotencyKey: { startsWith: "shadow:" } } });
+  return { posted: 0, legacyInferred };
+}
+
+const importOrder = [{ asOfDate: "desc" }, { committedAt: "desc" }, { id: "desc" }] satisfies Prisma.CollectionsImportRunOrderByWithRelationInput[];
+async function latestImport(db: Db, organizationId: string) {
+  return db.collectionsImportRun.findFirst({ where: { organizationId, status: "COMMITTED", profileKey: "DEALERCENTER_ACTIVE_ACCOUNTS" }, orderBy: importOrder, select: { id: true, asOfDate: true, missingCount: true, needsReviewCount: true, errorCount: true, totalRows: true } });
+}
+
+type Evidence = { date: string; accounts: number; matched: number; differences: number; matchRatePercent: number | null; evidenceVersion?: number; importRunId?: string | null; fresh?: boolean; complete?: boolean };
+
+/** Two complete calendar months, using the existing Mon-Sat import schedule. */
+export function requiredReconciliationDates(today: string) {
+  const monthStart = `${today.slice(0, 7)}-01`;
+  const end = addDays(monthStart, -1);
+  const start = `${addDays(`${end.slice(0, 7)}-01`, -1).slice(0, 7)}-01`;
+  const dates: string[] = [];
+  for (let date = start; date <= end; date = addDays(date, 1)) {
+    if (new Date(`${date}T00:00:00Z`).getUTCDay() !== 0) dates.push(date);
   }
-  return { posted };
+  return dates;
+}
+
+/** Count only fresh, complete evidence tied to the latest committed run on each required date. */
+export function verifiedReconciliationDates(required: string[], imports: { id: string; date: string }[], evidence: Evidence[]) {
+  return required.filter(date => {
+    const run = imports.find(r => r.date === date); // newest first
+    const summary = evidence.find(e => e.date === date && e.importRunId === run?.id); // newest first
+    return Boolean(run && summary?.evidenceVersion === 2 && summary.fresh && summary.complete && summary.accounts > 0 && summary.matched === summary.accounts && summary.differences === 0);
+  });
 }
 
 /** Compare every contract with its latest DealerCenter import; store the day's summary and each difference. */
 export async function reconcileOrganization(db: Db, organizationId: string, settings: CollectionsSettings, today = chicagoToday()) {
-  const rows = await buildRows(db, organizationId, settings, {});
-  const counted = rows.filter(r => r.status === "MATCHED" || r.status === "DIFFERENT");
-  const matched = counted.filter(r => r.status === "MATCHED").length;
+  const run = await latestImport(db, organizationId);
+  const rows = await buildRows(db, organizationId, settings, {}, run);
+  const matched = rows.filter(r => r.status === "MATCHED").length;
   for (const r of rows.filter(x => x.status === "DIFFERENT")) {
     const exists = await db.collectionAccountEvent.findFirst({ where: { organizationId, accountId: r.accountId, type: "RECONCILIATION_DIFF", reason: today }, select: { id: true } });
     if (!exists) await db.collectionAccountEvent.create({ data: { organizationId, accountId: r.accountId, type: "RECONCILIATION_DIFF", reason: today, after: { compared: r.compared, causes: r.causes } as unknown as Prisma.InputJsonValue } });
   }
-  const summary = { date: today, accounts: counted.length, matched, differences: counted.length - matched, noContract: rows.filter(r => r.status === "NO_CONTRACT").length, matchRatePercent: counted.length ? Math.round((matched / counted.length) * 1000) / 10 : null };
+  const summary = { date: today, accounts: rows.length, matched, differences: rows.length - matched, noContract: rows.filter(r => r.status === "NO_CONTRACT").length, noImport: rows.filter(r => r.status === "NO_IMPORT").length, matchRatePercent: rows.length ? Math.round((matched / rows.length) * 1000) / 10 : null, evidenceVersion: 2, importRunId: run?.id ?? null, fresh: toYmd(run?.asOfDate ?? null) === today, complete: Boolean(run && run.totalRows === rows.length && run.totalRows > 0 && !run.missingCount && !run.needsReviewCount && !run.errorCount && rows.length > 0 && matched === rows.length) };
   await db.collectionAccountEvent.create({ data: { organizationId, type: "RECONCILIATION_SUMMARY", reason: today, after: summary } });
   return summary;
 }
 
-async function buildRows(db: Db, organizationId: string, settings: CollectionsSettings, where: Prisma.CollectionAccountWhereInput): Promise<ReconRow[]> {
+async function buildRows(db: Db, organizationId: string, settings: CollectionsSettings, where: Prisma.CollectionAccountWhereInput, run: Awaited<ReturnType<typeof latestImport>>): Promise<ReconRow[]> {
   const accounts = await db.collectionAccount.findMany({
     where: { organizationId, closedStatus: null, archivedAt: null, ...where }, orderBy: { buyerNameRaw: "asc" },
-    select: { id: true, externalAccountId: true, dealNumber: true, stockNumberRaw: true, vin: true, buyerNameRaw: true, servicingContract: { select: { id: true } }, snapshots: { orderBy: [{ asOfDate: "desc" }, { createdAt: "desc" }], take: 1, select: { asOfDate: true, totalBalanceCents: true, amountDueCents: true, daysPastDue: true, lateCents: true } } }
+    select: { id: true, externalAccountId: true, dealNumber: true, stockNumberRaw: true, vin: true, buyerNameRaw: true, missingFromImportAt: true, servicingContract: { select: { id: true } }, snapshots: { orderBy: [{ asOfDate: "desc" }, { createdAt: "desc" }], take: 1, select: { importRunId: true, asOfDate: true, totalBalanceCents: true, amountDueCents: true, daysPastDue: true, lateCents: true } } }
   });
   const notes = await db.collectionAccountEvent.findMany({ where: { organizationId, type: "RECONCILIATION_NOTE", accountId: { in: accounts.map(a => a.id) } }, orderBy: { occurredAt: "desc" }, select: { accountId: true, reason: true } });
   const noteBy = new Map<string, string>();
@@ -104,7 +108,7 @@ async function buildRows(db: Db, organizationId: string, settings: CollectionsSe
     const snap = a.snapshots[0];
     const row: ReconRow = { accountId: a.id, externalAccountId: a.externalAccountId, refs: accountRefs(a), name: a.buyerNameRaw, asOfDate: toYmd(snap?.asOfDate ?? null), status: "NO_CONTRACT", compared: [], causes: [], note: noteBy.get(a.id) ?? null };
     if (!a.servicingContract) { out.push(row); continue; }
-    if (!snap) { out.push({ ...row, status: "NO_IMPORT" }); continue; }
+    if (!snap || !run || snap.importRunId !== run.id || a.missingFromImportAt) { out.push({ ...row, status: "NO_IMPORT", causes: ["Account has no current snapshot in the latest committed Active Accounts import."] }); continue; }
     const { state, transactions } = await loadLedger(db, a.servicingContract.id, settings, toYmd(snap.asOfDate)!);
     const compared: Compared[] = [
       { field: "totalBalance", dms: snap.totalBalanceCents, module: state.totalBalanceCents, difference: snap.totalBalanceCents - state.totalBalanceCents },
@@ -114,8 +118,12 @@ async function buildRows(db: Db, organizationId: string, settings: CollectionsSe
     ];
     const isOff = (c: Compared) => (c.field === "daysPastDue" ? c.difference !== 0 : Math.abs(c.difference) > MONEY_TOLERANCE_CENTS);
     const different = compared.some(isOff);
-    const inferredOnly = transactions.some(t => t.idempotencyKey?.startsWith("shadow:")) && !transactions.some(t => t.idempotencyKey?.startsWith("hist:"));
-    out.push({ ...row, status: different ? "DIFFERENT" : "MATCHED", compared, causes: different ? likelyCauses(compared, { nextDueCents: state.nextDue?.amountCents ?? 0, lateDms: snap.lateCents, inferredOnly }) : [] });
+    const inferredOnly = transactions.some(t => t.idempotencyKey?.startsWith("shadow:") && t.effectiveDate <= snap.asOfDate);
+    const causes = different ? likelyCauses(compared, { nextDueCents: state.nextDue?.amountCents ?? 0, lateDms: snap.lateCents, inferredOnly }) : [];
+    if (inferredOnly) causes.push("Legacy inferred transaction entries are not verified DealerCenter history; review and reconcile before counting this account as matched.");
+    if (!transactions.some(t => t.effectiveDate <= snap.asOfDate)) causes.push("No transaction or opening balance establishes this ledger as of the report date.");
+    if (state.warnings.length) causes.push(...state.warnings);
+    out.push({ ...row, status: different || causes.length ? "DIFFERENT" : "MATCHED", compared, causes });
   }
   return out;
 }
@@ -124,34 +132,40 @@ async function buildRows(db: Db, organizationId: string, settings: CollectionsSe
 export async function getReconciliation(actor: AuthenticatedUser | null, filter: "ALL" | "DIFFERENT" | "MATCHED" | "NO_CONTRACT" = "DIFFERENT") {
   const access = await collectionsAccess(actor, "VIEW_DASHBOARD");
   const settings = await loadCollectionsSettings(access.organizationId);
-  const rows = await prisma.$transaction(tx => buildRows(tx, access.organizationId, settings, {}), { timeout: 120_000 }).then(async all => {
-    const visible = await visibilityWhere(access);
-    if (!Object.keys(visible).length) return all;
-    const ids = new Set((await prisma.collectionAccount.findMany({ where: { organizationId: access.organizationId, ...visible }, select: { id: true } })).map(a => a.id));
-    return all.filter(r => ids.has(r.accountId));
-  });
-  const history = await prisma.collectionAccountEvent.findMany({ where: { organizationId: access.organizationId, type: "RECONCILIATION_SUMMARY" }, orderBy: { occurredAt: "desc" }, take: 400, select: { after: true } });
-  const byDate = new Map<string, { date: string; accounts: number; matched: number; differences: number; matchRatePercent: number | null }>();
-  for (const h of history) { const s = h.after as { date: string; accounts: number; matched: number; differences: number; matchRatePercent: number | null }; if (!byDate.has(s.date)) byDate.set(s.date, s); }
+  const visible = await visibilityWhere(access);
+  const admin = access.role === "ADMIN";
+  const today = chicagoToday();
+  const required = requiredReconciliationDates(today);
+  const { rows, run, history, imports } = await prisma.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
+    const run = await latestImport(tx, access.organizationId);
+    const rows = await buildRows(tx, access.organizationId, settings, visible, run);
+    const history = admin ? await tx.collectionAccountEvent.findMany({ where: { organizationId: access.organizationId, type: "RECONCILIATION_SUMMARY", reason: { gte: required[0] } }, orderBy: { occurredAt: "desc" }, select: { after: true } }) : [];
+    const imports = admin ? await tx.collectionsImportRun.findMany({ where: { organizationId: access.organizationId, status: "COMMITTED", profileKey: "DEALERCENTER_ACTIVE_ACCOUNTS", asOfDate: { gte: new Date(`${required[0]}T00:00:00Z`), lte: new Date(`${required.at(-1)}T00:00:00Z`) } }, orderBy: importOrder, select: { id: true, asOfDate: true } }) : [];
+    return { rows, run, history, imports };
+  }, { timeout: 120_000 });
+  const evidence = history.map(h => h.after as Evidence).filter(s => s?.date);
+  const byDate = new Map<string, Evidence>();
+  for (const s of evidence) if (!byDate.has(s.date)) byDate.set(s.date, s);
   const days = [...byDate.values()].sort((a, b) => b.date.localeCompare(a.date));
-  // Cutover gate (spec 26): every account matched on every daily import for 2 full monthly cycles, or each exception has a note.
-  const windowStart = addDays(chicagoToday(), -62);
-  const diffs = await prisma.collectionAccountEvent.findMany({ where: { organizationId: access.organizationId, type: "RECONCILIATION_DIFF", reason: { gte: windowStart } }, select: { accountId: true } });
-  const unexplained = new Set(diffs.map(d => d.accountId).filter((id): id is string => Boolean(id) && !rows.find(r => r.accountId === id)?.note));
-  const daysCovered = days.filter(d => d.date >= windowStart).length;
+  const daysCovered = verifiedReconciliationDates(required, imports.map(r => ({ id: r.id, date: toYmd(r.asOfDate)! })), evidence).length;
   const counts = { all: rows.length, matched: rows.filter(r => r.status === "MATCHED").length, different: rows.filter(r => r.status === "DIFFERENT").length, noContract: rows.filter(r => r.status === "NO_CONTRACT" || r.status === "NO_IMPORT").length };
+  const currentDate = new Date(`${today}T00:00:00Z`).getUTCDay() === 0 ? addDays(today, -1) : today;
+  const currentComplete = Boolean(run && toYmd(run.asOfDate) === currentDate && run.totalRows === counts.all && run.totalRows > 0 && !run.missingCount && !run.needsReviewCount && !run.errorCount && counts.all > 0 && counts.matched === counts.all);
   return {
     systemOfRecord: resolveSystemOfRecord(),
+    asOfDate: toYmd(run?.asOfDate ?? null),
+    fresh: toYmd(run?.asOfDate ?? null) === currentDate,
     counts,
-    matchRatePercent: counts.matched + counts.different ? Math.round((counts.matched / (counts.matched + counts.different)) * 1000) / 10 : null,
+    matchRatePercent: counts.all ? Math.round((counts.matched / counts.all) * 1000) / 10 : null,
     rows: rows.filter(r => filter === "ALL" || (filter === "NO_CONTRACT" ? r.status === "NO_CONTRACT" || r.status === "NO_IMPORT" : r.status === filter)),
     filter, history: days.slice(0, 90),
-    gate: { daysCovered, daysNeeded: 60, unexplainedAccounts: unexplained.size, met: daysCovered >= 60 && unexplained.size === 0 && counts.noContract === 0, lockedInRelease1: true },
+    gate: { daysCovered, daysNeeded: required.length, unexplainedAccounts: counts.all - counts.matched, met: admin && daysCovered === required.length && currentComplete, lockedInRelease1: true },
     canAct: access.role === "ADMIN"
   };
 }
 
-/** An owner note explaining a difference (counts toward the cutover gate). */
+/** An owner note explaining a difference (informational; not proof of correction). */
 export async function addReconciliationNote(actor: AuthenticatedUser | null, accountId: string, note: string) {
   const access = await collectionsAccess(actor, "APPROVE_MONEY");
   await findAccount(prisma, access, accountId);
@@ -167,8 +181,8 @@ export async function runReconciliationNow(actor: AuthenticatedUser | null) {
   const settings = await loadCollectionsSettings(access.organizationId);
   return prisma.$transaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
-    const shadow = await shadowPostFromImports(tx, access.organizationId, settings);
+    const shadow = await shadowPostFromImports(tx, access.organizationId);
     const summary = await reconcileOrganization(tx, access.organizationId, settings);
-    return { ok: true as const, message: `Checked ${summary.accounts} accounts: ${summary.matched} match, ${summary.differences} differ. ${shadow.posted} entries posted from imports.`, summary };
+    return { ok: true as const, message: `Checked ${summary.accounts} accounts: ${summary.matched} match, ${summary.differences} differ. ${shadow.legacyInferred} legacy inferred entries require review; no entries inferred from balances.`, summary };
   }, { timeout: 300_000 });
 }

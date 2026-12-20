@@ -33,28 +33,34 @@ export async function getHome(actor: AuthenticatedUser | null) {
   const since30 = chicagoDateTime(addDays(today, -30), "00:00");
 
   const [lastImport, dailyRun, openTasks, recon, promises30, inbound, unreadCount] = await Promise.all([
-    prisma.collectionsImportRun.findFirst({ where: { organizationId: org, status: "COMMITTED" }, orderBy: { committedAt: "desc" }, select: { committedAt: true, asOfDate: true } }),
+    prisma.collectionsImportRun.findFirst({ where: { organizationId: org, status: "COMMITTED" }, orderBy: [{ asOfDate: "desc" }, { committedAt: "desc" }, { id: "desc" }], select: { id: true, committedAt: true, asOfDate: true } }),
     prisma.collectionAccountEvent.findFirst({ where: { organizationId: org, type: "DAILY_AUTOMATION_RUN", reason: today }, select: { occurredAt: true } }),
-    prisma.collectionTaskLink.count({ where: { organizationId: org, status: "OPEN" } }),
+    prisma.collectionTaskLink.count({ where: { organizationId: org, status: "OPEN", account: visible } }),
     prisma.collectionAccountEvent.findFirst({ where: { organizationId: org, type: "RECONCILIATION_SUMMARY" }, orderBy: { occurredAt: "desc" }, select: { after: true } }),
     prisma.paymentPromise.findMany({ where: { organizationId: org, account: visible, resolvedAt: { gte: since30 }, status: { in: ["KEPT", "PARTIALLY_KEPT", "BROKEN"] } }, select: { status: true } }),
     prisma.inboundMessage.findMany({ where: { organizationId: org, readAt: null, ...(Object.keys(visible).length ? { OR: [{ accountId: null }, { account: { is: visible } }] } : {}) }, orderBy: { receivedAt: "desc" }, take: 4, select: { id: true, accountId: true, from: true, body: true, receivedAt: true, mediaDocumentIds: true, account: { select: { buyerNameRaw: true } } } }),
     prisma.inboundMessage.count({ where: { organizationId: org, readAt: null, ...(Object.keys(visible).length ? { OR: [{ accountId: null }, { account: { is: visible } }] } : {}) } })
   ]);
 
-  const importedToday = Boolean(lastImport?.committedAt && chicagoToday(lastImport.committedAt) === today);
+  const importedToday = toYmd(lastImport?.asOfDate ?? null) === today;
+  const importEvents = lastImport ? await prisma.collectionAccountEvent.findMany({ where: { organizationId: org, type: { in: ["IMPORT_AUTOMATION_PENDING", "IMPORT_AUTOMATION_RUN"] }, reason: lastImport.id }, select: { type: true } }) : [];
+  const importRun = importEvents.some(e => e.type === "IMPORT_AUTOMATION_RUN");
+  const pending = importEvents.some(e => e.type === "IMPORT_AUTOMATION_PENDING") && !importRun;
+  const automationDone = !pending && (Boolean(dailyRun && (!lastImport?.committedAt || dailyRun.occurredAt >= lastImport.committedAt || importRun)) || Boolean(importedToday && importRun));
+  const canImport = hasCollectionsPermission(access.actor, "IMPORT");
   const reminderPassed = clock.minutes >= timeToMinutes(settings.importReminderTime) && clock.weekday >= 1 && clock.weekday <= 6;
   const runDue = clock.minutes >= timeToMinutes(settings.automationRunTime) && clock.weekday >= 1 && clock.weekday <= 6;
-  const reconSummary = recon?.after as { differences?: number; accounts?: number; date?: string } | undefined;
+  const reconSummary = recon?.after as { differences?: number; accounts?: number; date?: string; evidenceVersion?: number; importRunId?: string; fresh?: boolean; complete?: boolean } | undefined;
+  const reconciledToday = Boolean(reconSummary?.evidenceVersion === 2 && reconSummary.date === today && reconSummary.importRunId === lastImport?.id && reconSummary.fresh && reconSummary.complete && reconSummary.accounts && reconSummary.differences === 0);
   const checklist: Array<{ key: string; state: CheckState; text: string; href?: string }> = [
     importedToday
-      ? { key: "import", state: "done", text: `DealerCenter file imported ${new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", hour: "numeric", minute: "2-digit" }).format(lastImport!.committedAt!)}` }
-      : { key: "import", state: reminderPassed ? "problem" : "waiting", text: reminderPassed ? "Today's DealerCenter file isn't imported yet" : "Import today's DealerCenter file", href: "/collections/import" },
-    dailyRun || importedToday
+      ? { key: "import", state: "done", text: "DealerCenter data is current for today" }
+      : { key: "import", state: reminderPassed ? "problem" : "waiting", text: canImport ? (reminderPassed ? "Today's DealerCenter file isn't imported yet" : "Import today's DealerCenter file") : "Waiting for your manager to import today's DealerCenter file", ...(canImport ? { href: "/collections/import" } : {}) },
+    automationDone
       ? { key: "automation", state: "done", text: "Follow-ups and reminders are up to date" }
-      : { key: "automation", state: runDue ? "problem" : "waiting", text: runDue ? "The morning automations haven't run yet" : `Morning automations run at ${settings.automationRunTime}` },
+      : { key: "automation", state: runDue || importedToday ? "problem" : "waiting", text: importedToday ? "Imported data: follow-ups and reminders not yet verified" : runDue ? "The morning automations haven't run yet" : `Morning automations run at ${settings.automationRunTime}` },
     { key: "tasks", state: "done", text: `${openTasks} Collections task${openTasks === 1 ? "" : "s"} on the dispatch board` },
-    ...(reconSummary && reconSummary.accounts ? [{ key: "recon", state: (reconSummary.differences ? "problem" : "done") as CheckState, text: reconSummary.differences ? `${reconSummary.differences} account${reconSummary.differences === 1 ? "" : "s"} differ from DealerCenter` : "Every ledger account matches DealerCenter", href: "/collections/reconciliation" }] : [])
+    ...(isAdmin && lastImport ? [{ key: "recon", state: (reconciledToday ? "done" : "problem") as CheckState, text: reconciledToday ? "Every account reconciled to today's DealerCenter import" : "Today's complete reconciliation is not verified", href: "/collections/reconciliation" }] : [])
   ];
 
   // Decisions: admins see what's waiting for them; collectors see the status of what they asked for.

@@ -53,7 +53,9 @@ describe("send rules", () => {
     const attorney = [{ type: "ATTORNEY_REPRESENTED", scope: null }];
     expect(rule({ activeFlags: attorney }).allowed).toBe(false);
     expect(rule({ activeFlags: attorney, automatic: false }).allowed).toBe(false);
-    expect(rule({ activeFlags: attorney, automatic: false, overrideReason: "Customer asked us to call them directly" }).allowed).toBe(true);
+    expect(rule({ activeFlags: attorney, automatic: false, overrideReason: "Customer asked us to call them directly" }).allowed).toBe(false);
+    expect(rule({ activeFlags: attorney, automatic: false, overrideAuthorized: true }).allowed).toBe(false);
+    expect(rule({ activeFlags: attorney, automatic: false, overrideAuthorized: true, overrideReason: "Customer asked us to call them directly" }).allowed).toBe(true);
   });
   it("respects STOP until new consent is recorded", () => {
     const stop = { status: "REVOKED" as const, recordedAt: new Date("2026-11-10T12:00:00Z") };
@@ -66,6 +68,16 @@ describe("send rules", () => {
     const manual = rule({ automaticSentLast7Days: 3, automatic: false });
     expect(manual.allowed).toBe(true);
     expect(manual.warnings[0]).toMatch(/3 automatic messages/);
+  });
+  it("requires recipient-specific recorded consent for live texts", () => {
+    expect(rule({ requireRecordedConsent: true }).allowed).toBe(false);
+    expect(rule({ requireRecordedConsent: true, consents: [{ status: "GRANTED", recordedAt: new Date() }] }).allowed).toBe(true);
+  });
+  it("allows a direct opt-out acknowledgement without bypassing account restrictions", () => {
+    const consents = [{ status: "REVOKED" as const, recordedAt: new Date() }];
+    expect(rule({ consents, administrativeReply: true, automaticSentLast7Days: 3 }).allowed).toBe(true);
+    expect(rule({ consents, administrativeReply: true, activeFlags: [{ type: "BANKRUPTCY", scope: null }] }).allowed).toBe(false);
+    expect(rule({ consents, administrativeReply: true, activeFlags: [{ type: "CONTACT_RESTRICTED", scope: "NO_TEXT" }] }).allowed).toBe(false);
   });
   it("blocks long texts, missing details, no phone and unapproved automatic templates", () => {
     expect(rule({ bodyLength: 321 }).allowed).toBe(false);

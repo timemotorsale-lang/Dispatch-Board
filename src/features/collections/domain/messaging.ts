@@ -74,6 +74,12 @@ export type SendRuleInput = {
   /** The account's contract includes text consent (contract consent counts). */
   contractConsent: boolean;
   overrideReason?: string | null;
+  /** Only the dealership owner may authorize a manual attorney override. */
+  overrideAuthorized?: boolean;
+  /** A live message requires consent tied to the current recipient. */
+  requireRecordedConsent?: boolean;
+  /** A direct STOP/START/HELP acknowledgement, not a collection solicitation. */
+  administrativeReply?: boolean;
   automaticSentLast7Days: number;
   weeklyCap: number;
   bodyLength: number;
@@ -102,6 +108,7 @@ export function checkSendRules(input: SendRuleInput): SendRuleResult {
   if (input.channel === "EMAIL" && scopes.has("NO_EMAIL")) return block("Contact restricted: no email.");
   if (flags.has("ATTORNEY_REPRESENTED")) {
     if (input.automatic) return block("Attorney represented: automatic messages are stopped.");
+    if (!input.overrideAuthorized) return block("Attorney represented: only the owner may authorize a manual override.");
     if (!input.overrideReason || input.overrideReason.trim().length < 5) return block("Attorney represented: a manual override with a reason is required.");
     warnings.push("Sent with an attorney-represented override.");
   }
@@ -110,13 +117,16 @@ export function checkSendRules(input: SendRuleInput): SendRuleResult {
 
   if (input.channel === "SMS") {
     const consent = latestConsent(input.consents);
-    if (consent?.status === "REVOKED") return block("The customer opted out of texts (STOP). A new recorded consent from the customer is needed.");
-    if (!consent && !input.contractConsent) return block("No text consent on file.");
+    if (!input.administrativeReply) {
+      if (consent?.status === "REVOKED") return block("The customer opted out of texts (STOP). A new recorded consent from the customer is needed.");
+      if (!consent && (input.requireRecordedConsent || !input.contractConsent)) return block("No text consent on file for this recipient.");
+    }
     if (input.bodyLength > input.maxLength) return block(`The text is too long (${input.bodyLength} of ${input.maxLength} characters).`);
   }
+  if (input.channel === "EMAIL" && latestConsent(input.consents)?.status === "REVOKED") return block("The customer opted out of email.");
   if (input.missingFields.length) return block(`Missing details for the message: ${input.missingFields.join(", ")}. Fill them in under Settings.`);
   if (input.automatic && !input.templateApproved) return block("The template isn't approved yet.");
-  if (input.automaticSentLast7Days >= input.weeklyCap) {
+  if (!input.administrativeReply && input.automaticSentLast7Days >= input.weeklyCap) {
     if (input.automatic) return block(`Weekly limit reached (${input.weeklyCap} automatic messages in 7 days).`);
     warnings.push(`This account already had ${input.automaticSentLast7Days} automatic messages in the last 7 days.`);
   }

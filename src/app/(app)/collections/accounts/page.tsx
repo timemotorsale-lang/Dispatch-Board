@@ -2,6 +2,7 @@ import { hasCollectionsPermission } from "@/features/collections/config/permissi
 import { collectionsAccess } from "@/features/collections/server/access";
 import { listAccounts } from "@/features/collections/server/account-service";
 import { requireCollectionsPage } from "@/features/collections/server/page-gate";
+import { listEligibleCollectionsWorkers } from "@/features/collections/server/task-sync";
 import { AccountsScreen } from "@/features/collections/ui/accounts-screen";
 import { CollectionsFrame } from "@/features/collections/ui/collections-frame";
 import { prisma } from "@/server/db/client";
@@ -16,7 +17,7 @@ export default async function CollectionsAccountsPage({ searchParams }: { search
   const canAssign = hasCollectionsPermission(user, "EDIT_SETTINGS");
   const access = await collectionsAccess(user, "VIEW");
   const collectors = canAssign
-    ? await prisma.user.findMany({ where: { isActive: true, appointmentLocationAccess: { some: { location: { organizationId: access.organizationId } } } }, select: { id: true, name: true }, orderBy: { name: "asc" } })
+    ? (await listEligibleCollectionsWorkers(prisma, access.organizationId)).map(({ id, name }) => ({ id, name }))
     : [];
   return (
     <CollectionsFrame section="accounts" title="Accounts" description="Every DealerCenter account. Select several to change the type or assign a collector.">

@@ -40,7 +40,7 @@ export function MessagesPanel({ d }: { d: AccountDetail }) {
           {MESSAGE_RULE_KEYS.map(key => <option key={key} value={key}>{label(key)}</option>)}
         </select></label>
         <label className={styles.wide}>Message<textarea rows={4} value={body} onChange={e => { setBody(e.target.value); setPreview(null); }} placeholder={templateKey ? "Leave empty to use the template, or press Preview to edit it." : "Type your message"} /></label>
-        {attorney ? <label className={styles.wide}>Attorney represented: reason for contacting the customer directly<input value={overrideReason} onChange={e => setOverrideReason(e.target.value)} minLength={5} /></label> : null}
+        {attorney && isAdmin ? <label className={styles.wide}>Attorney represented: owner-only override reason<input value={overrideReason} onChange={e => { setOverrideReason(e.target.value); setPreview(null); }} minLength={5} /></label> : attorney ? <p className={styles.wide}>Attorney represented: only the owner may authorize direct messaging.</p> : null}
         <div className={`${styles.actions} ${styles.wide}`}>
           <button type="button" onClick={() => void showPreview()} disabled={busy}>Preview</button>
           <button type="button" className={styles.primary} disabled={busy || !preview || !preview.allowed} onClick={() => void run("SEND_MESSAGE", { ...values, body: body || preview?.body }, () => { setPreview(null); setBody(""); })}>

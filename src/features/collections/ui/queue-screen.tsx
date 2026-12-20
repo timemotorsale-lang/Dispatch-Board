@@ -39,27 +39,32 @@ function daysChip(days: number) {
   return <span className={`${styles.chip} ${cls}`}>{days > 0 ? `${days} day${days === 1 ? "" : "s"} late` : "Current"}</span>;
 }
 
-export function QueueScreen({ tab, counts, rows, totalRows, filters, lastImport, importedToday, summary, canImport }: {
+export function QueueScreen({ tab, counts, rows, totalRows, filters, lastImport, importedToday, summary, canImport, collectors = [], currentUserId, page = 1, pages = 1, pageSize = 500 }: {
   tab: QueueTab;
   counts: Record<QueueTab, number>;
   rows: Row[];
   totalRows: number;
-  filters: { bucket: string; type: string; q: string; status: string; sort?: string; dateField?: string; when?: string; from?: string; to?: string };
+  filters: { bucket: string; type: string; q: string; status: string; collector?: string; sort?: string; dateField?: string; when?: string; from?: string; to?: string };
   lastImport: { committedAt: string | null; asOfDate: string | null } | null;
   importedToday: boolean;
   canImport: boolean;
   summary: Summary;
+  collectors?: { id: string; name: string }[];
+  currentUserId?: string;
+  page?: number;
+  pages?: number;
+  pageSize?: number;
 }) {
   const query = (next: Record<string, string>) => {
     const params = new URLSearchParams({ tab, ...filters, ...next });
     for (const [key, value] of [...params.entries()]) if (!value) params.delete(key);
     return `/collections/queue?${params.toString()}`;
   };
-  const filtered = Boolean(filters.bucket || filters.type || filters.status);
+  const filtered = Boolean(filters.bucket || filters.type || filters.status || filters.collector);
   const dateOn = Boolean(filters.dateField && filters.when);
   const dateLabel = dateOn ? `${QUEUE_DATE_FIELDS.find(f => f.key === filters.dateField)?.label ?? "Date"}: ${filters.when === "custom" ? "" : `${QUEUE_WHEN.find(w => w.key === filters.when)?.label ?? ""} · `}${rangeText(filters.when ?? "", filters.from ?? "", filters.to ?? "")}` : "";
   const quickHref = (dateField: string, when: string) => {
-    const params = new URLSearchParams({ tab: "ALL", dateField, when });
+    const params = new URLSearchParams({ ...filters, tab: "ALL", dateField, when, from: "", to: "" });
     return `/collections/queue?${params.toString()}`;
   };
   return (
@@ -107,6 +112,7 @@ export function QueueScreen({ tab, counts, rows, totalRows, filters, lastImport,
           <div className={styles.menuList} style={{ display: "grid", gap: 8, padding: 12 }}>
             <label>Bucket<select name="bucket" defaultValue={filters.bucket}><option value="">All buckets</option>{BUCKETS.map(b => <option key={b} value={b}>{BUCKET_LABELS[b]}</option>)}</select></label>
             <label>Type<select name="type" defaultValue={filters.type}><option value="">Lease-to-own and BHPH</option><option value="LEASE_TO_OWN">Lease-to-own</option><option value="BHPH">BHPH</option></select></label>
+            {collectors.length > 0 && <label>Assigned to<select name="collector" defaultValue={filters.collector ?? ""}><option value="">All visible accounts</option>{collectors.map(c => <option key={c.id} value={c.id}>{c.id === currentUserId ? `${c.name} (me)` : c.name}</option>)}</select></label>}
             <label>Status<select name="status" defaultValue={filters.status}><option value="">Any status</option>{(Object.keys(STATUS_LABELS) as AccountStatus[]).map(s => <option key={s} value={s}>{STATUS_LABELS[s]}</option>)}</select></label>
           </div>
         </details>
@@ -121,7 +127,7 @@ export function QueueScreen({ tab, counts, rows, totalRows, filters, lastImport,
         })}
       </nav>
 
-      <p className={styles.muted} aria-live="polite">{totalRows} account{totalRows === 1 ? "" : "s"} to work{dateOn ? ` · ${dateLabel}` : ""}{totalRows > rows.length ? `, showing the first ${rows.length}` : ""}.</p>
+      <p className={styles.muted} aria-live="polite">{totalRows} account{totalRows === 1 ? "" : "s"} to work{dateOn ? ` · ${dateLabel}` : ""}.</p>
 
       {rows.length === 0 ? <p className={styles.empty}>{!lastImport ? "No imported accounts match this view. Check the import status above." : "No accounts match this view."}</p> : (
         <ul className={styles.callList} aria-label="Accounts to work, most urgent first" style={{ listStyle: "none", margin: 0, padding: 0 }}>
@@ -136,16 +142,18 @@ export function QueueScreen({ tab, counts, rows, totalRows, filters, lastImport,
                   <Link className={styles.callName} href={href}>{row.buyerName}</Link>
                   {flags.map(f => <span key={f} className={`${styles.badge} ${f === "BANKRUPTCY" ? styles.badgePurple : styles.badgeWarn}`} style={{ marginLeft: 6 }}>{FLAG_LABELS[f]}</span>)}
                   <div className={styles.callSub}>{row.vehicleDescription ?? "Vehicle not listed"}{row.dealNumber ? ` · Deal #${row.dealNumber}` : ""}{row.riskScore != null ? ` · risk ${row.riskScore}` : ""}</div>
+                  <div className={styles.callSub}>{row.assignedCollectorUserId ? (collectors.find(c => c.id === row.assignedCollectorUserId)?.name ?? "Assigned") : "Unassigned"} · Last contact: {row.lastContactAt ? formatDay(chicagoToday(new Date(row.lastContactAt))) : "None"} · Follow-up: {row.nextActionAt ? formatDay(chicagoToday(new Date(row.nextActionAt))) : "Not scheduled"}</div>
                 </div>
                 <div>{daysChip(row.daysPastDue)}</div>
                 <div style={{ fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{formatCents(row.amountDueCents)}</div>
                 <div className={row.reason.tone === "danger" ? styles.reasonDanger : row.reason.tone === "warning" ? styles.reasonWarn : styles.reasonNeutral}>{row.reason.text}</div>
-                <QueueRowActions accountId={row.id} phone={row.phone} frozen={frozen} from={tab} />
+                <QueueRowActions accountId={row.id} phone={row.phone} frozen={frozen} callRestricted={row.activeFlags.includes("ATTORNEY_REPRESENTED") || (row.activeFlags.includes("CONTACT_RESTRICTED") && (!row.activeFlagScopes?.length || row.activeFlagScopes.some(s => ["NO_CONTACT", "ATTORNEY_ONLY", "NO_CALL"].includes(s))))} textRestricted={row.activeFlags.includes("ATTORNEY_REPRESENTED") || (row.activeFlags.includes("CONTACT_RESTRICTED") && (!row.activeFlagScopes?.length || row.activeFlagScopes.some(s => ["NO_CONTACT", "ATTORNEY_ONLY", "NO_TEXT"].includes(s))))} from={tab} />
               </li>
             );
           })}
         </ul>
       )}
+      {pages > 1 && <nav className={styles.actions} aria-label="Queue pagination">{page > 1 && <Link className={styles.button} href={query({ page: String(page - 1) })}>Previous</Link>}<span>Page {page} of {pages} · {Math.min((page - 1) * pageSize + 1, totalRows)}–{Math.min(page * pageSize, totalRows)} of {totalRows}</span>{page < pages && <Link className={styles.button} href={query({ page: String(page + 1) })}>Next</Link>}</nav>}
     </>
   );
 }

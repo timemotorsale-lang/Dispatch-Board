@@ -13,6 +13,11 @@ function facts(overrides: Partial<QueueFacts>): QueueFacts {
 }
 
 describe("collections queue", () => {
+  it("filters unassigned accounts separately from a specific collector", () => {
+    const rows = [facts({ id: "unowned", assignedCollectorUserId: null }), facts({ id: "owned", assignedCollectorUserId: "owner" })];
+    expect(buildQueue(rows, { collector: "unassigned" }).rows.map(r => r.id)).toEqual(["unowned"]);
+    expect(buildQueue(rows, { collector: "owner" }).rows.map(r => r.id)).toEqual(["owned"]);
+  });
   it("sorts broken promises, then payments not found, then days late, then amount due", () => {
     const rows = [
       facts({ id: "dpd90", daysPastDue: 90 }),

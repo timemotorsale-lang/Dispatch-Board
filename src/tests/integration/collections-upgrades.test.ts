@@ -95,7 +95,10 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections Stage 12 upgrades (database)",
     await act("FAKE-1022", { action: "REQUEST_CHARGE_OFF", reason: "No contact for months", overrideReason: "Vehicle totaled, no insurance" });
     const co = await prisma.collectionChargeOff.findFirstOrThrow({ where: { accountId: ids["FAKE-1022"] } });
     await act("FAKE-1022", { action: "DECIDE_CHARGE_OFF", chargeOffId: co.id, decision: "APPROVE", reason: "Approved by owner" });
-    await act("FAKE-1022", { action: "RECORD_RECOVERY_PAYMENT", chargeOffId: co.id, amount: "100", method: "CASH" });
+    const payment = { action: "RECORD_RECOVERY_PAYMENT", chargeOffId: co.id, amount: "100", method: "CASH", requestId: "recovery-test-1" };
+    await act("FAKE-1022", payment);
+    await act("FAKE-1022", payment);
+    await expect(act("FAKE-1022", { ...payment, amount: "200" })).rejects.toThrow(/already used/);
     expect((await prisma.collectionChargeOff.findUniqueOrThrow({ where: { id: co.id } })).recoveredCents).toBe(10000);
     const kpis = await getKpis(ctx.owner);
     expect(kpis.recoveryPercent).toBeGreaterThan(0);

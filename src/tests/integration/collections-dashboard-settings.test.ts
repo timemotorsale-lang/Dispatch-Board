@@ -33,6 +33,25 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections dashboard and settings (databa
     expect(data.tiles.insuranceProblems).toBe((await getQueue(ctx.owner, { tab: "INSURANCE" })).totalRows);
   });
 
+  it("does not return organization-wide historical metrics in an assigned-only view", async () => {
+    const collector: AuthenticatedUser = { ...ctx.owner, id: `${ctx.owner.id}-dashboard`, email: `${ctx.owner.id}-dashboard@example.test`, roles: ["Collections"] };
+    await prisma.user.create({ data: { id: collector.id, name: "Dashboard Collector", email: collector.email, passwordHash: "isolated-test-only" } });
+    await prisma.userLocationAccess.create({ data: { userId: collector.id, locationId: ctx.locationId, validFrom: new Date("2020-01-01") } });
+    const before = await getSettingsPage(ctx.owner);
+    process.env.COLLECTIONS_MODULE = "LIVE";
+    try {
+      await prisma.collectionsSetting.upsert({ where: { organizationId: ctx.organizationId }, update: { values: { ...before.settings, collectorVisibility: "ASSIGNED_ONLY" } }, create: { organizationId: ctx.organizationId, values: { ...before.settings, collectorVisibility: "ASSIGNED_ONLY" } } });
+      const data = await getDashboard(collector);
+      expect(data.tiles.totalAccounts).toBe(0);
+      expect(data.trends).toEqual([]);
+      expect(data.activity).toEqual([]);
+      expect((await getDashboard(ctx.owner)).trends.length).toBeGreaterThan(0);
+    } finally {
+      await prisma.collectionsSetting.update({ where: { organizationId: ctx.organizationId }, data: { values: before.settings } });
+      process.env.COLLECTIONS_MODULE = "REVIEW";
+    }
+  });
+
   it("saves settings with history, refuses stale edits, and recalculates buckets", async () => {
     const page = await getSettingsPage(ctx.owner);
     const values = structuredClone(page.settings);

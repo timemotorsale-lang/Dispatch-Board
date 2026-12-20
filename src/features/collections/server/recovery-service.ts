@@ -169,6 +169,7 @@ export async function recoveryAction(actor: AuthenticatedUser | null, accountId:
         return done(assign ? `Assigned to ${TLC_VENDOR_NAME}. A board task tracks it.` : "Repo approved.");
       }
       case "UPDATE_REPO": {
+        await assertNotFrozen(tx, accountId, "repossession steps");
         const c = await repoCase();
         const next = String(input.status) as RepossessionCaseStatus;
         if (!["LOCATED", "RECOVERED", "IN_STORAGE"].includes(next)) throw new CollectionsError("Choose Located, Recovered or In storage.");
@@ -187,6 +188,7 @@ export async function recoveryAction(actor: AuthenticatedUser | null, accountId:
         return done("Repo status updated.");
       }
       case "REPO_OUTCOME": {
+        await assertNotFrozen(tx, accountId, "repossession steps");
         const c = await repoCase();
         const outcome = String(input.outcome) as RepossessionCaseStatus;
         if (!["REDEEMED", "RETURNED_TO_INVENTORY", "SENT_TO_AUCTION"].includes(outcome)) throw new CollectionsError("Choose Redeemed, Returned to inventory or Sent to auction.");
@@ -224,6 +226,7 @@ export async function recoveryAction(actor: AuthenticatedUser | null, accountId:
 
       // ---------------- Letters ----------------
       case "RECORD_LETTER_SENT": {
+        await assertNotFrozen(tx, accountId, "letters");
         const letter = await tx.collectionLetter.findFirst({ where: { id: text(input.letterId, 100), accountId, organizationId: access.organizationId } });
         if (!letter) throw new CollectionsError("That letter isn't on this account.", 404);
         if (letter.isDraftWording) throw new CollectionsError("This letter has DRAFT placeholder wording. Add attorney-approved wording in Settings, generate it again, then record it as sent.", 409);

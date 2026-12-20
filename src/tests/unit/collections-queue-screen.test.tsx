@@ -23,4 +23,12 @@ describe("working Collections queue", () => {
     expect(html).not.toContain('href="/collections/import"');
     expect(html).toContain("Ask your Collections manager to import the latest file");
   });
+  it("keeps the collector scope while paging and running quick date searches", () => {
+    const html = renderToStaticMarkup(<QueueScreen {...empty} canImport={false} collectors={[{ id: "worker-1", name: "Eva" }, { id: "unassigned", name: "Unassigned" }]} currentUserId="worker-1" filters={{ ...empty.filters, collector: "worker-1" }} page={2} pages={3} pageSize={500} totalRows={1200} />);
+    expect(html).toContain("Eva (me)");
+    expect(html).toContain("Page 2 of 3");
+    expect(html).toContain("collector=worker-1");
+    expect(html).toContain("page=3");
+    expect(html).toContain("dateField=due");
+  });
 });

@@ -37,7 +37,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, nav }: {
   const due: number = d.snapshot?.amountDueCents ?? a.amountDueCents ?? 0;
   const insurance: string = d.insurance?.effectiveStatus ?? (d.insurance ? d.insurance.status : "NONE");
   const phone: string | null = a.primaryPhone ?? null;
-  const collector = d.collectors.find((c: { id: string }) => c.id === a.assignedCollectorUserId)?.name ?? "Unassigned";
+  const collector = d.assignedCollectorName ?? (a.assignedCollectorUserId ? "Staff" : "Unassigned");
   const smsConsents = (d.consents as Array<{ channel: string; status: string; recordedAt: string }>).filter(c => c.channel === "SMS").sort((x, y) => y.recordedAt.localeCompare(x.recordedAt));
   const textsAllowed = smsConsents[0]?.status !== "REVOKED";
   const qs = (id: string) => `/collections/accounts/${id}?from=${encodeURIComponent(nav.from)}`;

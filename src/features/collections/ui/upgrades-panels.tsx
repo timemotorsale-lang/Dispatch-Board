@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { formatCents } from "../domain/money-dates";
 import { SKIP_STEP_LABELS, SKIP_STEPS } from "../domain/upgrades";
@@ -66,7 +66,7 @@ export function ExtensionsAndFeesPanel({ d, u }: { d: AccountDetail; u: Upgrades
                 <form className={styles.form} onSubmit={event => void run("DECIDE_EXTENSION", { requestId: e.id, ...formValues(event) })}>
                   <label>Decision<select name="decision"><option value="APPROVE">Approve</option><option value="DECLINE">Decline</option></select></label>
                   <label>Reason<input name="reason" required minLength={3} /></label>
-                  {!e.eligible ? <label className={styles.wide}>Why approve anyway (if approving)<input name="overrideReason" /></label> : null}
+                  <label className={styles.wide}>Override reason (required if current rules are not met)<input name="overrideReason" /></label>
                   <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy}>Save decision</button></div>
                 </form>
               ) : null}
@@ -122,11 +122,11 @@ export function SkipPanel({ d, u }: { d: AccountDetail; u: Upgrades }) {
       {open ? (
         <div className={styles.card}>
           <p className={styles.warning}><strong>Possible skip:</strong> {open.reasons.join("; ")} (raised {formatWhen(open.raisedAt)})</p>
-          <form className={styles.form} onSubmit={event => { event.preventDefault(); const v = new FormData(event.currentTarget); void run(String(v.get("decision")), { note: v.get("note") }); }}>
+          {u.canApproveMoney ? <form className={styles.form} onSubmit={event => { event.preventDefault(); const v = new FormData(event.currentTarget); void run(String(v.get("decision")), { note: v.get("note") }); }}>
             <label>Decision<select name="decision"><option value="CONFIRM_SKIP">Confirm: it&apos;s a skip (sets the Skip flag)</option><option value="DISMISS_SKIP">Dismiss: not a skip</option></select></label>
             <label>Note<input name="note" required minLength={3} /></label>
             <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy}>Save</button></div>
-          </form>
+          </form> : <p className={styles.muted}>Waiting for a Collections manager to review this alert.</p>}
         </div>
       ) : <p className={styles.muted}>No open possible-skip alert. Alerts are raised automatically (no conversation with the customer for a while, disconnected or wrong number, returned mail, GPS no signal); a person always decides.</p>}
       <h3>Checklist</h3>
@@ -142,6 +142,7 @@ export function SkipPanel({ d, u }: { d: AccountDetail; u: Upgrades }) {
 }
 
 export function ChargeOffPanel({ d, u }: { d: AccountDetail; u: Upgrades }) {
+  const paymentRequests = useRef(new Map<string, string>());
   const { busy, run, feedback } = useAccountAction(d.account.id);
   const soldOrReturned = (d.repoCases as Array<{ status: string }>).some(c => ["SENT_TO_AUCTION", "RETURNED_TO_INVENTORY"].includes(c.status));
   const relevant = soldOrReturned || u.chargeOffs.length > 0 || u.recoveryOutcomes.length > 0 || d.account.daysPastDue >= u.chargeOffMinDaysPastDue;
@@ -182,7 +183,7 @@ export function ChargeOffPanel({ d, u }: { d: AccountDetail; u: Upgrades }) {
             <>
               {c.payments.length ? <ul>{c.payments.map(p => <li key={p.id}>{formatCents(p.amountCents)} on {formatDay(p.receivedDate)} ({label(p.method)})</li>)}</ul> : null}
               {u.canApproveMoney ? (
-                <form className={styles.actions} onSubmit={event => { const f = event.currentTarget; void run("RECORD_RECOVERY_PAYMENT", { chargeOffId: c.id, ...formValues(event) }, () => f.reset()); }}>
+                <form className={styles.actions} onSubmit={event => { const f = event.currentTarget; const requestId = paymentRequests.current.get(c.id) ?? crypto.randomUUID(); paymentRequests.current.set(c.id, requestId); void run("RECORD_RECOVERY_PAYMENT", { chargeOffId: c.id, ...formValues(event), requestId }, () => { paymentRequests.current.delete(c.id); f.reset(); }); }}>
                   <label>Recovery payment ($)<input name="amount" inputMode="decimal" required /></label>
                   <label>Received<input type="date" name="receivedDate" /></label>
                   <label>How<input name="method" placeholder="Cash, check, Zelle" /></label>

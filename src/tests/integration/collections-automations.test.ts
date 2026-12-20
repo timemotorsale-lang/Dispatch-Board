@@ -53,6 +53,23 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections automations and board tasks (d
     expect(await prisma.task.count({ where: { collectionTaskLink: { organizationId: ctx.organizationId } } })).toBe(before);
   });
 
+  it("serializes two concurrent daily invocations and records just one success", async () => {
+    const now = chicagoDateTime(today, "10:00");
+    const attempts = await Promise.all([runCollectionsAutomations(ctx.organizationId, { trigger: "DAILY", now }), runCollectionsAutomations(ctx.organizationId, { trigger: "DAILY", now })]);
+    expect(attempts.filter(a => a.skipped === "ALREADY_COMPLETED")).toHaveLength(1);
+    expect(await prisma.collectionAccountEvent.count({ where: { organizationId: ctx.organizationId, type: "DAILY_AUTOMATION_RUN", reason: today } })).toBe(1);
+  });
+
+  it("writes pending import evidence at commit and records a single success when retried", async () => {
+    const other = await createCollectionsTestOrg();
+    const preview = await previewCollectionsImport(other.owner, { fileName: "first.csv", bytes: fixtureBytes("active-accounts.sample.csv"), asOfDate: today });
+    const commit = await commitCollectionsImport(other.owner, preview.runId);
+    expect(await prisma.collectionAccountEvent.count({ where: { organizationId: other.organizationId, type: "IMPORT_AUTOMATION_PENDING", reason: commit.runId } })).toBe(1);
+    const now = chicagoDateTime(today, "10:00");
+    await Promise.all([runCollectionsAutomations(other.organizationId, { trigger: "IMPORT", now, importRunId: commit.runId }), runCollectionsAutomations(other.organizationId, { trigger: "IMPORT", now, importRunId: commit.runId })]);
+    expect(await prisma.collectionAccountEvent.count({ where: { organizationId: other.organizationId, type: "IMPORT_AUTOMATION_RUN", reason: commit.runId } })).toBe(1);
+  });
+
   it("writes the daily metric and posts a summary to the activity feed", async () => {
     const metric = await prisma.collectionsDailyMetric.findFirstOrThrow({ where: { organizationId: ctx.organizationId } });
     expect(metric.totalAccounts).toBe(30);

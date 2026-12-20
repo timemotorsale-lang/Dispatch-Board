@@ -12,6 +12,7 @@ import type { CollectionLanguage, CollectionMessageChannel, OutboundMessage, Pri
 
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { prisma } from "@/server/db/client";
+import { GENERAL_MANAGER_ROLE_NAME } from "@/server/policies/access";
 
 import { resolveSendingMode } from "../config/flags";
 import { CollectionsError } from "../config/permissions";
@@ -88,6 +89,8 @@ export type DraftInput = {
   automatic: boolean;
   ruleKey?: MessageRuleKey | null;
   overrideReason?: string | null;
+  overrideAuthorized?: boolean;
+  administrativeReply?: boolean;
   extraFields?: Record<string, string | null>;
 };
 
@@ -113,7 +116,8 @@ export async function draftMessage(db: Db, account: MessageAccount, settings: Co
   ]);
   const check = checkSendRules({
     channel: input.channel, automatic: input.automatic, to, activeFlags: flags, consents, contractConsent: account.consentSource === "CONTRACT",
-    overrideReason: input.overrideReason, automaticSentLast7Days: automaticSent, weeklyCap: settings.weeklyAutomaticMessageCap,
+    overrideReason: input.overrideReason, overrideAuthorized: input.overrideAuthorized, administrativeReply: input.administrativeReply,
+    requireRecordedConsent: resolveSendingMode(input.channel) === "LIVE", automaticSentLast7Days: automaticSent, weeklyCap: settings.weeklyAutomaticMessageCap,
     bodyLength: rendered.text.length, maxLength: SMS_MAX_LENGTH, missingFields: rendered.missing, templateApproved
   });
   if (languageFallback) check.warnings.push(`No approved ${account.preferredLanguage} template yet, so English is used.`);
@@ -139,7 +143,9 @@ export async function deliverMessage(db: Db, message: OutboundMessage, now = new
     console.error(`[collections] ${channel} send failed to ${channel === "SMS" ? maskPhone(message.to) : "email"}: ${result.error}`);
     return db.outboundMessage.update({ where: { id: message.id }, data: { status: "FAILED", failedAt: now, errorMessage: result.error.slice(0, 500) } });
   }
-  return db.outboundMessage.update({ where: { id: message.id }, data: { status: "SENT", sentAt: now, providerMessageId: result.providerMessageId } });
+  const sent = await db.outboundMessage.update({ where: { id: message.id }, data: { status: "SENT", sentAt: now, providerMessageId: result.providerMessageId } });
+  await db.collectionAccount.updateMany({ where: { id: message.accountId, organizationId: message.organizationId, OR: [{ lastContactAt: null }, { lastContactAt: { lt: now } }] }, data: { lastContactAt: now } });
+  return sent;
 }
 
 async function recordMessage(db: Db, account: MessageAccount, settings: CollectionsSettings, input: DraftInput & { actorId: string | null; dedupeKey?: string | null }, now: Date) {
@@ -174,7 +180,7 @@ export async function messageAction(actor: AuthenticatedUser | null, accountId: 
   return prisma.$transaction(async tx => {
     await findAccount(tx, access, accountId);
     const account = await tx.collectionAccount.findUniqueOrThrow({ where: { id: accountId }, select: ACCOUNT_SELECT });
-    const draftInput: DraftInput = { channel, templateKey: text(input.templateKey, 60) || null, body: text(input.body, 2000) || null, subject: text(input.subject, 200) || null, automatic: false, overrideReason: text(input.overrideReason, 500) || null };
+    const draftInput: DraftInput = { channel, templateKey: text(input.templateKey, 60) || null, body: text(input.body, 2000) || null, subject: text(input.subject, 200) || null, automatic: false, overrideReason: text(input.overrideReason, 500) || null, overrideAuthorized: access.actor.roles.includes(GENERAL_MANAGER_ROLE_NAME) };
     switch (action) {
       case "PREVIEW_MESSAGE": {
         const draft = await draftMessage(tx, account, settings, draftInput);
@@ -182,8 +188,7 @@ export async function messageAction(actor: AuthenticatedUser | null, accountId: 
       }
       case "SEND_MESSAGE": {
         const { message, draft } = await recordMessage(tx, account, settings, { ...draftInput, actorId: access.actor.id }, new Date());
-        await recordAccountEvent(tx, { organizationId: access.organizationId, accountId, type: "MESSAGE_SENT", userId: access.actor.id, after: { messageId: message.id, channel, status: message.status }, reason: draftInput.overrideReason ?? "" });
-        await tx.collectionAccount.update({ where: { id: accountId }, data: { lastContactAt: new Date() } });
+        await recordAccountEvent(tx, { organizationId: access.organizationId, accountId, type: `MESSAGE_${message.status}`, userId: access.actor.id, after: { messageId: message.id, channel, status: message.status }, reason: draftInput.overrideReason ?? "" });
         const words = { BLOCKED: `Not sent: ${message.blockedReason}`, DRY_RUN: "Saved as a dry run. Nothing was actually sent (test mode).", SENT: "Sent.", FAILED: `Sending failed: ${message.errorMessage}`, QUEUED: "Queued.", DELIVERED: "Delivered." } as const;
         return { ok: true as const, message: words[message.status], status: message.status, warnings: draft.check.warnings };
       }
@@ -275,7 +280,7 @@ export async function queueAutomaticMessages(db: Db, organizationId: string, set
     summary.created += 1;
     if (message.status === "BLOCKED") summary.blocked += 1;
     else if (message.status === "QUEUED") summary.queued += 1;
-    else summary.sent += 1;
+    else if (message.status === "SENT" || message.status === "DELIVERED") summary.sent += 1;
   }
   summary.sent += await dispatchQueuedMessages(db, organizationId, settings, now);
   return summary;
@@ -289,12 +294,23 @@ export async function dispatchQueuedMessages(db: Db, organizationId: string, set
   for (const message of waiting) {
     const account = await db.collectionAccount.findUniqueOrThrow({ where: { id: message.accountId }, select: ACCOUNT_SELECT });
     const recheck = await draftMessage(db, account, settings, { channel: message.channel === "EMAIL" ? "EMAIL" : "SMS", body: message.renderedBody, subject: message.subject, automatic: Boolean(message.automationRuleKey), ruleKey: message.automationRuleKey as MessageRuleKey | null }, now, message.id);
+    if (recheck.to !== message.to) {
+      await db.outboundMessage.update({ where: { id: message.id }, data: { status: "BLOCKED", blockedReason: "The recipient changed after this message was queued. Review and create a new message." } });
+      continue;
+    }
+    if (message.automationRuleKey && message.templateKey) {
+      const template = await db.messageTemplate.findFirst({ where: { id: message.templateId ?? "", organizationId, status: "APPROVED" }, select: { id: true } });
+      if (!template) {
+        await db.outboundMessage.update({ where: { id: message.id }, data: { status: "BLOCKED", blockedReason: "The queued template is no longer approved." } });
+        continue;
+      }
+    }
     if (!recheck.check.allowed) {
       await db.outboundMessage.update({ where: { id: message.id }, data: { status: "BLOCKED", blockedReason: recheck.check.reason } });
       continue;
     }
     const after = await deliverMessage(db, message, now);
-    if (after.status !== "BLOCKED" && after.status !== "FAILED") sent += 1;
+    if (after.status === "SENT" || after.status === "DELIVERED") sent += 1;
   }
   return sent;
 }
@@ -303,9 +319,14 @@ export async function dispatchQueuedMessages(db: Db, organizationId: string, set
 
 export type InboundResult = { stored: boolean; duplicate?: boolean; keyword: string | null; matchedAccounts: number; replies: number };
 
-async function systemReply(db: Db, account: MessageAccount, to: string, body: string, kind: string) {
-  const message = await db.outboundMessage.create({ data: { organizationId: account.organizationId, accountId: account.id, channel: "SMS", to, renderedBody: body, status: "QUEUED", automationRuleKey: `KEYWORD_${kind}`, scheduledFor: new Date() } });
-  return deliverMessage(db, message);
+async function systemReply(db: Db, account: MessageAccount, settings: CollectionsSettings, to: string, body: string, kind: string) {
+  const now = new Date();
+  const administrativeReply = ["STOP", "START", "HELP"].includes(kind);
+  const draft = await draftMessage(db, account, settings, { channel: "SMS", body, automatic: true, administrativeReply }, now);
+  const blockedReason = draft.to !== to ? "The recipient changed before the reply could be sent." : draft.check.reason;
+  const scheduledFor = administrativeReply ? now : nextSendWindow(now, settings);
+  const message = await db.outboundMessage.create({ data: { organizationId: account.organizationId, accountId: account.id, channel: "SMS", to, renderedBody: draft.body, status: blockedReason ? "BLOCKED" : "QUEUED", blockedReason, automationRuleKey: `KEYWORD_${kind}`, scheduledFor } });
+  return blockedReason || !scheduledFor || scheduledFor > now ? message : deliverMessage(db, message, now);
 }
 
 export async function handleInboundSms(params: Record<string, string>): Promise<InboundResult> {
@@ -320,6 +341,10 @@ export async function handleInboundSms(params: Record<string, string>): Promise<
   const candidates = await prisma.collectionAccount.findMany({ where: { primaryPhone: { endsWith: last4 }, archivedAt: null }, select: { ...ACCOUNT_SELECT, lastImportedAt: true }, orderBy: { lastImportedAt: "desc" } });
   const matches = candidates.filter(a => toE164(a.primaryPhone) === from);
   let organizations = [...new Set(matches.map(m => m.organizationId))];
+  if (organizations.length > 1) {
+    console.warn(`[collections] inbound text from ${maskPhone(from)} matched multiple organizations; tenant routing required`);
+    return { stored: false, keyword, matchedAccounts: 0, replies: 0 };
+  }
   if (!organizations.length) {
     const all = await prisma.collectionsSetting.findMany({ select: { organizationId: true }, take: 2 });
     if (all.length !== 1) { console.warn(`[collections] inbound text from ${maskPhone(from)} matched no organization; not stored`); return { stored: false, keyword, matchedAccounts: 0, replies: 0 }; }
@@ -331,7 +356,8 @@ export async function handleInboundSms(params: Record<string, string>): Promise<
   await prisma.$transaction(async tx => {
     for (const organizationId of organizations) {
       const orgMatches = matches.filter(m => m.organizationId === organizationId);
-      const primary = orgMatches[0] ?? null;
+      // Shared phone numbers do not identify a unique account for financial actions.
+      const primary = orgMatches.length === 1 ? orgMatches[0] : null;
       const settings = await loadCollectionsSettings(organizationId, tx);
       await tx.inboundMessage.create({ data: { organizationId, accountId: primary?.id ?? null, from, body, providerMessageId: organizations.length === 1 ? sid : null, keyword, mediaDocumentIds: media.length ? (media as Prisma.InputJsonValue) : undefined } });
       // YES re-subscribes someone who had opted out; otherwise it confirms an upcoming promise.
@@ -348,15 +374,19 @@ export async function handleInboundSms(params: Record<string, string>): Promise<
         }
         await tx.collectionAccount.update({ where: { id: account.id }, data: { lastContactAt: new Date() } });
       }
-      if (primary && effective) {
+      const replyAccount = primary ?? (["STOP", "START", "HELP"].includes(effective ?? "") ? orgMatches[0] : null);
+      if (replyAccount && effective) {
         const name = settings.dealership.name, phone = settings.dealership.phone;
         let reply: string | null = null;
         if (effective === "STOP") reply = `You're unsubscribed from ${name} texts and won't get more. Reply START to resubscribe.`;
         else if (effective === "START") reply = `You're subscribed again to texts from ${name}. Reply STOP to opt out.`;
         else if (effective === "HELP") reply = `${name}${phone ? `: call us at ${phone}` : ""}. Reply STOP to opt out.`;
-        else if (effective === "YES") reply = await confirmPromiseByText(tx, primary, name);
-        else if (effective === "PAID") reply = await reportPaidByText(tx, primary, body, name, phone);
-        if (reply) { await systemReply(tx, primary, from, reply, effective); replies += 1; }
+        else if (primary && (effective === "YES" || effective === "PAID")) {
+          // A restricted or opted-out account needs human review of its inbound message.
+          const check = await draftMessage(tx, primary, settings, { channel: "SMS", body: "Customer reply received.", automatic: true });
+          if (check.check.allowed) reply = effective === "YES" ? await confirmPromiseByText(tx, primary, name) : await reportPaidByText(tx, primary, body, name, phone);
+        }
+        if (reply) { const result = await systemReply(tx, replyAccount, settings, from, reply, effective); if (result.status !== "BLOCKED" && result.status !== "FAILED") replies += 1; }
       }
       // Activity feed: no message text (privacy), just who it's for.
       const date = dateOnly(chicagoToday());
@@ -375,7 +405,7 @@ export async function handleSmsStatus(params: Record<string, string>) {
   if (!sid || !status) return { updated: 0 };
   const now = new Date();
   const { count } = await prisma.outboundMessage.updateMany({
-    where: { providerMessageId: sid, status: { in: ["SENT", "QUEUED", "DELIVERED"] } },
+    where: { providerMessageId: sid, status: { in: ["SENT", "QUEUED"] } },
     data: status === "DELIVERED" ? { status, deliveredAt: now } : status === "FAILED" ? { status, failedAt: now, errorMessage: params.ErrorCode ? `Twilio error code ${params.ErrorCode}` : "Not delivered" } : { status }
   });
   return { updated: count };

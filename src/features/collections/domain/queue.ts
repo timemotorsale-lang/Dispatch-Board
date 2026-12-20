@@ -41,6 +41,7 @@ export type QueueFacts = {
   vehicleLinked: boolean;
   missingFromImport: boolean;
   activeFlags: string[];
+  activeFlagScopes?: string[];
   brokenPromise: boolean;
   promiseDueToday: boolean;
   reportedNotFound: boolean;
@@ -49,6 +50,7 @@ export type QueueFacts = {
 };
 
 export type QueueFilters = {
+  page?: number;
   tab?: QueueTab;
   bucket?: Bucket | "";
   type?: "LEASE_TO_OWN" | "BHPH" | "";
@@ -212,7 +214,7 @@ export function buildQueue(all: QueueFacts[], filters: QueueFilters, today = chi
     .filter(facts => inTab(facts, tab))
     .filter(facts => !filters.bucket || facts.bucket === filters.bucket)
     .filter(facts => !filters.type || facts.accountType === filters.type)
-    .filter(facts => !filters.collector || facts.assignedCollectorUserId === filters.collector)
+    .filter(facts => !filters.collector || (filters.collector === "unassigned" ? facts.assignedCollectorUserId === null : facts.assignedCollectorUserId === filters.collector))
     .filter(facts => !filters.status || facts.status === filters.status)
     .filter(facts => matchesSearch(facts, filters.q ?? ""))
     .filter(facts => matchesDate(facts, filters, today))

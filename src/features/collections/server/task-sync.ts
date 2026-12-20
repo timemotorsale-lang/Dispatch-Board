@@ -9,7 +9,7 @@
  */
 import type { Prisma, RepossessionCaseStatus, TaskTemplatePriority } from "@prisma/client";
 
-import { COLLECTIONS_ADMIN_DUTY, COLLECTIONS_ADMIN_ROLE_NAMES } from "../config/permissions";
+import { hasCollectionsPermission, resolveCollectionsRole } from "../config/permissions";
 import { chicagoDateTime, chicagoToday, dateOnly, toYmd } from "../domain/money-dates";
 import type { CollectionsSettings } from "../domain/settings";
 import { effectiveInsuranceStatus, TASK_REASON_INFO, TASK_REASONS, wantedAccountTasks, type AccountTaskFacts, type TaskReason, type WantedTask } from "../domain/tasks";
@@ -27,24 +27,67 @@ export function openKeyFor(organizationId: string, accountId: string | null, rea
   return `${organizationId}:${accountId ?? "org"}:${reason}${extra ? `:${extra}` : ""}`;
 }
 
-/** The Collections admin who receives tasks when an account has no collector. */
-export async function findCollectionsAdminUserId(db: Db, organizationId: string, preferredUserId?: string | null) {
-  const now = new Date();
+/** Assign work only to staff who can actually open Collections in this organization today. */
+export async function listEligibleCollectionsWorkers(db: Db, organizationId: string, now = new Date(), userIds?: string[]) {
+  const currentGrant = { validFrom: { lte: now }, OR: [{ validTo: null }, { validTo: { gte: now } }] };
   const users = await db.user.findMany({
     where: {
       isActive: true,
-      appointmentLocationAccess: { some: { location: { organizationId }, validFrom: { lte: now }, OR: [{ validTo: null }, { validTo: { gte: now } }] } },
-      OR: [
-        { userRoles: { some: { role: { name: { in: [...COLLECTIONS_ADMIN_ROLE_NAMES] } } } } },
-        { userDuties: { some: { duty: { name: { contains: COLLECTIONS_ADMIN_DUTY, mode: "insensitive" } } } } }
-      ]
+      ...(userIds ? { id: { in: userIds } } : {}),
+      appointmentLocationAccess: {
+        some: { ...currentGrant, location: { organizationId } },
+        none: { ...currentGrant, location: { organizationId: { not: organizationId } } }
+      }
     },
-    select: { id: true, userRoles: { select: { role: { select: { name: true } } } } },
-    orderBy: { createdAt: "asc" }
+    select: {
+      id: true, name: true, email: true, isActive: true, createdAt: true,
+      userRoles: { select: { role: { select: { name: true, roleDuties: { select: { duty: { select: { name: true } } } } } } } },
+      userDuties: { select: { duty: { select: { name: true } } } }
+    },
+    orderBy: [{ name: "asc" }, { id: "asc" }]
   });
+  return users.flatMap(user => {
+    const roles = user.userRoles.map(r => r.role.name);
+    const direct = user.userDuties.map(d => d.duty.name);
+    const roleDefaults = user.userRoles.flatMap(r => r.role.roleDuties.map(d => d.duty.name));
+    const actor = { id: user.id, name: user.name, email: user.email, isActive: user.isActive, roles,
+      duties: { direct, roleDefaults, all: [...direct, ...roleDefaults] } };
+    const role = resolveCollectionsRole(actor);
+    return role && hasCollectionsPermission(actor, "LOG_ACTIVITY") ? [{ id: user.id, name: user.name, roles, role, createdAt: user.createdAt }] : [];
+  });
+}
+
+/** The Collections admin who receives tasks when an account has no collector. */
+export async function findCollectionsAdminUserId(db: Db, organizationId: string, preferredUserId?: string | null, now = new Date()) {
+  const users = (await listEligibleCollectionsWorkers(db, organizationId, now)).filter(user => user.role === "ADMIN")
+    .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
   if (preferredUserId && users.some(user => user.id === preferredUserId)) return preferredUserId;
-  const manager = users.find(user => user.userRoles.some(r => r.role.name === "Collections Manager"));
-  return manager?.id ?? users[0]?.id ?? preferredUserId ?? null;
+  const manager = users.find(user => user.roles.includes("Collections Manager"));
+  return manager?.id ?? users[0]?.id ?? null;
+}
+
+type LinkedTask = { taskId: string; task: { status: string; boardDayId: string; sourceType: string; assignedUserId: string; ownerUserId: string | null } };
+
+async function transferLinkedTask(db: Db, link: LinkedTask, userId: string, actorId?: string) {
+  if (link.task.status === "COMPLETED" || link.task.sourceType !== "COLLECTIONS") return;
+  if (link.task.assignedUserId === userId && (!link.task.ownerUserId || link.task.ownerUserId === userId)) return;
+  const updated = await db.task.updateMany({
+    where: { id: link.taskId, status: { not: "COMPLETED" }, assignedUserId: link.task.assignedUserId, ownerUserId: link.task.ownerUserId, sourceType: "COLLECTIONS" },
+    data: { assignedUserId: userId, ownerUserId: userId }
+  });
+  if (!updated.count) return;
+  await db.activityEvent.create({ data: { boardDayId: link.task.boardDayId, taskId: link.taskId, actorUserId: actorId,
+    eventType: "ASSIGNMENT_CHANGED", message: "Collections transferred this task to the account collector.",
+    metadata: { source: "COLLECTIONS", previousAssignedUserId: link.task.assignedUserId, assignedUserId: userId } } });
+}
+
+/** Keep outstanding managed account work with its collector; do not transfer completed or separately-owned one-off work. */
+export async function transferOpenCollectionTasks(db: Db, organizationId: string, accountIds: string[], userId: string, actorId?: string) {
+  const links = await db.collectionTaskLink.findMany({
+    where: { organizationId, accountId: { in: accountIds }, status: "OPEN", reason: { in: [...MANAGED_REASONS] } },
+    select: { taskId: true, task: { select: { status: true, boardDayId: true, sourceType: true, assignedUserId: true, ownerUserId: true } } }
+  });
+  for (const link of links) await transferLinkedTask(db, link, userId, actorId);
 }
 
 async function boardDayFor(db: Db, ymd: string) {
@@ -140,13 +183,13 @@ export async function syncCollectionTasks(
   const accountIds = rows.map(r => r.account.id);
   const links = await db.collectionTaskLink.findMany({
     where: { organizationId, accountId: { in: accountIds } },
-    select: { id: true, accountId: true, reason: true, status: true, createdAt: true, taskId: true, task: { select: { status: true, boardDayId: true } } }
+    select: { id: true, accountId: true, reason: true, status: true, createdAt: true, taskId: true, task: { select: { status: true, boardDayId: true, sourceType: true, assignedUserId: true, ownerUserId: true } } }
   });
   const linksBy = new Map<string, typeof links>();
   for (const link of links) linksBy.set(link.accountId!, [...(linksBy.get(link.accountId!) ?? []), link]);
 
   const collectorIds = [...new Set(rows.map(r => r.account.assignedCollectorUserId).filter((id): id is string => Boolean(id)))];
-  const activeCollectors = new Set((await db.user.findMany({ where: { id: { in: collectorIds }, isActive: true }, select: { id: true } })).map(u => u.id));
+  const activeCollectors = new Set((await listEligibleCollectionsWorkers(db, organizationId, now, collectorIds)).map(u => u.id));
   let fallback: string | null | undefined;
   let boardDayId: string | null = null;
 
@@ -170,14 +213,19 @@ export async function syncCollectionTasks(
     }
 
     for (const want of wanted) {
-      const already = accountLinks.some(l => l.reason === want.reason && (l.status === "OPEN" || !want.since || l.createdAt >= want.since));
-      if (already) continue;
+      const existing = accountLinks.find(l => l.reason === want.reason && l.status === "OPEN");
+      const already = accountLinks.some(l => l.reason === want.reason && (!want.since || l.createdAt >= want.since));
+      if (!existing && already) continue;
       let assignee = account.assignedCollectorUserId && activeCollectors.has(account.assignedCollectorUserId) ? account.assignedCollectorUserId : null;
       if (!assignee) {
-        if (fallback === undefined) fallback = await findCollectionsAdminUserId(db, organizationId, options.fallbackUserId);
+        if (fallback === undefined) fallback = await findCollectionsAdminUserId(db, organizationId, options.fallbackUserId, now);
         assignee = fallback;
       }
       if (!assignee) { result.skippedNoAssignee += 1; continue; }
+      if (existing) {
+        await transferLinkedTask(db, existing, assignee);
+        continue;
+      }
       boardDayId ??= (await boardDayFor(db, today)).id;
       const info = TASK_REASON_INFO[want.reason];
       const name = account.customer?.displayName ?? account.buyerNameRaw;
@@ -202,7 +250,7 @@ export async function syncCollectionTasks(
       await db.collectionTaskLink.create({ data: { organizationId, accountId: account.id, reason: want.reason, taskId: task.id, openKey: openKeyFor(organizationId, account.id, want.reason) } });
       // The repo case keeps a link to its board task, so status updates are posted there.
       if (want.reason === "REPO_TLC") await db.repossessionCase.updateMany({ where: { accountId: account.id, status: { in: ["ASSIGNED", "LOCATED"] } }, data: { taskId: task.id } });
-      accountLinks.push({ id: "new", accountId: account.id, reason: want.reason, status: "OPEN", createdAt: now, taskId: task.id, task: { status: "NOT_STARTED", boardDayId } });
+      accountLinks.push({ id: "new", accountId: account.id, reason: want.reason, status: "OPEN", createdAt: now, taskId: task.id, task: { status: "NOT_STARTED", boardDayId, sourceType: "COLLECTIONS", assignedUserId: assignee, ownerUserId: null } });
       result.created[want.reason] = (result.created[want.reason] ?? 0) + 1;
       result.createdTotal += 1;
     }
@@ -232,7 +280,7 @@ export async function syncImportReminder(db: Db, organizationId: string, options
   if (importedToday || !options.due) return { created: false, closed, importedToday };
   const existing = await db.collectionTaskLink.findFirst({ where: { organizationId, reason: "IMPORT_REMINDER", OR: [{ openKey: key }, { createdAt: { gte: chicagoDateTime(today, "00:00") } }] }, select: { id: true } });
   if (existing) return { created: false, closed, importedToday };
-  const assignee = await findCollectionsAdminUserId(db, organizationId, options.fallbackUserId);
+  const assignee = await findCollectionsAdminUserId(db, organizationId, options.fallbackUserId, now);
   if (!assignee) return { created: false, closed, importedToday };
   const boardDay = await boardDayFor(db, today);
   const info = TASK_REASON_INFO.IMPORT_REMINDER;

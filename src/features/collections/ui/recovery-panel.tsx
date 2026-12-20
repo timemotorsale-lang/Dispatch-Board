@@ -62,7 +62,7 @@ export function RecoveryPanel({ d }: { d: AccountDetail }) {
             {isAdmin && open.status === "REQUESTED" ? <button className={styles.primary} disabled={busy || (frozen && open.action === "DISABLE")} onClick={() => void act("APPROVE_STARTER", { actionId: open.id })}>Approve</button> : null}
             {isAdmin && open.action === "DISABLE" && !frozen ? <button disabled={busy} onClick={() => void act("SEND_DISABLE_WARNING", { actionId: open.id })}>Send warning text (review first in the Text panel)</button> : null}
           </div>
-          {isAdmin && open.status === "APPROVED" ? (
+          {isAdmin && open.status === "APPROVED" && (!frozen || open.action === "ENABLE") ? (
             <form className={styles.form} onSubmit={event => void act("STARTER_DONE_IN_PORTAL", { actionId: open.id, ...formValues(event) })}>
               <label>Device serial<input name="deviceSerial" defaultValue={open.deviceSerial ?? a.gpsDeviceSerial ?? ""} /></label>
               <label>Notes<input name="notes" /></label>
@@ -108,7 +108,7 @@ export function RecoveryPanel({ d }: { d: AccountDetail }) {
               {["REVIEW", "APPROVED"].includes(openCase.status) ? <button className={styles.primary} disabled={busy || frozen} onClick={() => void act("ASSIGN_REPO_TLC", { caseId: openCase.id })}>Assign to TLC Recovery</button> : null}
             </div>
           ) : null}
-          {isAdmin && ["ASSIGNED", "LOCATED", "RECOVERED"].includes(openCase.status) ? (
+          {isAdmin && !frozen && ["ASSIGNED", "LOCATED", "RECOVERED"].includes(openCase.status) ? (
             <form className={styles.form} onSubmit={event => { const f = event.currentTarget; void act("UPDATE_REPO", { caseId: openCase.id, ...formValues(event) }, () => f.reset()); }}>
               <label>New status<select name="status">{["LOCATED", "RECOVERED", "IN_STORAGE"].filter(s => ["ASSIGNED", "LOCATED", "RECOVERED", "IN_STORAGE"].indexOf(s) > ["ASSIGNED", "LOCATED", "RECOVERED", "IN_STORAGE"].indexOf(openCase.status)).map(s => <option key={s} value={s}>{label(s)}</option>)}</select></label>
               <label>Storage location<input name="storageLocation" /></label>
@@ -119,7 +119,7 @@ export function RecoveryPanel({ d }: { d: AccountDetail }) {
               <div className={`${styles.actions} ${styles.wide}`}><button disabled={busy}>Update repo status</button></div>
             </form>
           ) : null}
-          {isAdmin && ["RECOVERED", "IN_STORAGE"].includes(openCase.status) ? (
+          {isAdmin && !frozen && ["RECOVERED", "IN_STORAGE"].includes(openCase.status) ? (
             <form className={styles.form} onSubmit={event => void act("REPO_OUTCOME", { caseId: openCase.id, ...formValues(event) })}>
               <label>Outcome<select name="outcome"><option value="REDEEMED">Redeemed (customer got it back)</option><option value="RETURNED_TO_INVENTORY">Returned to inventory</option><option value="SENT_TO_AUCTION">Sent to auction</option></select></label>
               <label>Notes<input name="notes" /></label>
@@ -156,7 +156,7 @@ export function RecoveryPanel({ d }: { d: AccountDetail }) {
                 <strong>{label(l.templateKey)}</strong> · generated {formatWhen(l.createdAt)} {l.isDraftWording ? <span className={`${styles.badge} ${styles.badgeBad}`}>DRAFT wording</span> : null}
                 {href ? <> · <a href={href} target="_blank" rel="noreferrer">Open PDF</a></> : null}
                 {l.sentAt ? <> · <span className={`${styles.badge} ${styles.badgeGood}`}>Sent {label(l.sentMethod)} {formatWhen(l.sentAt)}{l.certifiedTrackingNumber ? ` · #${l.certifiedTrackingNumber}` : ""}</span></> : null}
-                {isAdmin && !l.sentAt && !l.isDraftWording ? (
+                {isAdmin && !frozen && !l.sentAt && !l.isDraftWording ? (
                   <form className={styles.actions} onSubmit={event => void act("RECORD_LETTER_SENT", { letterId: l.id, ...formValues(event) })}>
                     <label>Sent by<select name="sentMethod"><option value="CERTIFIED">Certified mail</option><option value="FIRST_CLASS">First class</option><option value="HAND_DELIVERED">Hand delivered</option><option value="EMAIL">Email</option></select></label>
                     <label>Tracking #<input name="trackingNumber" /></label>

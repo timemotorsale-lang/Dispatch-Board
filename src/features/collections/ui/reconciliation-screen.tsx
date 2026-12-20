@@ -13,7 +13,7 @@ import styles from "./collections.module.css";
 
 type Data = Awaited<ReturnType<typeof getReconciliation>>;
 const FIELD_LABEL: Record<string, string> = { totalBalance: "Balance", amountDue: "Amount due", daysPastDue: "Days past due", lateFees: "Late fees" };
-const FILTERS = [["DIFFERENT", "Differences"], ["MATCHED", "Matched"], ["NO_CONTRACT", "No contract yet"], ["ALL", "All"]] as const;
+const FILTERS = [["DIFFERENT", "Differences"], ["MATCHED", "Matched"], ["NO_CONTRACT", "Missing contract or import"], ["ALL", "All"]] as const;
 const fmt = (field: string, n: number) => (field === "daysPastDue" ? String(n) : formatCents(n));
 
 export function ReconciliationScreen({ data }: { data: Data }) {
@@ -31,13 +31,13 @@ export function ReconciliationScreen({ data }: { data: Data }) {
         <h2 id="sor-h">Official record: {data.systemOfRecord === "DEALERCENTER" ? "DealerCenter" : data.systemOfRecord} (locked in Release 1)</h2>
         <p>This screen checks the app&apos;s own shadow ledger against DealerCenter, account by account. It never changes DealerCenter or what anyone owes.</p>
         <div className={styles.tiles}>
-          <div className={styles.tile}><span>Match rate today</span><strong>{data.matchRatePercent === null ? "—" : `${data.matchRatePercent}%`}</strong></div>
+          <div className={styles.tile}><span>Latest report match rate</span><strong>{data.matchRatePercent === null ? "-" : `${data.matchRatePercent}%`}</strong></div>
           <div className={styles.tile}><span>Matched</span><strong>{data.counts.matched}</strong></div>
           <div className={styles.tile}><span>Differences</span><strong>{data.counts.different}</strong></div>
-          <div className={styles.tile}><span>No contract yet</span><strong>{data.counts.noContract}</strong></div>
+          <div className={styles.tile}><span>Missing contract or import</span><strong>{data.counts.noContract}</strong></div>
         </div>
         <p className={data.gate.met ? styles.notice : styles.muted}>
-          <strong>Switch-over check:</strong> {data.gate.daysCovered} of {data.gate.daysNeeded} days of daily matching recorded; {data.gate.unexplainedAccounts} account(s) with an unexplained difference in that time; {data.counts.noContract} without a contract.
+          <strong>Switch-over check:</strong> {data.gate.daysCovered} of {data.gate.daysNeeded} days with verified reconciliation; {data.gate.unexplainedAccounts} account(s) without a verified match in the latest report; {data.counts.noContract} missing contract or import.
           {data.gate.met ? " Ready, but switching the official record stays locked in Release 1." : " Not ready yet."}
         </p>
         {error ? <p className={styles.error} role="alert">{error}</p> : null}
@@ -50,7 +50,8 @@ export function ReconciliationScreen({ data }: { data: Data }) {
         <nav aria-label="Reconciliation filter" className={styles.actions}>
           {FILTERS.map(([key, text]) => <Link key={key} className={styles.button} aria-current={data.filter === key ? "page" : undefined} href={`/collections/reconciliation?filter=${key}`}>{text}</Link>)}
         </nav>
-        {data.rows.length === 0 ? <p className={styles.empty}>{data.filter === "DIFFERENT" ? "No differences. Every account with a contract matches DealerCenter." : "Nothing to show."}</p> : (
+        {!data.fresh && <p className={styles.warning}>{data.asOfDate ? `DealerCenter report date: ${formatDay(data.asOfDate)}. Today's report is not verified.` : "No current DealerCenter report to reconcile."}</p>}
+        {data.rows.length === 0 ? <p className={styles.empty}>{data.filter === "DIFFERENT" ? "No differences in this view. Check missing records and report freshness before relying on reconciliation." : "Nothing to show."}</p> : (
           <div className={styles.tableWrap}><table className={styles.table}>
             <thead><tr><th scope="col">Account</th><th scope="col">As of</th><th scope="col">DealerCenter</th><th scope="col">App</th><th scope="col">Likely cause</th></tr></thead>
             <tbody>

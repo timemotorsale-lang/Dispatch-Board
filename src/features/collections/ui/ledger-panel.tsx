@@ -1,9 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { allocationLabel, type Allocation } from "../domain/ledger";
-import { formatCents } from "../domain/money-dates";
+import { chicagoToday, formatCents } from "../domain/money-dates";
 import type { getAccountLedger } from "../server/ledger-service";
 import { formValues, Panel, useAccountAction, type AccountDetail } from "./account-workspace";
 import { label } from "./client-api";
@@ -19,6 +19,7 @@ export function LedgerPanel({ d, l }: { d: AccountDetail; l: Ledger }) {
   const { busy, run, feedback } = useAccountAction(d.account.id);
   const [type, setType] = useState("PAYMENT");
   const [method, setMethod] = useState("FIXED_PAYMENT");
+  const pendingEntry = useRef<{ id: string; date: string } | null>(null);
   return (
     <Panel id="ledger" title="Servicing ledger (shadow)" open={false}>
       {feedback}
@@ -73,7 +74,12 @@ export function LedgerPanel({ d, l }: { d: AccountDetail; l: Ledger }) {
             </ul>
           ) : <p className={styles.muted}>No entries yet.</p>}
           {l.canPost ? (
-            <form className={styles.form} onSubmit={event => { const f = event.currentTarget; void run("POST_LEDGER_TRANSACTION", formValues(event), () => f.reset()); }}>
+            <form className={styles.form} onSubmit={event => {
+              const f = event.currentTarget, values = formValues(event);
+              if (busy) return;
+              const request = pendingEntry.current ??= { id: crypto.randomUUID(), date: chicagoToday() };
+              void run("POST_LEDGER_TRANSACTION", { ...values, effectiveDate: values.effectiveDate || request.date, requestId: request.id }, () => { pendingEntry.current = null; f.reset(); });
+            }}>
               <label>Entry<select name="type" value={type} onChange={e => setType(e.target.value)}>{TYPES.map(t => <option key={t} value={t}>{label(t)}</option>)}</select></label>
               {REVERSAL.has(type) ? (
                 <label>Payment to reverse<select name="reversesTransactionId" required>{l.transactions.filter(t => !t.reversed && ["PAYMENT", "PAYOFF", "RECOVERY", "SALE_PROCEEDS", "SIDE_NOTE_PAYMENT", "CREDIT"].includes(t.type)).map(t => <option key={t.id} value={t.id}>{label(t.type)} {formatCents(t.amountCents)} on {t.effectiveDate}</option>)}</select></label>

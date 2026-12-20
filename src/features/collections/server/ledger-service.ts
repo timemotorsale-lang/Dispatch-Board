@@ -15,7 +15,7 @@ import { prisma } from "@/server/db/client";
 import { resolveSystemOfRecord } from "../config/flags";
 import { CollectionsError } from "../config/permissions";
 import { buildSchedule, NEEDS_APPROVAL, replayLedger, REVERSIBLE_TYPES, type ContractTerms, type Frequency, type Installment, type LedgerTx } from "../domain/ledger";
-import { chicagoToday, dateOnly, parseBusinessDate, parseMoneyToCents, parseWholeNumber, toYmd } from "../domain/money-dates";
+import { addDays, chicagoDateTime, chicagoToday, dateOnly, parseBusinessDate, parseMoneyToCents, parseWholeNumber, toYmd } from "../domain/money-dates";
 import type { CollectionsSettings } from "../domain/settings";
 import { collectionsAccess, recordAccountEvent } from "./access";
 import { findAccount, text } from "./account-service";
@@ -38,15 +38,22 @@ export function termsFrom(c: ContractRow): ContractTerms {
   };
 }
 
-/** Load a contract with its current schedule and all transactions, and replay it to `asOf`. */
+/** Load the original schedule or latest revision created on/before the Chicago business date. */
 export async function loadLedger(db: Db, contractId: string, settings: CollectionsSettings, asOf = chicagoToday()) {
   const contract = await db.servicingContract.findUniqueOrThrow({ where: { id: contractId } });
-  const schedule = await db.paymentSchedule.findFirst({ where: { contractId, isCurrent: true }, orderBy: { version: "desc" }, include: { installments: { orderBy: { number: "asc" } } } });
+  const schedule = await db.paymentSchedule.findFirst({ where: { contractId, OR: [{ version: 1 }, { createdAt: { lt: chicagoDateTime(addDays(asOf, 1), "00:00") } }] }, orderBy: { version: "desc" }, include: { installments: { orderBy: { number: "asc" } } } });
   const txs = await db.ledgerTransaction.findMany({ where: { contractId }, orderBy: [{ effectiveDate: "asc" }, { postedAt: "asc" }] });
   const installments: Installment[] = (schedule?.installments ?? []).map(i => ({ number: i.number, dueDate: toYmd(i.dueDate)!, amountCents: i.amountCents, principalCents: i.principalCents ?? undefined, interestCents: i.interestCents ?? undefined }));
   const ledgerTxs: LedgerTx[] = txs.map(t => ({ id: t.id, type: t.type, amountCents: t.amountCents, effectiveDate: toYmd(t.effectiveDate)!, postedAt: t.postedAt.toISOString(), reversesTransactionId: t.reversesTransactionId }));
   const state = replayLedger(termsFrom(contract), installments, ledgerTxs, asOf, settings.ledger.allocationOrder);
+  if (!schedule) state.warnings.push("No payment schedule exists for this contract and business date.");
   return { contract, schedule, transactions: txs, state };
+}
+
+/** Serialize financial writes for one contract; the caller must be in a database transaction. */
+export async function lockLedgerContract(db: Db, input: { contractId: string; organizationId: string; accountId: string }) {
+  const locked = await db.$queryRaw<{ id: string }[]>`SELECT "id" FROM "ServicingContract" WHERE "id" = ${input.contractId} AND "organizationId" = ${input.organizationId} AND "accountId" = ${input.accountId} FOR UPDATE`;
+  if (!locked.length) throw new CollectionsError("The servicing contract does not belong to this account.", 409);
 }
 
 /** Post one transaction (append-only), store how it was split, and return the new state. Used by people and by Stage 15's shadow posting. */
@@ -54,18 +61,24 @@ export async function postLedgerTransaction(db: Db, input: {
   organizationId: string; contractId: string; accountId: string; type: LedgerTransactionType; amountCents: number; effectiveDate: string; source: LedgerTransactionSource;
   referenceNumber?: string | null; memo?: string; enteredByUserId: string | null; approvedByUserId?: string | null; reversesTransactionId?: string | null; idempotencyKey?: string | null; settings: CollectionsSettings;
 }) {
-  if (input.idempotencyKey) {
-    const existing = await db.ledgerTransaction.findUnique({ where: { idempotencyKey: input.idempotencyKey }, select: { id: true } });
-    if (existing) return { transactionId: existing.id, duplicate: true as const };
-  }
+  await lockLedgerContract(db, input);
   if (NEEDS_APPROVAL.includes(input.type) && !input.approvedByUserId) throw new CollectionsError("This kind of entry needs an approver.", 403);
   if (input.type !== "ADJUSTMENT" && input.amountCents < 0) throw new CollectionsError("Amounts must be positive (use a reversal or a credit to take money back).");
-  if (input.type === "PAYMENT_REVERSAL" || input.type === "RETURNED_PAYMENT") {
+  const isReversal = input.type === "PAYMENT_REVERSAL" || input.type === "RETURNED_PAYMENT";
+  if (isReversal) {
     const target = input.reversesTransactionId ? await db.ledgerTransaction.findFirst({ where: { id: input.reversesTransactionId, contractId: input.contractId } }) : null;
     if (!target || !REVERSIBLE_TYPES.includes(target.type)) throw new CollectionsError("Choose the payment to reverse.", 400);
-    if (await db.ledgerTransaction.findFirst({ where: { reversesTransactionId: target.id }, select: { id: true } })) throw new CollectionsError("That payment was already reversed.", 409);
+    if (input.effectiveDate < toYmd(target.effectiveDate)!) throw new CollectionsError("A reversal cannot be dated before the original payment.");
     input = { ...input, amountCents: target.amountCents };
   }
+  if (input.idempotencyKey) {
+    const existing = await db.ledgerTransaction.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
+    if (existing) {
+      if (existing.organizationId !== input.organizationId || existing.accountId !== input.accountId || existing.contractId !== input.contractId || existing.type !== input.type || existing.amountCents !== input.amountCents || toYmd(existing.effectiveDate) !== input.effectiveDate || existing.source !== input.source || existing.referenceNumber !== (input.referenceNumber ?? null) || existing.memo !== (input.memo ?? "") || existing.reversesTransactionId !== (input.reversesTransactionId ?? null)) throw new CollectionsError("This transaction reference was already used for a different entry. Review the existing transaction before retrying.", 409);
+      return { transactionId: existing.id, duplicate: true as const };
+    }
+  }
+  if (isReversal && await db.ledgerTransaction.findFirst({ where: { reversesTransactionId: input.reversesTransactionId }, select: { id: true } })) throw new CollectionsError("That payment was already reversed.", 409);
   const tx = await db.ledgerTransaction.create({ data: {
     organizationId: input.organizationId, contractId: input.contractId, accountId: input.accountId, type: input.type, amountCents: input.amountCents,
     effectiveDate: dateOnly(input.effectiveDate), source: input.source, referenceNumber: input.referenceNumber ?? null, memo: input.memo ?? "",
@@ -123,10 +136,13 @@ export async function ledgerAction(actor: AuthenticatedUser | null, accountId: s
         const memo = text(input.memo, 500);
         if (NEEDS_APPROVAL.includes(type) && memo.length < 5) throw new CollectionsError("Reversals, returned payments, adjustments, waivers, credits and charge-offs need a reason in the memo.");
         const source = (SOURCES as string[]).includes(String(input.source)) ? (input.source as LedgerTransactionSource) : "MANUAL";
+        const requestId = text(input.requestId, 100);
+        if (requestId && !/^[a-f0-9-]{36}$/i.test(requestId)) throw new CollectionsError("Invalid transaction request reference.");
         const result = await postLedgerTransaction(tx, {
           organizationId: org, contractId: contract.id, accountId, type, amountCents: amount, effectiveDate: date, source, referenceNumber: text(input.referenceNumber, 80) || null, memo,
-          enteredByUserId: access.actor.id, approvedByUserId: NEEDS_APPROVAL.includes(type) ? access.actor.id : null, reversesTransactionId: text(input.reversesTransactionId, 100) || null, settings
+          enteredByUserId: access.actor.id, approvedByUserId: NEEDS_APPROVAL.includes(type) ? access.actor.id : null, reversesTransactionId: text(input.reversesTransactionId, 100) || null, idempotencyKey: requestId ? `manual:${contract.id}:${requestId}` : null, settings
         });
+        if (result.duplicate) return { ok: true as const, message: "This entry was already recorded in the shadow ledger." };
         await recordAccountEvent(tx, { organizationId: org, accountId, type: "LEDGER_TRANSACTION", userId: access.actor.id, after: { transactionId: result.transactionId, type, amountCents: amount, effectiveDate: date }, reason: memo });
         return { ok: true as const, message: `${type.toLowerCase().replaceAll("_", " ")} recorded in the shadow ledger.` };
       }
@@ -138,7 +154,11 @@ export async function ledgerAction(actor: AuthenticatedUser | null, accountId: s
         const reason = text(input.reason, 500);
         if (!from || !days || days < 1 || days > 366) throw new CollectionsError("Choose the first payment to move and how many days to move it.");
         if (reason.length < 5) throw new CollectionsError("Give the reason (for example the approved extension).");
+        await lockLedgerContract(tx, { contractId: contract.id, organizationId: org, accountId });
         const current = await tx.paymentSchedule.findFirstOrThrow({ where: { contractId: contract.id, isCurrent: true }, include: { installments: { orderBy: { number: "asc" } } } });
+        const { state } = await loadLedger(tx, contract.id, settings);
+        if (!current.installments.some(i => i.number === from)) throw new CollectionsError("Choose a payment number on the current schedule.");
+        if (state.installments.some(i => i.number >= from && i.paidCents > 0)) throw new CollectionsError("Choose a later payment: paid and partially paid installments cannot be moved.", 409);
         await tx.paymentSchedule.update({ where: { id: current.id }, data: { isCurrent: false } });
         const next = await tx.paymentSchedule.create({ data: {
           organizationId: org, contractId: contract.id, version: current.version + 1, reason, approvedByUserId: access.actor.id, createdByUserId: access.actor.id,

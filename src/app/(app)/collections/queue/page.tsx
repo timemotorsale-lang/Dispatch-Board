@@ -37,15 +37,15 @@ export default async function CollectionsQueuePage({ searchParams }: { searchPar
   const dates = parseQueueDateFilters(value);
   // A date search on its own looks at every open account (current ones too), unless a tab was picked.
   const tab = QUEUE_TABS.some(item => item.key === value("tab")) ? (value("tab") as QueueTab) : dates.dateField && dates.when ? "ALL" : "PAST_DUE";
-  const filters = { bucket: value("bucket"), type: value("type"), q: value("q"), status: value("status"), sort: value("sort") === "RISK" ? "RISK" : "", ...dates };
-  const queue = await getQueue(user, { tab, bucket: filters.bucket as never, type: filters.type as never, q: filters.q, status: filters.status, sort: filters.sort as "" | "RISK", ...dates }).catch((error: unknown) => {
+  const filters = { bucket: value("bucket"), type: value("type"), q: value("q"), status: value("status"), collector: value("collector"), sort: value("sort") === "RISK" ? "RISK" : "", ...dates };
+  const queue = await getQueue(user, { tab, bucket: filters.bucket as never, type: filters.type as never, q: filters.q, status: filters.status, collector: filters.collector, page: Number(value("page")) || 1, sort: filters.sort as "" | "RISK", ...dates }).catch((error: unknown) => {
     if (!(error instanceof CollectionsError) || error.status !== 403) throw error;
     return error.message;
   });
   if (typeof queue === "string") return <CollectionsFrame section="queue" title="Today's collections queue"><p role="status">{queue}</p></CollectionsFrame>;
   return (
     <CollectionsFrame section="queue" title="Today's collections queue" description="Broken promises first, then reported payments not found, then the most days past due.">
-      <QueueScreen tab={queue.tab} counts={queue.counts} rows={queue.rows} totalRows={queue.totalRows} filters={filters} lastImport={queue.lastImport} importedToday={queue.importedToday} summary={queue.summary} canImport={hasCollectionsPermission(user, "IMPORT")} />
+      <QueueScreen tab={queue.tab} counts={queue.counts} rows={queue.rows} totalRows={queue.totalRows} filters={filters} lastImport={queue.lastImport} importedToday={queue.importedToday} summary={queue.summary} canImport={hasCollectionsPermission(user, "IMPORT")} collectors={queue.collectors} currentUserId={user.id} page={queue.page} pages={queue.pages} pageSize={queue.pageSize} />
     </CollectionsFrame>
   );
 }
