@@ -96,7 +96,7 @@ export function QueueScreen({ tab, counts, rows, totalRows, filters, lastImport,
 
       {tab === "WORK" && <p className={styles.muted}>Routine work excludes restricted accounts and accounts needing status review. Use Flagged, Repo or Not in import for exceptions. Confirm contact eligibility before contacting a customer.</p>}
 
-      <form className={styles.toolbar} action="/collections/queue" method="get" role="search" aria-label="Search and filter the queue">
+      <form className={`${styles.toolbar} ${styles.queueToolbar}`} action="/collections/queue" method="get" role="search" aria-label="Search and filter the queue">
         <input type="hidden" name="tab" value={tab} />
         <label className={styles.srOnly} htmlFor="queue-search">Search name, deal, stock or phone</label>
         <input id="queue-search" type="search" name="q" defaultValue={filters.q} placeholder="Search name, deal, stock or phone" />
@@ -112,9 +112,9 @@ export function QueueScreen({ tab, counts, rows, totalRows, filters, lastImport,
           <label>From<input type="date" name="from" defaultValue={filters.from ?? ""} /></label>
           <label>To<input type="date" name="to" defaultValue={filters.to ?? ""} /></label>
         </fieldset>
-        <details className={styles.menu} open={filtered}>
+        <details className={styles.queueFilters} open={filtered}>
           <summary>Filters{filtered ? " (on)" : ""}</summary>
-          <div className={styles.menuList} style={{ display: "grid", gap: 8, padding: 12 }}>
+          <div className={styles.queueFilterFields}>
             <label>Portfolio aging<select name="aging" defaultValue={filters.aging ?? ""}><option value="">All aging bands</option>{ANALYTICAL_AGING.map(b => <option key={b.key} value={b.key}>{b.label}</option>)}</select></label>
             <label>Operational bucket<select name="bucket" defaultValue={filters.bucket}><option value="">All buckets</option>{BUCKETS.map(b => <option key={b} value={b}>{BUCKET_LABELS[b]}</option>)}</select></label>
             <label>Type<select name="type" defaultValue={filters.type}><option value="">Lease-to-own and BHPH</option><option value="LEASE_TO_OWN">Lease-to-own</option><option value="BHPH">BHPH</option></select></label>

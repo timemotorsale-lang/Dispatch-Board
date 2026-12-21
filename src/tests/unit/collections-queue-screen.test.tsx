@@ -4,6 +4,7 @@ import { QUEUE_TABS, type QueueFacts, type QueueTab } from "@/features/collectio
 import { queueAccountHref } from "@/features/collections/domain/queue-navigation";
 import { chicagoToday } from "@/features/collections/domain/money-dates";
 import { QueueScreen } from "@/features/collections/ui/queue-screen";
+import styles from "@/features/collections/ui/collections.module.css";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 
@@ -16,6 +17,20 @@ const empty = {
 };
 
 describe("working Collections queue", () => {
+  it("renders advanced filters as an in-flow disclosure rather than a floating action menu", () => {
+    const closed = renderToStaticMarkup(<QueueScreen {...empty} canImport={false} />);
+    expect(closed).toContain(`<details class="${styles.queueFilters}"><summary>Filters</summary>`);
+    const open = renderToStaticMarkup(<QueueScreen {...empty} tab="INSURANCE" canImport={false} filters={{ ...empty.filters, aging: "D61_90" }} collectors={[{ id: "worker-1", name: "Example collector" }]} />);
+    expect(open).toContain(`<details class="${styles.queueFilters}" open=""><summary>Filters (on)</summary>`);
+    expect(open).toContain(`<div class="${styles.queueFilterFields}">`);
+    expect(open).not.toContain(`class="${styles.menuList}"`);
+    for (const name of ["aging", "bucket", "type", "collector", "status"]) {
+      expect(open).toContain(`name="${name}"`);
+    }
+    expect(open).toContain('value="D61_90" selected=""');
+    expect(open).toContain('href="/collections/queue?tab=INSURANCE"');
+    expect(open).toContain('</details><button type="submit"');
+  });
   it("gives an authorized importer a direct next step when no records have been imported", () => {
     const html = renderToStaticMarkup(<QueueScreen {...empty} canImport />);
     expect(html).toContain('href="/collections/import"');
