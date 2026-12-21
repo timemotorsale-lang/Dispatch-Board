@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildQueue, type QueueFacts } from "@/features/collections/domain/queue";
-import { parseQueueContext, queueAccountHref, queueAccountNavigation, queueContextFromAccount } from "@/features/collections/domain/queue-navigation";
+import { parseQueueContext, queueAccountHref, queueAccountNavigation, queueContextFromAccount, queueContinuationHref } from "@/features/collections/domain/queue-navigation";
 
 function queryFrom(href: string) {
   return Object.fromEntries(new URL(href, "http://test.local").searchParams);
@@ -38,6 +38,17 @@ describe("Collections queue context", () => {
     expect(nav).toMatchObject({ position: null, total: 2, prevHref: null, nextHref: null });
     expect(queryFrom(nav.backHref)).toMatchObject({ tab: "ALL", collector: "collector-1" });
     expect(queryFrom(nav.backHref).page).toBeUndefined();
+  });
+
+  it("continues after saving only to the same visible filtered candidate, with its fresh page", () => {
+    const href = queueContinuationHref(context, ["a", "b", "next"], "saved", "next", 2);
+    expect(href).toMatch(/^\/collections\/accounts\/next\?/);
+    expect(queueContextFromAccount(queryFrom(href))).toEqual(context);
+    const stale = queueContinuationHref(context, ["a"], "saved", "different-company", 2);
+    expect(stale).toMatch(/^\/collections\/queue\?/);
+    expect(queryFrom(stale).collector).toBe(context.collector);
+    expect(queryFrom(stale).page).toBeUndefined();
+    expect(queueContinuationHref(context, ["saved"], "saved", "saved", 2)).toMatch(/^\/collections\/queue\?/);
   });
 
   it("ignores arbitrary nested routes and unknown parameters; validates date search and page", () => {

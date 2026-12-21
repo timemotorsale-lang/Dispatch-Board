@@ -198,7 +198,7 @@ export function isFrozen(facts: Pick<QueueFacts, "status" | "activeFlags">) {
 
 /** Holds are review destinations, not suggested customer contact. This is a
  * conservative queue selection rule; it grants no permission to collect or send. */
-export function routineWorkReviewReason(facts: QueueFacts): string | null {
+export function routineWorkReviewReason(facts: Pick<QueueFacts, "status" | "activeFlags" | "missingFromImport">): string | null {
   if (isFrozen(facts)) return "Bankruptcy freeze: no collection contact";
   if (facts.status === "REPO_ASSIGNED") return "Repo assigned: review recovery case";
   if (["PAID_OFF", "CLOSED", "REPOSSESSED"].includes(facts.status)) return "Account status requires review";

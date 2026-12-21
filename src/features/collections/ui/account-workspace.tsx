@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { createContext, useContext, useState, type FormEvent, type ReactNode } from "react";
+import { createContext, useContext, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import { formatCents } from "../domain/money-dates";
 import { accountAction, callCollections, formatWhen, label, uploadAccountDocument } from "./client-api";
@@ -18,6 +18,17 @@ const OUTCOMES = ["NO_ANSWER", "LEFT_MESSAGE", "SPOKE_WITH_CUSTOMER", "WRONG_NUM
 const FLAGS = ["BANKRUPTCY", "ATTORNEY_REPRESENTED", "CONTACT_RESTRICTED", "DISPUTE", "DECEASED", "SKIP", "DO_NOT_REPO_REVIEW_HOLD"];
 const SCOPES = ["NO_TEXT", "NO_CALL", "NO_EMAIL", "NO_CONTACT", "ATTORNEY_ONLY"];
 
+function contactRequestId() {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  // randomUUID needs a secure context; getRandomValues is also available on
+  // dealership LAN HTTP and still provides a cryptographically random token.
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 15) | 64;
+  b[8] = (b[8] & 63) | 128;
+  const h = Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
 /** Small hook: run an action, show the result, refresh server data. */
 export function useAccountAction(accountId: string) {
   const router = useRouter();
@@ -27,7 +38,7 @@ export function useAccountAction(accountId: string) {
   async function run(action: string, values: Record<string, unknown>, onDone?: () => void) {
     setBusy(true); setError(""); setMessage("");
     try {
-      const result = await accountAction(accountId, action, values);
+      const result = await accountAction<{ ok: true; message: string; nextHref?: string }>(accountId, action, values);
       setMessage(result.message);
       onDone?.();
       router.refresh();
@@ -86,8 +97,11 @@ export function MoneyPanel({ d }: { d: AccountDetail }) {
   );
 }
 
-export function LogContactPanel({ d, initialChannel }: { d: AccountDetail; initialChannel: string }) {
+export function LogContactPanel({ d, initialChannel, continuation }: { d: AccountDetail; initialChannel: string; continuation?: { queue: string; candidateId: string | null } }) {
   const { busy, run, feedback, setError } = useAccountAction(d.account.id);
+  const router = useRouter();
+  const pending = useRef(false);
+  const requestId = useRef<string | null>(null);
   const defaultChannel = CHANNELS.includes(initialChannel) ? initialChannel : "CALL_OUT";
   const [channel, setChannel] = useState(defaultChannel);
   const [selection, setSelection] = useState<string | null>(null);
@@ -97,12 +111,21 @@ export function LogContactPanel({ d, initialChannel }: { d: AccountDetail; initi
   return (
     <Panel id="log" title="Log a contact" open={Boolean(initialChannel)}>
       {feedback}
-      <form className={styles.form} onSubmit={event => {
+      <form className={styles.form} onSubmit={async event => {
         const form = event.currentTarget;
         const v = formValues(event);
+        if (pending.current) return;
+        const submitter = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
+        const advance = continuation && submitter?.value === "next";
         const contactPoint = !pointLabel ? "" : chosen === "__other__" ? (v.otherContactPoint ?? "").trim() : chosen;
         if (pointLabel && chosen === "__other__" && !contactPoint) { setError("Enter the actual contact detail or select unknown."); return; }
-        void run("LOG_CONTACT", { channel: v.channel, outcome: v.outcome, occurredAt: v.occurredAt, notes: v.notes, contactPoint }, () => { form.reset(); setChannel(defaultChannel); setSelection(null); });
+        pending.current = true;
+        try {
+          requestId.current ??= contactRequestId();
+          const result = await run("LOG_CONTACT", { channel: v.channel, outcome: v.outcome, occurredAt: v.occurredAt ? new Date(v.occurredAt).toISOString() : "", notes: v.notes, contactPoint, requestId: requestId.current, ...(advance ? { continueQueue: continuation.queue, nextAccountId: continuation.candidateId } : {}) }, () => { form.reset(); setChannel(defaultChannel); setSelection(null); requestId.current = null; });
+          if (advance && result?.nextHref) router.push(result.nextHref);
+        } catch { setError("Could not prepare this contact. Refresh the page and try again."); }
+        finally { pending.current = false; }
       }}>
         <label>How<select name="channel" value={channel} onChange={event => { setChannel(event.target.value); setSelection(null); }}>{CHANNELS.map(c => <option key={c} value={c}>{label(c)}</option>)}</select></label>
         <label>Result<select name="outcome" defaultValue="NO_ANSWER">{OUTCOMES.map(o => <option key={o} value={o}>{label(o)}</option>)}</select></label>
@@ -114,7 +137,7 @@ export function LogContactPanel({ d, initialChannel }: { d: AccountDetail; initi
         {pointLabel && chosen === "__other__" ? <label key={channel}>Actual contact detail used<input name="otherContactPoint" required maxLength={200} type={channel.startsWith("EMAIL_") ? "email" : "text"} /></label> : null}
         <label>When<input type="datetime-local" name="occurredAt" /></label>
         <label className={styles.wide}>Notes<textarea name="notes" /></label>
-        <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy}>Save contact</button></div>
+        <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy}>Save contact</button>{continuation ? <button type="submit" value="next" disabled={busy}>Save contact &amp; {continuation.candidateId ? "next" : "return to queue"}</button> : null}</div>
       </form>
     </Panel>
   );

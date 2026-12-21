@@ -38,6 +38,11 @@ export default async function CollectionsHomePage({ searchParams }: { searchPara
   return (
     <CollectionsFrame compact section="home" title="Collections Command Center" description="DealerCenter financial authority · independent servicing in parallel" actions={<><Link href="/collections/queue?tab=WORK" className={`${styles.button} ${styles.primary}`}>Start working</Link>{hasCollectionsPermission(user, "IMPORT") && <Link href="/collections/import" className={styles.button}>Import</Link>}</>}>
       <CommandNavigation sheet={sheet} canReport={canReport} period={value("period")} from={value("from")} to={value("to")} />
+      {canReport && (sheet === "overview" || sheet === "payments" || (sheet === "performance" && hasCollectionsPermission(user, "EDIT_SETTINGS"))) && <div className={styles.actions}>
+        {sheet !== "performance" && <Link className={styles.button} href="/collections/forecast">Payment forecasts</Link>}
+        {sheet !== "performance" && hasCollectionsPermission(user, "APPROVE_MONEY") && <Link className={styles.button} href="/collections/settlement">Settlement reconciliation</Link>}
+        {sheet === "performance" && hasCollectionsPermission(user, "EDIT_SETTINGS") && <Link className={styles.button} href="/collections/assignment-history">Assignment history</Link>}
+      </div>}
       {content}
     </CollectionsFrame>
   );

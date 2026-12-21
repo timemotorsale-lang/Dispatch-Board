@@ -53,6 +53,14 @@ export function queueAccountHref(accountId: string, context: QueueLinkContext) {
   return "/collections/accounts/" + encodeURIComponent(accountId) + "?" + query.toString();
 }
 
+/** After a saved action, continue only to a still-visible account in the same
+ * filtered list. If it disappeared (or was the last account), return to the list. */
+export function queueContinuationHref(context: QueueLinkContext, orderIds: readonly string[], currentAccountId: string, candidateId: string | null, pageSize: number) {
+  const index = candidateId && candidateId !== currentAccountId ? orderIds.indexOf(candidateId) : -1;
+  if (index >= 0) return queueAccountHref(orderIds[index], { ...context, page: Math.floor(index / pageSize) + 1 });
+  return queueHref({ ...context, page: Math.min(context.page ?? 1, Math.max(1, Math.ceil(orderIds.length / pageSize))) });
+}
+
 /** Only server-loaded visible account IDs may produce navigation links. If an action
  * removed this account from the filtered set, don't guess its former position. */
 export function queueAccountNavigation(

@@ -9,6 +9,7 @@ import { assertAvailableBatch, currentSettlementBatches, entryClaims, isSettleme
 import { collectionsAccess } from "./access";
 import { collidingNativeReferenceIds, loadNativeReferences, loadSourceEvidence, provenanceTransaction } from "./source-evidence";
 import { loadStandaloneClose } from "./standalone-close-service";
+import { settlementCoverage, summarizeRecordedAllocations } from "../domain/settlement-coverage";
 
 type Db = Prisma.TransactionClient;
 const EVENT = "SETTLEMENT_BATCH_REVIEW";
@@ -138,7 +139,14 @@ export async function getSettlementRegister(actor: AuthenticatedUser | null, fro
   range(from, to);
   return prisma.$transaction(async db => {
     const data = await loadRegister(db, organizationId, from, to);
-    return { from, to, candidates: data.candidates, excluded: data.excluded, batches: data.batches, token: data.token, history: data.history, historyCount: data.historyCount };
+    const coverage = settlementCoverage(data.entries, data.batches);
+    const importedEntryIds = coverage.entries.filter(e => e.origin === "IMPORTED_LEDGER" && !isSettlementReturn(e.type)).map(e => e.id);
+    const splits = importedEntryIds.length ? await db.ledgerAllocation.findMany({ where: { transactionId: { in: importedEntryIds }, transaction: { organizationId, contract: { organizationId, account: { organizationId } } } }, select: { transactionId: true, bucket: true, installmentNumber: true, amountCents: true } }) : [];
+    const byTransaction = new Map<string, typeof splits>();
+    for (const row of splits) { const list = byTransaction.get(row.transactionId) ?? []; list.push(row); byTransaction.set(row.transactionId, list); }
+    const allocationSummary = summarizeRecordedAllocations(coverage.entries, byTransaction);
+    return { from, to, candidates: data.candidates, excluded: data.excluded, batches: data.batches, token: data.token, history: data.history, historyCount: data.historyCount,
+      coverage: { groups: coverage.groups, matchedBatches: coverage.matchedBatches, matchedBankNet: coverage.matchedBankNet }, allocationSummary };
   }, { isolationLevel: "RepeatableRead", timeout: 30_000 });
 }
 

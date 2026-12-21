@@ -8,6 +8,7 @@ import type { getHome } from "../server/home-service";
 import type { getCommandPaymentSummary } from "../server/command-financial-service";
 import type { getCommandRisk } from "../server/command-risk-service";
 import styles from "./command-center.module.css";
+import { CommandExportActions } from "./command-export-actions";
 
 export const COMMAND_SHEETS = [
   { key: "overview", label: "Overview", icon: LayoutDashboard },
@@ -60,7 +61,7 @@ function PortfolioTiles({ data }: { data: Data }) {
 }
 
 function AgingTable({ data }: { data: Data }) {
-  return <Panel title="Portfolio aging" action={<Link href="/collections?sheet=portfolio">Portfolio details</Link>}>
+  return <Panel title="Portfolio aging" action={<><CommandExportActions sheet="portfolio" table="aging" /><Link href="/collections?sheet=portfolio">Portfolio details</Link></>}>
     <div className={styles.scroll}><table className={styles.table}><thead><tr><th scope="col">Aging bucket</th><th scope="col" className={styles.number}>Accounts</th><th scope="col" className={styles.number}>Account share</th><th scope="col" className={styles.number}>Balance</th><th scope="col" className={styles.number}>Past due</th><th scope="col" className={styles.number}>Avg. days late</th></tr></thead><tbody>
       {data.portfolio.analyticalBuckets.map((b, i) => <tr key={b.key}><th scope="row"><Link href={b.href}><span className={styles.bucketDot} data-age={i} />{b.label}</Link></th><td className={styles.number}><Link href={b.href}>{count(b.count)}</Link></td><td className={styles.number}><span className={styles.share}>{percent(b.percent)}{b.percent !== null && <span className={styles.track} aria-hidden="true"><span data-age={i} style={{ width: `${Math.min(100, b.percent)}%` }} /></span>}</span></td><td className={styles.number}>{money(b.balanceCents)}<small className={styles.secondary}>{percent(b.balancePercent)} of balance</small></td><td className={styles.number}>{money(b.pastDueCents)}</td><td className={styles.number}>{count(b.averageDaysPastDue)}</td></tr>)}
     </tbody></table></div><p className={styles.note}>Fixed reporting bands · visible open records. Select a band to see its accounts. Recovery and held accounts remain in financial aging; routine work is separate.</p>
@@ -69,7 +70,7 @@ function AgingTable({ data }: { data: Data }) {
 
 function OperationsTable({ data, overview = false }: { data: Data; overview?: boolean }) {
   const primary = new Set(["payments-due", "promises-due", "broken-promises", "work", "followups-today", "followups-overdue", "uncontacted"]);
-  return <Panel title="Daily operations" action={<Link href={overview ? "/collections?sheet=operations" : "/collections/queue?tab=WORK"}>{overview ? "All priorities" : "Work queue"}</Link>}><div className={styles.scroll}><table className={styles.table}><thead><tr><th scope="col">Priority</th><th scope="col" className={styles.number}>Accounts</th><th scope="col" className={styles.number}>Amount</th></tr></thead><tbody>{data.operations.filter(o => !overview || primary.has(o.key)).map(o => <tr key={o.key}><th scope="row"><Link href={o.href}>{o.label}</Link></th><td className={styles.number}><Link href={o.href}>{count(o.count)}</Link></td><td className={styles.number}>{o.detailHref ? <Link href={o.detailHref}>{money(o.amountCents)}</Link> : money(o.amountCents)}</td></tr>)}</tbody></table></div></Panel>;
+  return <Panel title="Daily operations" action={<>{!overview && <CommandExportActions sheet="operations" table="priorities" />}<Link href={overview ? "/collections?sheet=operations" : "/collections/queue?tab=WORK"}>{overview ? "All priorities" : "Work queue"}</Link></>}><div className={styles.scroll}><table className={styles.table}><thead><tr><th scope="col">Priority</th><th scope="col" className={styles.number}>Accounts</th><th scope="col" className={styles.number}>Amount</th></tr></thead><tbody>{data.operations.filter(o => !overview || primary.has(o.key)).map(o => <tr key={o.key}><th scope="row"><Link href={o.href}>{o.label}</Link></th><td className={styles.number}><Link href={o.href}>{count(o.count)}</Link></td><td className={styles.number}>{o.detailHref ? <Link href={o.detailHref}>{money(o.amountCents)}</Link> : money(o.amountCents)}</td></tr>)}</tbody></table></div></Panel>;
 }
 
 function OperationEvidence({ data, detail, page }: { data: Data; detail?: string; page?: string }) {
@@ -80,7 +81,7 @@ function OperationEvidence({ data, detail, page }: { data: Data; detail?: string
   const requested = Number(page);
   const current = Number.isSafeInteger(requested) && requested > 0 ? Math.min(requested, pages) : 1;
   const href = (p: number) => `/collections?sheet=operations&detail=${detail}&page=${p}`;
-  return <Panel title={detail === "payments-due" ? "Scheduled installment evidence" : "Open promise evidence"} action={<Link href="/collections?sheet=operations">Close details</Link>}>
+  return <Panel title={detail === "payments-due" ? "Scheduled installment evidence" : "Open promise evidence"} action={<>{(detail !== "payments-due" || data.freshness === "CURRENT") && <CommandExportActions sheet="operations" table="evidence" filters={{ detail }} label="All matching evidence" />}<Link href="/collections?sheet=operations">Close details</Link></>}>
     <p className={styles.note}>{count(rows.length)} evidence records · {money(op?.amountCents ?? null)} known complete amount. Accounts can have multiple promises.</p>
     <div className={styles.scroll}><table className={styles.table}><thead><tr><th scope="col">Account</th><th scope="col">Date</th><th scope="col">Evidence source</th><th scope="col" className={styles.number}>Amount</th></tr></thead><tbody>{rows.slice((current - 1) * size, current * size).map(row => <tr key={row.id}><th scope="row"><Link href={withCommandReturn(row.href, href(current))}>{row.name}</Link></th><td>{row.date}</td><td>{row.source}</td><td className={styles.number}>{money(row.amountCents)}</td></tr>)}</tbody></table></div>
     <nav aria-label="Evidence pages" className={styles.note}>{current > 1 && <Link href={href(current - 1)}>Previous · </Link>}Page {current} of {pages}{current < pages && <Link href={href(current + 1)}> · Next</Link>}</nav>
@@ -121,12 +122,13 @@ export function CommandOverview({ data, home, sheet, canReport, paymentSummary, 
     <CommandDataStatus data={data} home={home} />
     {sheet !== "operations" && <PortfolioTiles data={data} />}
     {sheet === "overview" && <>
+      <div className={styles.links}><CommandExportActions sheet="overview" table="summary" label="Executive summary" /></div>
       <div className={styles.grid}><AgingTable data={data} /><OperationsTable data={data} overview /></div>
       <div className={styles.grid}><WorkTable data={data} /><Exceptions home={home} /></div>
       {canReport && <div className={styles.grid}><PaymentEvidence totals={paymentSummary} /><PortfolioTrend data={riskSummary} /></div>}
       {canReport && <div className={styles.links}><Link href="/collections?sheet=payments">Payment activity <ArrowUpRight size={14} /></Link><Link href="/collections?sheet=performance">Collector activity <ArrowUpRight size={14} /></Link><Link href="/collections?sheet=risk">Portfolio trend and migration <ArrowUpRight size={14} /></Link></div>}
     </>}
     {sheet === "operations" && <><OperationEvidence data={data} detail={detail} page={page} /><div className={styles.grid}><OperationsTable data={data} /><WorkTable data={data} /></div><div className={styles.grid}><Exceptions home={home} /><Panel title="Daily readiness"><ul className={styles.list}>{home.checklist.map(item => <li key={item.key}><span>{item.href ? <Link href={item.href}>{item.text}</Link> : item.text}</span><strong>{item.state === "done" ? "Done" : item.state === "problem" ? "Review" : "Waiting"}</strong></li>)}</ul></Panel></div></>}
-    {sheet === "portfolio" && <><AgingTable data={data} /><Panel title="Contract mix"><div className={styles.scroll}><table className={styles.table}><thead><tr><th scope="col">Contract type</th><th className={styles.number} scope="col">Accounts</th><th className={styles.number} scope="col">Outstanding balance</th></tr></thead><tbody>{data.portfolio.types.map(t => <tr key={t.key}><th scope="row"><Link href={t.href}>{t.label}</Link></th><td className={styles.number}><Link href={t.href}>{count(t.count)}</Link></td><td className={styles.number}>{money(t.balanceCents)}</td></tr>)}</tbody></table></div></Panel>{home.isAdmin && <div className={styles.links}><Link href="/collections/portfolio">Separate imported and standalone shadow portfolio <ArrowUpRight size={14} /></Link><Link href="/collections/contract-completion">Payoff and completion review <ArrowUpRight size={14} /></Link></div>}</>}
+    {sheet === "portfolio" && <><AgingTable data={data} /><Panel title="Contract mix" action={<CommandExportActions sheet="portfolio" table="mix" />}><div className={styles.scroll}><table className={styles.table}><thead><tr><th scope="col">Contract type</th><th className={styles.number} scope="col">Accounts</th><th className={styles.number} scope="col">Outstanding balance</th></tr></thead><tbody>{data.portfolio.types.map(t => <tr key={t.key}><th scope="row"><Link href={t.href}>{t.label}</Link></th><td className={styles.number}><Link href={t.href}>{count(t.count)}</Link></td><td className={styles.number}>{money(t.balanceCents)}</td></tr>)}</tbody></table></div></Panel>{home.isAdmin && <div className={styles.links}><Link href="/collections/portfolio">Separate imported and standalone shadow portfolio <ArrowUpRight size={14} /></Link><Link href="/collections/contract-completion">Payoff and completion review <ArrowUpRight size={14} /></Link></div>}</>}
   </>;
 }

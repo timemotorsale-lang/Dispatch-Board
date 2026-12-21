@@ -4,6 +4,8 @@ import { prisma } from "@/server/db/client";
 import { collectionsAccess } from "./access";
 import { visibilityWhere } from "./account-service";
 import { chicagoToday, dateOnly, toYmd } from "../domain/money-dates";
+import { observedVintages } from "../domain/command-history";
+import { loadRecordedRecoveryTrend } from "./command-history-service";
 import { buildCommandRisk, recentRiskMonths, selectRiskRuns, type RiskRun } from "../domain/command-risk";
 
 /** Historical source only, no mutable daily account balance or independent shadow ledger blended in. */
@@ -39,11 +41,14 @@ export async function getCommandRisk(actor: AuthenticatedUser | null) {
     const evidence = runIds.length ? await tx.collectionAccountSnapshot.findMany({
       where: { organizationId, importRunId: { in: runIds }, importRun: reportWhere, account: { organizationId, ...visibility } },
       select: { importRunId: true, accountId: true, daysPastDue: true, totalBalanceCents: true, amountDueCents: true,
-        account: { select: { buyerNameRaw: true, dealNumber: true, closedStatus: true, closedAt: true, closedByUserId: true } } }
+        account: { select: { buyerNameRaw: true, dealNumber: true, closedStatus: true, closedAt: true, closedByUserId: true, contractDate: true, lastImportRunId: true } } }
       }) : [];
     const snapshots = evidence.map(s => ({ runId: s.importRunId, accountId: s.accountId, accountLabel: s.account.buyerNameRaw, accountRef: s.account.dealNumber,
+      contractDate: toYmd(s.account.contractDate), lastImportRunId: s.account.lastImportRunId,
       daysPastDue: s.daysPastDue, totalBalanceCents: s.totalBalanceCents, amountDueCents: s.amountDueCents,
       confirmedClosedOn: s.account.closedAt && s.account.closedByUserId && (s.account.closedStatus === "CLOSED" || s.account.closedStatus === "PAID_OFF") ? chicagoToday(s.account.closedAt) : null }));
-    return { ...buildCommandRisk(runs, snapshots, today), scope: manager ? "All imported accounts" : "Accounts visible to you today", canImport: manager };
+    const risk = buildCommandRisk(runs, snapshots, today);
+    const history = { vintage: observedVintages(risk, snapshots), recovery: manager ? await loadRecordedRecoveryTrend(tx, organizationId, today) : null };
+    return { ...risk, history, scope: manager ? "All imported accounts" : "Accounts visible to you today", canImport: manager };
   }, { isolationLevel: "RepeatableRead" });
 }

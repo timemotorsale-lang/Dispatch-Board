@@ -50,4 +50,11 @@ describe("Collections account workbooks", () => {
     expect(html).toContain("Use a different number");
     expect(html).not.toContain('name="contactPoint"');
   });
+
+  it("offers save-and-next only for a scoped queue return", () => {
+    const html = renderToStaticMarkup(<LogContactPanel d={{ account }} initialChannel="CALL_OUT" continuation={{ queue: "tab=WORK", candidateId: "other" }} />);
+    expect(html).toContain("Save contact &amp; next");
+    expect(renderToStaticMarkup(<LogContactPanel d={{ account }} initialChannel="CALL_OUT" continuation={{ queue: "tab=WORK", candidateId: null }} />)).toContain("Save contact &amp; return to queue");
+    expect(renderToStaticMarkup(<LogContactPanel d={{ account }} initialChannel="CALL_OUT" />)).not.toContain("Save contact &amp;");
+  });
 });

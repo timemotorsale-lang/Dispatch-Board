@@ -4,6 +4,8 @@ import { withCommandReturn } from "../domain/command-navigation";
 import { formatCents } from "../domain/money-dates";
 import { RISK_BUCKETS, RISK_DESTINATIONS, RISK_LABELS, type RiskBucket, type RiskDestination } from "../domain/command-risk";
 import type { getCommandRisk } from "../server/command-risk-service";
+import { CommandHistoryScreen } from "./command-history-screen";
+import { CommandExportActions } from "./command-export-actions";
 import styles from "./collections.module.css";
 
 type Data = Awaited<ReturnType<typeof getCommandRisk>>;
@@ -30,7 +32,7 @@ export function CommandRiskScreen({ data, filters = {} }: { data: Data; filters?
   return (
     <div className={styles.dashGrid}>
       <section className={`${styles.card2} ${styles.span2}`} aria-labelledby="command-risk-trend">
-        <div className={styles.cardHead}><h2 id="command-risk-trend">Six-month delinquency trend</h2><span className={styles.muted}>{observed} of 6 months with usable snapshots</span></div>
+        <div className={styles.cardHead}><h2 id="command-risk-trend">Six-month delinquency trend</h2><div className={styles.actions}><span className={styles.muted}>{observed} of 6 months with usable snapshots</span><CommandExportActions sheet="risk" table="trend" /></div></div>
         <div className={styles.cardBody}>
           <p className={styles.muted}>{data.scope} · Latest committed DealerCenter Active Accounts report per calendar month. No independent shadow balances. Where a report is absent or incomplete, no value is imputed.</p>
           <div className={styles.tableWrap}><table className={styles.table}>
@@ -48,7 +50,7 @@ export function CommandRiskScreen({ data, filters = {} }: { data: Data; filters?
       </section>
 
       <section className={`${styles.card2} ${styles.span2}`} aria-labelledby="command-risk-matrix">
-        <div className={styles.cardHead}><h2 id="command-risk-matrix">Monthly roll-rate matrix</h2><span className={styles.muted}>{matrix.previousAsOf ? formatDay(matrix.previousAsOf) : "Prior month missing"} → {matrix.currentAsOf ? formatDay(matrix.currentAsOf) : "Current month missing"}</span></div>
+        <div className={styles.cardHead}><h2 id="command-risk-matrix">Monthly roll-rate matrix</h2><span className={styles.muted}>{matrix.previousAsOf ? formatDay(matrix.previousAsOf) : "Prior month missing"} → {matrix.currentAsOf ? formatDay(matrix.currentAsOf) : "Current month missing"}</span>{matrix.available && <CommandExportActions sheet="risk" table="matrix" />}</div>
         <div className={styles.cardBody}>
           {!matrix.available ? <p className={styles.empty}>Insufficient comparable history. A usable committed report is required in both the current and previous calendar months.</p> : <>
             <div className={styles.kpis} aria-label="Comparison coverage" style={{ marginTop: 8 }}>
@@ -72,7 +74,7 @@ export function CommandRiskScreen({ data, filters = {} }: { data: Data; filters?
                 <strong>{RISK_LABELS[cell.from]} → {RISK_LABELS[cell.to]} · {number(members.length)} accounts</strong>
                 <input type="hidden" name="sheet" value="risk" /><input type="hidden" name="riskFrom" value={cell.from} /><input type="hidden" name="riskTo" value={cell.to} />
                 <input name="riskQ" type="search" defaultValue={search} placeholder="Search deal reference" aria-label="Search selected migration records by deal reference" maxLength={150} />
-                <button type="submit">Search</button><Link href="/collections?sheet=risk">Close detail</Link>
+                <button type="submit">Search</button><Link href="/collections?sheet=risk">Close detail</Link><CommandExportActions sheet="risk" table="migration" filters={{riskFrom: cell.from, riskTo: cell.to, riskQ: search}} />
               </form>
               <div className={styles.tableWrap}><table className={styles.table}>
                 <thead><tr><th>Account</th><th>Deal reference</th><th className={styles.num}>Prior days late</th><th className={styles.num}>Later days late</th><th>Evidence</th></tr></thead>
@@ -83,12 +85,7 @@ export function CommandRiskScreen({ data, filters = {} }: { data: Data; filters?
           </>}
         </div>
       </section>
-      <section className={`${styles.card2} ${styles.span2}`} aria-labelledby="command-risk-coverage">
-        <div className={styles.cardHead}><h2 id="command-risk-coverage">Further risk reporting</h2><Link href="/collections/dashboard">Existing management reports</Link></div>
-        <div className={styles.cardBody}>
-          <p className={styles.muted}>Historical loan-level origination and transaction evidence is required for verified static-pool, vintage, liquidation, first-payment-default and loss analyses. This worksheet does not infer these from Active Accounts snapshots.</p>
-        </div>
-      </section>
+      <CommandHistoryScreen data={data.history} />
     </div>
   );
 }

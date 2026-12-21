@@ -72,4 +72,20 @@ describe("working Collections queue", () => {
     expect(html).toContain('href="/collections/queue?tab=PAST_DUE"');
     expect(html).toContain('href="/collections/queue?tab=PROMISES_TODAY"');
   });
+
+  it("offers claiming only unassigned eligible routine work, never another collector's assignment or held records", () => {
+    const facts: QueueFacts = {
+      id: "account-1", buyerName: "Example Test", dealNumber: null, stockNumber: null, vehicleDescription: null,
+      phone: "+16125550101", accountType: "BHPH", status: "PAST_DUE", bucket: "D15_30", daysPastDue: 16,
+      amountDueCents: 500, assignedCollectorUserId: null, lastContactAt: null, nextActionAt: null, customerLinked: true,
+      vehicleLinked: true, missingFromImport: false, activeFlags: [], brokenPromise: false, promiseDueToday: false,
+      reportedNotFound: false, insuranceProblem: false, unreadInbound: 0
+    };
+    const render = (row: QueueFacts, tab: QueueTab = "WORK") => renderToStaticMarkup(<QueueScreen {...empty} tab={tab} canImport={false} currentUserId="me" rows={[{ ...row, reason: { text: "Call", tone: "neutral" } }]} totalRows={1} />);
+    expect(render(facts)).toContain("Claim &amp; open");
+    expect(render(facts)).not.toContain('href="tel:');
+    expect(render({ ...facts, assignedCollectorUserId: "other" })).not.toContain("Claim &amp; open");
+    expect(render({ ...facts, activeFlags: ["DISPUTE"] })).not.toContain("Claim &amp; open");
+    expect(render(facts, "ALL")).not.toContain("Claim &amp; open");
+  });
 });

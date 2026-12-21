@@ -4,12 +4,16 @@ import { formatCents } from "../domain/money-dates";
 import { withCommandReturn } from "../domain/command-navigation";
 import type { getCommandFinancial } from "../server/command-financial-service";
 import styles from "./collections.module.css";
+import { CommandExportActions } from "./command-export-actions";
 
 type Data = Awaited<ReturnType<typeof getCommandFinancial>>;
 const label = (value: string) => value.toLowerCase().replaceAll("_", " ");
 function href(data: Data, extra: Record<string, string> = {}) {
   const query = new URLSearchParams({ sheet: data.sheet, period: data.range.period, page: String(data.page), ...(data.range.period === "custom" ? { from: data.range.from, to: data.range.to } : {}), ...(data.sheet === "payments" ? { detail: data.detail } : { staff: data.staff }), ...extra });
   return `/collections?${query}`;
+}
+function exportFilters(data: Data): Record<string, string> {
+  return { period: "custom", from: data.range.from, to: data.range.to, ...(data.sheet === "payments" ? { detail: data.detail } : { staff: data.staff }) };
 }
 function PageControls({ data }: { data: Data }) {
   return <nav className={styles.actions} aria-label="Report pages" style={{ margin: "8px 0" }}>
@@ -37,7 +41,7 @@ function Payments({ data }: { data: Extract<Data, { sheet: "payments" }> }) {
   return <>
     <p className={styles.muted} style={{ margin: "6px 0" }}>DealerCenter remains authoritative. These separate evidence registers may overlap; do not add them together. Imported transaction history is not proof of complete coverage or settlement.</p>
     <section className={styles.card2} aria-labelledby="payment-evidence-h" style={{ marginBottom: 12 }}>
-      <div className={styles.cardHead}><h2 id="payment-evidence-h">Payment activity by evidence</h2></div>
+      <div className={styles.cardHead}><h2 id="payment-evidence-h">Payment activity by evidence</h2>{!data.range.error && <CommandExportActions sheet="payments" table="summary" filters={{ ...exportFilters(data), detail: "all" }} label="All evidence summary" />}</div>
       <div className={styles.tableWrap}><table className={styles.table}>
         <thead><tr><th scope="col">Evidence</th><th scope="col" className={styles.num}>Records</th><th scope="col" className={styles.num}>Receipts</th><th scope="col" className={styles.num}>Returns / reversals</th><th scope="col" className={styles.num}>Net recorded</th><th scope="col" className={styles.num}>Reported claims*</th><th scope="col" className={styles.num}>Unresolved claims*</th></tr></thead>
         <tbody>{data.totals.map(row => {
@@ -49,7 +53,7 @@ function Payments({ data }: { data: Extract<Data, { sheet: "payments" }> }) {
       <div className={styles.cardBody}><small>* Customer claims are not receipts, exclude cancelled claims from amounts, and may already correspond to a ledger transaction. Unresolved = pending confirmation or not found.</small></div>
     </section>
     <section className={styles.card2} aria-labelledby="payment-detail-h">
-      <div className={styles.cardHead}><h2 id="payment-detail-h">Supporting records</h2><Link href={href(data, { detail: "all", page: "1" })}>All evidence</Link></div>
+      <div className={styles.cardHead}><h2 id="payment-detail-h">Supporting records</h2>{!data.range.error && <CommandExportActions sheet="payments" table="records" filters={exportFilters(data)} label="Filtered records" />}<Link href={href(data, { detail: "all", page: "1" })}>All evidence</Link></div>
       <div className={styles.tableWrap}><table className={styles.table}>
         <thead><tr><th scope="col">Date</th><th scope="col">Account</th><th scope="col">Evidence</th><th scope="col">Type</th><th scope="col" className={styles.num}>Amount</th><th scope="col">Source / status</th><th scope="col">Exception</th></tr></thead>
         <tbody>{data.rows.map(row => <tr key={`${row.group}:${row.id}`}><td>{row.date}</td><td><Link href={withCommandReturn(row.href, href(data))}>{row.accountName}</Link></td><td>{PAYMENT_GROUPS.find(([group]) => group === row.group)?.[1]}</td><td>{label(row.type)}</td><td className={styles.num}>{row.group === "exceptions" ? "Excluded" : formatCents(row.amountCents)}</td><td>{label(row.status)}{"method" in row && typeof row.method === "string" ? ` · ${label(row.method)}` : ""}</td><td>{row.issue ?? "—"}</td></tr>)}</tbody>
@@ -67,7 +71,7 @@ function Performance({ data }: { data: Extract<Data, { sheet: "performance" }> }
   return <>
     <p className={styles.muted} style={{ margin: "6px 0" }}>{data.isAdmin ? "Department activity on visible accounts." : "Your recorded activity on visible accounts."} Promise results are attributed to the promise taker; they are recorded statuses, not independently verified cash receipts.</p>
     <section className={styles.card2} aria-labelledby="performance-total-h" style={{ marginBottom: 12 }}>
-      <div className={styles.cardHead}><h2 id="performance-total-h">Period outcomes</h2></div>
+      <div className={styles.cardHead}><h2 id="performance-total-h">Period outcomes</h2>{!data.range.error && <CommandExportActions sheet="performance" table="staff" filters={{ ...exportFilters(data), staff: "all" }} label="All visible staff summary" />}</div>
       <div className={styles.cardBody}><div className={styles.tiles}>{[["Accounts worked", d.accountsWorked], ["Accounts attempted", d.attemptedAccounts], ["Successful account contacts", d.successfulAccounts], ["Promises recorded", d.promisesMade], ["Kept / resolved", d.keepRate === null ? "—" : `${d.keepRate}%`], ["Payment reports", d.paymentReports]].map(([title, count]) => <div className={styles.tile} key={title}><span>{title}</span><strong>{count}</strong></div>)}</div></div>
       <div className={styles.tableWrap}><table className={styles.table}>
         <thead><tr><th scope="col">Staff</th><th scope="col" className={styles.num}>Assigned now</th><th scope="col" className={styles.num}>Worked</th><th scope="col" className={styles.num}>Contact logs</th><th scope="col" className={styles.num}>Successful accounts</th><th scope="col" className={styles.num}>Sent messages</th><th scope="col" className={styles.num}>Promises made</th><th scope="col" className={styles.num}>Promises due</th><th scope="col" className={styles.num}>Kept</th><th scope="col" className={styles.num}>Partial</th><th scope="col" className={styles.num}>Broken</th><th scope="col" className={styles.num}>Payment reports</th></tr></thead>
@@ -76,7 +80,7 @@ function Performance({ data }: { data: Extract<Data, { sheet: "performance" }> }
       <div className={styles.cardBody}><small>Worked and successful counts are unique accounts, not unique people. Contact logs and sent messages are separate measures and may overlap. Department unique counts are deduplicated across users. Kept rate excludes open and cancelled promises and uses kept / (kept + partial + broken) resolved within this period.</small></div>
     </section>
     <section className={styles.card2} aria-labelledby="performance-detail-h">
-      <div className={styles.cardHead}><h2 id="performance-detail-h">Recorded activity · {data.staff === "all" ? "All visible staff" : data.collectors.find(row => row.id === data.staff)?.name}</h2><Link href={href(data, { staff: "all", page: "1" })}>All visible staff</Link></div>
+      <div className={styles.cardHead}><h2 id="performance-detail-h">Recorded activity · {data.staff === "all" ? "All visible staff" : data.collectors.find(row => row.id === data.staff)?.name}</h2>{!data.range.error && <CommandExportActions sheet="performance" table="records" filters={exportFilters(data)} label="Filtered activity" />}<Link href={href(data, { staff: "all", page: "1" })}>All visible staff</Link></div>
       <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th scope="col">Date</th><th scope="col">Staff</th><th scope="col">Account</th><th scope="col">Activity</th><th scope="col">Context</th><th scope="col">Outcome</th></tr></thead><tbody>{data.rows.map(row => <tr key={row.id}><td>{row.date}</td><td>{row.staffName}</td><td><Link href={withCommandReturn(row.href, href(data))}>{row.accountName}</Link></td><td>{label(row.kind)}</td><td>{label(row.context)}</td><td>{label(row.outcome)}</td></tr>)}</tbody></table>{!data.rows.length && <p className={styles.empty}>No matching account activity recorded for this period.</p>}</div>
       <div className={styles.cardBody}><PageControls data={data} /><small>Verified financial outcomes remain in payment and reconciliation reports. <Link href="/collections/queue?tab=ALL&dateField=followup&when=before_today">Current overdue follow-ups</Link></small></div>
     </section>

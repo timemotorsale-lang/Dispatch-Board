@@ -37,7 +37,11 @@ export default async function CollectionsAccountPage({ params, searchParams }: P
   }
   const nav = reportReturn || !queue
     ? { position: null, total: 0, backHref: reportReturn ?? "/collections", backLabel: "Back to report", prevHref: null, nextHref: null, scoped: false }
-    : { ...queueAccountNavigation(context, queue.orderIds, accountId, queue.pageSize, queue.page), scoped: typeof query.queue === "string" };
+    : (() => {
+      const links = queueAccountNavigation(context, queue.orderIds, accountId, queue.pageSize, queue.page);
+      const scoped = typeof query.queue === "string";
+      return { ...links, scoped, continuation: scoped ? { queue: links.backHref.split("?")[1], candidateId: links.position ? queue.orderIds[links.position] ?? null : null } : undefined };
+    })();
   const log = typeof query.log === "string" ? (query.log === "1" ? "CALL_OUT" : query.log) : "";
   return (
     <CollectionsFrame section="accounts" title={detail.customer?.displayName ?? detail.account.buyerNameRaw} description={`${detail.account.vehicleDescriptionRaw ?? "Vehicle not listed"}${detail.snapshot?.asOfDate ? ` · DealerCenter data as of ${formatDay(detail.snapshot.asOfDate)}` : ""}`}>

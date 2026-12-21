@@ -8,7 +8,7 @@ import { STATUS_LABELS, type AccountStatus } from "../domain/status";
 import type { getAccountLedger } from "../server/ledger-service";
 import type { getAccountUpgrades } from "../server/upgrades-service";
 import { ACCOUNT_VIEWS, SECTION_SHEETS, sectionSheetFrom, type SectionView, type AccountView, type PaymentSheet } from "./account-views";
-import { DetailsPanel, FlagsPanel, InTabContext, LogContactPanel, MoneyPanel, Timeline, type AccountDetail } from "./account-workspace";
+import { DetailsPanel, FlagsPanel, InTabContext, LogContactPanel, MoneyPanel, Timeline, useAccountAction, type AccountDetail } from "./account-workspace";
 import { formatWhen, label } from "./client-api";
 import { accountRefs, formatDay, formatPhone } from "../domain/account-ref";
 import styles from "./collections.module.css";
@@ -24,7 +24,7 @@ import { consentForAddress } from "../domain/messaging";
 import { ChargeOffPanel, ExtensionsAndFeesPanel, SkipPanel } from "./upgrades-panels";
 
 
-type Nav = { position: number | null; total: number; backHref: string; backLabel?: string; prevHref: string | null; nextHref: string | null; scoped: boolean };
+type Nav = { position: number | null; total: number; backHref: string; backLabel?: string; prevHref: string | null; nextHref: string | null; scoped: boolean; continuation?: { queue: string; candidateId: string | null } };
 
 const INSURANCE_TONE: Record<string, string> = { VERIFIED: "chipGood", EXPIRING_SOON: "chipWarn", EXPIRED: "chipDanger", MISSING: "chipDanger", NOT_STARTED: "chipWarn" };
 
@@ -39,6 +39,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
   const [sheets, setSheets] = useState<Partial<Record<SectionView, string>>>(() => initialView in SECTION_SHEETS ? { [initialView]: sectionSheetFrom(initialView as SectionView, initialSectionSheet) } : {});
   const selectSheet = (section: SectionView, sheet: string) => setSheets(previous => ({ ...previous, [section]: sheet }));
   const a = d.account;
+  const claim = useAccountAction(a.id);
   const name = d.customer?.displayName ?? a.buyerNameRaw;
   const frozen = d.activeFlags.some((f: { type: string }) => f.type === "BANKRUPTCY");
   const dpd: number = d.snapshot?.daysPastDue ?? a.daysPastDue ?? 0;
@@ -82,7 +83,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
       </>
     ),
     contact: workbook("contact", "Contact and texts", {
-      log: <LogContactPanel key={logChannel + ":" + callRequest} d={d} initialChannel={logChannel || "CALL_OUT"} />,
+      log: <LogContactPanel key={logChannel + ":" + callRequest} d={d} initialChannel={logChannel || "CALL_OUT"} continuation={nav.continuation} />,
       message: <MessagesPanel d={d} part="message" />,
       consent: <MessagesPanel d={d} part="consent" />,
       "contact-history": <Timeline d={{ ...d, timeline: d.timeline.filter((t: { kind: string }) => ["contact", "message-out", "message-in"].includes(t.kind)) }} />
@@ -131,7 +132,9 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
         <div><span className={styles.stripLabel}>Insurance</span><span className={`${styles.chip} ${INSURANCE_TONE[insurance] ? styles[INSURANCE_TONE[insurance]] : styles.chipNeutral}`}>{insurance === "NONE" ? "Not on file" : insurance === "UNKNOWN" ? "Not verified" : insurance === "NOT_STARTED" ? "Not yet effective" : label(insurance)}</span></div>
       </section>
 
+      {claim.feedback}
       <div className={styles.actionBar} role="toolbar" aria-label="Account actions">
+        {d.permissions.canClaim ? <button type="button" disabled={claim.busy} onClick={() => { void claim.run("CLAIM_ACCOUNT", {}); }}>Claim account</button> : null}
         {phone && !callBlocked ? <a className={`${styles.button} ${styles.primary}`} href={`tel:${phone}`} onClick={() => { setLogChannel("CALL_OUT"); setCallRequest(n => n + 1); goSheet("contact", "log", "log"); }}>Call</a> : null}
         {!textBlocked ? <button type="button" onClick={() => goSheet("contact", "message", "message")}>Text</button> : null}
         <button type="button" onClick={() => { setLogChannel("CALL_OUT"); goSheet("contact", "log", "log"); }}>Log contact</button>

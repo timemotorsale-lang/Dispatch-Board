@@ -7,7 +7,8 @@ import { CommandRiskScreen } from "@/features/collections/ui/command-risk-screen
 const date = "2026-12-20";
 const run = (id: string, asOf: string, sourceRows: number): RiskRun => ({ id, asOf, committedAt: `${asOf}T17:00:00Z`, sourceRows, omittedAccounts: 0 });
 const snap = (runId: string, accountId: string, daysPastDue: number): RiskSnapshot => ({ runId, accountId, accountLabel: `Example ${accountId}`, accountRef: accountId, daysPastDue, totalBalanceCents: 50_000, amountDueCents: 12_300, confirmedClosedOn: null });
-const data = { ...buildCommandRisk([run("nov", "2026-11-30", 2), run("dec", "2026-12-18", 1)], [snap("nov", "a", 5), snap("nov", "b", 5), snap("dec", "a", 0)], date), scope: "Accounts visible to you today", canImport: false };
+const emptyHistory = { vintage: { asOf: null, available: false, rows: [] }, recovery: null };
+const data = { history: emptyHistory, ...buildCommandRisk([run("nov", "2026-11-30", 2), run("dec", "2026-12-18", 1)], [snap("nov", "a", 5), snap("nov", "b", 5), snap("dec", "a", 0)], date), scope: "Accounts visible to you today", canImport: false };
 
 describe("Collections risk worksheet rendering", () => {
   it("provides exact drilldowns and does not expose borrower detail until selected", () => {
@@ -22,11 +23,19 @@ describe("Collections risk worksheet rendering", () => {
     expect(detail).toContain(withCommandReturn("/collections/accounts/b", report).replaceAll("&", "&amp;"));
     expect(detail).toContain("Absent from later report");
   });
+  it("displays internal recovery activity with explicit financial authority limit for managers", () => {
+    const html = renderToStaticMarkup(<CommandRiskScreen data={{ ...data, canImport: true, history: { ...emptyHistory, recovery: { rows: [], issue: "No partial trend is displayed." } } }} />);
+    expect(html).toContain("Internal recovery activity");
+    expect(html).toContain("Not DealerCenter financials");
+    expect(html).toContain("No partial trend is displayed.");
+  });
   it("labels no history and never invents balance amounts", () => {
-    const missing = { ...buildCommandRisk([], [], date), scope: "Accounts visible to you today", canImport: false };
+    const missing = { history: emptyHistory, ...buildCommandRisk([], [], date), scope: "Accounts visible to you today", canImport: false };
     const html = renderToStaticMarkup(<CommandRiskScreen data={missing} />);
     expect(html).toContain("Insufficient comparable history");
     expect(html).not.toContain("$0.00");
     expect(html).not.toContain("Review committed import history");
+    expect(html).toContain("Original contractual first due date");
+    expect(html).not.toContain("Internal recovery activity");
   });
 });

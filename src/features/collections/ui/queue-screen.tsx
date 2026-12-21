@@ -155,7 +155,7 @@ export function QueueScreen({ tab, counts, rows, totalRows, filters, lastImport,
                 <div>{daysChip(row.daysPastDue)}</div>
                 <div style={{ fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{formatCents(row.amountDueCents)}</div>
                 <div className={row.reason.tone === "danger" ? styles.reasonDanger : row.reason.tone === "warning" ? styles.reasonWarn : styles.reasonNeutral}>{row.reason.text}</div>
-                <QueueRowActions href={href} phone={row.phone} frozen={reviewRequired} />
+                <QueueRowActions href={href} phone={row.phone} frozen={reviewRequired} claimId={tab === "WORK" && currentUserId && !row.assignedCollectorUserId && !routineWorkReviewReason(row) ? row.id : undefined} />
               </li>
             );
           })}

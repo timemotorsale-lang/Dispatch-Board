@@ -3,6 +3,7 @@
  * Every read is scoped to the user's organization; every change writes an audit event.
  */
 import type { CollectionAccountType, CollectionContactChannel, CollectionContactOutcome, CollectionContactScope, CollectionFlagType, CollectionLanguage, CollectionPaymentFrequency, Prisma } from "@prisma/client";
+import { createHash } from "node:crypto";
 
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { prisma } from "@/server/db/client";
@@ -11,7 +12,8 @@ import { resolveSendingMode } from "../config/flags";
 import { CollectionsError, hasCollectionsPermission } from "../config/permissions";
 import { chicagoToday, dateOnly, toE164, toYmd } from "../domain/money-dates";
 import { followUpBlockReason, parseFollowUpDate } from "../domain/follow-up";
-import { buildQueue, queueReason, queueSummary, type QueueFacts, type QueueFilters } from "../domain/queue";
+import { buildQueue, queueReason, queueSummary, routineWorkReviewReason, type QueueFacts, type QueueFilters } from "../domain/queue";
+import { parseQueueContext, queueContinuationHref } from "../domain/queue-navigation";
 import type { Bucket } from "../domain/status";
 import { effectiveInsuranceStatus } from "../domain/tasks";
 import { collectionsAccess, collectionsStaffQueueScope, recordAccountEvent, type CollectionsAccess } from "./access";
@@ -312,6 +314,8 @@ export async function getAccountDetail(actor: AuthenticatedUser | null, accountI
     collectors: access.role === "ADMIN" ? eligibleOwners.map(({ id, name }) => ({ id, name })) : [],
     permissions: {
       isAdmin: access.role === "ADMIN",
+      canClaim: hasCollectionsPermission(access.actor, "LOG_ACTIVITY") && !account.assignedCollectorUserId && !account.archivedAt && !account.closedStatus &&
+        !routineWorkReviewReason({ status: account.status, activeFlags: flags.filter(f => !f.clearedAt).map(f => f.type), missingFromImport: Boolean(account.missingFromImportAt) }),
       canClearFlag: hasCollectionsPermission(access.actor, "CLEAR_FLAG"),
       canChangeType: hasCollectionsPermission(access.actor, "CHANGE_ACCOUNT_TYPE"),
       canApprove: hasCollectionsPermission(access.actor, "APPROVE_DISABLE_OR_REPO")
@@ -335,10 +339,28 @@ export async function logContact(db: Db, access: CollectionsAccess, accountId: s
   const outcome = oneOf(input.outcome, CONTACT_OUTCOMES, "result");
   const occurredAt = input.occurredAt ? new Date(String(input.occurredAt)) : new Date();
   if (Number.isNaN(occurredAt.getTime()) || occurredAt.getTime() > Date.now() + 5 * 60_000) throw new CollectionsError("Choose when the contact happened (not in the future).");
+  const requestId = input.requestId;
+  if (requestId !== undefined && (typeof requestId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestId))) throw new CollectionsError("Invalid contact request. Reopen the account and try again.");
+  const id = typeof requestId === "string" ? "manual-contact-" + createHash("sha256").update(JSON.stringify([access.organizationId, accountId, access.actor.id, requestId.toLowerCase()])).digest("hex") : undefined;
+  const notes = text(input.notes, 4000), contactPoint = text(input.contactPoint, 200) || null, messageId = text(input.messageId, 100) || null;
+  if (id) {
+    const previous = await db.collectionContactAttempt.findUnique({ where: { id } });
+    if (previous) {
+      if (previous.channel !== channel || previous.outcome !== outcome || previous.notes !== notes || previous.contactPoint !== contactPoint || previous.messageId !== messageId || (input.occurredAt && previous.occurredAt.getTime() !== occurredAt.getTime())) {
+        throw new CollectionsError("This contact request was already saved with different details. Reopen the account to review it before recording a new contact.", 409);
+      }
+      return previous;
+    }
+  }
   const attempt = await db.collectionContactAttempt.create({
-    data: { organizationId: access.organizationId, accountId, userId: access.actor.id, occurredAt, channel, outcome, notes: text(input.notes, 4000), contactPoint: text(input.contactPoint, 200) || null, messageId: text(input.messageId, 100) || null }
+    data: { id, organizationId: access.organizationId, accountId, userId: access.actor.id, occurredAt, channel, outcome, notes, contactPoint, messageId }
   });
-  await db.collectionAccount.update({ where: { id: accountId }, data: { lastContactAt: occurredAt, version: { increment: 1 } } });
+  // Historical entries must never erase a newer contact. Recover earlier manual
+  // contact history too, if an older version of this workflow regressed the date.
+  const latest = await db.collectionContactAttempt.findFirst({ where: { organizationId: access.organizationId, accountId }, orderBy: { occurredAt: "desc" }, select: { occurredAt: true } });
+  const newest = latest?.occurredAt ?? occurredAt;
+  const updated = await db.collectionAccount.updateMany({ where: { id: accountId, organizationId: access.organizationId, OR: [{ lastContactAt: null }, { lastContactAt: { lt: newest } }] }, data: { lastContactAt: newest, version: { increment: 1 } } });
+  if (!updated.count) await db.collectionAccount.update({ where: { id: accountId }, data: { version: { increment: 1 } } });
   return attempt;
 }
 
@@ -346,11 +368,11 @@ export async function accountAction(actor: AuthenticatedUser | null, accountId: 
   const action = text(input.action, 50);
   const permission = ({
     LOG_CONTACT: "LOG_ACTIVITY", SET_FLAG: "SET_FLAG", CLEAR_FLAG: "CLEAR_FLAG", CHANGE_TYPE: "CHANGE_ACCOUNT_TYPE", EDIT_CONTACT: "LOG_ACTIVITY",
-    LINK_CUSTOMER: "LOG_ACTIVITY", LINK_VEHICLE: "LOG_ACTIVITY", CONFIRM_MISSING: "IMPORT", ASSIGN_COLLECTOR: "EDIT_SETTINGS", SET_NEXT_ACTION: "LOG_ACTIVITY"
+    LINK_CUSTOMER: "LOG_ACTIVITY", LINK_VEHICLE: "LOG_ACTIVITY", CONFIRM_MISSING: "IMPORT", ASSIGN_COLLECTOR: "EDIT_SETTINGS", CLAIM_ACCOUNT: "LOG_ACTIVITY", SET_NEXT_ACTION: "LOG_ACTIVITY"
   } as const)[action as "LOG_CONTACT"];
   if (!permission) throw new CollectionsError("Unknown action.");
   const access = await collectionsAccess(actor, permission);
-  return prisma.$transaction(async tx => {
+  const result = await prisma.$transaction<ActionResult>(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
     const account = await findAccount(tx, access, accountId);
     const event = (type: string, before: unknown, after: unknown, reason = "") => recordAccountEvent(tx, { organizationId: access.organizationId, accountId, type, userId: access.actor.id, before, after, reason });
@@ -360,6 +382,21 @@ export async function accountAction(actor: AuthenticatedUser | null, accountId: 
       case "LOG_CONTACT": {
         const attempt = await logContact(tx, access, accountId, input);
         return { ok: true, message: "Contact logged.", contactId: attempt.id };
+      }
+      case "CLAIM_ACCOUNT": {
+        if (account.assignedCollectorUserId === access.actor.id) return { ok: true, message: "This account is already assigned to you." };
+        if (account.assignedCollectorUserId) throw new CollectionsError("Another collector owns this account. Ask your manager to reassign it if needed.", 409);
+        if (account.archivedAt || account.closedStatus) throw new CollectionsError("Closed or archived accounts cannot be claimed.", 409);
+        const flags = await tx.collectionFlag.findMany({ where: { organizationId: access.organizationId, accountId, clearedAt: null }, select: { type: true } });
+        const blocked = routineWorkReviewReason({ status: account.status, activeFlags: flags.map(f => f.type), missingFromImport: Boolean(account.missingFromImportAt) });
+        if (blocked) throw new CollectionsError(blocked, 409);
+        const userId = await assertStaff(tx, access, access.actor.id);
+        const claimed = await tx.collectionAccount.updateMany({ where: { id: accountId, organizationId: access.organizationId, assignedCollectorUserId: null, archivedAt: null, closedStatus: null }, data: { assignedCollectorUserId: userId, version: { increment: 1 } } });
+        if (!claimed.count) throw new CollectionsError("The account changed while you were claiming it. Refresh the list and try again.", 409);
+        await event("ASSIGNMENT", { assignedCollectorUserId: null }, { assignedCollectorUserId: userId }, "Claimed by Collections staff.");
+        await transferOpenCollectionTasks(tx, access.organizationId, [accountId], userId, access.actor.id);
+        if (account.nextActionAt) await syncScheduled();
+        return { ok: true, message: "Account assigned to you." };
       }
       case "SET_NEXT_ACTION": {
         let when: Date | null;
@@ -497,6 +534,18 @@ export async function accountAction(actor: AuthenticatedUser | null, accountId: 
     }
     throw new CollectionsError("Unknown action.");
   }, { timeout: 30_000 });
+  // A failed list refresh must not pretend the already-committed contact failed.
+  if (action === "LOG_CONTACT" && typeof input.continueQueue === "string") {
+    const params = new URLSearchParams(input.continueQueue.length <= 4000 ? input.continueQueue : "");
+    const context = parseQueueContext(key => params.get(key));
+    try {
+      const queue = await getQueue(actor, context);
+      return { ...result, nextHref: queueContinuationHref(context, queue.orderIds, accountId, text(input.nextAccountId, 100) || null, queue.pageSize) };
+    } catch {
+      return { ...result, message: "Contact logged. Could not refresh the next account; return to the queue to continue." };
+    }
+  }
+  return result;
 }
 
 async function assertStaff(db: Db, access: CollectionsAccess, userId: string) {
