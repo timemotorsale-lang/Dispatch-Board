@@ -9,17 +9,19 @@ import { formatDay } from "../domain/account-ref";
 import type { getFinancialDocuments } from "../server/financial-documents";
 import { formatWhen } from "./client-api";
 import { AccountWorkbook } from "./account-workbook";
+import { FINANCIAL_DOCUMENT_SHEETS, financialDocumentSheetFrom, type FinancialDocumentSheet } from "./account-views";
 import styles from "./collections.module.css";
 
 type Data = Awaited<ReturnType<typeof getFinancialDocuments>>;
-const sheets = [["statement", "Monthly statement"], ["payoff", "Payoff review"], ["payments", "Payment evidence"], ["history", "Generated documents"]] as const;
-
-export function FinancialDocumentsScreen({ data, queue = null }: { data: Data; queue?: string | null }) {
-  const [sheet, setSheet] = useState("statement");
+export function FinancialDocumentsScreen({ data, queue = null, reportReturn = null, initialSheet = "statement" }: { data: Data; queue?: string | null; reportReturn?: string | null; initialSheet?: FinancialDocumentSheet }) {
+  const [sheet, setSheet] = useState(initialSheet);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ message: string; error: boolean } | null>(null);
   const router = useRouter();
-  const accountHref = `/collections/accounts/${encodeURIComponent(data.accountId)}?view=ledger${queue ? `&queue=${encodeURIComponent(queue)}` : ""}`;
+  const accountContext = new URLSearchParams({ view: "ledger" });
+  if (queue) accountContext.set("queue", queue);
+  if (reportReturn) accountContext.set("reportReturn", reportReturn);
+  const accountHref = `/collections/accounts/${encodeURIComponent(data.accountId)}?${accountContext}`;
   const download = async (kind: FinancialDocumentKind, token: string | null, transactionId?: string) => {
     if (busy || !token) return;
     setBusy(true); setFeedback(null);
@@ -51,10 +53,12 @@ export function FinancialDocumentsScreen({ data, queue = null }: { data: Data; q
     {feedback ? <p role={feedback.error ? "alert" : "status"} className={feedback.error ? styles.warning : styles.muted}>{feedback.message}</p> : null}
     <form className={styles.actions} action={`/collections/accounts/${encodeURIComponent(data.accountId)}/financial-documents`} method="get">
       {queue ? <input type="hidden" name="queue" value={queue} /> : null}
+      {reportReturn ? <input type="hidden" name="reportReturn" value={reportReturn} /> : null}
+      <input type="hidden" name="sheet" value={sheet} />
       <label htmlFor="document-month">Review month</label><input id="document-month" type="month" name="month" defaultValue={data.period.month} max={data.today.slice(0, 7)} required />
       <button type="submit">Show month</button>
     </form>
-    <AccountWorkbook id="financial-documents" title="Financial documents" sheets={sheets} selected={sheet} onSelect={setSheet} pages={{
+    <AccountWorkbook id="financial-documents" title="Financial documents" sheets={FINANCIAL_DOCUMENT_SHEETS} selected={sheet} onSelect={value => setSheet(financialDocumentSheetFrom(value))} pages={{
       statement: <section className={styles.panel}><h2>Monthly shadow statement</h2><p>Review imported entries and the reconciled closing balance through the report date.</p>{balance("STATEMENT", data.statement)}</section>,
       payoff: <section className={styles.panel}><h2>Payoff review</h2><p>Today&apos;s estimated remaining balance only. Obtain the actual payoff quote and good-through date in DealerCenter; this is not a binding quote.</p>{balance("PAYOFF_REVIEW", data.payoff)}</section>,
       payments: <section className={styles.panel}><h2>Imported payment evidence</h2><p>Only unique, referenced payments from DealerCenter history are eligible. An official payment receipt must come from DealerCenter.</p>{data.receipts.length ? <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th scope="col">Date</th><th scope="col">Amount</th><th scope="col">Reference</th><th scope="col">Evidence</th></tr></thead><tbody>{data.receipts.map(r => <tr key={r.id}><td>{formatDay(r.date)}</td><td>{formatCents(r.amountCents)}</td><td>{r.reference ?? "Not on file"}</td><td>{r.reason ? <span className={styles.muted}>{r.reason}</span> : <button type="button" disabled={busy} onClick={() => void download("PAYMENT_EVIDENCE", r.token, r.id)}>Download internal copy</button>}</td></tr>)}</tbody></table></div> : <p className={styles.muted}>No shadow payment entries for this month. Import transaction history with exact references before generating evidence.</p>}</section>,

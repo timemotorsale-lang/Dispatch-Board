@@ -5,6 +5,8 @@ import { getFinancialDocuments } from "@/features/collections/server/financial-d
 import { requireCollectionsPage } from "@/features/collections/server/page-gate";
 import { CollectionsFrame } from "@/features/collections/ui/collections-frame";
 import { FinancialDocumentsScreen } from "@/features/collections/ui/financial-documents-screen";
+import { financialDocumentSheetFrom } from "@/features/collections/ui/account-views";
+import { commandReportReturn } from "@/features/collections/domain/command-navigation";
 import styles from "@/features/collections/ui/collections.module.css";
 
 type Props = { params: Promise<{ accountId: string }>; searchParams?: Promise<Record<string, string | string[] | undefined>> };
@@ -23,6 +25,6 @@ export default async function FinancialDocumentsPage({ params, searchParams }: P
     return <CollectionsFrame section="accounts" title="Financial documents"><p className={styles.warning}>{error.message}</p><Link className={styles.button} href={`/collections/accounts/${encodeURIComponent(accountId)}/financial-documents`}>Return to financial documents</Link></CollectionsFrame>;
   }
   return <CollectionsFrame section="accounts" title="Financial documents" description={`${data.accountName}${data.refs ? ` | ${data.refs}` : ""}`}>
-    <FinancialDocumentsScreen data={data} queue={queue} />
+    <FinancialDocumentsScreen data={data} queue={queue} reportReturn={commandReportReturn(query.reportReturn)} initialSheet={financialDocumentSheetFrom(query.sheet)} />
   </CollectionsFrame>;
 }

@@ -1,16 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 
 import { formatCents } from "../domain/money-dates";
-import { STATUS_LABELS, type AccountStatus } from "../domain/status";
 import type { getAccountLedger } from "../server/ledger-service";
 import type { getAccountUpgrades } from "../server/upgrades-service";
 import { ACCOUNT_VIEWS, SECTION_SHEETS, sectionSheetFrom, type SectionView, type AccountView, type PaymentSheet } from "./account-views";
 import { DetailsPanel, FlagsPanel, InTabContext, LogContactPanel, MoneyPanel, Timeline, useAccountAction, type AccountDetail } from "./account-workspace";
 import { formatWhen, label } from "./client-api";
-import { accountRefs, formatDay, formatPhone } from "../domain/account-ref";
+import { formatDay, formatPhone } from "../domain/account-ref";
 import styles from "./collections.module.css";
 import { InsurancePanel } from "./insurance-panel";
 import { LedgerPanel } from "./ledger-panel";
@@ -22,11 +21,11 @@ import { FollowUpPanel } from "./account-follow-up-panel";
 import { contactPoints } from "./contact-points";
 import { consentForAddress } from "../domain/messaging";
 import { ChargeOffPanel, ExtensionsAndFeesPanel, SkipPanel } from "./upgrades-panels";
+import { AccountSummary } from "./account-summary";
+import { AccountDocumentHub } from "./account-document-hub";
 
 
 type Nav = { position: number | null; total: number; backHref: string; backLabel?: string; prevHref: string | null; nextHref: string | null; scoped: boolean; continuation?: { queue: string; candidateId: string | null } };
-
-const INSURANCE_TONE: Record<string, string> = { VERIFIED: "chipGood", EXPIRING_SOON: "chipWarn", EXPIRED: "chipDanger", MISSING: "chipDanger", NOT_STARTED: "chipWarn" };
 
 export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentSheet = "promise", initialSectionSheet, nav }: {
   d: AccountDetail; u: Awaited<ReturnType<typeof getAccountUpgrades>>; l: Awaited<ReturnType<typeof getAccountLedger>>;
@@ -36,15 +35,12 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
   const [logChannel, setLogChannel] = useState(initialLog);
   const [callRequest, setCallRequest] = useState(0);
   const [paymentSheet, setPaymentSheet] = useState<PaymentSheet>(initialPaymentSheet);
+  const moreMenu = useRef<HTMLDetailsElement>(null);
   const [sheets, setSheets] = useState<Partial<Record<SectionView, string>>>(() => initialView in SECTION_SHEETS ? { [initialView]: sectionSheetFrom(initialView as SectionView, initialSectionSheet) } : {});
   const selectSheet = (section: SectionView, sheet: string) => setSheets(previous => ({ ...previous, [section]: sheet }));
   const a = d.account;
   const claim = useAccountAction(a.id);
-  const name = d.customer?.displayName ?? a.buyerNameRaw;
   const frozen = d.activeFlags.some((f: { type: string }) => f.type === "BANKRUPTCY");
-  const dpd: number = d.snapshot?.daysPastDue ?? a.daysPastDue ?? 0;
-  const due: number = d.snapshot?.amountDueCents ?? a.amountDueCents ?? 0;
-  const insurance: string = d.insurance?.effectiveStatus ?? (d.insurance ? d.insurance.status : "NONE");
   const phone: string | null = a.primaryPhone ?? null;
   const documentedPhone = contactPoints("CALL_OUT", a, d.customer)[0];
   const documentedEmail = contactPoints("EMAIL_OUT", a, d.customer)[0];
@@ -55,6 +51,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
   const textBlocked = contactHold || smsConsent?.status === "REVOKED" || d.activeFlags.some((f: { scope: string | null }) => f.scope === "NO_TEXT");
   const textStatus = textBlocked ? "Restricted" : !a.primaryPhone ? "No number on file" : smsConsent?.status === "GRANTED" ? "Account consent recorded — preview checks restrictions" : "Consent not verified";
   const go = (next: AccountView, anchor?: string) => {
+    if (moreMenu.current) moreMenu.current.open = false;
     setView(next);
     if (anchor) setTimeout(() => document.getElementById(anchor)?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
   };
@@ -62,6 +59,10 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
   const goPayment = (sheet: PaymentSheet) => { setPaymentSheet(sheet); go("promises", "promise"); };
   const next = u.insight?.next;
   const score = u.insight?.score ?? null;
+  const financialContext = new URLSearchParams();
+  if (nav.continuation?.queue) financialContext.set("queue", nav.continuation.queue);
+  if (nav.backLabel === "Back to report") financialContext.set("reportReturn", nav.backHref);
+  const financialHref = `/collections/accounts/${encodeURIComponent(a.id)}/financial-documents${financialContext.size ? `?${financialContext}` : ""}`;
 
   const workbook = (section: SectionView, title: string, pages: Record<string, ReactNode>, visibleSheets: readonly (readonly [string, string])[] = SECTION_SHEETS[section]) => (
     <AccountWorkbook id={section} title={title} sheets={visibleSheets} selected={sectionSheetFrom(section, sheets[section])} onSelect={key => selectSheet(section, key)} pages={pages} />
@@ -69,16 +70,45 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
   const panels: Record<AccountView, ReactNode> = {
     overview: (
       <>
-        <MoneyPanel d={d} />
-        <FollowUpPanel d={d} />
+        <div className={styles.accountOverviewGrid}>
+          <div>
+            <MoneyPanel d={d} />
+            <section className={styles.panel} aria-labelledby="servicing-terms-h">
+              <h2 id="servicing-terms-h">Local servicing contract</h2>
+              {l.contract ? <>
+                <dl className={styles.accountFacts}>
+                  <div><dt>Calculation</dt><dd>{label(l.contract.calcMethod)}</dd></div>
+                  <div><dt>Original payments</dt><dd>{l.contract.numberOfPayments}</dd></div>
+                  <div><dt>Frequency</dt><dd>{label(l.contract.frequency)}</dd></div>
+                  <div><dt>Contract payment</dt><dd>{formatCents(l.contract.paymentAmountCents)}</dd></div>
+                  <div><dt>APR</dt><dd>{l.contract.aprBasisPoints == null ? "Not on file" : `${(l.contract.aprBasisPoints / 100).toFixed(2)}%`}</dd></div>
+                  <div><dt>Schedule</dt><dd>{l.scheduleVersion == null ? "Not on file" : `Version ${l.scheduleVersion}`}</dd></div>
+                </dl>
+                <p className={styles.muted}>Shadow contract terms. Verify against the signed agreement and official DealerCenter record.</p>
+              </> : <p className={styles.muted}>No local servicing contract recorded.</p>}
+              <button type="button" className={styles.linkButton} onClick={() => goSheet("ledger", "contract")}>Review servicing contract</button>
+            </section>
+          </div>
+          <div>
+            <section className={styles.panel} aria-labelledby="arrangements-h">
+              <h2 id="arrangements-h">Open promises</h2>
+              {d.openPromises.length ? <ul className={styles.accountShortList}>
+                {d.openPromises.slice(0, 3).map((p: { id: string; amountCents: number; date: string; source: string }) => <li key={p.id}><strong>{formatCents(p.amountCents)}</strong><span>{formatDay(p.date)}{p.source === "IMPORTED_FROM_DMS" ? " · Imported" : ""}</span></li>)}
+              </ul> : <p className={styles.muted}>No open promises in loaded records.</p>}
+              <button type="button" className={styles.linkButton} onClick={() => goPayment("promise")}>Review promises</button>
+            </section>
+            <FollowUpPanel d={d} />
+          </div>
+        </div>
         <section className={styles.panel} aria-labelledby="recent-h">
           <h2 id="recent-h">Recent activity</h2>
           {d.timeline.length ? (
-            <ol className={styles.timeline}>
-              {d.timeline.slice(0, 6).map((t: { id: string; at: string; title: string; by?: string | null }) => <li key={t.id}><time dateTime={t.at}>{formatWhen(t.at)}</time> · {t.title}{t.by ? <small> · {t.by}</small> : null}</li>)}
-            </ol>
+            <div className={styles.tableWrap}><table className={styles.table}>
+              <thead><tr><th scope="col">When</th><th scope="col">Activity</th><th scope="col">By</th></tr></thead>
+              <tbody>{d.timeline.slice(0, 6).map((t: { id: string; at: string; title: string; by?: string | null }) => <tr key={t.id}><td><time dateTime={t.at}>{formatWhen(t.at)}</time></td><td>{t.title}</td><td>{t.by ?? "-"}</td></tr>)}</tbody>
+            </table></div>
           ) : <p className={styles.muted}>Nothing has happened on this account yet.</p>}
-          {d.timeline.length > 6 ? <button type="button" className={styles.linkButton} onClick={() => go("history")}>See full history</button> : null}
+          {d.timeline.length > 0 ? <button type="button" className={styles.linkButton} onClick={() => go("history")}>See full history</button> : null}
         </section>
       </>
     ),
@@ -102,11 +132,18 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
     details: workbook("details", "Flags and details", {
       details: <DetailsPanel d={d} part="details" />, link: <DetailsPanel d={d} part="link" />, flags: <FlagsPanel d={d} />, account: <DetailsPanel d={d} part="account" />
     }),
-    history: <Timeline d={d} />
+    history: <Timeline d={d} />,
+    documents: <AccountDocumentHub d={d} financialHref={financialHref} hasSchedule={Boolean(l.contract)} onOpen={destination => {
+      if (destination === "insurance-proof") goSheet("insurance", "proof");
+      else if (destination === "insurance-policy") goSheet("insurance", "policy");
+      else if (destination === "letters") goSheet("recovery", "letters");
+      else if (destination === "flags") goSheet("details", "flags");
+      else if (destination === "ledger-schedule") goSheet("ledger", "schedule");
+    }} />
   };
 
   return (
-    <>
+    <div className={styles.accountConsole}>
       <div className={styles.topbar}>
         <Link href={nav.backHref}>← {nav.backLabel ?? "Back to queue"}</Link>
         {nav.position ? (
@@ -121,36 +158,30 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
       {frozen ? <p className={styles.freeze} role="alert">Bankruptcy freeze: no texts, emails, starter disables, repossession steps or letters. Review with your bankruptcy attorney before doing anything.</p> : null}
       {a.missingFromImportAt ? <p className={styles.warning}>This account wasn&apos;t in the latest DealerCenter import. <button type="button" className={styles.linkButton} onClick={() => goSheet("details", "account")}>Confirm whether it was paid off, closed, or is still active</button>.</p> : null}
 
-      <section className={styles.strip} aria-label="Account summary">
-        <div className={styles.nameBlock}>
-          <strong>{name}</strong>
-          {[accountRefs(a), a.accountType === "BHPH" ? "BHPH" : "Lease-to-own"].filter(Boolean).join(" · ")}
-        </div>
-        <div><span className={styles.stripLabel}>Status</span><span className={`${styles.chip} ${dpd >= 30 ? styles.chipDanger : dpd > 0 ? styles.chipWarn : styles.chipGood}`}>{dpd > 0 ? `${dpd} days late` : "Current"}</span><div className={styles.callSub}>{STATUS_LABELS[a.status as AccountStatus] ?? a.status}</div></div>
-        <div><span className={styles.stripLabel}>Amount due</span><span className={styles.stripValue}>{formatCents(due)}</span></div>
-        <div><span className={styles.stripLabel}>Next due</span><span className={styles.stripValue} style={{ fontSize: 15 }}>{formatDay(d.snapshot?.paymentDueDate)}</span></div>
-        <div><span className={styles.stripLabel}>Insurance</span><span className={`${styles.chip} ${INSURANCE_TONE[insurance] ? styles[INSURANCE_TONE[insurance]] : styles.chipNeutral}`}>{insurance === "NONE" ? "Not on file" : insurance === "UNKNOWN" ? "Not verified" : insurance === "NOT_STARTED" ? "Not yet effective" : label(insurance)}</span></div>
-      </section>
+      <AccountSummary d={d} />
 
       {claim.feedback}
-      <div className={styles.actionBar} role="toolbar" aria-label="Account actions">
+      <div className={styles.actionBar} role="group" aria-label="Account actions">
         {d.permissions.canClaim ? <button type="button" disabled={claim.busy} onClick={() => { void claim.run("CLAIM_ACCOUNT", {}); }}>Claim account</button> : null}
         {phone && !callBlocked ? <a className={`${styles.button} ${styles.primary}`} href={`tel:${phone}`} onClick={() => { setLogChannel("CALL_OUT"); setCallRequest(n => n + 1); goSheet("contact", "log", "log"); }}>Call</a> : null}
         {!textBlocked ? <button type="button" onClick={() => goSheet("contact", "message", "message")}>Text</button> : null}
         <button type="button" onClick={() => { setLogChannel("CALL_OUT"); goSheet("contact", "log", "log"); }}>Log contact</button>
-        {!frozen ? <button type="button" onClick={() => goPayment("promise")}>Promise</button> : null}
-        <button type="button" onClick={() => goPayment("payment")}>Customer paid</button>
+        {!frozen ? <button type="button" onClick={() => goPayment("promise")}>Add promise</button> : null}
+        <button type="button" className={!phone || callBlocked ? styles.primary : undefined} onClick={() => goPayment("payment")}>Record payment</button>
         <button type="button" onClick={() => go("overview", "follow-up")}>Follow-up</button>
-        <details className={styles.menu}>
+        <button type="button" onClick={() => goPayment("extensions")}>Fee / credit</button>
+        <button type="button" onClick={() => go("documents")}>Documents</button>
+        <details ref={moreMenu} className={styles.menu}>
           <summary>More actions ▾</summary>
           <div className={styles.menuList}>
             <button type="button" onClick={() => go("insurance")}>Insurance</button>
-            <button type="button" onClick={() => goPayment("extensions")}>Extension, fee or credit</button>
+            {!frozen ? <button type="button" onClick={() => goPayment("plan")}>Payment plan</button> : null}
+            <button type="button" onClick={() => goPayment("extensions")}>Extensions</button>
             <button type="button" onClick={() => goSheet("recovery", "starter")}>Starter disable or repo</button>
             <button type="button" onClick={() => goSheet("recovery", "skip", "skip")}>Skip-trace checklist</button>
             <button type="button" onClick={() => go("details")}>Flags and contact details</button>
             <button type="button" onClick={() => go("ledger")}>Servicing ledger</button>
-            <Link className={styles.button} href={`/collections/accounts/${a.id}/financial-documents`}>Financial documents</Link>
+            <Link className={styles.button} href={financialHref}>Financial documents</Link>
             <button type="button" onClick={() => go("history")}>Full history</button>
           </div>
         </details>
@@ -188,7 +219,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
             <section className={styles.nextCard} aria-label="Do this next">
               <div>
                 <small>Do this next</small>
-                <div style={{ fontWeight: 800, fontSize: 18 }}>{next.action}</div>
+                <div style={{ fontWeight: 750, fontSize: 15 }}>{next.action}</div>
                 <div className={styles.callSub}>{next.reason}</div>
                 {u.insight?.factors.length ? <details><summary>Risk evidence</summary>
                   <ul className={styles.timeline}>{u.insight.factors.map(f => <li key={f.key}><strong>+{f.points}</strong> {f.label}: {f.detail}</li>)}</ul>
@@ -205,8 +236,16 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
           ) : null}
 
           <div role="tablist" aria-label="Account sections" className={styles.tabbar}>
-            {ACCOUNT_VIEWS.map(([key, text]) => (
-              <button key={key} type="button" role="tab" id={`tab-${key}`} aria-selected={view === key} aria-controls={`view-${key}`} tabIndex={view === key ? 0 : -1} onClick={() => setView(key)}>{text}</button>
+            {ACCOUNT_VIEWS.map(([key, text], index) => (
+              <button key={key} type="button" role="tab" id={`tab-${key}`} aria-selected={view === key} aria-controls={`view-${key}`} tabIndex={view === key ? 0 : -1} onClick={() => go(key)} onKeyDown={event => {
+                const length = ACCOUNT_VIEWS.length;
+                const nextIndex = event.key === "ArrowRight" ? (index + 1) % length : event.key === "ArrowLeft" ? (index + length - 1) % length : event.key === "Home" ? 0 : event.key === "End" ? length - 1 : -1;
+                if (nextIndex < 0) return;
+                event.preventDefault();
+                const nextKey = ACCOUNT_VIEWS[nextIndex][0];
+                go(nextKey);
+                document.getElementById(`tab-${nextKey}`)?.focus();
+              }}>{text}</button>
             ))}
           </div>
           <InTabContext.Provider value={true}>
@@ -218,6 +257,6 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
           </InTabContext.Provider>
         </div>
       </div>
-    </>
+    </div>
   );
 }

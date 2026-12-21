@@ -269,3 +269,46 @@ a.kpi:hover { background: #f8fafd; }
 .paymentCancel > form { margin-top: 8px; }
 .paymentInstallment { border: 0; padding: 0; margin: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: end; min-width: 0; }
 @media (max-width: 680px) { .paymentWorkbookBody { padding: 10px; } .paymentInstallment { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .paymentInstallment > button { grid-column: 1 / -1; justify-self: start; } }
+
+/* Account console: dense financial worksheet, with readable wrapping instead of clipped navigation. */
+.accountConsole { font-size: 14px; min-width: 0; }
+.page:has(.accountConsole) .moduleNav { overflow: visible; min-width: 0; }
+.page:has(.accountConsole) .moduleNav ul { flex-wrap: wrap; }
+.accountConsole .topbar { padding: 2px 0; margin-bottom: 8px; }
+.accountConsole .topbar .button, .accountConsole .actionBar > button, .accountConsole .actionBar > a, .accountConsole .menu > summary { min-height: 34px; padding: 5px 10px; font-size: 13px; }
+.accountMetrics { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); border: 1px solid var(--line, #d4deeb); border-radius: 8px; background: var(--surface-strong, white); }
+.accountMetrics > div { min-width: 0; padding: 10px 12px; border-inline-end: 1px solid var(--line, #d4deeb); display: grid; align-content: start; gap: 4px; }
+.accountMetrics > div:last-child { border-inline-end: 0; }
+.accountMetrics > div > span, .accountMetrics small { font-size: 12px; color: var(--muted, #4a5b71); }
+.accountMetrics strong { font-size: clamp(15px, 1.2vw, 19px); font-variant-numeric: tabular-nums; line-height: 1.25; }
+.accountMetrics .chip { white-space: normal; font-size: 13px; }
+.accountMetrics .accountDue { box-shadow: inset 0 3px #315bcb; }
+.accountConsole .actionBar { margin: 8px 0 12px; gap: 6px; }
+.accountConsole .menuList > a { width: 100%; justify-content: flex-start; box-sizing: border-box; }
+.accountConsole .workspace { grid-template-columns: minmax(190px, 225px) minmax(0, 1fr); gap: 12px; }
+.accountConsole .aside { padding: 12px; }
+.accountConsole .aside h2 { font-size: 14px; border-bottom: 1px solid var(--line, #d4deeb); padding-bottom: 6px; margin-bottom: 4px; }
+.accountConsole .aside dt { margin-top: 4px; }
+.accountConsole .aside dd { font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+.accountConsole .aside dl { margin-bottom: 10px; }
+.accountConsole .nextCard { padding: 8px 12px; margin: 0 0 8px; border: 1px solid var(--line, #d4deeb); border-inline-start: 4px solid #315bcb; background: var(--surface-strong, white); }
+.accountConsole .nextCard small { color: var(--muted, #4a5b71) !important; }
+.accountConsole .riskBig { font-size: 22px; }
+.accountConsole .tabbar { flex-wrap: wrap; overflow: visible; margin-bottom: 8px; }
+.accountConsole .tabbar button { min-height: 34px; font-size: 13px; padding: 5px 9px; }
+.accountConsole .paymentSheets { flex-wrap: wrap; overflow: visible; }
+.accountConsole .tabPanel[hidden] { display: none; }
+.accountOverviewGrid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); align-items: start; gap: 10px; }
+.accountOverviewGrid > .panel, .accountOverviewGrid > div > .panel:first-child { margin-top: 0; }
+.accountConsole .panel { margin-bottom: 10px; }
+.accountFacts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; margin: 4px 0; border: 1px solid var(--line, #d4deeb); border-radius: 6px; overflow: hidden; }
+.accountFacts > div { padding: 9px; border-bottom: 1px solid var(--line, #d4deeb); border-inline-end: 1px solid var(--line, #d4deeb); min-width: 0; }
+.accountFacts dt { font-size: 12px; color: var(--muted, #4a5b71); }
+.accountFacts dd { margin: 4px 0 0; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.accountShortList { padding: 0; margin: 0 0 8px; list-style: none; }
+.accountShortList li { display: flex; justify-content: space-between; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--line, #d4deeb); }
+.accountShortList li > span { color: var(--muted, #4a5b71); font-size: 12px; text-align: end; }
+.accountConsole .table td { padding: 6px 8px; }
+@media (max-width: 1150px) { .accountMetrics { grid-template-columns: repeat(3, minmax(0, 1fr)); } .accountMetrics > div:nth-child(-n+3) { border-bottom: 1px solid var(--line, #d4deeb); } .accountOverviewGrid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 780px) { .accountConsole .workspace { grid-template-columns: minmax(0, 1fr); } .accountConsole .aside dl { grid-template-columns: minmax(80px, 1fr) minmax(0, 2fr); align-items: baseline; } .accountConsole .aside dt { margin: 0; } .accountConsole .tabbar button, .accountConsole .actionBar > button, .accountConsole .actionBar > a, .accountConsole .menu > summary { min-height: 42px; } .accountConsole .menuList { position: static; max-width: min(260px, 80vw); } }
+@media (max-width: 520px) { .accountMetrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } .accountMetrics > div { border-bottom: 1px solid var(--line, #d4deeb); } .accountFacts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .accountMetrics > div { padding: 8px; } }

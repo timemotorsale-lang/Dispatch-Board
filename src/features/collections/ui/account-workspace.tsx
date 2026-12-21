@@ -72,27 +72,24 @@ export function Panel({ id, title, children, open = true }: { id?: string; title
 
 export function MoneyPanel({ d }: { d: AccountDetail }) {
   const s = d.snapshot;
-  if (!s) return <section className={styles.panel}><h2>Money</h2><p className={styles.empty}>No DealerCenter data yet.</p></section>;
+  const a = d.account;
   return (
     <section className={styles.panel} aria-labelledby="money-heading">
-      <h2 id="money-heading">Money</h2>
-      <div className={styles.tiles}>
-        <div className={styles.tile}>Total balance<strong>{formatCents(s.totalBalanceCents)}</strong></div>
-        <div className={styles.tile}>Amount due<strong>{formatCents(s.amountDueCents)}</strong></div>
-        <div className={styles.tile}>Days past due<strong>{s.daysPastDue}</strong></div>
-        <div className={styles.tile}>Late fees<strong>{formatCents(s.lateCents)}</strong></div>
-        <div className={styles.tile}>Due date<strong>{formatDay(s.paymentDueDate)}</strong></div>
-        <div className={styles.tile}>Payments left<strong>{s.paymentsRemaining ?? "—"}</strong></div>
-      </div>
-      <details>
-        <summary>Balance breakdown</summary>
-        <dl className={styles.dl}>
-          <dt>Down</dt><dd>{formatCents(s.downCents)}</dd><dt>Principal</dt><dd>{formatCents(s.principalCents)}</dd><dt>Interest</dt><dd>{formatCents(s.interestCents)}</dd>
-          <dt>Other</dt><dd>{formatCents(s.otherCents)}</dd><dt>Late</dt><dd>{formatCents(s.lateCents)}</dd><dt>Side note</dt><dd>{formatCents(s.sideNoteCents)}</dd><dt>Credit</dt><dd>{formatCents(s.creditCents)}</dd>
-          <dt>Payment</dt><dd>{formatCents(s.paymentAmountCents)}</dd><dt>Autopay</dt><dd>{s.dmsAutopayStatus ?? "—"}</dd>
-        </dl>
-      </details>
-      <p className={styles.muted}>Data as of {formatDay(s.asOfDate)} (DealerCenter import). DealerCenter is still the official record.</p>
+      <h2 id="money-heading">Account terms &amp; balance detail</h2>
+      <dl className={styles.accountFacts}>
+        <div><dt>Contract date</dt><dd>{formatDay(a.contractDate)}</dd></div>
+        <div><dt>Payment frequency</dt><dd>{a.paymentFrequency && a.paymentFrequency !== "UNKNOWN" ? label(a.paymentFrequency) : "Not on file"}</dd></div>
+        <div><dt>Scheduled payment</dt><dd>{formatCents(s?.paymentAmountCents)}</dd></div>
+        <div><dt>Payments remaining</dt><dd>{s?.paymentsRemaining ?? "-"}</dd></div>
+        <div><dt>Principal balance</dt><dd>{formatCents(s?.principalCents)}</dd></div>
+        <div><dt>Interest balance</dt><dd>{formatCents(s?.interestCents)}</dd></div>
+        <div><dt>Down balance</dt><dd>{formatCents(s?.downCents)}</dd></div>
+        <div><dt>Late fees</dt><dd>{formatCents(s?.lateCents)}</dd></div>
+        <div><dt>Other balance</dt><dd>{formatCents(s?.otherCents)}</dd></div>
+        <div><dt>Side note</dt><dd>{formatCents(s?.sideNoteCents)}</dd></div>
+        <div><dt>Credits</dt><dd>{formatCents(s?.creditCents)}</dd></div>
+      </dl>
+      <p className={styles.muted}>{s ? `DealerCenter import as of ${formatDay(s.asOfDate)}. DealerCenter remains the official financial record. A zero in an optional balance component may mean the source did not supply that value.` : "No DealerCenter snapshot. Imported financial fields are unavailable; review the servicing ledger separately."}</p>
     </section>
   );
 }
