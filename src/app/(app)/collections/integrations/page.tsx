@@ -12,7 +12,7 @@ export default async function CollectionsIntegrationsPage({ searchParams }: { se
   const query = await searchParams;
   const outbox = query.sheet === "outbox";
   return (
-    <CollectionsFrame section="integrations" title="Integrations" description="Provider preparation and simulated requests. Live activation stays locked; DealerCenter remains authoritative.">
+    <CollectionsFrame section="integrations" title="Integrations" description="Provider preparation and simulated requests. Live activation stays locked; The existing financial system remains authoritative during parallel testing.">
       <nav className={styles.tabbar} aria-label="Integration worksheets"><Link className={styles.button} href="/collections/integrations" aria-current={!outbox ? "page" : undefined}>Provider health</Link><Link className={styles.button} href="/collections/integrations?sheet=outbox" aria-current={outbox ? "page" : undefined}>Readiness &amp; test outbox</Link></nav>
       {outbox ? <IntegrationOutboxScreen data={await getIntegrationOutbox(user, Number(query.page))} initialProvider={typeof query.provider === "string" ? query.provider : undefined} /> : <IntegrationsScreen rows={await getIntegrationsHealth(user)} />}
     </CollectionsFrame>

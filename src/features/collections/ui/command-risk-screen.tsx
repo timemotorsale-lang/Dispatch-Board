@@ -34,7 +34,7 @@ export function CommandRiskScreen({ data, filters = {} }: { data: Data; filters?
       <section className={`${styles.card2} ${styles.span2}`} aria-labelledby="command-risk-trend">
         <div className={styles.cardHead}><h2 id="command-risk-trend">Six-month delinquency trend</h2><div className={styles.actions}><span className={styles.muted}>{observed} of 6 months with usable snapshots</span><CommandExportActions sheet="risk" table="trend" /></div></div>
         <div className={styles.cardBody}>
-          <p className={styles.muted}>{data.scope} · Latest committed DealerCenter Active Accounts report per calendar month. No independent shadow balances. Where a report is absent or incomplete, no value is imputed.</p>
+          <p className={styles.muted}>{data.scope} · Latest committed Active Accounts report per calendar month. No independent shadow balances. Where a report is absent or incomplete, no value is imputed.</p>
           <div className={styles.tableWrap}><table className={styles.table}>
             <thead><tr><th>Month</th><th>Report as of</th><th>Reported accounts</th><th>Age distribution</th>{RISK_BUCKETS.map(b => <th key={b} scope="col" className={styles.num}>{RISK_LABELS[b]}</th>)}<th className={styles.num}>Past due %</th><th className={styles.num}>Past due</th><th className={styles.num}>Balance</th></tr></thead>
             <tbody>{data.points.map(p => {

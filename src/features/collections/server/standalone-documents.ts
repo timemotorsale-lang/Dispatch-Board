@@ -11,7 +11,7 @@ import { chicagoToday } from "../domain/money-dates";
 import { prepareStandaloneDocuments, STANDALONE_DOCUMENT_KINDS, STANDALONE_NOTICE, type StandaloneDocument } from "../domain/standalone-documents";
 import { collectionsAccess, recordAccountEvent } from "./access";
 import { saved, readStandaloneEntries } from "./contract-opening";
-import { buildFinancialDocumentPdf } from "./financial-document-pdf";
+import { buildFinancialDocumentPdf, INTERNAL_FINANCIAL_PDF_RENDER_VERSION } from "./financial-document-pdf";
 
 const EVENT = "STANDALONE_FINANCIAL_DOCUMENT_GENERATED";
 export const STANDALONE_FINANCIAL_DOCUMENT_TYPE = "COLLECTIONS_INTERNAL_STANDALONE_FINANCIAL_DOCUMENT";
@@ -96,7 +96,7 @@ async function prepare(db: Prisma.TransactionClient, org: string, openingId: str
   try { review = prepareStandaloneDocuments(p.terms, p.installments, p.policy, entries, today, month ?? today.slice(0, 7)); }
   catch (error) { throw new CollectionsError(error instanceof Error ? error.message : "Review this contract's signed evidence before continuing.", 409); }
   const sourceHash = fingerprint({ openingId, org, confirmed: row.confirmationHash, today, entries });
-  const tokenFor = (document: StandaloneDocument | null) => document ? fingerprint({ sourceHash, document }) : null;
+  const tokenFor = (document: StandaloneDocument | null) => document ? fingerprint({ renderVersion: INTERNAL_FINANCIAL_PDF_RENDER_VERSION, sourceHash, document }) : null;
   return { row, p, today, review, sourceHash, tokenFor };
 }
 
@@ -143,7 +143,7 @@ export async function generateStandaloneDocument(actor: AuthenticatedUser | null
     const stored = await runtime.adapter.writeObject({ bytes, documentId: generationId, organizationId: org, owner, version: 1, fileName, contentType: "application/pdf", expectedChecksumSha256: sha256 });
     if (stored.provider !== "LOCAL_PRIVATE" || stored.reference !== `local-private://${key}` || stored.checksumSha256 !== sha256 || stored.sizeBytes !== bytes.length || stored.contentType !== "application/pdf" || stored.fileName !== fileName || stored.version !== 1) throw new CollectionsError("The standalone PDF retention write could not be verified.", 503);
     await exactPdf(runtime.localPrivateRoot, key, stored.reference, sha256, bytes.length);
-    const metadata = JSON.parse(JSON.stringify({ retentionVersion: RETENTION_VERSION, openingId, generationId, documentId: generationId, generatedAt, kind: document.kind, asOf: document.asOf, token, internalOnly: true, sha256, sourceHash, basis: document.basis })) as Prisma.InputJsonObject;
+    const metadata = JSON.parse(JSON.stringify({ retentionVersion: RETENTION_VERSION, renderVersion: INTERNAL_FINANCIAL_PDF_RENDER_VERSION, openingId, generationId, documentId: generationId, generatedAt, kind: document.kind, asOf: document.asOf, token, internalOnly: true, sha256, sourceHash, basis: document.basis })) as Prisma.InputJsonObject;
     const versionId = `${generationId}-v1`;
     await tx.documentLibraryDocument.create({ data: { id: generationId, ...scope(org, openingId), ownerLabel: label, status: "RECEIVED", retentionCategory: "FINANCIAL_RECORD", storageProvider: "INTERNAL", storageReference: stored.reference, storageVersion: 1, currentVersionId: versionId, checksumSha256: sha256, sizeBytes: bytes.length, fileName, contentType: "application/pdf", classificationSnapshot: metadata, createdByUserId: user.id, updatedByUserId: user.id,
       versions: { create: { id: versionId, organizationId: org, version: 1, storageProvider: "INTERNAL", storageReference: stored.reference, fileName, contentType: "application/pdf", checksumSha256: sha256, sizeBytes: bytes.length, createdByUserId: user.id } } } });

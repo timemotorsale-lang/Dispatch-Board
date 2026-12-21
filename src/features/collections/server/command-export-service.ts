@@ -13,7 +13,7 @@ import { getCommandRisk } from "./command-risk-service";
 
 type Query = ReturnType<typeof parseCommandExport>;
 const dollars = (cents: number | null | undefined) => cents == null ? null : (cents / 100).toFixed(2);
-const openAccountsNote = "DealerCenter remains the financial authority; amounts depend on validated source coverage. Blank amounts are unavailable, not zero.";
+const openAccountsNote = "The existing financial source remains authoritative during parallel testing; amounts depend on validated source coverage. Blank amounts are unavailable, not zero.";
 const evidenceNote = "Recorded evidence registers can overlap and do not establish verified settled cash. Excluded transactions are not included in monetary totals.";
 const performanceNote = "Recorded staff activity on visible accounts. Assigned counts are current, not historical. Promise outcomes are not independently verified cash receipts.";
 const riskNote = "One committed Active Accounts report per calendar month. Missing or incomplete report data is unavailable; absent accounts are not presumed paid off.";

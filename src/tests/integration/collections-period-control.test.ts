@@ -4,7 +4,7 @@ import { addDays, chicagoToday } from "@/features/collections/domain/money-dates
 import { ledgerAction } from "@/features/collections/server/ledger-service";
 import { getPeriodControl, savePeriodControl } from "@/features/collections/server/period-control";
 import { commitCollectionsImport, previewCollectionsImport } from "@/features/collections/server/import-service";
-import { createCollectionsTestOrg, fixtureBytes, RUN_COLLECTIONS_DB } from "./collections-helpers";
+import { createCollectionsTestOrg, csvWith, fixtureBytes, RUN_COLLECTIONS_DB } from "./collections-helpers";
 
 describe.skipIf(!RUN_COLLECTIONS_DB)("Collections shadow posting freeze", () => {
   let ctx: Awaited<ReturnType<typeof createCollectionsTestOrg>>;
@@ -30,8 +30,10 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("Collections shadow posting freeze", () => 
     expect(await prisma.ledgerTransaction.count({ where: { accountId } })).toBe(2);
     const other = await createCollectionsTestOrg();
     expect((await getPeriodControl(other.owner)).current).toBeNull();
-    // Normal authoritative import remains allowed.
-    const preview = await previewCollectionsImport(ctx.owner, { fileName: "active-new.csv", bytes: fixtureBytes("active-accounts.sample.csv"), asOfDate: today });
+    // Normal authoritative import remains allowed, but a renamed duplicate file is not a new report.
+    await expect(previewCollectionsImport(ctx.owner, { fileName: "active-new.csv", bytes: fixtureBytes("active-accounts.sample.csv"), asOfDate: today })).rejects.toThrow(/exact file was already imported/);
+    const updatedReport = csvWith(rows => rows.map(row => row[0] === "FAKE-1003" ? row.map((cell, index) => index === 23 ? "1" : cell) : row));
+    const preview = await previewCollectionsImport(ctx.owner, { fileName: "active-new.csv", bytes: updatedReport, asOfDate: today });
     await commitCollectionsImport(ctx.owner, preview.runId);
   });
   it("rejects stale or unacknowledged reopen; records a manager reason; opens exactly the requested dates", async () => {

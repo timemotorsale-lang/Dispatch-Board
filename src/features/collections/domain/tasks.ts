@@ -37,11 +37,11 @@ export const TASK_REASON_INFO: Record<TaskReason, { title: string; priority: Tas
   THIRTY_DAY_REVIEW: { title: "30-day account review", priority: "HIGH", why: "The account reached the 30-day review threshold.", closedNote: "Days past due dropped below the 30-day threshold, or the account moved to repo review." },
   REPO_REVIEW: { title: "Repo review", priority: "CRITICAL", why: "The account reached the repo review threshold. A manager decides; no repo is assigned automatically.", closedNote: "Days past due dropped below the repo threshold, a repo hold was set, or a repo case is already under way." },
   INSURANCE_NEEDED: { title: "Get proof of insurance", priority: "MEDIUM", why: "Insurance on file is expired, missing, or not yet effective.", closedNote: "Current insurance is now on file." },
-  REPORTED_PAYMENT_NOT_FOUND: { title: "Check reported payment in DealerCenter", priority: "HIGH", why: "The customer said they paid, but no import has shown it.", closedNote: "The reported payment was resolved, or the account is no longer past due." },
+  REPORTED_PAYMENT_NOT_FOUND: { title: "Verify reported payment against source evidence", priority: "HIGH", why: "The customer said they paid, but no import has shown it.", closedNote: "The reported payment was resolved, or the account is no longer past due." },
   RE_ENABLE_STARTER: { title: "Re-enable starter", priority: "CRITICAL", why: "A payment or arrangement was recorded after the starter was disabled. A person re-enables it in the GPS portal.", closedNote: "The starter was re-enabled." },
   REPO_TLC: { title: "Repo: TLC Recovery", priority: "HIGH", why: "A repo is assigned to TLC Recovery. Keep the status up to date.", closedNote: "The repo case moved past the assigned/located stage." },
   BANKRUPTCY_ATTORNEY_REVIEW: { title: "Bankruptcy: review with attorney", priority: "HIGH", why: "A bankruptcy flag is set. The account is frozen; review it with the bankruptcy attorney.", closedNote: "The bankruptcy freeze was cleared." },
-  IMPORT_REMINDER: { title: "Import DealerCenter accounts", priority: "HIGH", why: "No DealerCenter Active Accounts file has been imported today.", closedNote: "Today's DealerCenter file was imported." }
+  IMPORT_REMINDER: { title: "Import source accounts", priority: "HIGH", why: "No Active Accounts source file has been imported today.", closedNote: "Today's source file was imported." }
 };
 
 export type AccountTaskFacts = {

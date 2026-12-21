@@ -92,7 +92,7 @@ export function SettingsScreen({ page }: { page: Page }) {
           {field("Import reminder time", s.importReminderTime, v => patch(d => { d.importReminderTime = v; }), { type: "time" })}
           <label>Collectors see<select value={s.collectorVisibility} onChange={e => patch(d => { d.collectorVisibility = e.target.value as CollectionsSettings["collectorVisibility"]; })}><option value="ALL_ACCOUNTS">All accounts</option><option value="ASSIGNED_ONLY">Only accounts assigned to them</option></select></label>
         </div>
-        <p className={styles.muted}>Review days (starter-disable, follow-up, 30-day, repo) are set in the <a href="/collections/playbook">Playbook</a>. The Minnesota late-fee question is in the open questions list. The app only displays the fee; DealerCenter charges it.</p>
+        <p className={styles.muted}>Review days (starter-disable, follow-up, 30-day, repo) are set in the <a href="/collections/playbook">Playbook</a>. The Minnesota late-fee question is in the open questions list. The app only displays the fee; This setting does not itself assess or post a fee.</p>
       </section>
 
       <section className={styles.panel} aria-labelledby="msg-h">

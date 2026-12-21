@@ -89,7 +89,7 @@ export function MoneyPanel({ d }: { d: AccountDetail }) {
         <div><dt>Side note</dt><dd>{formatCents(s?.sideNoteCents)}</dd></div>
         <div><dt>Credits</dt><dd>{formatCents(s?.creditCents)}</dd></div>
       </dl>
-      <p className={styles.muted}>{s ? `DealerCenter import as of ${formatDay(s.asOfDate)}. DealerCenter remains the official financial record. A zero in an optional balance component may mean the source did not supply that value.` : "No DealerCenter snapshot. Imported financial fields are unavailable; review the servicing ledger separately."}</p>
+      <p className={styles.muted}>{s ? `account import as of ${formatDay(s.asOfDate)}. During parallel testing, the existing financial system remains authoritative. A zero in an optional balance component may mean the source did not supply that value.` : "No imported account snapshot. Imported financial fields are unavailable; review the servicing ledger separately."}</p>
     </section>
   );
 }
@@ -220,7 +220,7 @@ export function DetailsPanel({ d, part }: { d: AccountDetail; part: "details" | 
       ) : <p>Linked to {d.customer.displayName}.</p>}
       </> : null}
       {part === "details" ? <>
-      <p className={styles.muted} style={{ fontSize: 13 }}>DealerCenter account ID (for reference): {a.externalAccountId}</p>
+      <p className={styles.muted} style={{ fontSize: 13 }}>External account ID (for reference): {a.externalAccountId}</p>
       <h3>Contact details</h3>
       <p className={styles.muted}>Only the main customer is ever contacted. Never enter co-buyers or references here.</p>
       <form className={styles.form} onSubmit={event => void run("EDIT_CONTACT", formValues(event))}>

@@ -21,7 +21,7 @@ import { FollowUpPanel } from "./account-follow-up-panel";
 import { contactPoints } from "./contact-points";
 import { consentForAddress } from "../domain/messaging";
 import { ChargeOffPanel, ExtensionsAndFeesPanel, SkipPanel } from "./upgrades-panels";
-import { AccountSummary } from "./account-summary";
+import { AccountSummary, ServicingLedgerSummary } from "./account-summary";
 import { AccountDocumentHub } from "./account-document-hub";
 
 
@@ -85,9 +85,9 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
                   <div><dt>APR</dt><dd>{l.contract.aprBasisPoints == null ? "Not on file" : `${(l.contract.aprBasisPoints / 100).toFixed(2)}%`}</dd></div>
                   <div><dt>Schedule</dt><dd>{l.scheduleVersion == null ? "Not on file" : `Version ${l.scheduleVersion}`}</dd></div>
                 </dl>
-                <p className={styles.muted}>Shadow contract terms. Verify against the signed agreement and official DealerCenter record.</p>
-              </> : <p className={styles.muted}>No local servicing contract recorded.</p>}
-              <button type="button" className={styles.linkButton} onClick={() => goSheet("ledger", "contract")}>Review servicing contract</button>
+                <p className={styles.muted}>Verify recorded terms against the signed agreement and reconcile historical entries before relying on the calculated balance.</p>
+              </> : <p className={styles.muted}>No servicing contract recorded. {l.canPost ? "Record signed terms to unlock the payment schedule, ledger and contract-backed reports." : "Ask the Collections manager to record the signed terms."}</p>}
+              <button type="button" className={l.contract ? styles.linkButton : styles.primary} onClick={() => goSheet("ledger", "contract")}>{l.contract ? "Review servicing contract" : l.canPost ? "Set up servicing contract" : "Review contract requirements"}</button>
             </section>
           </div>
           <div>
@@ -157,9 +157,10 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
       </div>
 
       {frozen ? <p className={styles.freeze} role="alert">Bankruptcy freeze: no texts, emails, starter disables, repossession steps or letters. Review with your bankruptcy attorney before doing anything.</p> : null}
-      {a.missingFromImportAt ? <p className={styles.warning}>This account wasn&apos;t in the latest DealerCenter import. <button type="button" className={styles.linkButton} onClick={() => goSheet("details", "account")}>Confirm whether it was paid off, closed, or is still active</button>.</p> : null}
+      {a.missingFromImportAt ? <p className={styles.warning}>This account wasn&apos;t in the latest account import. <button type="button" className={styles.linkButton} onClick={() => goSheet("details", "account")}>Confirm whether it was paid off, closed, or is still active</button>.</p> : null}
 
       <AccountSummary d={d} />
+      <ServicingLedgerSummary ledger={l} onOpen={() => goSheet("ledger", "contract")} />
 
       {claim.feedback}
       <div className={styles.actionBar} role="group" aria-label="Account actions">

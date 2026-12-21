@@ -24,6 +24,7 @@ import { effectiveInsuranceStatus } from "../domain/tasks";
 import { inboundAttachmentCount, inboundAttachmentIds, inboxAttachments, type InboxAttachment } from "../domain/inbox-attachments";
 import { collectionsAccess, recordAccountEvent, type CollectionsAccess } from "./access";
 import { findAccount, text, visibilityWhere } from "./account-service";
+import { ensureCollectionsBoardDay } from "./board-day";
 import { loadCollectionsSettings } from "./settings-store";
 import { sendResendEmail, sendTwilioSms } from "./providers";
 
@@ -422,7 +423,7 @@ export async function handleInboundSms(params: Record<string, string>): Promise<
       }
       // Activity feed: no message text (privacy), just who it's for.
       const date = dateOnly(chicagoToday());
-      const boardDay = await tx.boardDay.upsert({ where: { date }, update: {}, create: { date }, select: { id: true } });
+      const boardDay = await ensureCollectionsBoardDay(tx, date);
       await tx.activityEvent.create({ data: { boardDayId: boardDay.id, eventType: "COLLECTIONS_INBOUND_TEXT", message: primary ? `New text from a Collections customer${primary.dealNumber ? ` (deal ${primary.dealNumber})` : ""}${keyword ? ` — ${keyword}` : ""}.` : "New text from an unknown number in the Collections inbox.", metadata: { source: "COLLECTIONS", organizationId, accountId: primary?.id ?? null, notifyUserId: primary?.assignedCollectorUserId ?? null, keyword } } });
     }
   }, { timeout: 30_000 });

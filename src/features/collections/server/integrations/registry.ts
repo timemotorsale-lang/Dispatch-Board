@@ -22,7 +22,7 @@ type Db = Prisma.TransactionClient;
 export type IntegrationInfo = { key: IntegrationKey; name: string; envVar: string; purpose: string; release: string; fallback: string };
 
 export const INTEGRATIONS: IntegrationInfo[] = [
-  { key: "PAYMENTS", name: "Payment processing (+ PayNearMe cash)", envVar: "COLLECTIONS_INTEGRATION_PAYMENTS", purpose: "Card and ACH payments, autopay, text-to-pay links, refunds.", release: "Release 2 test, Release 3 live", fallback: "Take payments in DealerCenter as today, then record them there." },
+  { key: "PAYMENTS", name: "Payment processing (+ PayNearMe cash)", envVar: "COLLECTIONS_INTEGRATION_PAYMENTS", purpose: "Card and ACH payments, autopay, text-to-pay links, refunds.", release: "Release 2 test, Release 3 live", fallback: "Continue taking and recording payments through the approved authoritative servicing process." },
   { key: "BANKRUPTCY", name: "Bankruptcy alerts (Epiq AACER)", envVar: "COLLECTIONS_INTEGRATION_BANKRUPTCY", purpose: "Daily matches against court filings. A match is only a proposal; a person sets the flag.", release: "Release 2", fallback: "When a customer or attorney reports a filing, set the Bankruptcy flag on the account." },
   { key: "REASSIGNED_NUMBERS", name: "FCC Reassigned Numbers Database", envVar: "COLLECTIONS_INTEGRATION_REASSIGNED_NUMBERS", purpose: "Monthly check that a mobile number still belongs to the customer.", release: "Release 2", fallback: "Confirm the number on your next call; record a wrong number in the contact log." },
   { key: "INSURANCE", name: "Insurance verification (Axle)", envVar: "COLLECTIONS_INTEGRATION_INSURANCE", purpose: "Verify policies and get lapse alerts.", release: "Release 2", fallback: "Ask for a card photo and verify it on the account's Insurance panel." },
@@ -32,7 +32,7 @@ export const INTEGRATIONS: IntegrationInfo[] = [
   { key: "PHONE", name: "Business phone (click-to-call)", envVar: "COLLECTIONS_INTEGRATION_PHONE", purpose: "Click-to-call and call records into the contact log.", release: "Release 4", fallback: "Tap Call (opens your phone), then log the contact." },
   { key: "ESIGN", name: "E-signature", envVar: "COLLECTIONS_INTEGRATION_ESIGN", purpose: "Send plan or extension agreements for signature.", release: "Release 4", fallback: "Sign on paper and upload the signed copy to the account." },
   { key: "SKIP_TRACE", name: "Skip tracing (TLOxp / Accurint)", envVar: "COLLECTIONS_INTEGRATION_SKIP_TRACE", purpose: "Search for new phone numbers and addresses, with a permissible purpose recorded.", release: "Release 4", fallback: "Work the skip-trace checklist on the account." },
-  { key: "DMS", name: "DealerCenter API", envVar: "COLLECTIONS_INTEGRATION_DMS", purpose: "Fetch Active Accounts directly instead of uploading the file.", release: "When DealerCenter grants access", fallback: "Export Active Accounts from DealerCenter and upload it on the Import page." }
+  { key: "DMS", name: "Source-system API", envVar: "COLLECTIONS_INTEGRATION_DMS", purpose: "Fetch Active Accounts directly instead of uploading the file.", release: "When source API access is approved", fallback: "Export Active Accounts from the source system and upload it on the Import page." }
 ];
 
 /** Operations that move money, touch the car, or search personal data: a person must be named on every call. */

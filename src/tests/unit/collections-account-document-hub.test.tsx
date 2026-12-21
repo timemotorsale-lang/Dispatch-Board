@@ -11,7 +11,8 @@ describe("Account document directory", () => {
     expect(accountDocumentRows(detail)[0].status).toBe("Internal review only");
     const html = renderToStaticMarkup(<AccountDocumentHub d={detail} financialHref="/collections/accounts/test/financial-documents?queue=tab%3DWORK" onOpen={() => {}} />);
     expect(html).toContain("/collections/accounts/test/financial-documents?queue=tab%3DWORK&amp;sheet=payments");
-    expect(html).toContain("DealerCenter remains the official record");
+    expect(html).toContain("existing financial system remains authoritative");
+    expect(html).not.toMatch(/dealercenter/i);
     expect(html).not.toContain("Open file");
   });
 

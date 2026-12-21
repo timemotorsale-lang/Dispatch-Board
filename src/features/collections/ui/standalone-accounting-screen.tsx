@@ -27,7 +27,7 @@ export function StandaloneAccountingScreen({ data, today, invalidDate }: { data:
       <Link className={styles.button} href={`/collections/accounting?date=${data.date}`}>Imported accounting</Link>
     </div>
     {invalidDate && <p className={styles.warning} role="alert">Invalid or future date. Showing today.</p>}
-    <p className={styles.warning}>Internal draft only. DealerCenter remains authoritative. Do not combine this standalone worksheet with imported accounting, upload it to QuickBooks, or treat it as a receipt, settlement or approved financial journal.</p>
+    <p className={styles.warning}>Internal draft only. The existing financial system remains authoritative during parallel testing. Do not combine this standalone worksheet with imported accounting, upload it to QuickBooks, or treat it as a receipt, settlement or approved financial journal.</p>
     <section className={styles.panel}><h2>Readiness</h2><div className={styles.actions}>
       <span>{data.entryCount} standalone entries</span><span>{data.attachedCount} attached entries excluded</span><span>{data.categories.length - data.journal.unmapped.length} of {data.categories.length} categories mapped</span>
       <span className={`${styles.chip} ${data.closeMatched ? styles.chipGood : styles.chipWarn}`}>{data.closeMatched ? "Current matched daily review" : data.closeStale ? "Daily review stale" : "Daily review required"}</span><span className={`${styles.chip} ${data.ready ? styles.chipGood : styles.chipWarn}`}>{data.ready ? "Draft ready" : "Export blocked"}</span>

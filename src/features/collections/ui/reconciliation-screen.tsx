@@ -29,8 +29,8 @@ export function ReconciliationScreen({ data }: { data: Data }) {
   return (
     <>
       <section className={styles.panel} aria-labelledby="sor-h">
-        <h2 id="sor-h">Official record: {data.systemOfRecord === "DEALERCENTER" ? "DealerCenter" : data.systemOfRecord} (locked in Release 1)</h2>
-        <p>This screen checks the app&apos;s own shadow ledger against DealerCenter, account by account. It never changes DealerCenter or what anyone owes.</p>
+        <h2 id="sor-h">Official record: {data.systemOfRecord === "DEALERCENTER" ? "Existing financial system" : "Collections ledger"} (locked in Release 1)</h2>
+        <p>This screen checks the app&apos;s own shadow ledger against the source report, account by account. It never updates the source system or what anyone owes.</p>
         <div className={styles.tiles}>
           <div className={styles.tile}><span>Latest report match rate</span><strong>{data.matchRatePercent === null ? "-" : `${data.matchRatePercent}%`}</strong></div>
           <div className={styles.tile}><span>Numerically matched</span><strong>{data.counts.matched}</strong></div>
@@ -52,10 +52,10 @@ export function ReconciliationScreen({ data }: { data: Data }) {
         <nav aria-label="Reconciliation filter" className={styles.actions}>
           {FILTERS.map(([key, text]) => <Link key={key} className={styles.button} aria-current={data.filter === key ? "page" : undefined} href={`/collections/reconciliation?filter=${key}`}>{text}</Link>)}
         </nav>
-        {!data.fresh && <p className={styles.warning}>{data.asOfDate ? `DealerCenter report date: ${formatDay(data.asOfDate)}. Today's report is not verified.` : "No current DealerCenter report to reconcile."}</p>}
+        {!data.fresh && <p className={styles.warning}>{data.asOfDate ? `account report date: ${formatDay(data.asOfDate)}. Today's report is not verified.` : "No current account report to reconcile."}</p>}
         {data.rows.length === 0 ? <p className={styles.empty}>{data.filter === "DIFFERENT" ? "No differences in this view. Check missing records and report freshness before relying on reconciliation." : "Nothing to show."}</p> : (
           <div className={styles.tableWrap}><table className={styles.table}>
-            <thead><tr><th scope="col">Account</th><th scope="col">As of</th><th scope="col">DealerCenter</th><th scope="col">App</th><th scope="col">Likely cause</th><th scope="col">Exception review</th></tr></thead>
+            <thead><tr><th scope="col">Account</th><th scope="col">As of</th><th scope="col">Source report</th><th scope="col">App</th><th scope="col">Likely cause</th><th scope="col">Exception review</th></tr></thead>
             <tbody>
               {data.rows.map(r => (
                 <tr key={r.accountId}>
@@ -161,12 +161,12 @@ function HistoryImport({ onDone, post, busy }: { onDone: () => void; post: (b: R
 
   return (
     <section className={styles.panel} aria-labelledby="mig-h">
-      <h2 id="mig-h">Load DealerCenter history into the shadow ledger</h2>
+      <h2 id="mig-h">Load source history into the shadow ledger</h2>
       <ol>
         <li><strong>Contracts file:</strong> payment amount, frequency, number of payments, first due date (plus APR and amount financed for simple interest).</li>
-        <li><strong>Either</strong> the <strong>payment history</strong> file, <strong>or</strong> start every account from today&apos;s DealerCenter balance (opening balances).</li>
+        <li><strong>Either</strong> the <strong>payment history</strong> file, <strong>or</strong> start every account from today&apos;s Imported balance (opening balances).</li>
       </ol>
-      <p className={styles.muted}>Always press &quot;Check file&quot; first; it changes nothing. Importing the same file again adds nothing twice. The exact DealerCenter export isn&apos;t confirmed yet, so you can point each field at a different column.</p>
+      <p className={styles.muted}>Always press &quot;Check file&quot; first; it changes nothing. Importing the same file again adds nothing twice. The exact source export isn&apos;t confirmed yet, so you can point each field at a different column.</p>
       {error ? <p className={styles.error} role="alert">{error}</p> : null}
       <div className={styles.form}>
         <label>File type<select value={kind} onChange={e => { setKind(e.target.value as "CONTRACTS" | "PAYMENTS"); setReport(null); setColumnMap({}); }}><option value="CONTRACTS">Contracts</option><option value="PAYMENTS">Payment history</option></select></label>
@@ -195,7 +195,7 @@ function HistoryImport({ onDone, post, busy }: { onDone: () => void; post: (b: R
         </div>
       ) : null}
       <h3>Opening balances</h3>
-      <p className={styles.muted}>For contracts with no entries yet: start each one from the latest DealerCenter import (balance, late fees and other fees). Daily imports compare balances; they do not create transactions from balance changes.</p>
+      <p className={styles.muted}>For contracts with no entries yet: start each one from the latest account import (balance, late fees and other fees). Daily imports compare balances; they do not create transactions from balance changes.</p>
       <div className={styles.actions}>
         <button disabled={busy} onClick={() => void post({ action: "OPENING_BALANCES", dryRun: true })}>Check opening balances</button>
         <button disabled={busy} onClick={() => void post({ action: "OPENING_BALANCES", dryRun: false })}>Load opening balances</button>

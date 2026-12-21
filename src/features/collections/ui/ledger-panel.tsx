@@ -32,7 +32,7 @@ function clearPendingRequest(key: string) {
 const TYPES = ["PAYMENT", "LATE_FEE", "FEE", "LATE_FEE_WAIVER", "CREDIT", "ADJUSTMENT", "PAYMENT_REVERSAL", "RETURNED_PAYMENT", "PAYOFF", "SIDE_NOTE_PAYMENT", "REPO_EXPENSE", "SALE_PROCEEDS", "CHARGE_OFF", "RECOVERY", "OPENING_BALANCE"];
 const REVERSAL = new Set(["PAYMENT_REVERSAL", "RETURNED_PAYMENT"]);
 
-/** Account page: the shadow servicing ledger (spec 25). DealerCenter stays the official record in Release 1. */
+/** Account page: the shadow servicing ledger (spec 25). Existing financial authority is unchanged during parallel testing. */
 export function LedgerPanel({ d, l, part }: { d: AccountDetail; l: Ledger; part: "contract" | "schedule" | "entries" | "post" }) {
   const { busy, run, feedback } = useAccountAction(d.account.id);
   const [type, setType] = useState("PAYMENT");
@@ -44,11 +44,11 @@ export function LedgerPanel({ d, l, part }: { d: AccountDetail; l: Ledger; part:
   return (
     <Panel id={"ledger-" + part} title={{ contract: "Contract / balance", schedule: "Payment schedule", entries: "Ledger entries", post: "Record an entry" }[part]} open={false}>
       {feedback}
-      <p className={styles.notice}>Official record: <strong>{l.systemOfRecord === "DEALERCENTER" ? "DealerCenter" : l.systemOfRecord}</strong>. This is the app&apos;s own calculation, kept alongside so it can be checked against DealerCenter. Nothing here charges the customer or changes DealerCenter.</p>
+      <p className={styles.notice}>Official record: <strong>{l.systemOfRecord === "DEALERCENTER" ? "Existing financial system" : "Collections ledger"}</strong>. This is the app&apos;s own calculation, kept alongside so it can be checked against the source report. Recording an entry here does not debit the customer or update the existing system.</p>
       {!l.contract ? (
         l.canPost ? (
           <>
-            <p className={styles.muted}>No servicing contract yet. Stage 15&apos;s DealerCenter history import creates these; you can also enter one by hand to try it.</p>
+            <p className={styles.muted}>No servicing contract yet. Enter verified signed contract terms below, or import contract history. A manager must record the terms before the schedule and ledger are available.</p>
             <form className={styles.form} onSubmit={event => void run("CREATE_CONTRACT", formValues(event))}>
               <label>How it works<select name="calcMethod" value={method} onChange={e => setMethod(e.target.value)}><option value="FIXED_PAYMENT">Fixed payments (precomputed)</option><option value="SIMPLE_INTEREST">Simple interest (daily)</option></select></label>
               <label>Frequency<select name="frequency"><option value="WEEKLY">Weekly</option><option value="BIWEEKLY">Every 2 weeks</option><option value="SEMIMONTHLY">Twice a month</option><option value="MONTHLY">Monthly</option></select></label>
@@ -61,10 +61,10 @@ export function LedgerPanel({ d, l, part }: { d: AccountDetail; l: Ledger; part:
                 <label>APR (%)<input name="apr" inputMode="decimal" required /></label>
               </>}
               <label>Side note ($)<input name="sideNote" inputMode="decimal" /></label>
-              <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy}>Create shadow contract</button></div>
+              <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy}>Create servicing contract</button></div>
             </form>
           </>
-        ) : <p className={styles.muted}>No servicing contract yet.</p>
+        ) : <p className={styles.muted}>No servicing contract yet. Ask the Collections manager to record the signed terms before using the ledger or schedule.</p>
       ) : (
         <>
           {part === "contract" ? <>
@@ -97,7 +97,7 @@ export function LedgerPanel({ d, l, part }: { d: AccountDetail; l: Ledger; part:
             const eligible = latest.installments.filter(i => i.number > lastPaid);
             if (!eligible.length || l.state.paidOff || l.state.chargedOffCents > 0) return null;
             return <details><summary>Record approved due-date change</summary>
-              <p className={styles.muted}>Record approved changes already agreed in DealerCenter. This only revises the shadow schedule. Payment amounts and paid installments are not changed.</p>
+              <p className={styles.muted}>Record a documented, approved change. This revises the local servicing schedule only. Payment amounts and paid installments are not changed.</p>
               <form className={styles.form} onSubmit={event => {
                 const f = event.currentTarget, values = formValues(event);
                 if (busy) return;
@@ -140,9 +140,9 @@ export function LedgerPanel({ d, l, part }: { d: AccountDetail; l: Ledger; part:
               ) : type !== "CHARGE_OFF" ? <label>Amount ($){type === "ADJUSTMENT" ? " (minus = reduce)" : ""}<input name="amount" inputMode="decimal" required /></label> : null}
               <label>Effective date<input type="date" name="effectiveDate" /></label>
               <label>Source<select name="source"><option value="MANUAL">Manual</option><option value="CASH_DRAWER">Cash drawer</option><option value="ZELLE">Zelle</option><option value="MONEY_ORDER">Money order</option><option value="PROCESSOR">Processor</option></select></label>
-              <label>DealerCenter / source reference (recommended)<input name="referenceNumber" maxLength={80} /></label>
+              <label>Source transaction reference (recommended)<input name="referenceNumber" maxLength={80} /></label>
               <label className={styles.wide}>Memo (reason required for reversals, waivers, credits, adjustments, charge-offs)<input name="memo" /></label>
-              <div className={`${styles.actions} ${styles.wide}`}><button disabled={busy}>Record in shadow ledger</button><button type="button" disabled={busy} onClick={() => { if (window.confirm("Check the ledger entries first. Start a different request?")) { pendingEntry.current = null; clearPendingRequest(entryKey); } }}>Start different entry</button></div>
+              <div className={`${styles.actions} ${styles.wide}`}><button disabled={busy}>Record in servicing ledger</button><button type="button" disabled={busy} onClick={() => { if (window.confirm("Check the ledger entries first. Start a different request?")) { pendingEntry.current = null; clearPendingRequest(entryKey); } }}>Start different entry</button></div>
               <small className={styles.wide}>If the result is interrupted, retry with the same details. The original request reference is retained on this browser until confirmed.</small>
             </form>
           ) : <p className={styles.muted}>Only authorized staff can post entries.</p>}

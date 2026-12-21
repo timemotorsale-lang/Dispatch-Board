@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { AccountSummary } from "@/features/collections/ui/account-summary";
+import { AccountSummary, ServicingLedgerSummary } from "@/features/collections/ui/account-summary";
 import { MoneyPanel } from "@/features/collections/ui/account-workspace";
 import { ACCOUNT_VIEWS, financialDocumentSheetFrom } from "@/features/collections/ui/account-views";
 import { FinancialDocumentsScreen } from "@/features/collections/ui/financial-documents-screen";
@@ -10,10 +10,25 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 const detail = { account: { status: "REPO_REVIEW", paymentFrequency: "MONTHLY", amountDueCents: 0 }, insurance: null, snapshot: null };
 
 describe("Account overview financial context", () => {
+  it("shows the manager contract setup and collector requirement without inventing a balance", () => {
+    const manager = renderToStaticMarkup(<ServicingLedgerSummary ledger={{ systemOfRecord: "DEALERCENTER", canPost: true, contract: null }} onOpen={() => {}} />);
+    const collector = renderToStaticMarkup(<ServicingLedgerSummary ledger={{ systemOfRecord: "DEALERCENTER", canPost: false, contract: null }} onOpen={() => {}} />);
+    expect(manager).toContain("Set up contract");
+    expect(collector).toContain("Contract requirements");
+    expect(collector).not.toContain("Set up contract");
+    expect(manager).not.toMatch(/\$0\.00|dealercenter/i);
+  });
+  it("labels calculated amounts independently of imported facts and flags ledger exceptions", () => {
+    const ledger = { systemOfRecord: "DEALERCENTER", canPost: true, contract: { id: "synthetic" }, state: { asOf: "2026-12-20", totalBalanceCents: 12345, amountDueCents: 2000, pastDueCents: 1000, warnings: ["Review"] } } as unknown as Parameters<typeof ServicingLedgerSummary>[0]["ledger"];
+    const html = renderToStaticMarkup(<ServicingLedgerSummary ledger={ledger} onOpen={() => {}} />);
+    for (const text of ["Calculated balance", "$123.45", "$20.00", "$10.00", "parallel review, not payoff", "Ledger exceptions need review"]) expect(html).toContain(text);
+    expect(html).not.toMatch(/dealercenter/i);
+  });
   it("does not infer current payment status or zero balance from a missing snapshot", () => {
     const html = renderToStaticMarkup(<><AccountSummary d={detail} /><MoneyPanel d={detail} /></>);
     expect(html).toContain("Not reported");
-    expect(html).toContain("No DealerCenter snapshot");
+    expect(html).toContain("No imported account snapshot");
+    expect(html).not.toMatch(/dealercenter/i);
     expect(html).not.toContain("$0.00");
     expect(html).not.toContain(">Current<");
   });

@@ -26,7 +26,7 @@ describe("Collections risk worksheet rendering", () => {
   it("displays internal recovery activity with explicit financial authority limit for managers", () => {
     const html = renderToStaticMarkup(<CommandRiskScreen data={{ ...data, canImport: true, history: { ...emptyHistory, recovery: { rows: [], issue: "No partial trend is displayed." } } }} />);
     expect(html).toContain("Internal recovery activity");
-    expect(html).toContain("Not DealerCenter financials");
+    expect(html).toContain("Internal recovery evidence");
     expect(html).toContain("No partial trend is displayed.");
   });
   it("labels no history and never invents balance amounts", () => {

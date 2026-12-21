@@ -118,20 +118,20 @@ export async function saveRetailOnboarding(actor: AuthenticatedUser | null, inpu
     if (input.action === "PENDING") {
       const previous = await tx.collectionAccountEvent.findFirst({ where: eventsForDeal(org, deal.id, PENDING_TYPE), select: { id: true } });
       if (!previous) await recordAccountEvent(tx, { organizationId: org, type: PENDING_TYPE, userId: access.actor.id, reason, after: provenance });
-      return { ok: true, message: "Handoff recorded. Import the DealerCenter account before linking it; no balance or account was created." };
+      return { ok: true, message: "Handoff recorded. Import the source account before linking it; no balance or account was created." };
     }
     const [account, latest, accountAlreadyLinked] = await Promise.all([
       tx.collectionAccount.findFirst({ where: { id: accountId, organizationId: org }, select: accountSelect }), latestImport(tx, org),
       tx.collectionAccountEvent.findFirst({ where: { organizationId: org, type: LINK_TYPE, accountId }, select: { id: true } })
     ]);
-    if (!account || !latest) throw new CollectionsError("Select an account from this company's committed DealerCenter report.", 404);
-    if (account.version !== input.accountVersion) throw new CollectionsError("The DealerCenter account changed. Refresh and review it again.", 409);
+    if (!account || !latest) throw new CollectionsError("Select an account from this company's committed source report.", 404);
+    if (account.version !== input.accountVersion) throw new CollectionsError("The imported account changed. Refresh and review it again.", 409);
     const check = candidate(account, source, latest.id, Boolean(accountAlreadyLinked));
     if (!check.eligible) throw new CollectionsError(check.blocked!, 409);
     const changed = await tx.collectionAccount.updateMany({ where: { id: account.id, organizationId: org, version: account.version, customerId: account.customerId, vehicleId: account.vehicleId, archivedAt: null, closedStatus: null, missingFromImportAt: null, lastImportRunId: latest.id }, data: { customerId: source.customerId, vehicleId: source.vehicleId, suggestedCustomerId: null, version: { increment: 1 } } });
     if (changed.count !== 1) throw new CollectionsError("The account changed before confirmation. Refresh the handoff and retry.", 409);
     await recordAccountEvent(tx, { organizationId: org, accountId, type: LINK_TYPE, userId: access.actor.id, reason,
       before: { customerId: account.customerId, vehicleId: account.vehicleId }, after: { ...provenance, importRunId: latest.id, evidence: check.evidence } });
-    return { ok: true, message: "Retail deal linked to the existing DealerCenter account. Balances, payment terms, account type and servicing history were not changed." };
+    return { ok: true, message: "Retail deal linked to the existing imported account. Balances, payment terms, account type and servicing history were not changed." };
   });
 }

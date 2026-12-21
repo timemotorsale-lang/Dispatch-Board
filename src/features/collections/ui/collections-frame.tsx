@@ -5,7 +5,7 @@ import { BarChart3, Wallet, House, Inbox, Library, ListChecks, PhoneCall, Plug, 
 
 import { getCurrentUser } from "@/server/auth/current-user";
 
-import { resolveCollectionsMode } from "../config/flags";
+import { resolveCollectionsMode, resolveSendingMode } from "../config/flags";
 import { hasCollectionsPermission, type CollectionsPermission } from "../config/permissions";
 import styles from "./collections.module.css";
 
@@ -58,7 +58,7 @@ export async function CollectionsFrame({ section, title, description, actions, c
             })}
           </ul>
         </nav>
-        {mode === "REVIEW" && hasCollectionsPermission(user, "VIEW") ? <span className={styles.modePill} role="note" title="Only admins can open the full Collections workspace in Review mode. Customer messages are never sent in this mode.">Review mode · dry run</span> : null}
+        {mode !== "OFF" && hasCollectionsPermission(user, "VIEW") ? <span className={styles.modePill} role="note" title={`SMS: ${resolveSendingMode("SMS")}; email: ${resolveSendingMode("EMAIL")}. External execution and financial cutover remain restricted.`}>{mode === "REVIEW" ? "Manager review" : mode === "PILOT" ? "Staff pilot" : "Staff access"} · parallel testing</span> : null}
       </div>
       <header className={styles.pageHeader}>
         <div>

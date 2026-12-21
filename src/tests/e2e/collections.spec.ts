@@ -3,10 +3,8 @@
  * a real workflow (log contact, record promise, preview a dry-run text, save settings) and
  * the collector's restrictions.
  *
- * Needs the local Collections test database and a server started with
- * COLLECTIONS_MODULE=LIVE and COLLECTIONS_SMS_SENDING=DRY_RUN. See docs/COLLECTIONS_BUILD_LOG.md (Stage 11).
- *   npx tsx scripts/collections-e2e-fixture.ts
- *   RUN_COLLECTIONS_BROWSER=1 PLAYWRIGHT_SKIP_WEB_SERVER=1 PLAYWRIGHT_BASE_URL=http://127.0.0.1:3100 npx playwright test collections
+ * Needs a synthetic Collections fixture and a loopback server in PILOT/DRY_RUN.
+ * See docs/COLLECTIONS_PARALLEL_TESTING.md.
  */
 import { readFileSync } from "node:fs";
 
@@ -15,10 +13,19 @@ import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 
 test.skip(process.env.RUN_COLLECTIONS_BROWSER !== "1", "Requires the local Collections test database and fixture.");
 
+if (process.env.RUN_COLLECTIONS_BROWSER === "1") {
+  const url = new URL(process.env.PLAYWRIGHT_BASE_URL ?? "http://invalid");
+  if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port || url.port === "3000" || url.port !== process.env.COLLECTIONS_TEST_PORT || url.username || url.password || url.pathname !== "/" || url.search || url.hash || process.env.PLAYWRIGHT_SKIP_WEB_SERVER !== "1") {
+    throw new Error("Collections browser tests require an explicitly selected loopback fixture server on a non-default port.");
+  }
+}
+
 type Fixture = { organizationId: string; adminToken: string; collectorToken: string; accountId: string };
-const fixture = (): Fixture => JSON.parse(readFileSync("tmp/collections/browser-fixture.json", "utf8"));
+const fixture = (): Fixture => JSON.parse(readFileSync(process.env.COLLECTIONS_BROWSER_FIXTURE_PATH ?? "tmp/collections/browser-fixture.json", "utf8"));
 
 async function signedIn(context: BrowserContext, token: string, baseURL: string) {
+  const origin = new URL(baseURL).origin;
+  await context.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
   await context.addCookies([{ name: "dispatch-board-session", value: token, url: baseURL }]);
   // The app-wide "Start The Day" reminder isn't part of Collections; keep it out of the way (as other browser tests do).
   await context.route("**/api/coo-workbook/rhythm*", route => route.fulfill({ status: 503, json: { error: "Operating rhythm outside this Collections test." } }));
@@ -54,11 +61,11 @@ test.describe("Collections screens", () => {
   test("every screen loads, is accessible, and fits a phone", async ({ browser, baseURL }) => {
     test.setTimeout(300_000);
     const f = fixture();
-    const context = await browser.newContext();
+    const context = await browser.newContext({ serviceWorkers: "block" });
     await signedIn(context, f.adminToken, baseURL!);
     const page = await context.newPage();
     const errors = watchErrors(page);
-    await checkPage(page, "/collections", /^Good (morning|afternoon|evening)/, "home");
+    await checkPage(page, "/collections", "Collections Command Center", "home");
     await checkPage(page, "/collections/approvals", /decision|requests/i, "approvals");
     await checkPage(page, "/collections/queue", "Today's collections queue", "queue");
     await checkPage(page, "/collections/queue?tab=REPO", "Today's collections queue", "queue-repo");
@@ -68,7 +75,10 @@ test.describe("Collections screens", () => {
     await expect(page.getByText(/Last contact: No date \(never\)/)).toBeVisible();
     await checkPage(page, "/collections/accounts", /Accounts/, "accounts");
     await checkPage(page, `/collections/accounts/${f.accountId}`, /SAMPLE|Sample|FAKE|\w+/, "account");
-    for (const view of ["contact", "promises", "insurance", "recovery", "ledger", "details", "history"]) await checkPage(page, `/collections/accounts/${f.accountId}?view=${view}`, /\w+/, `account-${view}`);
+    for (const view of ["contact", "promises", "insurance", "recovery", "ledger", "details", "history", "documents"]) await checkPage(page, `/collections/accounts/${f.accountId}?view=${view}`, /\w+/, `account-${view}`);
+    await checkPage(page, `/collections/accounts/${f.accountId}/document-library`, "Document Library", "account-library");
+    await checkPage(page, "/collections/servicing", "Servicing workbench", "servicing");
+    await checkPage(page, "/collections/documents", "Document management", "document-management");
     await checkPage(page, "/collections/inbox", "Inbox", "inbox");
     await checkPage(page, "/collections/import", /Import/, "import");
     await checkPage(page, "/collections/dashboard", "Collections dashboard", "dashboard");
@@ -76,6 +86,8 @@ test.describe("Collections screens", () => {
     await checkPage(page, "/collections/playbook", "Collections playbook", "playbook");
     await checkPage(page, "/collections/integrations", "Integrations", "integrations");
     await checkPage(page, "/collections/reconciliation?filter=ALL", "Reconciliation", "reconciliation");
+    await checkPage(page, "/collections/forecast", "Payment schedule outlook", "forecast");
+    await checkPage(page, "/collections/settlement", "Settlement & deposits", "settlement");
     expect(errors).toEqual([]);
     await context.close();
   });
@@ -83,7 +95,7 @@ test.describe("Collections screens", () => {
   test("an admin works an account: contact, promise, dry-run text, settings", async ({ browser, baseURL }) => {
     test.setTimeout(180_000);
     const f = fixture();
-    const context = await browser.newContext();
+    const context = await browser.newContext({ serviceWorkers: "block" });
     await signedIn(context, f.adminToken, baseURL!);
     const page = await context.newPage();
     const errors = watchErrors(page);
@@ -91,24 +103,25 @@ test.describe("Collections screens", () => {
 
     await page.goto(`/collections/accounts/${f.accountId}`);
     await expect(page.getByLabel("Do this next")).toBeVisible();
-    await page.getByRole("button", { name: "Promise", exact: true }).click();
+    const actions = page.getByRole("group", { name: "Account actions" });
+    await actions.getByRole("button", { name: "Add promise", exact: true }).click();
     const promise = page.locator("#promise");
     await expect(page.getByRole("tab", { name: /Add promise/ })).toHaveAttribute("aria-selected", "true");
     await expect(page.getByRole("tabpanel", { name: "Record payment" })).toBeHidden();
     await promise.getByLabel("Amount ($)").first().fill("125");
-    await page.getByRole("button", { name: "Customer paid", exact: true }).click();
+    await actions.getByRole("button", { name: "Record payment", exact: true }).click();
     await expect(page.getByRole("tabpanel", { name: "Record payment" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Save promise" })).toBeHidden();
     await page.getByRole("tab", { name: /Payment plans/ }).click();
     await expect(page.getByRole("button", { name: "Save plan" })).toBeVisible();
-    await page.getByRole("button", { name: "Promise", exact: true }).click();
+    await actions.getByRole("button", { name: "Add promise", exact: true }).click();
     await expect(promise.getByLabel("Amount ($)").first()).toHaveValue("125");
     await promise.getByLabel("Promised date").fill(new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10));
     await promise.getByRole("button", { name: "Save promise" }).click();
     await expect(promise.getByRole("status")).toBeVisible();
     await expect(promise.getByText("$125.00").first()).toBeVisible();
 
-    await page.getByRole("tab", { name: "Contact and texts" }).click();
+    await page.getByRole("tablist", { name: "Account sections" }).getByRole("tab", { name: "Contact", exact: true }).click();
     const log = page.locator("#log");
     await expect(log).toBeVisible();
     await log.getByLabel("How").selectOption("EMAIL_OUT");
@@ -133,7 +146,7 @@ test.describe("Collections screens", () => {
     await expect(page.getByRole("status")).toContainText(/saved|Nothing changed/);
 
     await page.goto("/collections/dashboard");
-    const csv = await page.request.get("/api/collections/dashboard?format=csv&table=buckets");
+    const csv = await page.request.get("/api/collections/dashboard?format=csv&table=buckets", { maxRedirects: 0 });
     expect(csv.status()).toBe(200);
     expect(await csv.text()).toContain("Bucket,Accounts");
     expect(errors).toEqual([]);
@@ -143,12 +156,12 @@ test.describe("Collections screens", () => {
   test("a collector can work accounts but not change settings or approve", async ({ browser, baseURL }) => {
     test.setTimeout(120_000);
     const f = fixture();
-    const context = await browser.newContext();
+    const context = await browser.newContext({ serviceWorkers: "block" });
     await signedIn(context, f.collectorToken, baseURL!);
     const page = await context.newPage();
     await page.goto("/collections/queue");
     await expect(page.getByRole("heading", { level: 1, name: "Today's collections queue" })).toBeVisible({ timeout: 30_000 });
-    expect((await page.request.get("/api/collections/settings")).status()).toBe(403);
+    expect((await page.request.get("/api/collections/settings", { maxRedirects: 0 })).status()).toBe(403);
     const menu = page.getByRole("navigation", { name: "Collections" });
     await expect(menu.getByRole("link", { name: "Queue" })).toBeVisible();
     await expect(menu.getByRole("link", { name: "Settings" })).toHaveCount(0);
@@ -166,8 +179,9 @@ test.describe("Collections screens", () => {
   });
 
   test("signed-out visitors and unsigned webhooks get nothing", async ({ request }) => {
-    expect((await request.get("/api/collections/queue")).status()).toBeGreaterThanOrEqual(401);
-    const hook = await request.post("/api/collections/sms/inbound", { headers: { "content-type": "application/x-www-form-urlencoded" }, data: "From=%2B16125550123&Body=STOP" });
-    expect(hook.status()).toBe(403);
+    expect((await request.get("/api/collections/queue", { maxRedirects: 0 })).status()).toBeGreaterThanOrEqual(401);
+    const hook = await request.post("/api/collections/sms/inbound", { maxRedirects: 0, headers: { "content-type": "application/x-www-form-urlencoded" }, data: "From=%2B16125550123&Body=STOP" });
+    // The live callback route is intentionally hidden until tenant-bound routing is approved.
+    expect(hook.status()).toBe(404);
   });
 });

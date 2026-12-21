@@ -16,7 +16,7 @@ export function RetailOnboardingScreen({ data }: { data: Data }) {
         <label>Find retail deal<input name="q" defaultValue={data.query} placeholder="Deal number, buyer or vehicle" /></label>
         <div className={styles.actions}><button type="submit">Search</button><Link href="/collections/onboarding" className={styles.button}>Clear</Link></div>
       </form>
-      <p>DealerCenter report: {data.asOf ? formatDay(data.asOf) : "No committed report"}. Handoffs do not create accounts or change balances.</p>
+      <p>account report: {data.asOf ? formatDay(data.asOf) : "No committed report"}. Handoffs do not create accounts or change balances.</p>
       <div className={styles.tableWrap}><table className={styles.table}>
         <thead><tr><th>Deal</th><th>Buyer / vehicle</th><th>Type</th><th>Handoff</th><th><span className="sr-only">Action</span></th></tr></thead>
         <tbody>{data.deals.map(d => <tr key={d.id}><td>{d.number}</td><td>{d.buyer}<br />{d.vehicle}</td><td>{pathwayLabel(d.pathway)}</td><td>{d.status}</td><td><Link href={url({ draft: d.id })} aria-current={selected?.id === d.id ? "page" : undefined}>Review deal {d.number}</Link></td></tr>)}</tbody>
@@ -32,15 +32,15 @@ export function RetailOnboardingScreen({ data }: { data: Data }) {
         {selected.pending && <p className={styles.notice} role="status">Pending handoff: {selected.pending}</p>}
         <form method="get" action="/collections/onboarding" className={styles.form}>
           <input type="hidden" name="draft" value={selected.id} /><input type="hidden" name="q" value={data.query} /><input type="hidden" name="page" value={data.page} />
-          <label>Find exact DealerCenter Account ID<input name="reference" defaultValue={data.reference} placeholder="Account ID from the report" /></label><button type="submit">Find account</button>
+          <label>Find exact External account ID<input name="reference" defaultValue={data.reference} placeholder="Account ID from the report" /></label><button type="submit">Find account</button>
         </form>
         {selected.candidates.filter(c => c.eligible).length > 1 && <p className={styles.warning}>More than one account matches the buyer and vehicle. Verify the exact contract reference against the signed agreement before selecting one.</p>}
         <div className={styles.tableWrap}><table className={styles.table}>
-          <thead><tr><th>DealerCenter account</th><th>Buyer / vehicle</th><th>Matching evidence</th><th>Next action</th></tr></thead>
+          <thead><tr><th>imported account</th><th>Buyer / vehicle</th><th>Matching evidence</th><th>Next action</th></tr></thead>
           <tbody>{selected.candidates.map(c => <tr key={c.id}><td>{c.reference}<br />Deal {c.dealNumber ?? "—"}<br />{formatDay(c.contractDate)}</td><td>{c.buyer}<br />{c.vehicle ?? ""}<br />{c.stock ? `Stock ${c.stock}` : ""}{c.vin ? ` VIN ${c.vin}` : ""}</td><td>{c.evidence || "No corroborating match"}{c.accountType !== (selected.pathway === "bhph" ? "BHPH" : "LEASE_TO_OWN") && <p>Account type differs. Review it separately on the account.</p>}</td><td>{c.eligible ? <details><summary>Confirm match</summary><RetailHandoffForm draftId={selected.id} draftRevision={selected.revision} sourceFingerprint={selected.sourceFingerprint} accountId={c.id} accountVersion={c.version} /></details> : c.blocked}</td></tr>)}</tbody>
         </table></div>
-        {!selected.candidates.length && <p>No imported account was found by vehicle or exact Account ID. Import the latest DealerCenter report and review again.</p>}
-        {selected.moreCandidates && <p>Showing the first 100 candidates. Search the exact DealerCenter Account ID to include it directly.</p>}
+        {!selected.candidates.length && <p>No imported account was found by vehicle or exact Account ID. Import the latest account report and review again.</p>}
+        {selected.moreCandidates && <p>Showing the first 100 candidates. Search the exact External account ID to include it directly.</p>}
         {!selected.pending && !selected.candidates.some(c => c.eligible) && <><h3>No verified account yet</h3><RetailHandoffForm draftId={selected.id} draftRevision={selected.revision} sourceFingerprint={selected.sourceFingerprint} /></>}
       </>}
     </section>}

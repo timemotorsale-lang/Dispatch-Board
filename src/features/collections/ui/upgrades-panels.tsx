@@ -55,7 +55,7 @@ export function ExtensionsAndFeesPanel({ d, u }: { d: AccountDetail; u: Upgrades
     <Panel id="extensions" title="Extensions, fees and credits">
       {feedback}
       <h3>Extension, deferral or due-date change</h3>
-      <p className={styles.muted}>Anyone working Collections can request one. The owner approves, then it&apos;s entered in DealerCenter (a board task reminds you) and marked applied here.</p>
+      <p className={styles.muted}>Anyone working Collections can request one. The owner approves, then it&apos;s entered in the source system (a board task reminds you) and marked applied here.</p>
       {u.extensions.length ? (
         <ul className={styles.timeline}>
           {u.extensions.map(e => (
@@ -85,7 +85,7 @@ export function ExtensionsAndFeesPanel({ d, u }: { d: AccountDetail; u: Upgrades
       </form>
 
       <h3>Fees and credits</h3>
-      <p className={styles.muted}>{u.adjustmentApprovalThresholdCents > 0 ? `Amounts over ${formatCents(u.adjustmentApprovalThresholdCents)} need the owner's approval.` : "Every fee and credit needs the owner's approval."} DealerCenter is still the official record: after approval, post it there and mark it posted; the next imports confirm it. Minnesota fee limits: ask your attorney.</p>
+      <p className={styles.muted}>{u.adjustmentApprovalThresholdCents > 0 ? `Amounts over ${formatCents(u.adjustmentApprovalThresholdCents)} need the owner's approval.` : "Every fee and credit needs the owner's approval."} During parallel testing, after approval record the transaction in the authoritative financial system and mark its posting evidence here; imports support reconciliation. Minnesota fee limits: ask your attorney.</p>
       {u.adjustments.length ? (
         <ul className={styles.timeline}>
           {u.adjustments.map(a => (

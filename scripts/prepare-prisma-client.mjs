@@ -5,14 +5,15 @@ import path from "node:path";
 const root = process.cwd();
 const prismaClientDir = path.join(root, "node_modules", ".prisma", "client");
 const prismaEngineName = "query_engine-windows.dll.node";
-const prismaCommand = process.platform === "win32" ? "npx.cmd" : "npx";
+const prismaCli = path.join(root, "node_modules", "prisma", "build", "index.js");
 
 function run(command, args) {
   return new Promise((resolve) => {
     const child = spawn(command, args, {
       cwd: root,
       stdio: ["ignore", "pipe", "pipe"],
-      shell: process.platform === "win32"
+      shell: false,
+      env: { ...process.env, CHECKPOINT_DISABLE: "1", PRISMA_HIDE_UPDATE_MESSAGE: "1", POWERSHELL_TELEMETRY_OPTOUT: "1" }
     });
     let stdout = "";
     let stderr = "";
@@ -54,14 +55,14 @@ async function wait(ms) {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-const validation = await run(prismaCommand, ["prisma", "validate"]);
+const validation = await run(process.execPath, [prismaCli, "validate"]);
 if (validation.code !== 0) {
   process.exit(validation.code);
 }
 
 const attempts = 2;
 for (let attempt = 1; attempt <= attempts; attempt += 1) {
-  const result = await run(prismaCommand, ["prisma", "generate"]);
+  const result = await run(process.execPath, [prismaCli, "generate"]);
   if (result.code === 0) {
     process.exit(0);
   }

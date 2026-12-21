@@ -13,7 +13,7 @@ const home: Awaited<ReturnType<typeof getHome>> = {
 describe("Collections home source readiness", () => {
   it("distinguishes an absent import from a verified zero, and links follow-up dates", () => {
     const html = renderToStaticMarkup(<HomeScreen h={home} />);
-    expect(html).toContain("No committed DealerCenter import");
+    expect(html).toContain("No committed account import");
     expect(html).not.toContain("No one is past due");
     expect(html).toContain("Follow-ups today (2)");
     expect(html).toContain("dateField=followup&amp;when=before_today");

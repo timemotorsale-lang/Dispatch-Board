@@ -4,7 +4,7 @@ import { parseBusinessDate } from "./money-dates";
 export const SOURCE_EVIDENCE_TYPES = ["DEALERCENTER_TRANSACTION", "PAYMENT_OR_SETTLEMENT_RECORD", "SIGNED_CONTRACT_OR_APPROVAL"] as const;
 export type SourceEvidenceType = typeof SOURCE_EVIDENCE_TYPES[number];
 export const SOURCE_EVIDENCE_LABELS: Record<SourceEvidenceType, string> = {
-  DEALERCENTER_TRANSACTION: "DealerCenter transaction history",
+  DEALERCENTER_TRANSACTION: "Imported transaction history",
   PAYMENT_OR_SETTLEMENT_RECORD: "Receipt / settlement record",
   SIGNED_CONTRACT_OR_APPROVAL: "Signed contract / approved adjustment"
 };

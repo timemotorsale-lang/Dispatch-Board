@@ -63,7 +63,7 @@ describe("retained staff financial review PDFs", () => {
       const saved = await generate(kind, token, transactionId);
       expect(saved.reused).toBe(false);
       const row = mocks.createDoc.mock.calls.at(-1)![0].data;
-      expect(row).toMatchObject({ id: saved.documentId, organizationId: "org-a", ownerId: account.id, ownerType: "COLLECTION_ACCOUNT", sensitivity: "RESTRICTED", documentType: FINANCIAL_DOCUMENT_TYPE, source: "GENERATED", retentionCategory: "FINANCIAL_RECORD", checksumSha256: sha(saved.bytes), classificationSnapshot: { kind, internalOnly: true, token, documentId: saved.documentId, sha256: sha(saved.bytes) } });
+      expect(row).toMatchObject({ id: saved.documentId, organizationId: "org-a", ownerId: account.id, ownerType: "COLLECTION_ACCOUNT", sensitivity: "RESTRICTED", documentType: FINANCIAL_DOCUMENT_TYPE, source: "GENERATED", retentionCategory: "FINANCIAL_RECORD", checksumSha256: sha(saved.bytes), classificationSnapshot: { kind, internalOnly: true, token, documentId: saved.documentId, sha256: sha(saved.bytes), renderVersion: 2 } });
       expect(row.versions.create).toMatchObject({ version: 1, id: row.currentVersionId, storageReference: row.storageReference, checksumSha256: row.checksumSha256 });
       expect(await readFile(join(root, row.storageReference.slice("local-private://".length)))).toEqual(Buffer.from(saved.bytes));
       expect((await PDFDocument.load(saved.bytes)).getTitle()).toContain("INTERNAL STAFF REVIEW");

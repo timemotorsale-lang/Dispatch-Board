@@ -25,7 +25,7 @@ export const OUTBOX_FIXTURES: Record<OutboxProvider, Fixture> = {
   EMAIL: { operation: "simulateEmail", input: { to: "test@example.test", subject: "Synthetic test", body: "No message sent." }, description: "Simulate email submission; no Resend request." },
 };
 
-export const OUTBOX_PROVIDER_LABELS: Record<OutboxProvider, string> = { PAYMENTS: "Payments", BANKRUPTCY: "Bankruptcy monitor", REASSIGNED_NUMBERS: "Reassigned number check", INSURANCE: "Insurance", GPS: "GPS device", MAIL: "Certified mail", REPO_NETWORK: "Recovery network", PHONE: "Phone", ESIGN: "E-signature", SKIP_TRACE: "Skip trace", DMS: "DealerCenter", SMS: "SMS", EMAIL: "Email" };
+export const OUTBOX_PROVIDER_LABELS: Record<OutboxProvider, string> = { PAYMENTS: "Payments", BANKRUPTCY: "Bankruptcy monitor", REASSIGNED_NUMBERS: "Reassigned number check", INSURANCE: "Insurance", GPS: "GPS device", MAIL: "Certified mail", REPO_NETWORK: "Recovery network", PHONE: "Phone", ESIGN: "E-signature", SKIP_TRACE: "Skip trace", DMS: "Source-system import", SMS: "SMS", EMAIL: "Email" };
 
 export function outboxProvider(value: unknown): value is OutboxProvider { return typeof value === "string" && OUTBOX_PROVIDERS.includes(value as OutboxProvider); }
 export function outboxScenario(value: unknown): value is OutboxScenario { return value === "STANDARD" || value === "RETRY_ONCE"; }

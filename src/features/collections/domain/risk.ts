@@ -87,14 +87,14 @@ export function nextBestAction(f: NextActionInput): NextAction {
   if (f.unreadTexts) return { action: "Reply to the customer's text", reason: `${f.unreadTexts} unread text${f.unreadTexts === 1 ? "" : "s"}`, urgency: "NOW" };
   if (f.starterDisabled && f.arrangementSinceDisable) return { action: "Re-enable the starter", reason: "A payment or arrangement came in after the disable", urgency: "NOW" };
   if (f.brokenPromiseDaysAgo !== null && f.brokenPromiseDaysAgo <= 14) return { action: "Call today", reason: `Promise broken ${f.brokenPromiseDaysAgo === 0 ? "today" : f.brokenPromiseDaysAgo === 1 ? "yesterday" : `${f.brokenPromiseDaysAgo} days ago`}${reach}`, urgency: "TODAY" };
-  if (f.reportedPaymentNotFound) return { action: "Check DealerCenter for the reported payment", reason: "The customer said they paid, but no import shows it", urgency: "TODAY" };
+  if (f.reportedPaymentNotFound) return { action: "Verify the reported payment against source evidence", reason: "The customer said they paid, but no import shows it", urgency: "TODAY" };
   if (f.promiseDueToday) return { action: "Watch for today's promised payment", reason: "A promise is due today", urgency: "TODAY" };
   if (f.followUpDue) return { action: "Review scheduled follow-up", reason: "A staff follow-up is due or overdue", urgency: "TODAY" };
   if (f.possibleSkip) return { action: "Work the skip-trace checklist", reason: "Possible skip: customer can't be reached", urgency: "TODAY" };
   if (f.repoInProgress) return { action: "Update the repo case", reason: "A repossession is in progress", urgency: "SOON" };
   if (f.disableEligible && !f.starterDisabled && !f.openPromise) return { action: "Review a starter disable", reason: `${f.daysPastDue} days past due with no promise${reach}`, urgency: "TODAY" };
   if (f.daysPastDue > 0 && !f.openPromise && (f.daysSinceContact === null || f.daysSinceContact >= 3)) return { action: "Call the customer", reason: f.daysSinceContact === null ? `${f.daysPastDue} days past due, never contacted` : `${f.daysPastDue} days past due, no contact in ${f.daysSinceContact} days`, urgency: "TODAY" };
-  if (f.insuranceImportProblem) return { action: "Review reported insurance status", reason: "DealerCenter reports an insurance issue; confirm the policy independently", urgency: "SOON" };
+  if (f.insuranceImportProblem) return { action: "Review reported insurance status", reason: "Imported data reports an insurance issue; confirm the policy independently", urgency: "SOON" };
   if (f.insuranceProblem) return { action: "Get proof of insurance", reason: "Insurance is expired, missing, expiring soon or not yet effective", urgency: "SOON" };
   if (f.daysPastDue > 0 && f.openPromise) return { action: "Follow up on the promise", reason: "Past due with an open promise", urgency: "SOON" };
   if (f.daysPastDue > 0) return { action: "Review the next follow-up", reason: "Past due, recently contacted and no open promise", urgency: "SOON" };

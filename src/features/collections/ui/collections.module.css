@@ -36,6 +36,8 @@
 .error { border-left: 4px solid #ba3636; padding: 10px 12px; background: #fff0ee; color: #7b2525; border-radius: 4px; }
 .warning { border-left: 4px solid #b36b00; padding: 10px 12px; background: #fff6e8; color: #6b4000; border-radius: 4px; }
 .freeze { border-left: 6px solid #6b1d9b; padding: 12px; background: #f6ecfc; color: #3d1060; border-radius: 4px; font-weight: 600; }
+/* Fieldsets otherwise inherit the min-content width of their scrollable tables. */
+.settlementFieldset { min-inline-size: 0; max-inline-size: 100%; box-sizing: border-box; }
 .tableWrap { width: 100%; overflow-x: auto; }
 .table { width: 100%; border-collapse: collapse; font-size: 14px; }
 .table th, .table td { text-align: left; padding: 8px; border-bottom: 1px solid var(--line, #d7e0ec); vertical-align: top; }

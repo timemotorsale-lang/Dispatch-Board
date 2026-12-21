@@ -1,6 +1,10 @@
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import { INTERNAL_DOCUMENT_NOTICE, type FinancialDocumentKind } from "../domain/financial-documents";
 
+// The rendered notice and source label changed. Keep old retained bytes immutable;
+// new previews and generation IDs must identify this renderer revision.
+export const INTERNAL_FINANCIAL_PDF_RENDER_VERSION = 2;
+
 export type InternalFinancialDocument = {
   kind: FinancialDocumentKind | "RETURN_EVIDENCE" | "ACCOUNT_FORMS"; title: string; accountName: string; accountRefs: string; externalAccountId: string; asOf: string;
   generatedAt: string; generationId: string; lines: string[];
@@ -56,7 +60,7 @@ export async function buildFinancialDocumentPdf(data: InternalFinancialDocument)
     y -= 4;
   };
   draw(`Account: ${data.accountName} | ${data.accountRefs || "No deal/stock recorded"}`);
-  draw(`${data.sourceLabel ?? "DealerCenter account"}: ${data.externalAccountId}`);
+  draw(`${data.sourceLabel ?? "Source account"}: ${data.externalAccountId}`);
   if ([data.accountName, data.accountRefs, data.externalAccountId, ...data.lines].some(v => /[^\x20-\x7e]/.test(v))) draw("Characters outside the print font are shown using their Unicode [U+...] notation. Verify original names and references in the account record.");
   for (const line of data.lines) draw(line);
   return doc.save();

@@ -38,7 +38,7 @@ export async function GET(_request: Request, context: { params: Promise<{ runId:
     const bytes = await readFile(path).catch(() => { throw unreadable(); });
     const checksum = createHash("sha256").update(bytes).digest("hex");
     if (checksum !== run.fileHash || checksum !== doc.checksumSha256) throw new CollectionsError("The original file failed its integrity check. Contact the system administrator.", 409);
-    const name = doc.fileName.replace(/[^a-zA-Z0-9._ -]/g, "_") || "dealercenter-report";
+    const name = doc.fileName.replace(/[^a-zA-Z0-9._ -]/g, "_") || "source-report";
     return new Response(new Uint8Array(bytes), { headers: {
       "cache-control": "private, no-store", "content-type": "application/octet-stream",
       "x-content-type-options": "nosniff", "content-disposition": `attachment; filename="${name}"`,

@@ -105,7 +105,7 @@ export function ShadowSealScreen({ data }: { data: Data }) {
   const unclassified = data.totals.some(row => ["IMPORT", "SYSTEM", "MANUAL"].includes(row.source) && (row.receivedCents || row.reversedCents));
   return <section className={styles.panel} aria-labelledby="seal-title">
     <h2 id="seal-title">{label}</h2>
-    <p className={styles.warning}>Sealing records a point-in-time shadow review only. It does not lock the ledger or certify deposits. Later activity, evidence or review revisions invalidate the seal. DealerCenter remains authoritative.</p>
+    <p className={styles.warning}>Sealing records a point-in-time shadow review only. It does not lock the ledger or certify deposits. Later activity, evidence or review revisions invalidate the seal. The existing financial system remains authoritative during parallel testing.</p>
     {unclassified && <p className={styles.warning}>Imported, manual and system entries have unverified settlement methods; their numerical review does not establish tender or bank settlement.</p>}
     <div className={styles.actions}>
       <span className={styles.chip}>{data.latest?.status === "MATCHED" && !data.stale ? "Daily totals matched" : "Daily review requires attention"}</span>

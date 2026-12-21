@@ -11,7 +11,7 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("Customer portal manager preparation (no ac
   let accountId: string, customerId: string;
   beforeAll(async () => {
     ctx = await createCollectionsTestOrg(); other = await createCollectionsTestOrg();
-    const customer = await prisma.customer.create({ data: { organizationId: ctx.organizationId, customerNumber: "portal-customer", displayName: "Portal Test Customer", phoneNumber: "(612) 555-0100", email: "portal@example.test" } });
+    const customer = await prisma.customer.create({ data: { organizationId: ctx.organizationId, customerNumber: "portal-customer", displayName: "Portal Test Customer", phoneNumber: "+16125550100", email: "portal@example.test" } });
     customerId = customer.id;
     const account = await prisma.collectionAccount.create({ data: { organizationId: ctx.organizationId, externalAccountId: "PORTAL-001", buyerNameRaw: customer.displayName, customerId, primaryPhone: "+16125550100", primaryEmail: "portal@example.test", totalBalanceCents: 12345 } });
     accountId = account.id;
@@ -30,7 +30,7 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("Customer portal manager preparation (no ac
     expect(retry.id).toBe(first.id);
     expect((await load()).state).toBe("PREPARED");
     await expect(saveCustomerPortalPreparation(ctx.owner, { ...request, reference: "Different review 102" })).rejects.toThrow(/Another review/);
-    await prisma.customer.update({ where: { id: customerId }, data: { phoneNumber: "(612) 555-0101" } });
+    await prisma.customer.update({ where: { id: customerId }, data: { phoneNumber: "+16125550101" } });
     expect((await load()).state).toBe("REVIEW_AGAIN");
     await expect(saveCustomerPortalPreparation(ctx.owner, { ...request, previousId: first.id })).rejects.toThrow(/matching current contact/);
     const withdrawal = await saveCustomerPortalPreparation(ctx.owner, { ...request, action: "WITHDRAW", previousId: first.id, reference: "Verified contact changed" });

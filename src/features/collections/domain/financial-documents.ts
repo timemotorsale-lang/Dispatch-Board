@@ -2,7 +2,7 @@ import { addDays, parseBusinessDate } from "./money-dates";
 
 export const DOCUMENT_KINDS = ["STATEMENT", "PAYOFF_REVIEW", "PAYMENT_EVIDENCE"] as const;
 export type FinancialDocumentKind = (typeof DOCUMENT_KINDS)[number];
-export const INTERNAL_DOCUMENT_NOTICE = "INTERNAL STAFF REVIEW ONLY - NOT AN OFFICIAL DEALERCENTER DOCUMENT. Do not send to customers or use to take payment or release title.";
+export const INTERNAL_DOCUMENT_NOTICE = "INTERNAL STAFF REVIEW ONLY - NOT AN OFFICIAL FINANCIAL DOCUMENT. Do not send to customers or use to take payment or release title.";
 
 export type DocumentTransaction = {
   id: string; type: string; amountCents: number; effectiveDate: string; source: string;
@@ -29,7 +29,7 @@ export function isOpeningEvidence(transaction: DocumentTransaction) {
 /** Payment-history evidence only. A report of payment, balance decrease, or manual ledger entry cannot establish a receipt. */
 export function receiptBlockReason(transaction: DocumentTransaction, all: DocumentTransaction[], today: string) {
   if (!["PAYMENT", "PAYOFF"].includes(transaction.type)) return "This is not an imported payment.";
-  if (!isHistoryEvidence(transaction) || transaction.amountCents <= 0) return "An exact DealerCenter transaction reference is required.";
+  if (!isHistoryEvidence(transaction) || transaction.amountCents <= 0) return "An exact source transaction reference is required.";
   if (transaction.effectiveDate > today) return "This payment is future-dated.";
   if (all.some(t => t.reversesTransactionId === transaction.id)) return "A reversal or return exists for this payment.";
   if (all.some(t => t.id !== transaction.id && ["PAYMENT", "PAYOFF"].includes(t.type) && t.referenceNumber === transaction.referenceNumber)) return "The payment reference is ambiguous.";
@@ -44,9 +44,9 @@ export function balanceBlockReasons(input: {
 }) {
   const reasons: string[] = [];
   const { snapshot, state, reportDate, contractDate } = input;
-  if (!reportDate || !snapshot) reasons.push("No matching account snapshot in the selected committed DealerCenter report.");
+  if (!reportDate || !snapshot) reasons.push("No matching account snapshot in the selected committed source report.");
   if (input.reportHasErrors) reasons.push("The selected import has errors. Resolve them before generating this document.");
-  if (input.mustBeCurrent && reportDate !== input.today) reasons.push("Today's committed DealerCenter report is required for current estimates.");
+  if (input.mustBeCurrent && reportDate !== input.today) reasons.push("Today's committed source report is required for current estimates.");
   if (!state || !contractDate) reasons.push("A servicing contract and payment schedule are required.");
   if (!state || !snapshot || !reportDate || !contractDate) return reasons;
   if (contractDate > reportDate) reasons.push("The contract did not exist as of this report date.");
@@ -58,7 +58,7 @@ export function balanceBlockReasons(input: {
   if (input.periodStart && through.some(t => t.type === "OPENING_BALANCE" && t.effectiveDate >= input.periodStart!)) reasons.push("The opening balance falls inside this statement period. Choose a later month; earlier transaction history is unavailable.");
   if (state.warnings.length) reasons.push("The ledger has calculation warnings. Resolve the warnings on the ledger or reconciliation page.");
   if (state.chargedOffCents || state.unappliedCents) reasons.push("Charge-off or unapplied funds require separate financial review.");
-  if (Math.abs(state.totalBalanceCents - snapshot.totalBalanceCents) > 1 || Math.abs(state.amountDueCents - snapshot.amountDueCents) > 1 || state.daysPastDue !== snapshot.daysPastDue || Math.abs(state.lateFeesCents - snapshot.lateFeesCents) > 1) reasons.push("Shadow totals do not reconcile to the DealerCenter snapshot. Review the differences first.");
+  if (Math.abs(state.totalBalanceCents - snapshot.totalBalanceCents) > 1 || Math.abs(state.amountDueCents - snapshot.amountDueCents) > 1 || state.daysPastDue !== snapshot.daysPastDue || Math.abs(state.lateFeesCents - snapshot.lateFeesCents) > 1) reasons.push("Shadow totals do not reconcile to the source snapshot. Review the differences first.");
   return reasons;
 }
 

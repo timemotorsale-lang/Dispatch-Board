@@ -38,7 +38,7 @@ describe("DealerCenter posting evidence", () => {
   it("shows a manager-only evidence form and retains the actual saved statement", () => {
     const props = { accountId: "a", kind: "chargeoff" as const, recordId: "c", status: "APPROVED" };
     const approved = renderToStaticMarkup(<PostingEvidenceControl {...props} canVerify />);
-    expect(approved).toContain("DealerCenter reference");
+    expect(approved).toContain("Source reference");
     expect(approved).toContain("does not post a transaction");
     const collector = renderToStaticMarkup(<PostingEvidenceControl {...props} canVerify={false} />);
     expect(collector).toContain("Waiting for manager");

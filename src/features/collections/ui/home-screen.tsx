@@ -21,7 +21,7 @@ export function HomeScreen({ h }: { h: Home }) {
   const importedCount = (n: number) => noData && n === 0 ? "—" : n;
   return (
     <>
-      {noData && <p role="status" className={styles.muted}>No committed DealerCenter import. Portfolio balances and past-due counts are not yet verified.</p>}
+      {noData && <p role="status" className={styles.muted}>No committed account import. Portfolio balances and past-due counts are not yet verified.</p>}
       <ul className={styles.checklist} aria-label="Today's checklist">
         {h.checklist.map(c => {
           const Icon = c.state === "done" ? CircleCheck : c.state === "problem" ? CircleAlert : Clock;
@@ -51,7 +51,7 @@ export function HomeScreen({ h }: { h: Home }) {
                 <span className={`${styles.chip} ${r.daysPastDue >= 30 ? styles.chipDanger : styles.chipWarn}`}>{r.daysPastDue} days</span>
                 <span style={{ fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{formatCents(r.amountDueCents)}</span>
               </Link>
-            )) : <p className={styles.empty}>{noData ? "Import and confirm the DealerCenter report to populate this list." : "No past-due accounts in your call queue."}</p>}
+            )) : <p className={styles.empty}>{noData ? "Import and confirm the account report to populate this list." : "No past-due accounts in your call queue."}</p>}
           </div>
         </section>
 

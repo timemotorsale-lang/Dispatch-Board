@@ -164,7 +164,7 @@ export async function contractOpeningAction(actor: AuthenticatedUser | null, inp
         accountType: p.accountType, contractDate: dateOnly(p.terms.contractDate), identity: json(p.identity), terms: json(p.terms), schedule: json(p.installments), schedulePolicy: json(p.policy), confirmationHash: hash, createdByUserId: access.actor.id
       } });
       await recordAccountEvent(tx, { organizationId: org, type: "STANDALONE_CONTRACT_OPENED", userId: access.actor.id, after: { openingId: row.id, confirmationHash: hash, reference: row.reference, customerId: row.customerId, vehicleId: row.vehicleId }, reason: p.signedEvidence });
-      return { ok: true as const, openingId: row.id, message: "Independent signed contract and original schedule recorded. No DealerCenter balance or payment was changed." };
+      return { ok: true as const, openingId: row.id, message: "Independent signed contract and original schedule recorded. No authoritative balance or payment was changed." };
     }
     const openingId = short(input.openingId), row = await tx.collectionContractOpening.findFirst({ where: { organizationId: org, id: openingId } });
     if (!row) throw new CollectionsError("This contract opening is not available.", 404);

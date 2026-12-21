@@ -46,7 +46,7 @@ describe("standalone retained financial reviews", () => {
     expect(db.createDoc).not.toHaveBeenCalled();
     const first = await generate(review.payoff.token);
     const row = db.createDoc.mock.calls[0][0].data;
-    expect(row).toMatchObject({ id: first.documentId, ownerType: "COLLECTION_CONTRACT_OPENING", ownerId: opening.id, organizationId: "org-a", sensitivity: "RESTRICTED", source: "GENERATED", classificationSnapshot: { internalOnly: true, openingId: opening.id, documentId: first.documentId, kind: "PAYOFF_REVIEW" } });
+    expect(row).toMatchObject({ id: first.documentId, ownerType: "COLLECTION_CONTRACT_OPENING", ownerId: opening.id, organizationId: "org-a", sensitivity: "RESTRICTED", source: "GENERATED", classificationSnapshot: { internalOnly: true, openingId: opening.id, documentId: first.documentId, kind: "PAYOFF_REVIEW", renderVersion: 2 } });
     expect((await PDFDocument.load(first.bytes)).getTitle()).toContain("INTERNAL STAFF REVIEW");
     db.findDoc.mockResolvedValue({ ...row, versions: [row.versions.create] });
     expect(await generate(review.payoff.token)).toMatchObject({ bytes: first.bytes, documentId: first.documentId, reused: true });

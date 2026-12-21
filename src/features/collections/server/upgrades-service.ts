@@ -108,18 +108,18 @@ export async function upgradeAction(actor: AuthenticatedUser | null, accountId: 
         if (approve && !current.eligible && !text(input.overrideReason, 500)) throw new CollectionsError(`This request no longer meets the current extension rules: ${current.notes.join(" ")} Explain why you are approving it anyway.`);
         await tx.extensionRequest.update({ where: { id: r.id }, data: { status: approve ? "APPROVED" : "DECLINED", decidedByUserId: access.actor.id, decidedAt: new Date(), decisionReason: why, overrideReason: approve && !current.eligible ? text(input.overrideReason, 500) : null } });
         await event(approve ? "EXTENSION_APPROVED" : "EXTENSION_DECLINED", { requestId: r.id, eligibilityAtDecision: current }, why);
-        if (approve) await postTask(`extension:${r.id}`, `Post ${EXT_LABEL[r.type]} in DealerCenter`, `Approved ${EXT_LABEL[r.type]}: ${r.requestedTerms}${r.newDueDate ? ` (new due date ${toYmd(r.newDueDate)})` : ""}. Enter it in DealerCenter, then mark it applied in Collections.`);
-        return { ok: true as const, message: approve ? "Approved. A \"Post in DealerCenter\" task is on the board." : "Declined." };
+        if (approve) await postTask(`extension:${r.id}`, `Post ${EXT_LABEL[r.type]} in the authoritative financial record`, `Approved ${EXT_LABEL[r.type]}: ${r.requestedTerms}${r.newDueDate ? ` (new due date ${toYmd(r.newDueDate)})` : ""}. Record it in the authoritative financial record, then mark it applied in Collections.`);
+        return { ok: true as const, message: approve ? "Approved. A \"Post in the authoritative financial record\" task is on the board." : "Declined." };
       }
       case "MARK_EXTENSION_APPLIED": {
         const r = await tx.extensionRequest.findFirst({ where: { id: text(input.requestId, 100), accountId } });
         if (!r || !["APPROVED", "APPLIED"].includes(r.status)) throw new CollectionsError("Only an approved or previously applied request can be verified.", 409);
         await verify("extension", r.id);
-        if (r.status === "APPLIED") return { ok: true as const, message: "DealerCenter evidence recorded for the applied extension." };
+        if (r.status === "APPLIED") return { ok: true as const, message: "Source posting evidence recorded for the applied extension." };
         await tx.extensionRequest.update({ where: { id: r.id }, data: { status: "APPLIED", appliedAt: new Date(), appliedByUserId: access.actor.id } });
-        await closeTask(`extension:${r.id}`, "Posted in DealerCenter.");
+        await closeTask(`extension:${r.id}`, "Posted to the authoritative financial record.");
         await event("EXTENSION_APPLIED", { requestId: r.id });
-        return { ok: true as const, message: "Marked as applied in DealerCenter." };
+        return { ok: true as const, message: "Marked as applied in the authoritative financial record." };
       }
       case "CANCEL_EXTENSION": {
         const r = await tx.extensionRequest.findFirst({ where: { id: text(input.requestId, 100), accountId } });
@@ -166,7 +166,7 @@ export async function upgradeAction(actor: AuthenticatedUser | null, accountId: 
         const deficiency = deficiencyCents({ balanceAtRepoCents: balanceAtRepo, salePriceCents: sale, costsCents: Object.values(costs) });
         const row = await tx.collectionRecoveryOutcome.create({ data: { organizationId: org, accountId, repoCaseId: repoCase.id, balanceAtRepoCents: balanceAtRepo, salePriceCents: sale, repoCostCents: costs.repo, storageCostCents: costs.storage, auctionCostCents: costs.auction, otherCostCents: costs.other, deficiencyCents: deficiency, notes: text(input.notes, 2000), recordedByUserId: access.actor.id } });
         await event("RECOVERY_OUTCOME", { outcomeId: row.id, deficiencyCents: deficiency });
-        await postTask(`recovery:${row.id}`, "Post repo sale and costs in DealerCenter", `Sale ${formatCents(sale)}, costs ${formatCents(Object.values(costs).reduce((a, b) => a + b, 0))}, ${deficiency >= 0 ? `deficiency ${formatCents(deficiency)}` : `surplus ${formatCents(-deficiency)}`}. Check Minnesota notice requirements with your attorney before contacting the customer about a deficiency.`);
+        await postTask(`recovery:${row.id}`, "Post repo sale and costs in the authoritative financial record", `Sale ${formatCents(sale)}, costs ${formatCents(Object.values(costs).reduce((a, b) => a + b, 0))}, ${deficiency >= 0 ? `deficiency ${formatCents(deficiency)}` : `surplus ${formatCents(-deficiency)}`}. Check Minnesota notice requirements with your attorney before contacting the customer about a deficiency.`);
         return { ok: true as const, message: deficiency >= 0 ? `Saved. Deficiency: ${formatCents(deficiency)}. Check Minnesota notice rules with your attorney before asking the customer for it.` : `Saved. Surplus: ${formatCents(-deficiency)}. Check with your attorney about returning a surplus.` };
       }
       case "REQUEST_CHARGE_OFF": {
@@ -189,8 +189,8 @@ export async function upgradeAction(actor: AuthenticatedUser | null, accountId: 
         const why = reasonText(input.reason, 3);
         await tx.collectionChargeOff.update({ where: { id: row.id }, data: { status: approve ? "APPROVED" : "DECLINED", decidedByUserId: access.actor.id, decidedAt: new Date(), decisionReason: why } });
         await event(approve ? "CHARGE_OFF_APPROVED" : "CHARGE_OFF_DECLINED", { chargeOffId: row.id, amountCents: row.amountCents }, why);
-        if (approve) await postTask(`chargeoff:${row.id}`, "Post charge-off in DealerCenter", `Approved charge-off of ${formatCents(row.amountCents)}. Record it in DealerCenter. The account stays in Collections for recovery payments.`);
-        return { ok: true as const, message: approve ? "Charge-off approved. A \"Post in DealerCenter\" task is on the board; the account stays tracked for recovery." : "Declined." };
+        if (approve) await postTask(`chargeoff:${row.id}`, "Post charge-off in the authoritative financial record", `Approved charge-off of ${formatCents(row.amountCents)}. Record it in the authoritative financial record. The account stays in Collections for recovery payments.`);
+        return { ok: true as const, message: approve ? "Charge-off approved. A \"Post in the authoritative financial record\" task is on the board; the account stays tracked for recovery." : "Declined." };
       }
       case "RECORD_RECOVERY_PAYMENT": {
         const row = await tx.collectionChargeOff.findFirst({ where: { id: text(input.chargeOffId, 100), accountId, status: "APPROVED" } });
@@ -212,8 +212,8 @@ export async function upgradeAction(actor: AuthenticatedUser | null, accountId: 
         const payment = await tx.collectionRecoveryPayment.create({ data: { organizationId: org, chargeOffId: row.id, accountId, amountCents: amount, receivedDate: dateOnly(received), method, notes, recordedByUserId: access.actor.id } });
         await tx.collectionChargeOff.update({ where: { id: row.id }, data: { recoveredCents: { increment: amount } } });
         await event("RECOVERY_PAYMENT", { chargeOffId: row.id, paymentId: payment.id, amountCents: amount }, requestId);
-        await postTask(`recovery-payment:${payment.id}`, "Verify recovery payment in DealerCenter", `Recorded recovery payment of ${formatCents(amount)} on ${received}. Verify the payment and its authoritative posting in DealerCenter; do not post twice.`);
-        return { ok: true as const, message: `Recovery payment of ${formatCents(amount)} recorded. A DealerCenter verification task is on the board.` };
+        await postTask(`recovery-payment:${payment.id}`, "Verify recovery payment in the authoritative financial record", `Recorded recovery payment of ${formatCents(amount)} on ${received}. Verify the payment and its posting in the authoritative financial record; do not post twice.`);
+        return { ok: true as const, message: `Recovery payment of ${formatCents(amount)} recorded. A source verification task is on the board.` };
       }
 
       // ---------------- Fees and credits ----------------
@@ -227,8 +227,8 @@ export async function upgradeAction(actor: AuthenticatedUser | null, accountId: 
         const needsApproval = adjustmentNeedsApproval(amount, settings.adjustmentApprovalThresholdCents);
         const row = await tx.accountAdjustment.create({ data: { organizationId: org, accountId, type: type as AccountAdjustmentType, amountCents: amount, reason: reasonText(input.reason), documentId, enteredByUserId: access.actor.id, status: needsApproval ? "PENDING_APPROVAL" : "APPROVED", ...(needsApproval ? {} : { decidedByUserId: access.actor.id, decidedAt: new Date(), decisionReason: "Under the approval amount" }) } });
         await event("ADJUSTMENT_ADDED", { adjustmentId: row.id, type, amountCents: amount, status: row.status }, row.reason);
-        if (!needsApproval) await postTask(`adjustment:${row.id}`, `Post ${ADJ_LABEL[type]} in DealerCenter`, `${formatCents(amount)} ${ADJ_LABEL[type]}: ${row.reason}. Post it in DealerCenter, then mark it posted in Collections.`);
-        return { ok: true as const, message: needsApproval ? `Saved. The ${ADJ_LABEL[type]} waits for the owner's approval.` : `Saved and approved (under the approval amount). A "Post in DealerCenter" task is on the board.` };
+        if (!needsApproval) await postTask(`adjustment:${row.id}`, `Post ${ADJ_LABEL[type]} in the authoritative financial record`, `${formatCents(amount)} ${ADJ_LABEL[type]}: ${row.reason}. Post it in the authoritative financial record, then mark it posted in Collections.`);
+        return { ok: true as const, message: needsApproval ? `Saved. The ${ADJ_LABEL[type]} waits for the owner's approval.` : `Saved and approved (under the approval amount). A "Post in the authoritative financial record" task is on the board.` };
       }
       case "DECIDE_ADJUSTMENT": {
         const row = await tx.accountAdjustment.findFirst({ where: { id: text(input.adjustmentId, 100), accountId } });
@@ -239,19 +239,19 @@ export async function upgradeAction(actor: AuthenticatedUser | null, accountId: 
         const why = reasonText(input.reason, 3);
         await tx.accountAdjustment.update({ where: { id: row.id }, data: { status: approve ? "APPROVED" : "DECLINED", decidedByUserId: access.actor.id, decidedAt: new Date(), decisionReason: why } });
         await event(approve ? "ADJUSTMENT_APPROVED" : "ADJUSTMENT_DECLINED", { adjustmentId: row.id }, why);
-        if (approve) await postTask(`adjustment:${row.id}`, `Post ${ADJ_LABEL[row.type]} in DealerCenter`, `${formatCents(row.amountCents)} ${ADJ_LABEL[row.type]}: ${row.reason}. Post it in DealerCenter, then mark it posted in Collections.`);
-        return { ok: true as const, message: approve ? "Approved. A \"Post in DealerCenter\" task is on the board." : "Declined." };
+        if (approve) await postTask(`adjustment:${row.id}`, `Post ${ADJ_LABEL[row.type]} in the authoritative financial record`, `${formatCents(row.amountCents)} ${ADJ_LABEL[row.type]}: ${row.reason}. Post it in the authoritative financial record, then mark it posted in Collections.`);
+        return { ok: true as const, message: approve ? "Approved. A \"Post in the authoritative financial record\" task is on the board." : "Declined." };
       }
       case "MARK_ADJUSTMENT_POSTED": {
         const row = await tx.accountAdjustment.findFirst({ where: { id: text(input.adjustmentId, 100), accountId } });
         if (!row || !["APPROVED", "POSTED_IN_DMS", "CONFIRMED_BY_IMPORT", "NOT_FOUND_IN_IMPORT"].includes(row.status)) throw new CollectionsError("Only an approved or previously posted fee or credit can be verified.", 409);
         await verify("adjustment", row.id);
-        if (row.status !== "APPROVED") return { ok: true as const, message: "DealerCenter evidence recorded. Existing import status remains unchanged." };
+        if (row.status !== "APPROVED") return { ok: true as const, message: "Source posting evidence recorded. Existing import status remains unchanged." };
         const baseline = await latestBalances(tx, accountId);
         await tx.accountAdjustment.update({ where: { id: row.id }, data: { status: "POSTED_IN_DMS", postedAt: new Date(), postedByUserId: access.actor.id, baseline: baseline as unknown as Prisma.InputJsonValue } });
-        await closeTask(`adjustment:${row.id}`, "Posted in DealerCenter.");
+        await closeTask(`adjustment:${row.id}`, "Posted to the authoritative financial record.");
         await event("ADJUSTMENT_POSTED", { adjustmentId: row.id, baseline });
-        return { ok: true as const, message: `Marked as posted. It's confirmed automatically when a DealerCenter import shows it (flagged if not within ${settings.adjustmentConfirmationDays} days).` };
+        return { ok: true as const, message: `Marked as posted. It's confirmed automatically when a source import shows it (flagged if not within ${settings.adjustmentConfirmationDays} days).` };
       }
       case "CANCEL_ADJUSTMENT": {
         const row = await tx.accountAdjustment.findFirst({ where: { id: text(input.adjustmentId, 100), accountId } });
@@ -280,8 +280,8 @@ export async function upgradeAction(actor: AuthenticatedUser | null, accountId: 
           if (!(await tx.customerReportedPayment.findFirst({ where: { ...scope, status: "NOT_FOUND" }, select: { id: true } }))) throw new CollectionsError("This payment is no longer an import exception.", 409);
         } else throw new CollectionsError("Choose a supported verification record.");
         await verify(kind, id);
-        if (kind === "recovery" || kind === "chargeoff" || kind === "recovery-payment") await closeTask(kind + ":" + id, "Manager recorded DealerCenter posting evidence.");
-        return { ok: true as const, message: kind.endsWith("-review") ? "Review evidence saved. The import discrepancy remains open until reconciled against authoritative evidence." : "DealerCenter evidence saved; any matching open verification task was closed. No financial balances changed." };
+        if (kind === "recovery" || kind === "chargeoff" || kind === "recovery-payment") await closeTask(kind + ":" + id, "Manager recorded source posting evidence.");
+        return { ok: true as const, message: kind.endsWith("-review") ? "Review evidence saved. The import discrepancy remains open until reconciled against authoritative evidence." : "Source posting evidence saved; any matching open verification task was closed. No financial balances changed." };
       }
       default:
         throw new CollectionsError("Unknown action.");
@@ -334,10 +334,10 @@ export async function matchAdjustments(db: Db, organizationId: string, settings:
     if (!baseline || !adj.postedAt) continue;
     const later = await db.collectionAccountSnapshot.findFirst({ where: { accountId: adj.accountId, createdAt: { gt: adj.postedAt } }, orderBy: [{ asOfDate: "desc" }, { createdAt: "desc" }], select: { otherCents: true, lateCents: true, creditCents: true, totalBalanceCents: true } });
     if (later && adjustmentShowsInImport(adj.type as AdjustmentType, adj.amountCents, baseline, later)) {
-      await db.accountAdjustment.update({ where: { id: adj.id }, data: { status: "CONFIRMED_BY_IMPORT", resolvedAt: new Date(), resolutionNote: "Seen in a DealerCenter import" } });
+      await db.accountAdjustment.update({ where: { id: adj.id }, data: { status: "CONFIRMED_BY_IMPORT", resolvedAt: new Date(), resolutionNote: "Seen in a source import" } });
       confirmed += 1;
     } else if (adjustmentOverdue(chicagoToday(adj.postedAt), today, settings.adjustmentConfirmationDays)) {
-      await db.accountAdjustment.update({ where: { id: adj.id }, data: { status: "NOT_FOUND_IN_IMPORT", resolvedAt: new Date(), resolutionNote: `Not seen in DealerCenter imports within ${settings.adjustmentConfirmationDays} days. Check DealerCenter.` } });
+      await db.accountAdjustment.update({ where: { id: adj.id }, data: { status: "NOT_FOUND_IN_IMPORT", resolvedAt: new Date(), resolutionNote: `Not seen in source imports within ${settings.adjustmentConfirmationDays} days. Check the authoritative financial record.` } });
       await db.collectionAccountEvent.create({ data: { organizationId, accountId: adj.accountId, type: "ADJUSTMENT_NOT_FOUND", after: { adjustmentId: adj.id } } });
       notFound += 1;
     }

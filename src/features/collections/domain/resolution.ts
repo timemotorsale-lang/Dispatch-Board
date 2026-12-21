@@ -102,16 +102,16 @@ export function resolveReportedPayment(input: {
   const later = relevant(input.snapshots, addDays(payment.reportedDate, 1), input.today);
   for (const snapshot of later) {
     const reduced = payment.baselineAmountDueCents !== null && payment.baselineAmountDueCents - snapshot.amountDueCents - (input.reservedCents ?? 0) >= payment.amountCents;
-    if (reduced) return { status: "CONFIRMED_BY_IMPORT", confirmationBasis: "AMOUNT_REDUCTION", evidenceDate: snapshot.asOfDate, note: `Confirmed by unallocated balance reduction in the DealerCenter import of ${snapshot.asOfDate}.` };
+    if (reduced) return { status: "CONFIRMED_BY_IMPORT", confirmationBasis: "AMOUNT_REDUCTION", evidenceDate: snapshot.asOfDate, note: `Confirmed by unallocated balance reduction in the source import of ${snapshot.asOfDate}.` };
   }
   if (input.allowDaysPastDue !== false && !input.reservedCents && payment.baselineDaysPastDue !== null) {
     const dpdImproved = later.find(s => s.daysPastDue < payment.baselineDaysPastDue!);
-    if (dpdImproved) return { status: "CONFIRMED_BY_IMPORT", confirmationBasis: "DPD_ONLY", evidenceDate: dpdImproved.asOfDate, note: `DealerCenter days past due improved on ${dpdImproved.asOfDate}; the reported amount was not independently verified.` };
+    if (dpdImproved) return { status: "CONFIRMED_BY_IMPORT", confirmationBasis: "DPD_ONLY", evidenceDate: dpdImproved.asOfDate, note: `Reported days past due improved on ${dpdImproved.asOfDate}; the reported amount was not independently verified.` };
   }
   if (daysBetween(payment.reportedDate, input.today) > input.windowDays) {
-    return { status: "NOT_FOUND", note: "Not seen in DealerCenter yet. Check it, and post it in DealerCenter if it was paid." };
+    return { status: "NOT_FOUND", note: "Not yet confirmed by source evidence. Verify the payment and ensure it is posted to the authoritative financial record if paid; do not duplicate it." };
   }
-  return { status: "PENDING_CONFIRMATION", note: "Waiting for a DealerCenter import to show it." };
+  return { status: "PENDING_CONFIRMATION", note: "Waiting for a source import to show it." };
 }
 
 type Credit = { fromDate: string; throughDate: string; cents: number };

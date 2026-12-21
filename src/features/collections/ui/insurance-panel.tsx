@@ -69,7 +69,7 @@ export function InsurancePanel({ d, part }: { d: AccountDetail; part: "policy" |
         {status === "NOT_STARTED" ? <p className={styles.warning}>This policy has not started. Confirm coverage for today before treating it as current.</p> : null}
         {ins && status !== "MISSING" && !ins.proofDocumentId ? <p className={styles.warning}>No proof attached. Use Add proof before asking a manager to verify coverage.</p> : null}
         {canVerify && !d.permissions?.isAdmin ? <p className={styles.muted}>Awaiting manager verification.</p> : null}
-        <p className={styles.muted}>DealerCenter report: {importedStatus || "No insurance status supplied"}{importedDate ? ` as of ${formatDay(importedDate)}` : ""}. Imported status is not verified proof.</p>
+        <p className={styles.muted}>account report: {importedStatus || "No insurance status supplied"}{importedDate ? ` as of ${formatDay(importedDate)}` : ""}. Imported status is not verified proof.</p>
         {importedDate && importedDate < chicagoToday() ? <p className={styles.muted}>This is an earlier report, not today&apos;s coverage confirmation.</p> : null}
         {importedProblem && ins?.status === "VERIFIED" && !["EXPIRED", "NOT_STARTED"].includes(status) ? <p className={styles.warning}>The imported report and verified Collections policy disagree. Review the source records before taking action.</p> : null}
       </div>

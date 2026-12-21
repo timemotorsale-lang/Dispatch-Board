@@ -16,8 +16,9 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("Retail to Collections onboarding (database
     await prisma.customer.create({ data: { id: customerId, organizationId: ctx.organizationId, customerNumber: customerId, displayName: "Alex Testerson" } });
     await prisma.vehicle.create({ data: { id: vehicleId, organizationId: ctx.organizationId, vehicleNumber: vehicleId, stockNumber: "TST101", stockNumberNormalized: "TST101", make: "Fakeco", model: "Sedan", year: 2012 } });
     for (const id of [draftId, otherDraftId]) {
-      await prisma.dealDeskDraft.create({ data: { id, organizationId: ctx.organizationId, ownerUserId: ctx.owner.id, customerId, customerName: "Alex Testerson", pathway: "bhph", vehicleReference: "2012 Fakeco Sedan TST101", status: "SOLD", snapshot: {} } });
+      await prisma.dealDeskDraft.create({ data: { id, organizationId: ctx.organizationId, ownerUserId: ctx.owner.id, customerId, customerName: "Alex Testerson", pathway: "bhph", vehicleReference: "2012 Fakeco Sedan TST101", status: "IN_PROGRESS", snapshot: {} } });
       await prisma.dealWorkflowContext.create({ data: { id: `${id}-context`, organizationId: ctx.organizationId, draftId: id, customerId, vehicleId, createdByUserId: ctx.owner.id } });
+      await prisma.dealDeskDraft.update({ where: { id }, data: { status: "SOLD" } });
     }
   });
 

@@ -1,17 +1,16 @@
 /**
  * Prepares a fake company for the Collections browser tests (src/tests/e2e/collections.spec.ts).
  *
- * SAFETY: refuses to run unless DATABASE_URL is a local database whose name contains
- * "collections" (the separate test copy). It never touches the real database.
+ * SAFETY: refuses to run unless DATABASE_URL names an explicitly marked local fixture.
  * Creates: a fake organization + location, an admin ("General Manager") and a collector
  * ("Collections" role), browser sessions for both, and imports the 30 fake sample accounts.
  * Writes the session tokens to tmp/collections/browser-fixture.json (git-ignored).
  *
- * Run: npx tsx scripts/collections-e2e-fixture.ts
+ * Run: node scripts/run-collections-parallel-test.mjs fixture
  */
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { prisma } from "@/server/db/client";
 import type { AuthenticatedUser } from "@/server/auth/store";
@@ -22,10 +21,12 @@ import { chicagoToday } from "@/features/collections/domain/money-dates";
 
 async function main() {
   const url = new URL(process.env.DATABASE_URL ?? "postgresql://missing/none");
-  if (!["127.0.0.1", "localhost"].includes(url.hostname) || !url.pathname.includes("collections")) {
-    throw new Error("Refusing to run: DATABASE_URL must be the local Collections test database.");
+  if (!["postgresql:", "postgres:"].includes(url.protocol) || !["127.0.0.1", "localhost"].includes(url.hostname) || !/^\/[a-z0-9_-]*collections[a-z0-9_-]*(test|fixture|verify)[a-z0-9_-]*$/i.test(url.pathname) || [...url.searchParams].some(([key, value]) => key !== "schema" || value !== "public")) {
+    throw new Error("Refusing to run: DATABASE_URL must name an explicitly marked local Collections fixture database.");
   }
-  process.env.COLLECTIONS_MODULE ||= "LIVE";
+  process.env.COLLECTIONS_MODULE = "PILOT";
+  process.env.COLLECTIONS_SMS_SENDING = "DRY_RUN";
+  process.env.COLLECTIONS_EMAIL_SENDING = "DRY_RUN";
   const suffix = randomUUID().slice(0, 8);
   const organizationId = `coll-e2e-org-${suffix}`;
   await prisma.organization.create({ data: { id: organizationId, name: `Collections browser test ${suffix}`, code: organizationId } });
@@ -47,9 +48,10 @@ async function main() {
   const preview = await previewCollectionsImport(owner, { fileName: "Active Accounts sample.csv", bytes, asOfDate: chicagoToday() });
   await afterImportCommitted(owner, await commitCollectionsImport(owner, preview.runId));
   const account = await prisma.collectionAccount.findFirstOrThrow({ where: { organizationId, externalAccountId: "FAKE-1017" } });
-  await prisma.collectionAccount.update({ where: { id: account.id }, data: { primaryPhone: `+1612${String(Math.floor(1_000_000 + Math.random() * 8_999_999))}`, assignedCollectorUserId: collector.id } });
-  mkdirSync("tmp/collections", { recursive: true });
-  writeFileSync("tmp/collections/browser-fixture.json", JSON.stringify({ organizationId, adminToken: admin.token, collectorToken: collector.token, accountId: account.id }, null, 2));
+  await prisma.collectionAccount.update({ where: { id: account.id }, data: { primaryPhone: "+16125550123", assignedCollectorUserId: collector.id } });
+  const fixturePath = process.env.COLLECTIONS_BROWSER_FIXTURE_PATH ?? "tmp/collections/browser-fixture.json";
+  mkdirSync(dirname(fixturePath), { recursive: true });
+  writeFileSync(fixturePath, JSON.stringify({ organizationId, adminToken: admin.token, collectorToken: collector.token, collectorId: collector.id, accountId: account.id }, null, 2));
   console.log(`Collections browser fixture ready (${organizationId}).`);
 }
 

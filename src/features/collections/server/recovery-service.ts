@@ -16,6 +16,7 @@ import { chicagoToday, formatCents, parseBusinessDate, parseMoneyToCents } from 
 import { collectionsAccess, recordAccountEvent, type CollectionsAccess } from "./access";
 import { findAccount, text } from "./account-service";
 import { recalculateAccounts } from "./account-state";
+import { ensureCollectionsBoardDay } from "./board-day";
 import { storeRestrictedDocument } from "./documents";
 import { gpsClientFor } from "./gps-client";
 import { buildLetterPdf, LETTER_TITLES, type LetterKey } from "./letter-pdf";
@@ -200,7 +201,7 @@ export async function recoveryAction(actor: AuthenticatedUser | null, accountId:
         if (outcome === "RETURNED_TO_INVENTORY") {
           if (!account.vehicleId) warnings.push("This account isn't linked to a dispatch board vehicle yet. Link it so the inventory task points to the right car.");
           const date = new Date(`${chicagoToday()}T00:00:00.000Z`);
-          const boardDay = await tx.boardDay.upsert({ where: { date }, update: {}, create: { date }, select: { id: true } });
+          const boardDay = await ensureCollectionsBoardDay(tx, date);
           const task = await tx.task.create({ data: {
             boardDayId: boardDay.id, title: `Repo returned to inventory: check in and recon${account.stockNumberRaw ? ` (stock ${account.stockNumberRaw})` : ""}`,
             description: `Recovered by ${TLC_VENDOR_NAME}. ${c.storageLocation ? `Storage: ${c.storageLocation}. ` : ""}${c.personalPropertyNotes ? `Personal property: ${c.personalPropertyNotes}. ` : ""}Collections account: /collections/accounts/${accountId}`,
@@ -212,7 +213,7 @@ export async function recoveryAction(actor: AuthenticatedUser | null, accountId:
         }
         await tx.repossessionCase.update({ where: { id: c.id }, data: { status: outcome, outcomeAt: new Date(), outcomeNotes: notes || null, inventoryTaskId, version: { increment: 1 } } });
         await event("REPO_OUTCOME", { status: c.status }, { status: outcome, caseId: c.id, inventoryTaskId }, notes);
-        const message = outcome === "REDEEMED" ? "Recorded as redeemed. The account goes back to its DealerCenter status; a re-enable task is created if the starter is disabled."
+        const message = outcome === "REDEEMED" ? "Recorded as redeemed. The account goes back to its imported status; a re-enable task is created if the starter is disabled."
           : outcome === "RETURNED_TO_INVENTORY" ? "Recorded. An inventory check-in task was added to the board." : "Recorded as sent to auction.";
         return done(message, { warnings });
       }

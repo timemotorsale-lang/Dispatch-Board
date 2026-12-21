@@ -15,6 +15,7 @@ import { chicagoDateTime, chicagoToday, dateOnly, toYmd } from "../domain/money-
 import type { CollectionsSettings } from "../domain/settings";
 import { effectiveInsuranceStatus, TASK_REASON_INFO, TASK_REASONS, wantedAccountTasks, type AccountTaskFacts, type TaskReason, type WantedTask } from "../domain/tasks";
 import { recordAccountEvent } from "./access";
+import { ensureCollectionsBoardDay } from "./board-day";
 
 type Db = Prisma.TransactionClient;
 
@@ -94,7 +95,7 @@ export async function transferOpenCollectionTasks(db: Db, organizationId: string
 
 async function boardDayFor(db: Db, ymd: string) {
   const date = dateOnly(ymd);
-  return db.boardDay.upsert({ where: { date }, update: {}, create: { date }, select: { id: true } });
+  return ensureCollectionsBoardDay(db, date);
 }
 
 /** Load everything wantedAccountTasks needs, for every account (or the given ones). */
@@ -305,7 +306,7 @@ export async function syncImportReminder(db: Db, organizationId: string, options
   const info = TASK_REASON_INFO.IMPORT_REMINDER;
   const task = await db.task.create({
     data: {
-      boardDayId: boardDay.id, title: info.title, description: `${info.why}\nIn DealerCenter, export Active Accounts, then upload it at /collections/import.`,
+      boardDayId: boardDay.id, title: info.title, description: `${info.why}\nExport Active Accounts from the source system, then upload it at /collections/import.`,
       assignedUserId: assignee, priority: info.priority, dueAt: chicagoDateTime(today, "12:00"), sourceType: "COLLECTIONS", workflowArea: "COLLECTIONS",
       templateSnapshot: { source: "COLLECTIONS", reason: "IMPORT_REMINDER", date: today }
     },

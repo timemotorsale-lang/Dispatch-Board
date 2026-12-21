@@ -145,7 +145,7 @@ export async function promiseAction(actor: AuthenticatedUser | null, accountId: 
         await runArrangementHooks(tx, access, accountId, "REPORTED_PAYMENT");
         await finish();
         const outside = method === "ZELLE" || method === "OTHER" || method === "CASH_AT_STORE";
-        return { ok: true as const, message: `Saved. It will be confirmed automatically when a DealerCenter import shows it.${outside ? " Reminder: post this payment in DealerCenter." : ""}` };
+        return { ok: true as const, message: `Saved. It will be confirmed automatically when a source import shows it.${outside ? " Reminder: ensure this payment is posted to the authoritative financial record." : ""}` };
       }
       case "CANCEL_REPORTED_PAYMENT": {
         const reported = await tx.customerReportedPayment.findFirst({ where: { id: text(input.reportedPaymentId, 100), accountId, status: { in: ["PENDING_CONFIRMATION", "NOT_FOUND"] } } });

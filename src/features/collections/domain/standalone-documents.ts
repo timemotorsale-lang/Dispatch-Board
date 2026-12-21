@@ -3,7 +3,7 @@ import { statementOpeningDate, statementPeriod } from "./financial-documents";
 import { replayLedger, type Installment, type LedgerState } from "./ledger";
 import { formatCents, parseBusinessDate } from "./money-dates";
 
-export const STANDALONE_NOTICE = "UNRECONCILED SHADOW EVIDENCE - NOT AN OFFICIAL STATEMENT, PAYOFF OR RECEIPT. Do not send, take payment or release title. DealerCenter remains authoritative.";
+export const STANDALONE_NOTICE = "UNRECONCILED SHADOW EVIDENCE - NOT AN OFFICIAL STATEMENT, PAYOFF OR RECEIPT. Do not send, take payment or release title. The existing financial source remains authoritative during parallel testing.";
 export const STANDALONE_DOCUMENT_KINDS = ["STATEMENT", "PAYOFF_REVIEW", "PAYMENT_EVIDENCE", "RETURN_EVIDENCE"] as const;
 export type StandaloneDocumentKind = (typeof STANDALONE_DOCUMENT_KINDS)[number];
 export type StandaloneDocument = { kind: StandaloneDocumentKind; title: string; asOf: string; lines: string[]; basis: Record<string, unknown> };
@@ -49,7 +49,7 @@ export function prepareStandaloneDocuments(terms: OpeningTerms, installments: In
   } : null;
   const payoff: StandaloneDocument | null = current && !payoffReasons.length ? {
     kind: "PAYOFF_REVIEW", title: "Remaining balance review", asOf: today,
-    lines: [`Calculated outstanding amount: ${amount(current)} as of ${today}.`, `Contract balance: ${formatCents(current.contractBalanceCents)}; side note: ${formatCents(current.sideNoteCents)}; ledger fees: ${formatCents(current.feesCents)}; ledger late fees: ${formatCents(current.lateFeesCents)}.`, ...(terms.calcMethod === "SIMPLE_INTEREST" ? [`Principal: ${formatCents(current.principalCents)}; calculated accrued interest: ${formatCents(current.accruedInterestCents)}.`] : []), "Not a binding good-through payoff; contract-specific discounts, taxes, penalties and other charges may differ. Signed fee disclosures are not extra posted ledger charges. Verify the actual amount in DealerCenter; this document cannot change contract or title status."], basis: { totalBalanceCents: current.totalBalanceCents }
+    lines: [`Calculated outstanding amount: ${amount(current)} as of ${today}.`, `Contract balance: ${formatCents(current.contractBalanceCents)}; side note: ${formatCents(current.sideNoteCents)}; ledger fees: ${formatCents(current.feesCents)}; ledger late fees: ${formatCents(current.lateFeesCents)}.`, ...(terms.calcMethod === "SIMPLE_INTEREST" ? [`Principal: ${formatCents(current.principalCents)}; calculated accrued interest: ${formatCents(current.accruedInterestCents)}.`] : []), "Not a binding good-through payoff; contract-specific discounts, taxes, penalties and other charges may differ. Signed fee disclosures are not extra posted ledger charges. Verify the official amount against the authoritative financial record; this document cannot change contract or title status."], basis: { totalBalanceCents: current.totalBalanceCents }
   } : null;
   const receipts = inPeriod.map(e => {
     const target = entries.find(p => p.id === e.reversesTransactionId);

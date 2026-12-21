@@ -24,7 +24,7 @@ export function AccountingDraftScreen({ data, today, invalidDate }: { data: Data
       <Link href={`/collections/daily-close?date=${data.date}`} className={styles.button}>Daily close</Link>
     </div>
     {invalidDate && <p role="alert" className={styles.warning}>Invalid or future date. Showing today.</p>}
-    <p className={styles.warning}>Internal shadow draft only. DealerCenter is the official financial source. These are proposed paired lines from recorded ledger activity, not proof of settlement, tax treatment, QuickBooks import or authorization to post.</p>
+    <p className={styles.warning}>Internal shadow draft only. The existing financial system remains authoritative. These are proposed paired lines from recorded ledger activity, not proof of settlement, tax treatment, QuickBooks import or authorization to post.</p>
     <section className={styles.panel}><h2>Accounting readiness</h2><div className={styles.actions}>
       <span>{data.entryCount} ledger entries</span><span>{data.categories.length - data.journal.unmapped.length} of {data.categories.length} categories mapped</span>
       <span className={`${styles.chip} ${data.closeMatched ? styles.chipGood : styles.chipWarn}`}>{data.closeMatched ? "Current daily review matched" : data.closeStale ? "Daily review stale" : "Daily review needed"}</span>

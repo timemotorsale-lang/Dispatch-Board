@@ -7,7 +7,7 @@ export default async function CollectionsImportPage() {
   const user = await requireCollectionsPage("IMPORT");
   const runs = await listCollectionsImports(user);
   return (
-    <CollectionsFrame section="import" title="Import DealerCenter accounts" description="Upload the Active Accounts export every morning. You'll see a preview before anything is saved.">
+    <CollectionsFrame section="import" title="Import imported accounts" description="Upload the Active Accounts export every morning. You'll see a preview before anything is saved.">
       <ImportScreen initialRuns={runs} />
     </CollectionsFrame>
   );

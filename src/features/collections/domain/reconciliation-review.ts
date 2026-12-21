@@ -56,7 +56,7 @@ export function parseReconciliationReview(input: Record<string, unknown>, today:
 /** A correction claim is an investigation status; only a verified fresh match permits closure. */
 export function assertReviewTransition(state: ReconciliationReviewState, status: ReconciliationComparisonStatus, fresh: boolean, previous: ReconciliationReviewState | null) {
   if (state === "MATCH_VERIFIED") {
-    if (status !== "MATCHED" || !fresh) throw new CollectionsError("A fresh DealerCenter report and matching shadow ledger are required to verify resolution. The difference remains open.", 409);
+    if (status !== "MATCHED" || !fresh) throw new CollectionsError("A fresh source report and matching shadow ledger are required to verify resolution. The difference remains open.", 409);
     if (!previous || previous === "MATCH_VERIFIED") throw new CollectionsError("There is no open reconciliation review to close.", 409);
   } else if (status === "MATCHED") {
     throw new CollectionsError("This account now matches. Verify resolution of the existing review after checking a fresh report.", 409);

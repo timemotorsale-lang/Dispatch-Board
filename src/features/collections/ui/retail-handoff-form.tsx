@@ -20,7 +20,7 @@ export function RetailHandoffForm({ draftId, draftRevision, sourceFingerprint, a
     } catch (err) { setError(err instanceof Error ? err.message : "Could not save the handoff."); }
     finally { setBusy(false); }
   }}>
-    <label>{accountId ? "Evidence reference / note" : "Handoff note"}<input name="reason" required minLength={5} maxLength={1000} placeholder={accountId ? "Reviewed signed agreement and DealerCenter account" : "Awaiting DealerCenter account/export"} /></label>
+    <label>{accountId ? "Evidence reference / note" : "Handoff note"}<input name="reason" required minLength={5} maxLength={1000} placeholder={accountId ? "Reviewed signed agreement and imported account" : "Awaiting imported account/export"} /></label>
     <label className={styles.check}><input name="confirmed" type="checkbox" required />{accountId ? "I verified both records represent the same contract." : "I reviewed the sold deal and it is awaiting import."}</label>
     <button className={styles.primary} disabled={busy} type="submit">{busy ? "Saving..." : accountId ? "Confirm retail handoff" : "Record pending handoff"}</button>
     {error && <p className={styles.error} role="alert">{error}</p>}

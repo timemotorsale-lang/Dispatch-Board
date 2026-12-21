@@ -96,7 +96,7 @@ export function MigrationReadinessScreen({ data }: { data: Data }) {
   }
   return <>
     <div className={styles.actions}><Link className={styles.button} href="/collections/reconciliation">Reconciliation and history import</Link><Link className={styles.button} href="/collections/cutover-readiness">Parallel-run readiness</Link></div>
-    <div className={styles.warning}>DealerCenter remains the financial source of truth. These reviews do not import records, certify balances, waive differences, or authorize cutover. Keep the complete original files in your approved private archive; the review stores the checksum and row comparisons, not the file or note contents.</div>
+    <div className={styles.warning}>The existing financial system remains authoritative. These reviews do not import records, certify balances, waive differences, or authorize cutover. Keep the complete original files in your approved private archive; the review stores the checksum and row comparisons, not the file or note contents.</div>
     <nav className={styles.tabbar} aria-label="Migration evidence sheets">
       {MIGRATION_KINDS.map(k => <button key={k} type="button" disabled={busy} aria-pressed={kind === k} aria-current={kind === k ? "page" : undefined} onClick={() => switchKind(k)}>{labels[k]} · {statusLabels[data.reviews.find(r => r.kind === k)!.status]}</button>)}
     </nav>
@@ -105,7 +105,7 @@ export function MigrationReadinessScreen({ data }: { data: Data }) {
       <p>{kind === "NOTES" ? "Inventory an export with account ID, note date, and stable note reference. Note text is not migrated or reviewed here." : kind === "PAYMENTS" ? "Use a complete transaction-history export with account ID, actual type, date, amount and unique source reference. No opening balance or inferred entry counts as full transaction history." : "Use a full contracts export with explicit calculation method, dates, terms and amounts. Compare with stored contract terms and initial/current schedule structure."}</p>
       <form onSubmit={e => void submit("PREVIEW", e)}>
         <fieldset disabled={busy} className={styles.form}>
-          <label>DealerCenter export<input key={kind} type="file" accept=".csv,.xlsx" required onChange={e => { setFile(e.target.files?.[0] ?? null); invalidate(); }} /></label>
+          <label>source export<input key={kind} type="file" accept=".csv,.xlsx" required onChange={e => { setFile(e.target.files?.[0] ?? null); invalidate(); }} /></label>
           <label>Report cutoff<input type="date" max={data.today} required value={through} onChange={e => { setThrough(e.target.value); invalidate(); }} /></label>
           <label>Record count from original report<input type="number" min={0} max={20000} step={1} required value={count} onChange={e => { setCount(e.target.value); invalidate(); }} /></label>
           <label>Private archive / report reference<input value={locator} minLength={5} maxLength={180} required onChange={e => { setLocator(e.target.value); invalidate(); }} placeholder="Archive ID or approved report reference" /></label>
@@ -129,7 +129,7 @@ export function MigrationReadinessScreen({ data }: { data: Data }) {
       {review.summary ? <>
         <p>{review.summary.fileName} · Through {review.summary.through} · Archive {review.summary.sourceLocator}</p>
         <p className={styles.muted}>Source SHA-256: {review.summary.sourceHash}</p>
-        {review.status === "STALE" ? <p className={styles.warning}>Underlying account/contract/ledger evidence changed. Saved results below are historical; preview the original or updated export again.</p> : <p className={styles.muted}>This review establishes only the compared file through its cutoff, not later transactions or completeness of the DealerCenter export itself.</p>}
+        {review.status === "STALE" ? <p className={styles.warning}>Underlying account/contract/ledger evidence changed. Saved results below are historical; preview the original or updated export again.</p> : <p className={styles.muted}>This review establishes only the compared file through its cutoff, not later transactions or completeness of the source export itself.</p>}
         <Comparison key={review.reviewId} summary={review.summary} />
         <form onSubmit={e => void submit("WITHDRAW", e)}>
           <label>Withdrawal reason<input value={reason} onChange={e => setReason(e.target.value)} required minLength={5} maxLength={1000} disabled={busy} /></label>

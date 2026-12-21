@@ -7,7 +7,7 @@ import { formatDay } from "@/features/collections/domain/account-ref";
 import { CollectionsFrame } from "@/features/collections/ui/collections-frame";
 import styles from "@/features/collections/ui/collections.module.css";
 
-const labels = { latest: "Latest DealerCenter report", standalone: "Open standalone contracts", prior: "Prior / missing import", exceptions: "Needs review" };
+const labels = { latest: "Latest account report", standalone: "Open standalone contracts", prior: "Prior / missing import", exceptions: "Needs review" };
 function summary(total: PortfolioTotals, hasSource = true) {
   if (!hasSource) return "No committed report";
   if (total.balanceCents === null) return "Balance unavailable";
@@ -29,8 +29,8 @@ export default async function PortfolioPage({ searchParams }: { searchParams: Pr
   const report = await getCollectionsPortfolio(user, filter, Number(value("page")), value("q"));
   const href = (f: PortfolioFilter, p = 1) => `/collections/portfolio?${new URLSearchParams({ filter: f, page: String(p), ...(report.search ? { q: report.search } : {}) })}`;
   return <CollectionsFrame section="servicing" title="Portfolio workbench" description="Review the imported portfolio and independent shadow contracts side by side, without combining balances." actions={<><Link href="/collections/servicing" className={styles.button}>Back to servicing</Link><Link href="/collections/openings" className={styles.button}>Open signed contract</Link></>}>
-    <p className={styles.muted}>DealerCenter remains the financial source of truth. Standalone balances are calculated from documented signed terms and payment evidence. Prior balances are historical and are not confirmed current receivables.</p>
-    {!report.reportDate ? <p className={styles.warning}>No committed DealerCenter Active Accounts report. Current imported balances are not available.</p> : report.reportDate !== report.asOf && <p className={styles.warning}>The latest report is dated {formatDay(report.reportDate)}. Imported balances and amounts due reflect that report, not today.</p>}
+    <p className={styles.muted}>The existing financial system remains authoritative. Standalone balances are calculated from documented signed terms and payment evidence. Prior balances are historical and are not confirmed current receivables.</p>
+    {!report.reportDate ? <p className={styles.warning}>No committed Active Accounts report. Current imported balances are not available.</p> : report.reportDate !== report.asOf && <p className={styles.warning}>The latest report is dated {formatDay(report.reportDate)}. Imported balances and amounts due reflect that report, not today.</p>}
     <section className={styles.kpis} aria-label="Separate portfolio totals">
       <Summary title={labels.latest} total={report.totals.latest} date={report.reportDate ? formatDay(report.reportDate) : "No report"} hasSource={Boolean(report.reportDate)} active={filter === "latest"} href={href("latest")}/>
       <Summary title={labels.standalone + " · shadow"} total={report.totals.standalone} date={formatDay(report.asOf)} active={filter === "standalone"} href={href("standalone")}/>
@@ -44,7 +44,7 @@ export default async function PortfolioPage({ searchParams }: { searchParams: Pr
         {row.issue && <div className={styles.muted}>{row.issue}</div>}
         {row.overlaps.length > 0 && <details><summary><span className={`${styles.badge} ${styles.badgeWarn}`}>Possible overlap ({row.overlaps.length})</span></summary>{row.overlaps.map(id => <div key={id}><Link href={row.source === "standalone" ? `/collections/accounts/${encodeURIComponent(id)}?view=ledger` : `/collections/openings?opening=${encodeURIComponent(id)}`}>Review related {row.source === "standalone" ? "imported account" : "opening"}</Link></div>)}</details>}
       </td></tr>)}
-    </tbody></table></div>{!report.rows.length && <p className={styles.empty}>{filter === "latest" && !report.reportDate ? "Import and confirm a DealerCenter report to see the imported portfolio." : "No records match this worksheet."}</p>}</section>
+    </tbody></table></div>{!report.rows.length && <p className={styles.empty}>{filter === "latest" && !report.reportDate ? "Import and confirm a account report to see the imported portfolio." : "No records match this worksheet."}</p>}</section>
     <div className={styles.actions}><span>{report.filtered} records · Page {report.page} of {report.pages}</span>{report.page > 1 && <Link href={href(filter, report.page - 1)}>Previous</Link>}{report.page < report.pages && <Link href={href(filter, report.page + 1)}>Next</Link>}</div>
   </CollectionsFrame>;
 }

@@ -21,6 +21,7 @@ import { chicagoClock, chicagoDateTime, chicagoToday, addDays, dateOnly, timeToM
 import type { CollectionsSettings } from "../domain/settings";
 import { effectiveInsuranceStatus, isDailyRunDue, summaryMessage } from "../domain/tasks";
 import { recalculateAccounts } from "./account-state";
+import { ensureCollectionsBoardDay } from "./board-day";
 import { resolveOutcomes, type ResolutionSummary } from "./promise-service";
 import { dispatchQueuedMessages, queueAutomaticMessages, type AutomaticMessageSummary } from "./messaging-service";
 import { saveRiskScores } from "./insights-service";
@@ -89,7 +90,7 @@ export async function writeDailyMetric(db: Db, organizationId: string, settings:
 
 async function postSummary(db: Db, now: Date, actorId: string | null, organizationId: string, message: string, metadata: Prisma.InputJsonValue) {
   const date = dateOnly(chicagoToday(now));
-  const boardDay = await db.boardDay.upsert({ where: { date }, update: {}, create: { date }, select: { id: true } });
+  const boardDay = await ensureCollectionsBoardDay(db, date);
   await db.activityEvent.create({ data: { boardDayId: boardDay.id, actorUserId: actorId, eventType: "COLLECTIONS_SUMMARY", message, metadata: { organizationId, ...(metadata as object) } } });
 }
 

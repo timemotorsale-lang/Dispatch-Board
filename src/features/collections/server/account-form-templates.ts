@@ -27,7 +27,7 @@ type LegalReview = { jurisdiction: "MN"; reviewer: string; reviewDate: string; r
 type Purpose = "INTERNAL" | "LEGAL_REVIEW_REQUIRED";
 const LANGUAGES = ["English", "Somali", "Spanish"];
 const FINANCIAL_KEYS: MergeKey[] = ["AS_OF_DATE", "NEXT_DUE_DATE", "AMOUNT_DUE"];
-const MERGE_NOTICE = "Internal staff review only. Not for customer delivery or signature. Any financial values come from the dated committed DealerCenter report, not a live balance.";
+const MERGE_NOTICE = "Internal staff review only. Not for customer delivery or signature. Any financial values come from the dated committed source report, not a live balance.";
 
 type Metadata = {
   schemaVersion: 1;
@@ -88,7 +88,7 @@ function mergeFields(input: unknown): MergeFields {
     return [name, key as MergeKey] as const;
   }).sort(([a], [b]) => a.localeCompare(b));
   const keys = entries.map(([, key]) => key);
-  if (keys.some(key => key === "NEXT_DUE_DATE" || key === "AMOUNT_DUE") && !keys.includes("AS_OF_DATE")) throw new CollectionsError("Financial merge fields require a mapped AS_OF_DATE field for the actual DealerCenter report date.");
+  if (keys.some(key => key === "NEXT_DUE_DATE" || key === "AMOUNT_DUE") && !keys.includes("AS_OF_DATE")) throw new CollectionsError("Financial merge fields require a mapped AS_OF_DATE field for the actual source report date.");
   return Object.fromEntries(entries);
 }
 
@@ -373,7 +373,7 @@ async function prepareMerge(db: Db, access: CollectionsAccess, accountId: string
       select: { id: true, asOfDate: true, amountDueCents: true, paymentDueDate: true, importRun: { select: { id: true, asOfDate: true, errorCount: true } } }
     });
     const reportDate = toYmd(snapshot?.asOfDate ?? null);
-    if (!snapshot || !reportDate || reportDate !== toYmd(snapshot.importRun.asOfDate) || snapshot.importRun.errorCount || account.missingFromImportAt) throw new CollectionsError("No usable committed DealerCenter report for this account. Refresh and verify the import before merging financial values.", 409);
+    if (!snapshot || !reportDate || reportDate !== toYmd(snapshot.importRun.asOfDate) || snapshot.importRun.errorCount || account.missingFromImportAt) throw new CollectionsError("No usable committed source report for this account. Refresh and verify the import before merging financial values.", 409);
     values.AS_OF_DATE = reportDate;
     values.NEXT_DUE_DATE = toYmd(snapshot.paymentDueDate);
     values.AMOUNT_DUE = snapshot.amountDueCents == null ? null : formatCents(snapshot.amountDueCents);

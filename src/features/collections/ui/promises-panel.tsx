@@ -27,7 +27,7 @@ function ImportedPaymentContext({ d }: { d: AccountDetail }) {
     <aside className={paymentStyles.context} aria-label="Imported financial context">
       <h3>Imported financial context</h3>
       {!s ? <p className={styles.muted}>No imported financial snapshot is available.</p> : <>
-        <p className={paymentStyles.source}>DealerCenter · as of {formatDay(s.asOfDate)}</p>
+        <p className={paymentStyles.source}>source system · as of {formatDay(s.asOfDate)}</p>
         {d.account.missingFromImportAt ? <p className={styles.warning}>Account missing from latest import. Values below are from its last available snapshot.</p> : null}
         <dl className={paymentStyles.summary}>
           <div><dt>Amount due</dt><dd>{importedMoney(s.amountDueCents)}</dd></div>
@@ -78,7 +78,7 @@ export function PromisesPanel({ d, sheet, onSheetChange, extensions }: { d: Acco
         <ul className={styles.timeline}>
           {d.openPromises.map((p: { id: string; amountCents: number; date: string; source: string; planId: string | null }) => (
             <li key={p.id}>
-              <strong>{formatCents(p.amountCents)}</strong> on {formatDay(p.date)} {p.source === "IMPORTED_FROM_DMS" ? <span className={styles.badge}>from DealerCenter</span> : p.planId ? <span className={styles.badge}>plan payment</span> : null}
+              <strong>{formatCents(p.amountCents)}</strong> on {formatDay(p.date)} {p.source === "IMPORTED_FROM_DMS" ? <span className={styles.badge}>from the source system</span> : p.planId ? <span className={styles.badge}>plan payment</span> : null}
               {!p.planId ? (
                 <details className={styles.paymentCancel}><summary>Cancel promise</summary><form className={styles.actions} onSubmit={event => void run("CANCEL_PROMISE", { promiseId: p.id, ...formValues(event) })}>
                   <label className={styles.srOnly} htmlFor={`cancel-${p.id}`}>Reason for cancelling</label>
@@ -155,7 +155,7 @@ export function PromisesPanel({ d, sheet, onSheetChange, extensions }: { d: Acco
         <label>Paid on<input type="date" name="paidDate" required /></label>
         <label>Reference / confirmation #<input name="referenceNumber" /></label>
         <label className={styles.wide}>Notes<input name="notes" /></label>
-        <p className={`${paymentStyles.source} ${styles.wide}`}>Later imports may confirm a report from balance or delinquency changes; that is not transaction-level posting verification. Remember to post Zelle and other outside payments in DealerCenter.</p>
+        <p className={`${paymentStyles.source} ${styles.wide}`}>Later imports may confirm a report from balance or delinquency changes; that is not transaction-level posting verification. Remember to post Zelle and other outside payments in the source system.</p>
         <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy}>Save reported payment</button></div>
       </form>
       </div>

@@ -10,7 +10,7 @@ import { INTERNAL_DOCUMENT_NOTICE } from "../domain/financial-documents";
 import { chicagoToday, dateOnly, formatCents, toYmd } from "../domain/money-dates";
 import { collectionsAccess, recordAccountEvent, type CollectionsAccess } from "./access";
 import { findAccount } from "./account-service";
-import { buildFinancialDocumentPdf } from "./financial-document-pdf";
+import { buildFinancialDocumentPdf, INTERNAL_FINANCIAL_PDF_RENDER_VERSION } from "./financial-document-pdf";
 import { lockLedgerContract } from "./ledger-service";
 import { lockShadowPostingWrites } from "./period-control";
 
@@ -78,17 +78,17 @@ async function prepare(db: Db, access: CollectionsAccess, accountId: string, kin
     });
     const usable = snapshot && toYmd(snapshot.asOfDate) === toYmd(snapshot.importRun.asOfDate) && !snapshot.importRun.errorCount;
     if (snapshot) sourceIds.push(snapshot.id, snapshot.importRun.id);
-    add("ACCOUNT_SUMMARY", "Account summary", "Local account and committed DealerCenter report", [
+    add("ACCOUNT_SUMMARY", "Account summary", "Local account and committed source report", [
       `Contract type: ${title(account.accountType)}. Local account status: ${title(account.status)}.`,
       `Contract date: ${label(toYmd(account.contractDate))}. Vehicle: ${label(account.vehicleDescriptionRaw)}.`,
       `Payment frequency: ${title(account.paymentFrequency)}.`,
-      `Import status: ${account.missingFromImportAt ? "Missing from the latest import; verify the account directly in DealerCenter." : "Check the report date before relying on any figures."}`,
+      `Import status: ${account.missingFromImportAt ? "Missing from the latest import; verify the account against the authoritative financial record." : "Check the report date before relying on any figures."}`,
       ...(usable ? [
-        `DealerCenter report date: ${toYmd(snapshot.asOfDate)}. Report ${snapshot.importRun.id}.`,
+        `Source report date: ${toYmd(snapshot.asOfDate)}. Report ${snapshot.importRun.id}.`,
         `Imported amount due: ${money(snapshot.amountDueCents)}. Imported remaining balance: ${money(snapshot.totalBalanceCents)}.`,
         `Imported scheduled payment: ${money(snapshot.paymentAmountCents)}. Due date: ${label(toYmd(snapshot.paymentDueDate))}. Days late: ${snapshot.daysPastDue}.`,
         "These are historical imported values, not a current amount to collect, payoff quote, or verified live balance."
-      ] : ["No reliable committed DealerCenter snapshot is available; the financial amounts are not supplied."]),
+      ] : ["No reliable committed source snapshot is available; the financial amounts are not supplied."]),
     ]);
   }
 
@@ -133,12 +133,12 @@ async function prepare(db: Db, access: CollectionsAccess, accountId: string, kin
     const describe = (t: typeof entries[number]) => `${toYmd(t.effectiveDate)}${toYmd(t.effectiveDate)! > today ? " (future effective)" : ""} | ${title(t.type)} | ${money(t.amountCents)} | ${title(t.source)} | Ref ${label(t.referenceNumber)} | Entry ${t.id} | Posted ${t.postedAt.toISOString()}${t.reversesTransactionId ? ` | Reverses ${t.reversesTransactionId}` : ""}`;
     if (all) add("LEDGER_HISTORY", "Shadow ledger history", "Local append-only ledger entries", [
       `Recorded entries: ${entries.length} (including future-effective, manual and imported entries).`,
-      "A local entry is not proof of settlement or complete DealerCenter history; no running balance or verified allocation is inferred.",
+      "A local entry is not proof of settlement or complete source history; no running balance or verified allocation is inferred.",
       ...entries.map(describe)
     ]);
     if (kinds.includes("REVERSED_TRANSACTION_HISTORY")) add("REVERSED_TRANSACTION_HISTORY", "Shadow reversals and returns", "Local append-only ledger reversal entries", [
       `Recorded reversals or returns: ${reversals.length}. The absence of an entry does not establish that no external reversal occurred.`,
-      "Confirm actual returns and reversed payments against DealerCenter and settlement evidence.",
+      "Confirm actual returns and reversed payments against source history and settlement evidence.",
       ...reversals.flatMap(t => {
         const original = t.reversesTransactionId ? originalById.get(t.reversesTransactionId) : null;
         return [describe(t), original ? `Linked original: ${original.id} | ${toYmd(original.effectiveDate)} | ${money(original.amountCents)} | Ref ${label(original.referenceNumber)}` : "Original transaction evidence is unavailable; investigate before relying on this reversal."];
@@ -147,7 +147,7 @@ async function prepare(db: Db, access: CollectionsAccess, accountId: string, kin
   }
 
   const identity = { accountId, accountName: account.buyerNameRaw, accountRefs: accountRefs(account), externalAccountId: account.externalAccountId };
-  const token = fingerprint({ version: TEMPLATE_VERSION, organizationId: scope.organizationId, actorId: access.actor.id, ...identity, forms, sourceIds });
+  const token = fingerprint({ version: TEMPLATE_VERSION, renderVersion: INTERNAL_FINANCIAL_PDF_RENDER_VERSION, organizationId: scope.organizationId, actorId: access.actor.id, ...identity, forms, sourceIds });
   return { identity, forms, token, today };
 }
 
@@ -204,7 +204,7 @@ export async function generateAccountForms(actor: AuthenticatedUser | null, acco
     // an unreachable private object; the deterministic scoped ID rewrites that object on retry.
     const stored = await adapter.writeObject({ bytes, documentId, organizationId: access.organizationId, expectedChecksumSha256: checksumSha256, contentType: "application/pdf", fileName, owner: { id: accountId, label: ownerLabel, type: "COLLECTION_ACCOUNT" } as never, version: 1 });
     if (stored.provider !== "LOCAL_PRIVATE" || !stored.reference.startsWith("local-private://") || stored.checksumSha256 !== checksumSha256 || stored.sizeBytes !== bytes.length) throw new CollectionsError("The document storage write could not be verified. Retry the reviewed packet.", 503);
-    const metadata = { templateVersion: TEMPLATE_VERSION, kinds, token: prepared.token, internalOnly: true, generatedAt };
+    const metadata = { templateVersion: TEMPLATE_VERSION, renderVersion: INTERNAL_FINANCIAL_PDF_RENDER_VERSION, kinds, token: prepared.token, internalOnly: true, generatedAt };
     const versionId = `${documentId}-v1`;
     await db.documentLibraryDocument.create({ data: {
       id: documentId, ...scope, ownerLabel, status: "RECEIVED", fileName: stored.fileName, contentType: "application/pdf", retentionCategory: "FINANCIAL_RECORD", storageProvider: "INTERNAL", storageReference: stored.reference, storageVersion: 1, currentVersionId: versionId, checksumSha256, sizeBytes: stored.sizeBytes, classificationSnapshot: metadata, createdByUserId: access.actor.id, updatedByUserId: access.actor.id,

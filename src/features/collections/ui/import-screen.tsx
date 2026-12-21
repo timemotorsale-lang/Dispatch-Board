@@ -45,7 +45,7 @@ export function ImportScreen({ initialRuns }: { initialRuns: ImportRunSummary[] 
 
   async function upload(event: FormEvent) {
     event.preventDefault();
-    if (!file) { setError("Choose the DealerCenter file first."); return; }
+    if (!file) { setError("Choose the account file first."); return; }
     setBusy(true); setError(""); setNotice(""); setPreview(null); setFilter("ALL"); setIssuePage(1);
     try {
       const form = new FormData();
@@ -70,7 +70,7 @@ export function ImportScreen({ initialRuns }: { initialRuns: ImportRunSummary[] 
     setBusy(true); setError("");
     try {
       const result = await readJson<{ created: number; updated: number; unchanged: number; needsReview: number; missing: number; dmsPromisesCreated: number }>(await fetch(`/api/collections/import/${preview.id}/commit`, { method: "POST" }));
-      setNotice(`Import saved. ${result.created} new, ${result.updated} updated, ${result.unchanged} unchanged. ${result.needsReview} need review, ${result.missing} not in this file, ${result.dmsPromisesCreated} promise date(s) from DealerCenter added.`);
+      setNotice(`Import saved. ${result.created} new, ${result.updated} updated, ${result.unchanged} unchanged. ${result.needsReview} need review, ${result.missing} not in this file, ${result.dmsPromisesCreated} promise date(s) from the source system added.`);
       setPreview(null); setFile(null);
       await loadRuns();
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
@@ -98,11 +98,11 @@ export function ImportScreen({ initialRuns }: { initialRuns: ImportRunSummary[] 
       {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
 
       <section className={styles.panel} aria-labelledby="upload-heading">
-        <h2 id="upload-heading">1. Upload today&apos;s DealerCenter file</h2>
-        <p className={styles.muted}>Export <strong>Active Accounts</strong> from DealerCenter as Excel or CSV. The <strong>All Customers</strong> report cannot update balances. Accounts change only after you review and confirm the import.</p>
+        <h2 id="upload-heading">1. Upload today&apos;s account file</h2>
+        <p className={styles.muted}>Export <strong>Active Accounts</strong> from the source system as Excel or CSV. The <strong>All Customers</strong> report cannot update balances. Accounts change only after you review and confirm the import.</p>
         <form className={styles.form} onSubmit={upload}>
           <label>
-            DealerCenter file
+            account file
             <input type="file" accept=".xlsx,.csv" onChange={event => setFile(event.target.files?.[0] ?? null)} />
           </label>
           <label>
@@ -119,11 +119,11 @@ export function ImportScreen({ initialRuns }: { initialRuns: ImportRunSummary[] 
       {preview ? (
         <section className={styles.panel} aria-labelledby="preview-heading">
           <h2 id="preview-heading">2. Check the preview: {preview.fileName}</h2>
-          <p className={styles.muted}>{preview.status === "FAILED" ? "This report cannot update Collections." : <>Data as of {formatDay(preview.asOfDate)}. Compare the account count and total balance with DealerCenter before confirming.</>}</p>
+          <p className={styles.muted}>{preview.status === "FAILED" ? "This report cannot update Collections." : <>Data as of {formatDay(preview.asOfDate)}. Compare the account count and total balance with the source report before confirming.</>}</p>
           {preview.errors.length ? (
             <div className={styles.warning} role="alert">
               <strong>Import blocked: {preview.errors.length} issue(s).</strong>{" "}
-              No accounts were changed. Correct these rows in DealerCenter, export the complete report again, and upload it for a new preview. Invalid rows and duplicate account IDs cannot update balances or mark accounts missing. Only use a complete, unfiltered Active Accounts export.
+              No accounts were changed. Correct these rows in the source system, export the complete report again, and upload it for a new preview. Invalid rows and duplicate account IDs cannot update balances or mark accounts missing. Only use a complete, unfiltered Active Accounts export.
               <ul>{preview.errors.slice((issuePage - 1) * 20, issuePage * 20).map((issue, i) => <li key={i}>{issue.message}</li>)}</ul>
               {preview.errors.length > 20 ? <div className={styles.actions}>
                 <button type="button" disabled={issuePage === 1} onClick={() => setIssuePage(p => p - 1)}>Previous issues</button>
@@ -153,7 +153,7 @@ export function ImportScreen({ initialRuns }: { initialRuns: ImportRunSummary[] 
               </div>
               {preview.missing.length ? (
                 <div className={styles.warning}>
-                  <strong>{preview.missing.length} account(s) are not in this file.</strong> They may be paid off, closed or repossessed in DealerCenter. They won&apos;t be deleted; after you confirm, they&apos;ll be listed under &quot;Not in latest import&quot; so you can confirm what happened.
+                  <strong>{preview.missing.length} account(s) are not in this file.</strong> They may be paid off, closed or repossessed in the source system. They won&apos;t be deleted; after you confirm, they&apos;ll be listed under &quot;Not in latest import&quot; so you can confirm what happened.
                   <ul>{preview.missing.slice(0, 15).map(item => <li key={item.id}>{item.buyerNameRaw}{item.dealNumber ? ` · Deal #${item.dealNumber}` : ""}</li>)}</ul>
                 </div>
               ) : null}
@@ -193,7 +193,7 @@ export function ImportScreen({ initialRuns }: { initialRuns: ImportRunSummary[] 
 
       <section className={styles.panel} aria-labelledby="history-heading">
         <h2 id="history-heading">Recent imports</h2>
-        {runs.length === 0 ? <p className={styles.empty}>No imports yet. Upload your first DealerCenter file above.</p> : (
+        {runs.length === 0 ? <p className={styles.empty}>No imports yet. Upload your first account file above.</p> : (
           <div className={styles.tableWrap}>
             <table className={styles.table}>
               <caption className={styles.srOnly}>Recent imports</caption>

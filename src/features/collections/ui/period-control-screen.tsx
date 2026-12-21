@@ -29,7 +29,7 @@ export function PeriodControlScreen({ data }: { data: Data }) {
       <strong className={cutoff ? styles.chipWarn : styles.chipGood}>{cutoff ? `Frozen through ${cutoff} (inclusive)` : "All posting dates open"}</strong>
       <p>{cutoff ? `New shadow postings dated ${addDays(cutoff, 1)} and later remain open. Earlier corrections require reopening; use the actual effective date supported by source evidence.` : "There is no historical posting freeze for this company."}</p>
       <p>Applies to internal ledger entries, schedule revisions, contract creation, shadow history imports and standalone openings, payments, returns, attachment and voids. Ledger policy changes require reopening all dates.</p>
-      <p className={styles.warning}>This is not an official financial period close. DealerCenter stays authoritative; normal Active Accounts uploads and evidence/reconciliation reviews are not frozen. A frozen period does not certify historical balances, match payment totals, or lock external systems.</p>
+      <p className={styles.warning}>This is not an official financial period close. The existing financial system stays authoritative; normal Active Accounts uploads and evidence/reconciliation reviews are not frozen. A frozen period does not certify historical balances, match payment totals, or lock external systems.</p>
     </section>
     <section className={styles.panel}>
       <h2>Change posting freeze</h2>

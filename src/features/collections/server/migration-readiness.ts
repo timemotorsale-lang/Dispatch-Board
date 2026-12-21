@@ -18,7 +18,7 @@ const MAX_LEDGER = 100_000;
 const VERSION = 1;
 const NOTES_PROFILE: ImportProfile = {
   key: "DEALERCENTER_HISTORY_NOTES",
-  label: "DealerCenter note inventory (account, date, reference)",
+  label: "Source note inventory (account, date, reference)",
   matchFields: ["externalAccountId"], allowRepeatedMatch: true,
   fields: [
     { field: "externalAccountId", columns: ["AccountId", "Account Id", "Account Number", "AcctId", "Account"], kind: "text", required: true },
@@ -125,7 +125,7 @@ async function parseFile(input: FileInput) {
     columnMap[field] = value.trim();
   }
   const profile = withColumnMap(base, columnMap);
-  const table = await readTable(input.bytes, fileName, profile).catch(() => { throw new CollectionsError("The source file could not be read. Choose a DealerCenter CSV or XLSX export."); });
+  const table = await readTable(input.bytes, fileName, profile).catch(() => { throw new CollectionsError("The source file could not be read. Choose a CSV or XLSX export."); });
   // No ambiguous header alias or duplicate mapping. The standard parser would otherwise select the first one.
   const normalize = normalizeHeader;
   const headers = table.headers.map(normalize), claimed = new Set<number>(), columns: Record<string, string> = {};

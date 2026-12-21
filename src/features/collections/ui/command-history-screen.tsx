@@ -27,7 +27,7 @@ export function CommandHistoryScreen({ data }: { data: CommandHistoryData }) {
       </div>
     </section>
     {recovery && <section className={`${styles.card2} ${styles.span2}`} aria-labelledby="command-recovery-trend">
-      <div className={styles.cardHead}><h2 id="command-recovery-trend">Internal recovery activity · six months</h2><span className={styles.badgeWarn}>Not DealerCenter financials</span>{recovery.rows.length > 0 && <CommandExportActions sheet="risk" table="recovery" />}</div>
+      <div className={styles.cardHead}><h2 id="command-recovery-trend">Internal recovery activity · six months</h2><span className={styles.badgeWarn}>Internal recovery evidence</span>{recovery.rows.length > 0 && <CommandExportActions sheet="risk" table="recovery" />}</div>
       <div className={styles.cardBody}>
         {recovery.issue && <p className={styles.warning}>{recovery.issue}</p>}
         {recovery.rows.length > 0 && <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th scope="col">Month</th><th scope="col" className={styles.num}>Sale records</th><th scope="col" className={styles.num}>Sale proceeds</th><th scope="col" className={styles.num}>Costs</th><th scope="col" className={styles.num}>Deficiency</th><th scope="col" className={styles.num}>Surplus</th><th scope="col" className={styles.num}>Approvals</th><th scope="col" className={styles.num}>Approved charge-off</th><th scope="col" className={styles.num}>Recovery records</th><th scope="col" className={styles.num}>Reported recovery</th></tr></thead>
@@ -36,7 +36,7 @@ export function CommandHistoryScreen({ data }: { data: CommandHistoryData }) {
             <td className={styles.num}>{count(r.approved.count)}{r.approved.issues ? <><br/><span className={styles.badgeWarn}>{count(r.approved.issues)} review</span></> : null}</td><td className={styles.num}>{formatCents(r.approved.cents)}</td>
             <td className={styles.num}>{count(r.recovery.count)}{r.recovery.issues ? <><br/><span className={styles.badgeWarn}>{count(r.recovery.issues)} review</span></> : null}</td><td className={styles.num}>{formatCents(r.recovery.cents)}</td></tr>)}</tbody>
         </table></div>}
-        <p className={styles.muted}>Internal repo sale recording month, charge-off approval month and reported recovery receipt month. A dash indicates no usable record amount, not a confirmed zero. These groups may overlap: do not sum them as realized losses or settled cash. DealerCenter remains authoritative.</p>
+        <p className={styles.muted}>Internal repo sale recording month, charge-off approval month and reported recovery receipt month. A dash indicates no usable record amount, not a confirmed zero. These groups may overlap: do not sum them as realized losses or settled cash. The existing financial system remains authoritative during parallel testing.</p>
       </div>
     </section>}
     <section className={`${styles.card2} ${styles.span2}`} aria-labelledby="command-risk-coverage">
@@ -45,7 +45,7 @@ export function CommandHistoryScreen({ data }: { data: CommandHistoryData }) {
         <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th scope="col">Analysis</th><th scope="col">Required source before releasing the metric</th></tr></thead><tbody>
           <tr><th scope="row">Static pool / vintage loss rates</th><td>Complete original booked contracts, including closed, paid off and charged-off accounts; original financed amounts and reconciled lifetime loss activity.</td></tr>
           <tr><th scope="row">First-payment default</th><td>Original contractual first due date and amount plus complete, verified payment allocations and returns through an approved observation cutoff.</td></tr>
-          <tr><th scope="row">Liquidation, charge-off and net loss trend</th><td>Reconciled DealerCenter sale, expense, charge-off and recovery transactions with effective dates and complete coverage.</td></tr>
+          <tr><th scope="row">Liquidation, charge-off and net loss trend</th><td>Reconciled source system sale, expense, charge-off and recovery transactions with effective dates and complete coverage.</td></tr>
         </tbody></table></div>
         {recovery && <div className={styles.actions} style={{ marginTop: 8 }}><Link href="/collections/migration-readiness">Review historical financial evidence</Link><Link href="/collections/reconciliation">Reconcile transactions</Link></div>}
       </div>

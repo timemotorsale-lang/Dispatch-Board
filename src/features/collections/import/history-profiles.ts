@@ -10,7 +10,7 @@ import type { ImportProfile } from "./profiles";
 
 export const HISTORY_CONTRACTS: ImportProfile = {
   key: "DEALERCENTER_HISTORY_CONTRACTS",
-  label: "DealerCenter contracts (for the servicing ledger)",
+  label: "Source contracts (for the servicing ledger)",
   matchFields: ["externalAccountId"],
   fields: [
     { field: "externalAccountId", columns: ["AccountId", "Account Id", "Account Number", "AcctId", "Account"], kind: "text", required: true },
@@ -31,7 +31,7 @@ export const HISTORY_CONTRACTS: ImportProfile = {
 
 export const HISTORY_PAYMENTS: ImportProfile = {
   key: "DEALERCENTER_HISTORY_PAYMENTS",
-  label: "DealerCenter payment history",
+  label: "Source payment history",
   matchFields: ["externalAccountId"],
   allowRepeatedMatch: true,
   fields: [

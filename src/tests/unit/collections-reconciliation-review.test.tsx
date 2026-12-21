@@ -35,7 +35,7 @@ describe("Controlled reconciliation exception reviews", () => {
   it("requires an actual fresh match and open review for closure", () => {
     expect(() => assertReviewTransition("CORRECTION_RECORDED", "DIFFERENT", false, "AWAITING_EVIDENCE")).not.toThrow();
     expect(() => assertReviewTransition("MATCH_VERIFIED", "DIFFERENT", true, "CORRECTION_RECORDED")).toThrow(/matching shadow ledger/);
-    expect(() => assertReviewTransition("MATCH_VERIFIED", "MATCHED", false, "CORRECTION_RECORDED")).toThrow(/fresh DealerCenter report/);
+    expect(() => assertReviewTransition("MATCH_VERIFIED", "MATCHED", false, "CORRECTION_RECORDED")).toThrow(/fresh source report/);
     expect(() => assertReviewTransition("MATCH_VERIFIED", "MATCHED", true, null)).toThrow(/no open/);
     expect(() => assertReviewTransition("MATCH_VERIFIED", "MATCHED", true, "CORRECTION_RECORDED")).not.toThrow();
   });

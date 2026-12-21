@@ -67,7 +67,7 @@ export function DashboardScreen({ data, kpis, canImport = false }: { data: Data;
         <button type="button" onClick={() => window.print()}>Print this page</button>
       </div>
 
-      {noData && <p role="status" className={styles.muted}>No committed DealerCenter report. Portfolio totals are not verified.</p>}
+      {noData && <p role="status" className={styles.muted}>No committed account report. Portfolio totals are not verified.</p>}
       <div className={styles.kpis} role="group" aria-label="Headline numbers">
         <Link className={`${styles.kpi} ${styles.kpiAccent}`} href="/collections/accounts"><strong>{noData && !t.totalAccounts ? "—" : t.totalAccounts}</strong><span>Accounts · {noData && !t.totalAccounts ? "—" : formatCents(t.totalBalanceCents)} balance</span></Link>
         <Link className={`${styles.kpi} ${styles.kpiDanger}`} href="/collections/queue?tab=PAST_DUE"><strong>{noData && !t.pastDueAccounts ? "—" : formatCents(t.pastDueAmountCents)}</strong><span>Past due · {t.pastDueAccounts} accounts</span></Link>

@@ -14,7 +14,7 @@ import { balanceBlockReasons, DOCUMENT_KINDS, receiptBlockReason, statementOpeni
 import { chicagoToday, dateOnly, formatCents, toYmd } from "../domain/money-dates";
 import { collectionsAccess, recordAccountEvent, type CollectionsAccess } from "./access";
 import { findAccount } from "./account-service";
-import { buildFinancialDocumentPdf } from "./financial-document-pdf";
+import { buildFinancialDocumentPdf, INTERNAL_FINANCIAL_PDF_RENDER_VERSION } from "./financial-document-pdf";
 import { loadLedger, lockLedgerContract } from "./ledger-service";
 import { loadCollectionsSettings } from "./settings-store";
 
@@ -22,7 +22,7 @@ type Db = Prisma.TransactionClient;
 type Prepared = { kind: FinancialDocumentKind; title: string; asOf: string; lines: string[]; basis: Record<string, unknown> };
 export const FINANCIAL_DOCUMENT_EVENT = "FINANCIAL_DOCUMENT_GENERATED";
 export const FINANCIAL_DOCUMENT_TYPE = "COLLECTIONS_INTERNAL_FINANCIAL_DOCUMENT";
-const RENDER_VERSION = 1;
+const RENDER_VERSION = INTERNAL_FINANCIAL_PDF_RENDER_VERSION;
 const MAX_PDF_BYTES = 10 * 1024 * 1024;
 
 const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
@@ -108,11 +108,11 @@ async function prepare(db: Db, access: CollectionsAccess, accountId: string, mon
         `Period: ${period.start} through ${statement.asOf} (latest committed report in selected month; not a statement beyond this date).`,
         `Report ID: ${statement.runId}. Snapshot ID: ${statement.snapshot.id}.`,
         `Calculated opening balance: ${formatCents(opening?.totalBalanceCents ?? 0)}${openingDate ? ` as of ${openingDate}` : " (contract began in this period)"}.`,
-        `Calculated closing balance: ${formatCents(statement.state.totalBalanceCents)}. DealerCenter balance: ${formatCents(statement.snapshot.totalBalanceCents)}.`,
-        `Amount due (DealerCenter): ${formatCents(statement.snapshot.amountDueCents)}. Next due date (DealerCenter): ${toYmd(statement.snapshot.paymentDueDate) ?? "not on file"}.`,
+        `Calculated closing balance: ${formatCents(statement.state.totalBalanceCents)}. Reported source balance: ${formatCents(statement.snapshot.totalBalanceCents)}.`,
+        `Amount due (source report): ${formatCents(statement.snapshot.amountDueCents)}. Next due date (source report): ${toYmd(statement.snapshot.paymentDueDate) ?? "not on file"}.`,
         `Transactions on the shadow ledger for the period (${rows.length}):`,
         ...rows.map(t => `${t.effectiveDate} | ${title(t.type)} | ${formatCents(t.amountCents)} | Ref ${t.referenceNumber ?? "opening balance evidence"}${statement.state!.reversed.includes(t.id) ? " | reversed as of report" : ""}${t.reversesTransactionId ? ` | reverses ${t.reversesTransactionId}` : ""}`),
-        "This is a reconciliation review, not an official statement or proof of completeness. Obtain official statements and payment options in DealerCenter."
+        "This is a reconciliation review, not an official statement or proof of completeness. Obtain official statements and payment options through the authoritative servicing process."
       ];
       statementDocument = { kind: "STATEMENT", title: "Monthly shadow statement review", asOf: statement.asOf, lines, basis: { month: period.month, importRunId: statement.runId, snapshotId: statement.snapshot.id, scheduleId: statement.scheduleId, openingCents: opening?.totalBalanceCents ?? 0, closingCents: statement.state.totalBalanceCents, transactionIds: rows.map(t => t.id) } };
     }
@@ -122,17 +122,17 @@ async function prepare(db: Db, access: CollectionsAccess, accountId: string, mon
     payoffDocument = { kind: "PAYOFF_REVIEW", title: "Payoff review - estimated remaining balance", asOf: payoff.asOf,
       lines: [
         `Review date: ${payoff.asOf}. No validity after this date. Not a binding payoff quote.`,
-        `Shadow remaining balance: ${formatCents(payoff.state.totalBalanceCents)}. DealerCenter balance: ${formatCents(payoff.snapshot.totalBalanceCents)}.`,
+        `Shadow remaining balance: ${formatCents(payoff.state.totalBalanceCents)}. Reported source balance: ${formatCents(payoff.snapshot.totalBalanceCents)}.`,
         `Contract balance: ${formatCents(payoff.state.contractBalanceCents)}; fees: ${formatCents(payoff.state.feesCents)}; late fees: ${formatCents(payoff.state.lateFeesCents)}; side note: ${formatCents(payoff.state.sideNoteCents)}.`,
         `Report ID: ${payoff.runId}. Snapshot ID: ${payoff.snapshot.id}.`,
         "The remaining balance is not necessarily the amount needed to pay off the account. Early payoff discounts, taxes, per-diem interest and other contract-specific terms have not been approved for this worksheet.",
-        "Obtain the authoritative good-through payoff quote from DealerCenter and follow the approved title/lien release workflow. This review cannot change the account status."
+        "Obtain a good-through payoff quote from the authoritative financial source and follow the approved title/lien release workflow. This review cannot change the account status."
       ], basis: { importRunId: payoff.runId, snapshotId: payoff.snapshot.id, scheduleId: payoff.scheduleId, totalBalanceCents: payoff.state.totalBalanceCents } };
   }
   const receipts = txs.filter(t => ["PAYMENT", "PAYOFF"].includes(t.type) && t.effectiveDate >= period.start && t.effectiveDate <= period.end).map(t => {
     const reason = receiptBlockReason(t, txs, today);
     const document: Prepared | null = reason ? null : { kind: "PAYMENT_EVIDENCE", title: "Imported payment evidence (staff receipt review)", asOf: t.effectiveDate,
-      lines: [`Payment date: ${t.effectiveDate}. Imported amount: ${formatCents(t.amountCents)}.`, `DealerCenter transaction reference: ${t.referenceNumber}.`, `Entry type: ${title(t.type)}. Ledger transaction ID: ${t.id}.`, "Source: imported DealerCenter payment history. No reversal or return is recorded against this entry in the shadow ledger at generation time. Dispatch Board did not process or receive these funds.", "Original payment allocation, settlement and official receipt must be confirmed in DealerCenter. No source-verified allocation is supplied by this document."],
+      lines: [`Payment date: ${t.effectiveDate}. Imported amount: ${formatCents(t.amountCents)}.`, `Source transaction reference: ${t.referenceNumber}.`, `Entry type: ${title(t.type)}. Ledger transaction ID: ${t.id}.`, "Source: imported payment history. No reversal or return is recorded against this entry in the shadow ledger at generation time. Dispatch Board did not process or receive these funds.", "Original payment allocation, settlement and official receipt must be confirmed against the authoritative financial record. No source-verified allocation is supplied by this document."],
       basis: { transactionId: t.id, reference: t.referenceNumber, amountCents: t.amountCents, effectiveDate: t.effectiveDate } };
     return { id: t.id, date: t.effectiveDate, amountCents: t.amountCents, reference: t.referenceNumber, reason, document };
   });

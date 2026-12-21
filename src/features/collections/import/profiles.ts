@@ -29,7 +29,7 @@ export type ImportProfile = {
 
 export const DEALERCENTER_ACTIVE_ACCOUNTS: ImportProfile = {
   key: "DEALERCENTER_ACTIVE_ACCOUNTS",
-  label: "DealerCenter Active Accounts",
+  label: "Active Accounts",
   matchFields: ["externalAccountId"],
   fields: [
     { field: "externalAccountId", columns: ["AccountId"], kind: "text", required: true },
@@ -68,7 +68,7 @@ export const DEALERCENTER_ACTIVE_ACCOUNTS: ImportProfile = {
  */
 export const DEALERCENTER_CONTACT_DETAILS: ImportProfile = {
   key: "DEALERCENTER_CONTACT_DETAILS",
-  label: "DealerCenter Contact & details (columns to be confirmed)",
+  label: "Source contact & details (columns to be confirmed)",
   matchFields: ["externalAccountId", "dealNumber"],
   fields: [
     { field: "externalAccountId", columns: ["AccountId"], kind: "text" },

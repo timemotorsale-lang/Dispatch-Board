@@ -32,6 +32,7 @@ export function formatWhen(value: string | null | undefined) {
 
 export function label(value: string | null | undefined) {
   if (!value) return "—";
-  const lower = value.replaceAll("_", " ").toLowerCase();
+  // Render vendor-specific persisted source codes neutrally without rewriting evidence.
+  const lower = value.replace(/\bDEALERCENTER\b|DEALERCENTER(?=_)/gi, "SOURCE_SYSTEM").replaceAll("_", " ").toLowerCase();
   return lower.charAt(0).toUpperCase() + lower.slice(1);
 }

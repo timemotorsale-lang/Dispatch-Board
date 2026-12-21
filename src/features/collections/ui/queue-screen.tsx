@@ -74,7 +74,7 @@ export function QueueScreen({ tab, counts, rows, totalRows, filters, lastImport,
     <>
       {!importedToday ? (
         <p className={styles.warning} role="status">
-          {lastImport ? `The latest DealerCenter data is from ${formatDay(lastImport.asOfDate)}.` : "No DealerCenter file has been imported yet."}{" "}
+          {lastImport ? `The latest imported account data is from ${formatDay(lastImport.asOfDate)}.` : "No account file has been imported yet."}{" "}
           {canImport ? <><Link href="/collections/import">Import today&apos;s file</Link> so the queue is up to date.</> : "Ask your Collections manager to import the latest file."}
         </p>
       ) : null}

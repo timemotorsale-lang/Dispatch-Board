@@ -44,7 +44,7 @@ export default async function CollectionsAccountPage({ params, searchParams }: P
     })();
   const log = typeof query.log === "string" ? (query.log === "1" ? "CALL_OUT" : query.log) : "";
   return (
-    <CollectionsFrame compact section="accounts" title={detail.customer?.displayName ?? detail.account.buyerNameRaw} description={[accountRefs(detail.account), detail.account.accountType === "BHPH" ? "BHPH" : "Lease-to-own", detail.account.vehicleDescriptionRaw ?? "Vehicle not listed", detail.snapshot?.asOfDate ? `DealerCenter as of ${formatDay(detail.snapshot.asOfDate)}` : "No DealerCenter snapshot"].filter(Boolean).join(" · ")}>
+    <CollectionsFrame compact section="accounts" title={detail.customer?.displayName ?? detail.account.buyerNameRaw} description={[accountRefs(detail.account), detail.account.accountType === "BHPH" ? "BHPH" : "Lease-to-own", detail.account.vehicleDescriptionRaw ?? "Vehicle not listed", detail.snapshot?.asOfDate ? `Imported account data as of ${formatDay(detail.snapshot.asOfDate)}` : "No imported account snapshot"].filter(Boolean).join(" · ")}>
       <AccountShell key={accountId} d={detail} u={upgrades} l={ledger} initialView={viewFrom(query)} initialLog={log} initialPaymentSheet={paymentSheetFrom(query.sheet)} initialSectionSheet={typeof query.sheet === "string" ? query.sheet : undefined} nav={nav} />
     </CollectionsFrame>
   );

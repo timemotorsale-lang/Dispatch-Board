@@ -22,7 +22,7 @@ export default async function CollectionsAccountsPage({ searchParams }: { search
     ? (await listEligibleCollectionsWorkers(prisma, access.organizationId)).map(({ id, name }) => ({ id, name }))
     : [];
   return (
-    <CollectionsFrame section="accounts" title="Accounts" description="Every DealerCenter account. Select several to change the type or assign a collector." actions={hasCollectionsPermission(user, "IMPORT") ? <Link href="/collections/onboarding" className={styles.button}>Retail handoff</Link> : undefined}>
+    <CollectionsFrame section="accounts" title="Accounts" description="All imported collection accounts. Select several to change the type or assign a collector." actions={hasCollectionsPermission(user, "IMPORT") ? <Link href="/collections/onboarding" className={styles.button}>Retail handoff</Link> : undefined}>
       <AccountsScreen data={data} query={{ q: value("q"), type: value("type"), status: value("status") }} collectors={collectors} canChangeType={hasCollectionsPermission(user, "CHANGE_ACCOUNT_TYPE")} canAssign={canAssign} />
     </CollectionsFrame>
   );

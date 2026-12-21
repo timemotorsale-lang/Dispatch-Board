@@ -102,7 +102,7 @@ async function loadExisting(db: Db, organizationId: string): Promise<ExistingAcc
 async function storeImportFile(organizationId: string, actorId: string, runId: string, fileName: string, bytes: Uint8Array) {
   if (!isStorageReady()) return null;
   const contentType = fileName.toLowerCase().endsWith(".csv") ? "text/csv" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-  const stored = await storeRestrictedDocument({ organizationId, actorId, ownerType: "COLLECTIONS_IMPORT", ownerId: runId, ownerLabel: "Collections · DealerCenter import", documentType: "COLLECTIONS_IMPORT_FILE", fileName, contentType, bytes });
+  const stored = await storeRestrictedDocument({ organizationId, actorId, ownerType: "COLLECTIONS_IMPORT", ownerId: runId, ownerLabel: "Collections · Source import", documentType: "COLLECTIONS_IMPORT_FILE", fileName, contentType, bytes });
   return stored.documentId;
 }
 
@@ -146,7 +146,7 @@ export async function previewCollectionsImport(
   try {
     table = await readTable(input.bytes, fileName, DEALERCENTER_ACTIVE_ACCOUNTS);
   } catch (error) {
-    throw new CollectionsError(error instanceof Error && error.message.startsWith("Upload a") ? error.message : "The file couldn't be read. Export it again from DealerCenter as .xlsx or .csv.");
+    throw new CollectionsError(error instanceof Error && error.message.startsWith("Upload a") ? error.message : "The file couldn't be read. Export it again from the source system as .xlsx or .csv.");
   }
   const parsed = parseTable(table, DEALERCENTER_ACTIVE_ACCOUNTS);
   const runId = randomUUID();
@@ -315,7 +315,7 @@ export async function commitCollectionsImport(actor: AuthenticatedUser | null, r
         if (row.change === "UPDATED" || current.missingFromImportAt) {
           result.updated += 1;
           await recordAccountEvent(tx, {
-            organizationId: access.organizationId, accountId, type: "IMPORT_UPDATED", reason: `DealerCenter import ${toYmd(asOf)}`,
+            organizationId: access.organizationId, accountId, type: "IMPORT_UPDATED", reason: `Source import ${toYmd(asOf)}`,
             before: { daysPastDue: current.daysPastDue, amountDueCents: current.amountDueCents, totalBalanceCents: current.totalBalanceCents, missingFromImportAt: current.missingFromImportAt },
             after: { daysPastDue: row.daysPastDue, amountDueCents: row.amountDueCents, totalBalanceCents: row.totalBalanceCents, changedFields: row.changedFields }
           });
@@ -359,7 +359,7 @@ export async function commitCollectionsImport(actor: AuthenticatedUser | null, r
       for (const account of toFlag) {
         if (!account.missingFromImportAt) {
           await tx.collectionAccount.update({ where: { id: account.id }, data: { missingFromImportAt: now, missingFromImportRunId: runId, version: { increment: 1 } } });
-          await recordAccountEvent(tx, { organizationId: access.organizationId, accountId: account.id, type: "NOT_IN_LATEST_IMPORT", reason: "Missing from the latest DealerCenter import. Confirm whether it was paid off, closed or repossessed.", after: { importRunId: runId } });
+          await recordAccountEvent(tx, { organizationId: access.organizationId, accountId: account.id, type: "NOT_IN_LATEST_IMPORT", reason: "Missing from the latest source import. Confirm whether it was paid off, closed or repossessed.", after: { importRunId: runId } });
         }
         result.missing += 1;
       }
@@ -372,7 +372,7 @@ export async function commitCollectionsImport(actor: AuthenticatedUser | null, r
       const next = statusFor(account, repoById.get(account.id) ?? null, states.get(account.id), settings);
       if (next.status !== account.status) {
         await tx.collectionAccount.update({ where: { id: account.id }, data: { status: next.status } });
-        await recordAccountEvent(tx, { organizationId: access.organizationId, accountId: account.id, type: "STATUS_CHANGE", before: { status: account.status }, after: { status: next.status }, reason: "DealerCenter import" });
+        await recordAccountEvent(tx, { organizationId: access.organizationId, accountId: account.id, type: "STATUS_CHANGE", before: { status: account.status }, after: { status: next.status }, reason: "Source import" });
       }
     }
 

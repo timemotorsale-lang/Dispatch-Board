@@ -54,13 +54,13 @@ export async function getHome(actor: AuthenticatedUser | null) {
   const reconciledToday = Boolean(reconSummary?.evidenceVersion === 2 && reconSummary.date === today && reconSummary.importRunId === lastImport?.id && reconSummary.fresh && reconSummary.complete && reconSummary.accounts && reconSummary.differences === 0);
   const checklist: Array<{ key: string; state: CheckState; text: string; href?: string }> = [
     importedToday
-      ? { key: "import", state: "done", text: "DealerCenter data is current for today" }
-      : { key: "import", state: reminderPassed ? "problem" : "waiting", text: canImport ? (reminderPassed ? "Today's DealerCenter file isn't imported yet" : "Import today's DealerCenter file") : "Waiting for your manager to import today's DealerCenter file", ...(canImport ? { href: "/collections/import" } : {}) },
+      ? { key: "import", state: "done", text: "Source data is current for today" }
+      : { key: "import", state: reminderPassed ? "problem" : "waiting", text: canImport ? (reminderPassed ? "Today's source file isn't imported yet" : "Import today's source file") : "Waiting for your manager to import today's source file", ...(canImport ? { href: "/collections/import" } : {}) },
     automationDone
       ? { key: "automation", state: "done", text: "Follow-ups and reminders are up to date" }
       : { key: "automation", state: runDue || importedToday ? "problem" : "waiting", text: importedToday ? "Imported data: follow-ups and reminders not yet verified" : runDue ? "The morning automations haven't run yet" : `Morning automations run at ${settings.automationRunTime}` },
     { key: "tasks", state: "done", text: `${openTasks} Collections task${openTasks === 1 ? "" : "s"} on the dispatch board` },
-    ...(isAdmin && lastImport ? [{ key: "recon", state: (reconciledToday ? "done" : "problem") as CheckState, text: reconciledToday ? "Every account reconciled to today's DealerCenter import" : "Today's complete reconciliation is not verified", href: "/collections/reconciliation" }] : [])
+    ...(isAdmin && lastImport ? [{ key: "recon", state: (reconciledToday ? "done" : "problem") as CheckState, text: reconciledToday ? "Every account reconciled to today's source import" : "Today's complete reconciliation is not verified", href: "/collections/reconciliation" }] : [])
   ];
 
   // Decisions: admins see what's waiting for them; collectors see the status of what they asked for.
@@ -138,8 +138,8 @@ export async function getApprovals(actor: AuthenticatedUser | null) {
   const items = [
     ...starter.map(s => row(s.action === "DISABLE" ? "Starter disable" : "Starter re-enable", "recovery", s.account, s.reason, s.status === "APPROVED" ? "Approved: do it in the portal" : "Waiting for approval", s.requestedAt)),
     ...repo.map(r => row("Repossession", "recovery", r.account, "Repo review", r.status === "APPROVED" ? "Approved: assign to TLC" : "Waiting for approval", r.createdAt)),
-    ...extensions.map(e => row(e.type === "DUE_DATE_CHANGE" ? "Due-date change" : e.type === "DEFERRAL" ? "Deferral" : "Extension", "promises", e.account, `${e.requestedTerms}${e.eligible ? "" : " (doesn't meet the rules)"}`, e.status === "APPROVED" ? "Approved: post in DealerCenter" : "Waiting for approval", e.createdAt)),
-    ...adjustments.map(a => row(a.type.endsWith("FEE") ? "Fee" : "Credit", "promises", a.account, a.reason, a.status === "PENDING_APPROVAL" ? "Waiting for approval" : a.status === "APPROVED" ? "Approved: post in DealerCenter" : "Not found in DealerCenter", a.createdAt, a.amountCents)),
+    ...extensions.map(e => row(e.type === "DUE_DATE_CHANGE" ? "Due-date change" : e.type === "DEFERRAL" ? "Deferral" : "Extension", "promises", e.account, `${e.requestedTerms}${e.eligible ? "" : " (doesn't meet the rules)"}`, e.status === "APPROVED" ? "Approved: post to authoritative ledger" : "Waiting for approval", e.createdAt)),
+    ...adjustments.map(a => row(a.type.endsWith("FEE") ? "Fee" : "Credit", "promises", a.account, a.reason, a.status === "PENDING_APPROVAL" ? "Waiting for approval" : a.status === "APPROVED" ? "Approved: post to authoritative ledger" : "Not confirmed by source evidence", a.createdAt, a.amountCents)),
     ...chargeOffs.map(c => row("Charge-off", "recovery", c.account, c.reason, "Waiting for approval", c.createdAt, c.amountCents)),
     ...skips.map(s => row("Possible skip", "recovery", s.account, (s.reasons as string[]).join("; "), "Confirm or dismiss", s.raisedAt))
   ].sort((a, b) => a.at.localeCompare(b.at));

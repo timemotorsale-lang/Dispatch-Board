@@ -19,7 +19,7 @@ export function ContractCompletionScreen({ data }: { data: Data }) {
   const [signedTermsReviewed, setTerms] = useState(false), [settlementReviewed, setCleared] = useState(false), [holdsReviewed, setHolds] = useState(false), [confirmed, setConfirmed] = useState(false), [busy, setBusy] = useState(false), [feedback, setFeedback] = useState("");
   const url = (source: CompletionSource, id?: string, page = 1, search = data.search) => `/collections/contract-completion?${new URLSearchParams({ source, ...(id ? { id } : {}), ...(page > 1 ? { page: String(page) } : {}), ...(search ? { search } : {}) })}`;
   return <>
-    <p className={styles.warning}>Internal evidence only. DealerCenter remains authoritative. A review here does not close an account, authorize a payoff quote, issue a paid-in-full letter, release title/lien, remove GPS, send a message or take payment.</p>
+    <p className={styles.warning}>Internal evidence only. The existing financial system remains authoritative during parallel testing. A review here does not close an account, authorize a payoff quote, issue a paid-in-full letter, release title/lien, remove GPS, send a message or take payment.</p>
     <nav className={styles.tabbar} aria-label="Contract completion sources">
       <Link href={url("IMPORTED", undefined, 1, "")} aria-current={data.source === "IMPORTED" ? "page" : undefined}>Imported accounts</Link>
       <Link href={url("STANDALONE", undefined, 1, "")} aria-current={data.source === "STANDALONE" ? "page" : undefined}>Standalone contracts</Link>

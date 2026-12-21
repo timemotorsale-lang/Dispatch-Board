@@ -22,7 +22,7 @@ describe("staff-only financial document evidence", () => {
   });
   it("requires a matching report, current date and verified transaction evidence for a balance review", () => {
     expect(balanceBlockReasons(basis)).toEqual([]);
-    expect(balanceBlockReasons({ ...basis, snapshot: null })).toContain("No matching account snapshot in the selected committed DealerCenter report.");
+    expect(balanceBlockReasons({ ...basis, snapshot: null })).toContain("No matching account snapshot in the selected committed source report.");
     expect(balanceBlockReasons({ ...basis, reportDate: "2026-12-19" }).join(" ")).toMatch(/Today's committed/);
     expect(balanceBlockReasons({ ...basis, state: { ...state, totalBalanceCents: state.totalBalanceCents - 10 } }).join(" ")).toMatch(/do not reconcile/);
     expect(balanceBlockReasons({ ...basis, transactions: [{ ...transaction, source: "MANUAL" }] }).join(" ")).toMatch(/unverified/);

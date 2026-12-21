@@ -122,7 +122,7 @@ export function CreditDisputesScreen({ data }: { data: Data }) {
     router.refresh();
   };
   return <>
-    <p className={styles.warning}>Internal dispute register only. Credit furnishing and Metro 2 file generation remain disabled. DealerCenter retains financial authority. Use the existing account flags and contact restrictions separately when needed; no account hold, outbound notice, credit file or financial correction is applied by this worksheet.</p>
+    <p className={styles.warning}>Internal dispute register only. Credit furnishing and Metro 2 file generation remain disabled. The existing financial system retains financial authority. Use the existing account flags and contact restrictions separately when needed; no account hold, outbound notice, credit file or financial correction is applied by this worksheet.</p>
     <div className={styles.actions}><Link className={styles.button} href="/collections/servicing">Servicing workbench</Link><Link className={styles.button} href="/collections/reconciliation">Reconciliation</Link></div>
     <section className={styles.panel}>
       <h2>Dispute queue</h2>

@@ -108,7 +108,7 @@ export async function importHistory(actor: AuthenticatedUser | null, input: { ki
           paymentAmountCents: p.terms.paymentAmountCents, frequency: p.terms.frequency, numberOfPayments: p.terms.numberOfPayments,
           firstDueDate: dateOnly(p.terms.firstDueDate), contractDate: dateOnly(p.terms.contractDate), source: "DMS_MIGRATION", createdByUserId: access.actor.id
         } });
-        await tx.paymentSchedule.create({ data: { organizationId: access.organizationId, contractId: contract.id, version: 1, effectiveDate: dateOnly(p.terms.contractDate), reason: "Imported from DealerCenter", createdByUserId: access.actor.id,
+        await tx.paymentSchedule.create({ data: { organizationId: access.organizationId, contractId: contract.id, version: 1, effectiveDate: dateOnly(p.terms.contractDate), reason: "Imported contract terms", createdByUserId: access.actor.id,
           installments: { create: p.schedule.map(i => ({ number: i.number, dueDate: dateOnly(i.dueDate), amountCents: i.amountCents, principalCents: i.principalCents ?? null, interestCents: i.interestCents ?? null })) } } });
         report.created += 1;
       }
@@ -172,7 +172,7 @@ export async function importHistory(actor: AuthenticatedUser | null, input: { ki
         }
         const created = input.dryRun ? { id: r.key } : await tx.ledgerTransaction.create({ data: {
           organizationId: access.organizationId, contractId: r.contractId, accountId: r.accountId, type: r.type, amountCents: r.amountCents, effectiveDate: dateOnly(r.date),
-          source: "IMPORT", referenceNumber: r.reference, memo: `Imported from DealerCenter history${r.method ? ` (${r.method})` : ""}`, enteredByUserId: access.actor.id,
+          source: "IMPORT", referenceNumber: r.reference, memo: `Imported from source transaction history${r.method ? ` (${r.method})` : ""}`, enteredByUserId: access.actor.id,
           approvedByUserId: ["RETURNED_PAYMENT", "LATE_FEE_WAIVER", "CREDIT"].includes(r.type) ? access.actor.id : null, reversesTransactionId: reverses, idempotencyKey: r.key
         }, select: { id: true } });
         prior.push({ id: created.id, type: r.type, amountCents: r.amountCents, effectiveDate: dateOnly(r.date), referenceNumber: r.reference, reversesTransactionId: reverses, idempotencyKey: r.key, source: "IMPORT" });
@@ -197,7 +197,7 @@ export async function loadOpeningBalances(actor: AuthenticatedUser | null, input
     select: { id: true, accountId: true, account: { select: { externalAccountId: true, snapshots: { orderBy: [{ asOfDate: "desc" }, { createdAt: "desc" }], take: 1, select: { id: true, asOfDate: true, totalBalanceCents: true, lateCents: true, otherCents: true } } } } }
   });
   const report: MigrationReport = { kind: "OPENING_BALANCES", dryRun: input.dryRun, headers: [], mapping: {}, rows: contracts.length, matchedAccounts: contracts.length, unmatchedAccounts: [], created: 0, skipped: [], errors: [] };
-  const ready = contracts.filter(c => { if (!c.account.snapshots[0]) report.skipped.push({ account: c.account.externalAccountId, reason: "no DealerCenter import yet" }); return Boolean(c.account.snapshots[0]); });
+  const ready = contracts.filter(c => { if (!c.account.snapshots[0]) report.skipped.push({ account: c.account.externalAccountId, reason: "no source import yet" }); return Boolean(c.account.snapshots[0]); });
   if (input.dryRun) {
     const cutoff = (await getShadowPostingFreeze(prisma, access.organizationId))?.throughDate;
     for (const c of ready) {
@@ -218,7 +218,7 @@ export async function loadOpeningBalances(actor: AuthenticatedUser | null, input
       const reason = frozenPostingReason(cutoff, date);
       if (reason) { report.skipped.push({ account: c.account.externalAccountId, reason }); continue; }
       const contractBalance = Math.max(0, s.totalBalanceCents - s.lateCents - s.otherCents);
-      const base = { organizationId: access.organizationId, contractId: c.id, accountId: c.accountId, effectiveDate: dateOnly(date), source: "IMPORT" as const, enteredByUserId: access.actor.id, memo: `Opening balance from the DealerCenter import of ${date}` };
+      const base = { organizationId: access.organizationId, contractId: c.id, accountId: c.accountId, effectiveDate: dateOnly(date), source: "IMPORT" as const, enteredByUserId: access.actor.id, memo: `Opening balance from the source import of ${date}` };
       await tx.ledgerTransaction.create({ data: { ...base, type: "OPENING_BALANCE", amountCents: contractBalance, idempotencyKey: `open:${c.id}` } });
       if (s.lateCents > 0) await tx.ledgerTransaction.create({ data: { ...base, type: "LATE_FEE", amountCents: s.lateCents, idempotencyKey: `open-late:${c.id}` } });
       if (s.otherCents > 0) await tx.ledgerTransaction.create({ data: { ...base, type: "FEE", amountCents: s.otherCents, idempotencyKey: `open-other:${c.id}` } });

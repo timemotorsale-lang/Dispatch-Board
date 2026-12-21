@@ -80,7 +80,7 @@ export async function readTable(bytes: Uint8Array, fileName: string, profile?: I
     // trust where records start and end. Do not preview a partial financial file.
     const fileErrors = parsed.errors.filter(error => error.type === "Quotes").map(error => ({
       rowNumber: typeof error.row === "number" ? error.row + 1 : null,
-      message: "The CSV contains invalid quoting. Export the report again from DealerCenter and retry."
+      message: "The CSV contains invalid quoting. Export the report again from the source system and retry."
     }));
     return fileErrors.length ? { ...table, fileErrors } : table;
   }
@@ -97,7 +97,7 @@ export async function readTable(bytes: Uint8Array, fileName: string, profile?: I
     });
     return selectTable(all, fileName, profile);
   }
-  throw new Error("Upload a .xlsx or .csv file exported from DealerCenter.");
+  throw new Error("Upload a .xlsx or .csv file exported from the source system.");
 }
 
 export function parseTable(table: RawTable, profile: ImportProfile): ParseResult {
@@ -121,11 +121,11 @@ export function parseTable(table: RawTable, profile: ImportProfile): ParseResult
     positions.set(field.field, position);
   }
   if (missingColumns.length && table.sourceReport === "ALL_CUSTOMERS") {
-    errors.push({ rowNumber: null, message: "This is DealerCenter’s All Customers CRM report. It doesn’t contain the account IDs and balance fields required by Collections. Export Active Accounts from DealerCenter and upload that Excel or CSV file instead." });
+    errors.push({ rowNumber: null, message: "This is an All Customers CRM report. It doesn’t contain the account IDs and balance fields required by Collections. Export Active Accounts from the source system and upload that Excel or CSV file instead." });
     return { rows: [], errors, unknownColumns: [], missingColumns };
   }
   if (missingColumns.length) {
-    errors.push({ rowNumber: null, message: `The file is missing required column(s): ${missingColumns.join(", ")}. Check that this is the ${profile.label.startsWith("DealerCenter") ? profile.label : `DealerCenter "${profile.label}"`} export.` });
+    errors.push({ rowNumber: null, message: `The file is missing required column(s): ${missingColumns.join(", ")}. Check that this is the ${profile.label} export.` });
     return { rows: [], errors, unknownColumns, missingColumns };
   }
   if (table.rows.length > MAX_IMPORT_ROWS) {

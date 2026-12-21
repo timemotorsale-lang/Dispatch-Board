@@ -8,12 +8,12 @@ export type PostingEvidence = { postedDate: string; reference: string; note: str
 /** Date and reference are the manager's observed DealerCenter record, not inferred from a balance. */
 export function parsePostingEvidence(input: Record<string, unknown>, today: string): PostingEvidence {
   const postedDate = parseBusinessDate(input.postedDate);
-  if (!postedDate || postedDate > today) throw new CollectionsError("Choose the actual DealerCenter posting date, today or earlier.");
+  if (!postedDate || postedDate > today) throw new CollectionsError("Choose the actual source-ledger posting date, today or earlier.");
   const reference = typeof input.reference === "string" ? input.reference.trim() : "";
   const note = typeof input.note === "string" ? input.note.trim() : "";
-  if (!reference || reference.length > 150) throw new CollectionsError("Enter the DealerCenter transaction or record reference (up to 150 characters).");
-  if (note.length < 5 || note.length > 1000) throw new CollectionsError("Describe what you verified in DealerCenter (5–1000 characters).");
-  if (input.verified !== "true") throw new CollectionsError("Confirm you checked the actual DealerCenter entry.");
+  if (!reference || reference.length > 150) throw new CollectionsError("Enter the source transaction or record reference (up to 150 characters).");
+  if (note.length < 5 || note.length > 1000) throw new CollectionsError("Describe what you verified in the authoritative financial record (5–1000 characters).");
+  if (input.verified !== "true") throw new CollectionsError("Confirm you checked the actual source-ledger entry.");
   return { postedDate, reference, note };
 }
 

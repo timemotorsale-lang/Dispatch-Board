@@ -39,7 +39,7 @@ export function CommandFinancialScreen({ data }: { data: Data }) {
 }
 function Payments({ data }: { data: Extract<Data, { sheet: "payments" }> }) {
   return <>
-    <p className={styles.muted} style={{ margin: "6px 0" }}>DealerCenter remains authoritative. These separate evidence registers may overlap; do not add them together. Imported transaction history is not proof of complete coverage or settlement.</p>
+    <p className={styles.muted} style={{ margin: "6px 0" }}>The existing financial system remains authoritative during parallel testing. These separate evidence registers may overlap; do not add them together. Imported transaction history is not proof of complete coverage or settlement.</p>
     <section className={styles.card2} aria-labelledby="payment-evidence-h" style={{ marginBottom: 12 }}>
       <div className={styles.cardHead}><h2 id="payment-evidence-h">Payment activity by evidence</h2>{!data.range.error && <CommandExportActions sheet="payments" table="summary" filters={{ ...exportFilters(data), detail: "all" }} label="All evidence summary" />}</div>
       <div className={styles.tableWrap}><table className={styles.table}>

@@ -69,13 +69,13 @@ export const MONEY_TOLERANCE_CENTS = 1;
 export function likelyCauses(compared: Compared[], context: { nextDueCents: number; lateDms: number; inferredOnly: boolean }) {
   const causes: string[] = [];
   const d = Object.fromEntries(compared.map(c => [c.field, c])) as Record<Compared["field"], Compared>;
-  if (d.daysPastDue && Math.abs(d.daysPastDue.difference) === 1) causes.push("Days past due off by one: DealerCenter may count the due date itself.");
+  if (d.daysPastDue && Math.abs(d.daysPastDue.difference) === 1) causes.push("Days past due off by one: the source may count the due date itself.");
   else if (d.daysPastDue && d.daysPastDue.difference !== 0) causes.push("Due dates differ: check the payment frequency and first due date on the contract.");
-  if (d.lateFees && d.lateFees.difference !== 0) causes.push(d.lateFees.difference > 0 ? "DealerCenter charged a late fee the ledger doesn't have." : "The ledger has a late fee DealerCenter doesn't show (paid or waived there?).");
-  if (d.amountDue && context.nextDueCents && Math.abs(Math.abs(d.amountDue.difference) - context.nextDueCents) <= MONEY_TOLERANCE_CENTS) causes.push("Amount due differs by one payment: DealerCenter may include (or leave out) the upcoming payment.");
+  if (d.lateFees && d.lateFees.difference !== 0) causes.push(d.lateFees.difference > 0 ? "The source report shows a late fee the ledger doesn't have." : "The ledger has a late fee the source report doesn't show (paid or waived there?).");
+  if (d.amountDue && context.nextDueCents && Math.abs(Math.abs(d.amountDue.difference) - context.nextDueCents) <= MONEY_TOLERANCE_CENTS) causes.push("Amount due differs by one payment: the source report may include (or leave out) the upcoming payment.");
   if (d.totalBalance && d.totalBalance.difference !== 0 && d.lateFees && Math.abs(d.totalBalance.difference - d.lateFees.difference) <= MONEY_TOLERANCE_CENTS && d.lateFees.difference !== 0) causes.push("The balance difference is the late-fee difference.");
-  if (d.totalBalance && d.totalBalance.difference !== 0 && context.inferredOnly) causes.push("Payments were inferred from daily imports; importing DealerCenter's payment history would be more exact.");
-  if (!causes.length && compared.some(c => c.difference !== 0)) causes.push("Not sure: compare the account's payment history in DealerCenter with the shadow ledger entries.");
+  if (d.totalBalance && d.totalBalance.difference !== 0 && context.inferredOnly) causes.push("Payments were inferred from daily imports; importing the source payment history would be more exact.");
+  if (!causes.length && compared.some(c => c.difference !== 0)) causes.push("Not sure: compare the account's source payment history with the shadow ledger entries.");
   return causes;
 }
 
@@ -190,7 +190,7 @@ async function buildRows(db: Db, organizationId: string, settings: CollectionsSe
     const different = compared.some(isOff);
     const inferredOnly = transactions.some(t => t.idempotencyKey?.startsWith("shadow:") && t.effectiveDate <= snap.asOfDate);
     const causes = different ? likelyCauses(compared, { nextDueCents: state.nextDue?.amountCents ?? 0, lateDms: snap.lateCents, inferredOnly }) : [];
-    if (inferredOnly) causes.push("Legacy inferred transaction entries are not verified DealerCenter history; review and reconcile before counting this account as matched.");
+    if (inferredOnly) causes.push("Legacy inferred transaction entries are not verified source history; review and reconcile before counting this account as matched.");
     if (!transactions.some(t => t.effectiveDate <= snap.asOfDate)) causes.push("No transaction or opening balance establishes this ledger as of the report date.");
     if (state.warnings.length) causes.push(...state.warnings);
     out.push({ ...row, status: different || causes.length ? "DIFFERENT" : "MATCHED", compared, causes });

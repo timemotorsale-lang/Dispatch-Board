@@ -14,7 +14,7 @@ export function evaluateRetailMatch(retail: RetailIdentity, account: ImportedIde
   const buyerMatches = account.customerId === retail.customerId || Boolean(buyerA && buyerA === buyerR);
   const vehicleMatches = account.vehicleId === retail.vehicleId || Boolean(vinA && vinA === vinR) || Boolean(stockA && stockA === stockR);
   const blocked = account.archivedAt || account.closedStatus ? "This account is closed or archived."
-    : !account.lastImportRunId || account.missingFromImportAt ? "Confirm a current DealerCenter import first."
+    : !account.lastImportRunId || account.missingFromImportAt ? "Confirm a current source import first."
     : account.customerId && account.customerId !== retail.customerId ? "This account is linked to a different customer."
     : account.vehicleId && account.vehicleId !== retail.vehicleId ? "This account is linked to a different vehicle."
     : vinA && vinR && vinA !== vinR ? "The full VINs do not match."

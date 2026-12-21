@@ -60,7 +60,7 @@ describe("internal account forms packet", () => {
     expect(db.access).toHaveBeenCalledWith(actor, "VIEW");
     expect(db.account).toHaveBeenCalledWith(tx, expect.objectContaining({ organizationId: "org-a" }), account.id);
     expect(db.reports).toHaveBeenCalledWith(expect.objectContaining({ where: { organizationId: "org-a", accountId: account.id } }));
-    expect(result.forms[0].lines.join(" ")).toContain("No reliable committed DealerCenter snapshot");
+    expect(result.forms[0].lines.join(" ")).toContain("No reliable committed source snapshot");
     expect(result.forms[1].lines.join(" ")).toContain("not proof of no payments");
     expect(result.notice).toBeTruthy();
     expect(result.token).toMatch(/^[a-f0-9]{64}$/);
@@ -112,7 +112,7 @@ describe("internal account forms packet", () => {
     expect(input.owner).toMatchObject({ id: account.id, type: "COLLECTION_ACCOUNT" });
     expect(input.expectedChecksumSha256).toMatch(/^[a-f0-9]{64}$/);
     const stored = db.createDoc.mock.calls[0][0].data;
-    expect(stored).toMatchObject({ id: saved.documentId, organizationId: "org-a", ownerId: account.id, ownerType: "COLLECTION_ACCOUNT", sensitivity: "RESTRICTED", source: "GENERATED", classificationSnapshot: { kinds, token: reviewed.token, internalOnly: true } });
+    expect(stored).toMatchObject({ id: saved.documentId, organizationId: "org-a", ownerId: account.id, ownerType: "COLLECTION_ACCOUNT", sensitivity: "RESTRICTED", source: "GENERATED", classificationSnapshot: { kinds, token: reviewed.token, internalOnly: true, renderVersion: 2 } });
     expect(stored.versions.create.checksumSha256).toBe(input.expectedChecksumSha256);
     expect(db.audit).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ documentId: saved.documentId, actorUserId: actor.id }) }));
     expect(db.recordEvent).toHaveBeenCalledWith(tx, expect.objectContaining({ accountId: account.id, userId: actor.id, organizationId: "org-a" }));
