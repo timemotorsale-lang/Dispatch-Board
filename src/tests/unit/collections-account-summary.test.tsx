@@ -30,12 +30,21 @@ describe("Account overview financial context", () => {
   });
   it("opens the requested financial sheet and retains report/queue navigation when changing month", () => {
     const balance = { asOf: "2026-12-20", balanceCents: null, reasons: ["Not reconciled"], token: null };
-    const data = { accountId: "test-account", period: { month: "2026-12" }, today: "2026-12-20", statement: balance, payoff: balance, receipts: [], history: [] } as unknown as Parameters<typeof FinancialDocumentsScreen>[0]["data"];
+    const data = { accountId: "test-account", period: { month: "2026-12" }, today: "2026-12-20", storageReady: true, canGenerate: true, statement: balance, payoff: balance, receipts: [], history: [] } as unknown as Parameters<typeof FinancialDocumentsScreen>[0]["data"];
     const html = renderToStaticMarkup(<FinancialDocumentsScreen data={data} initialSheet="payments" queue="tab=WORK" reportReturn="/collections?sheet=payments" />);
     expect(html).toContain('id="financial-documents-sheet-payments" aria-selected="true"');
     expect(html).toContain('name="sheet" value="payments"');
     expect(html).toContain('name="queue" value="tab=WORK"');
     expect(html).toContain('name="reportReturn" value="/collections?sheet=payments"');
     expect(html).toContain('view=ledger&amp;queue=tab%3DWORK&amp;reportReturn=%2Fcollections%3Fsheet%3Dpayments');
+  });
+  it("shows retained links without claiming historic audit-only entries have an original PDF", () => {
+    const balance = { asOf: "2026-12-20", balanceCents: 1234, reasons: [], token: "review-token" };
+    const data = { accountId: "test-account", period: { month: "2026-12" }, today: "2026-12-20", storageReady: false, canGenerate: true, statement: balance, payoff: balance, receipts: [], history: [{ id: "old", at: "2026-12-20", kind: "STATEMENT", documentId: null, retention: "AUDIT_ONLY" }, { id: "new", at: "2026-12-20", kind: "PAYOFF_REVIEW", documentId: "retained-doc", retention: "RETAINED" }] } as unknown as Parameters<typeof FinancialDocumentsScreen>[0]["data"];
+    const html = renderToStaticMarkup(<FinancialDocumentsScreen data={data} initialSheet="history" />);
+    expect(html).toContain("Private document retention is unavailable");
+    expect(html).toContain("Historical audit only");
+    expect(html).toContain("/api/collections/accounts/test-account/documents/retained-doc");
+    expect(html).toContain("/collections/accounts/test-account/document-library?tab=files");
   });
 });

@@ -42,5 +42,16 @@ describe("Collections Document Library catalog and navigation", () => {
     const html = renderToStaticMarkup(<AccountDocumentHub d={{ account: { id: data.accountId }, activeFlags: [], letters: [], insurance: null, permissions: {} }} financialHref="/finance" libraryHref={props.libraryHref} onOpen={() => {}} />);
     expect(html).toContain("Open Document Library / Print Forms");
     expect(html).toContain("tab=files");
+    expect(html).toContain("tab=exchange");
+  });
+
+  it("exposes account templates and a locked document exchange workspace", () => {
+    const templates = renderToStaticMarkup(<AccountFormsLibrary {...props} initialTab="templates" />);
+    expect(templates).toContain("Company document templates");
+    expect(templates).toContain("not permission to deliver");
+    const exchange = renderToStaticMarkup(<AccountFormsLibrary {...props} initialTab="exchange" />);
+    expect(exchange).toContain("Document requests &amp; delivery");
+    expect(exchange).toContain("Portal uploads, external delivery and electronic signature are locked");
+    expect(exchange).not.toContain("Send now");
   });
 });

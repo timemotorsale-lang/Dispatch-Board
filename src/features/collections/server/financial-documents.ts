@@ -1,10 +1,14 @@
-/** Read-only financial document evidence while DealerCenter is authoritative. The only write
- * is an audit event for a successful internal PDF generation. Nothing is issued to a customer. */
-import { createHash, randomUUID } from "node:crypto";
+/** Financial evidence remains read-only while DealerCenter is authoritative. Internal PDF
+ * generation retains the exact bytes and audit evidence; nothing is issued to a customer. */
+import { createHash } from "node:crypto";
+import { readFile, realpath } from "node:fs/promises";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { Prisma } from "@prisma/client";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { prisma } from "@/server/db/client";
-import { CollectionsError } from "../config/permissions";
+import { resolveDocumentStorageRuntimeFromEnv } from "@/server/document-library/storage-config";
+import { buildDocumentObjectKey } from "@/server/document-library/storage-adapter";
+import { CollectionsError, hasCollectionsPermission } from "../config/permissions";
 import { accountRefs } from "../domain/account-ref";
 import { balanceBlockReasons, DOCUMENT_KINDS, receiptBlockReason, statementOpeningDate, statementPeriod, type DocumentTransaction, type FinancialDocumentKind } from "../domain/financial-documents";
 import { chicagoToday, dateOnly, formatCents, toYmd } from "../domain/money-dates";
@@ -17,13 +21,46 @@ import { loadCollectionsSettings } from "./settings-store";
 type Db = Prisma.TransactionClient;
 type Prepared = { kind: FinancialDocumentKind; title: string; asOf: string; lines: string[]; basis: Record<string, unknown> };
 export const FINANCIAL_DOCUMENT_EVENT = "FINANCIAL_DOCUMENT_GENERATED";
+export const FINANCIAL_DOCUMENT_TYPE = "COLLECTIONS_INTERNAL_FINANCIAL_DOCUMENT";
+const RENDER_VERSION = 1;
+const MAX_PDF_BYTES = 10 * 1024 * 1024;
 
 const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 function tokenFor(d: Prepared | null, account: Parameters<typeof accountRefs>[0] & { id: string; buyerNameRaw: string; externalAccountId: string }) {
-  return d ? hash(JSON.stringify({ document: d, accountId: account.id, accountName: account.buyerNameRaw, externalAccountId: account.externalAccountId, accountRefs: accountRefs(account) })) : null;
+  return d ? hash(JSON.stringify({ renderVersion: RENDER_VERSION, document: d, accountId: account.id, accountName: account.buyerNameRaw, externalAccountId: account.externalAccountId, accountRefs: accountRefs(account) })) : null;
 }
 const docTx = (t: { effectiveDate: Date } & Omit<DocumentTransaction, "effectiveDate">): DocumentTransaction => ({ id: t.id, type: t.type, amountCents: t.amountCents, effectiveDate: toYmd(t.effectiveDate)!, source: t.source, referenceNumber: t.referenceNumber, idempotencyKey: t.idempotencyKey, reversesTransactionId: t.reversesTransactionId });
 const title = (t: string) => t.replaceAll("_", " ").toLowerCase();
+
+function retentionScope(access: CollectionsAccess, accountId: string) {
+  return { organizationId: access.organizationId, ownerType: "COLLECTION_ACCOUNT", ownerId: accountId, documentType: FINANCIAL_DOCUMENT_TYPE, sensitivity: "RESTRICTED", source: "GENERATED" };
+}
+
+function storageRuntime() {
+  const storage = resolveDocumentStorageRuntimeFromEnv();
+  return { storage, ready: Boolean(storage.localPrivateRoot && storage.adapter?.provider === "LOCAL_PRIVATE" && storage.readiness.readyForByteStorage) };
+}
+
+function linkedDocumentId(after: unknown) {
+  if (!after || typeof after !== "object" || Array.isArray(after) || !("documentId" in after)) return null;
+  return typeof after.documentId === "string" && /^collection-financial-[a-f0-9]{40}$/.test(after.documentId) ? after.documentId : null;
+}
+
+/** Verify a previous generation without regenerating or overwriting historical evidence. */
+async function readRetainedPdf(rootDir: string, reference: string, expectedKey: string, checksum: string | null, size: number | null) {
+  if (reference !== `local-private://${expectedKey}` || !checksum || !/^[a-f0-9]{64}$/.test(checksum) || !size || size > MAX_PDF_BYTES) throw new CollectionsError("Retained financial evidence requires administrator review before it can be opened.", 409);
+  try {
+    const root = await realpath(rootDir);
+    const file = await realpath(resolve(root, expectedKey));
+    const withinRoot = relative(root, file);
+    if (!withinRoot || isAbsolute(withinRoot) || withinRoot === ".." || withinRoot.startsWith(".." + sep)) throw new Error("Invalid private object path");
+    const bytes = await readFile(file);
+    if (bytes.length !== size || hash(bytes) !== checksum) throw new Error("Invalid private object checksum");
+    return bytes;
+  } catch {
+    throw new CollectionsError("The retained financial PDF is missing or its integrity check failed. Ask an administrator to review it; do not regenerate it as historical evidence.", 409);
+  }
+}
 
 async function prepare(db: Db, access: CollectionsAccess, accountId: string, month: unknown, lock: boolean) {
   const today = chicagoToday();
@@ -105,18 +142,22 @@ async function prepare(db: Db, access: CollectionsAccess, accountId: string, mon
 export async function getFinancialDocuments(actor: AuthenticatedUser | null, accountId: string, month?: string) {
   const access = await collectionsAccess(actor, "VIEW");
   const data = await prisma.$transaction(tx => prepare(tx, access, accountId, month, false), { timeout: 30_000 });
-  const history = await prisma.collectionAccountEvent.findMany({ where: { organizationId: access.organizationId, accountId, type: FINANCIAL_DOCUMENT_EVENT }, orderBy: { occurredAt: "desc" }, take: 10, select: { id: true, occurredAt: true, reason: true } });
+  const history = await prisma.collectionAccountEvent.findMany({ where: { organizationId: access.organizationId, accountId, type: FINANCIAL_DOCUMENT_EVENT }, orderBy: [{ occurredAt: "desc" }, { id: "desc" }], take: 10, select: { id: true, occurredAt: true, reason: true, after: true } });
+  const ids = history.flatMap(h => linkedDocumentId(h.after) ?? []);
+  const files = ids.length ? await prisma.documentLibraryDocument.findMany({ where: { ...retentionScope(access, accountId), id: { in: ids }, archivedAt: null, status: { not: "ARCHIVED" } }, select: { id: true } }) : [];
+  const retainedIds = new Set(files.map(f => f.id));
   return {
     accountId, accountName: data.account.buyerNameRaw, refs: accountRefs(data.account), period: data.period, today: data.today,
+    storageReady: storageRuntime().ready, canGenerate: hasCollectionsPermission(actor, "LOG_ACTIVITY"),
     statement: { reasons: data.statement.reasons, asOf: data.statement.asOf, balanceCents: data.statementDocument ? data.statement.state!.totalBalanceCents : null, token: tokenFor(data.statementDocument, data.account) },
     payoff: { reasons: data.payoff.reasons, asOf: data.payoff.asOf, balanceCents: data.payoffDocument ? data.payoff.state!.totalBalanceCents : null, token: tokenFor(data.payoffDocument, data.account) },
     receipts: data.receipts.map(({ document, ...r }) => ({ ...r, token: tokenFor(document, data.account) })),
-    history: history.map(h => ({ id: h.id, at: h.occurredAt.toISOString(), kind: h.reason }))
+    history: history.map(h => { const id = linkedDocumentId(h.after); return { id: h.id, at: h.occurredAt.toISOString(), kind: h.reason, documentId: id && retainedIds.has(id) ? id : null, retention: id ? (retainedIds.has(id) ? "RETAINED" : "UNAVAILABLE") as "RETAINED" | "UNAVAILABLE" : "AUDIT_ONLY" as const }; })
   };
 }
 
 export async function generateFinancialDocument(actor: AuthenticatedUser | null, accountId: string, input: Record<string, unknown>) {
-  const access = await collectionsAccess(actor, "VIEW");
+  const access = await collectionsAccess(actor, "LOG_ACTIVITY");
   const kind = input.kind;
   if (typeof kind !== "string" || !(DOCUMENT_KINDS as readonly string[]).includes(kind)) throw new CollectionsError("Choose a valid financial document type.");
   return prisma.$transaction(async tx => {
@@ -126,9 +167,39 @@ export async function generateFinancialDocument(actor: AuthenticatedUser | null,
     const reasons = kind === "STATEMENT" ? data.statement.reasons : kind === "PAYOFF_REVIEW" ? data.payoff.reasons : [receipt?.reason ?? "This payment evidence isn't available in the selected month."];
     if (!selected) throw new CollectionsError(reasons.join(" ") || "This document has not met the evidence requirements.", 409);
     if (typeof input.expectedToken !== "string" || input.expectedToken !== tokenFor(selected, data.account)) throw new CollectionsError("The financial evidence has changed. Refresh this worksheet and review it before downloading.", 409);
-    const generationId = randomUUID();
-    const bytes = await buildFinancialDocumentPdf({ ...selected, accountName: data.account.buyerNameRaw, accountRefs: accountRefs(data.account), externalAccountId: data.account.externalAccountId, generationId, generatedAt: new Date().toISOString() });
-    await recordAccountEvent(tx, { organizationId: access.organizationId, accountId, userId: actor!.id, type: FINANCIAL_DOCUMENT_EVENT, reason: kind, after: { generationId, kind, asOf: selected.asOf, internalOnly: true, sha256: hash(bytes), basis: selected.basis } });
-    return { bytes, fileName: `internal-${kind.toLowerCase().replaceAll("_", "-")}-${selected.asOf}-${generationId.slice(0, 8)}.pdf` };
+    const { storage, ready } = storageRuntime();
+    if (!ready || !storage.adapter || !storage.localPrivateRoot) throw new CollectionsError("Private account document storage is not configured for financial PDF retention. Contact your administrator.", 503);
+    const token = input.expectedToken;
+    const generationId = `collection-financial-${hash(JSON.stringify({ organizationId: access.organizationId, accountId, actorId: access.actor.id, token })).slice(0, 40)}`;
+    const scope = retentionScope(access, accountId);
+    const owner = { id: accountId, label: `Collections - ${data.account.buyerNameRaw}`, type: "COLLECTION_ACCOUNT" } as never;
+    const fileName = `internal-${kind.toLowerCase().replaceAll("_", "-")}-${selected.asOf}-${generationId.slice(-8)}.pdf`;
+    const objectKey = buildDocumentObjectKey({ documentId: generationId, organizationId: access.organizationId, owner, version: 1, fileName });
+    const prior = await tx.documentLibraryDocument.findFirst({ where: { id: generationId, ...scope }, include: { versions: { where: { version: 1, organizationId: access.organizationId } } } });
+    if (prior) {
+      const metadata = prior.classificationSnapshot as { token?: string; internalOnly?: boolean; kind?: string; sha256?: string; documentId?: string } | null;
+      const v = prior.versions[0];
+      if (prior.archivedAt || prior.status === "ARCHIVED" || prior.storageVersion !== 1 || prior.storageProvider !== "INTERNAL" || prior.currentVersionId !== v?.id || prior.fileName !== fileName || prior.contentType !== "application/pdf" || metadata?.token !== token || metadata?.internalOnly !== true || metadata?.kind !== kind || metadata?.sha256 !== prior.checksumSha256 || metadata?.documentId !== generationId || !v || v.storageProvider !== "INTERNAL" || v.storageReference !== prior.storageReference || v.checksumSha256 !== prior.checksumSha256 || v.sizeBytes !== prior.sizeBytes || v.fileName !== fileName || v.contentType !== "application/pdf") throw new CollectionsError("The retained financial document requires administrator review before it can be opened.", 409);
+      return { bytes: await readRetainedPdf(storage.localPrivateRoot, prior.storageReference, objectKey, prior.checksumSha256, prior.sizeBytes), fileName, documentId: generationId, reused: true };
+    }
+    const generatedAt = new Date().toISOString();
+    const bytes = await buildFinancialDocumentPdf({ ...selected, accountName: data.account.buyerNameRaw, accountRefs: accountRefs(data.account), externalAccountId: data.account.externalAccountId, generationId, generatedAt });
+    if (bytes.length > MAX_PDF_BYTES) throw new CollectionsError("This financial PDF exceeds the retention limit. Review the account history before generating it.", 413);
+    const checksumSha256 = hash(bytes);
+    // Existing organization import/ledger locks serialize generation. A failed DB commit
+    // may leave an unreferenced private object; retry rewrites only that same uncommitted key.
+    const stored = await storage.adapter.writeObject({ bytes, documentId: generationId, organizationId: access.organizationId, expectedChecksumSha256: checksumSha256, contentType: "application/pdf", fileName, owner, version: 1 });
+    if (stored.provider !== "LOCAL_PRIVATE" || stored.reference !== `local-private://${objectKey}` || stored.checksumSha256 !== checksumSha256 || stored.sizeBytes !== bytes.length || stored.fileName !== fileName || stored.contentType !== "application/pdf" || stored.version !== 1) throw new CollectionsError("The financial PDF retention write could not be verified. Retry the reviewed document.", 503);
+    // Verify the stored object itself before recording its successful generation.
+    await readRetainedPdf(storage.localPrivateRoot, stored.reference, objectKey, checksumSha256, bytes.length);
+    const metadata = JSON.parse(JSON.stringify({ renderVersion: RENDER_VERSION, token, generationId, documentId: generationId, kind, asOf: selected.asOf, generatedAt, internalOnly: true, sha256: checksumSha256, basis: selected.basis })) as Prisma.InputJsonObject;
+    const versionId = `${generationId}-v1`;
+    await tx.documentLibraryDocument.create({ data: {
+      id: generationId, ...scope, ownerLabel: `Collections - ${data.account.buyerNameRaw}`, status: "RECEIVED", fileName, contentType: "application/pdf", retentionCategory: "FINANCIAL_RECORD", storageProvider: "INTERNAL", storageReference: stored.reference, storageVersion: 1, currentVersionId: versionId, checksumSha256, sizeBytes: bytes.length, classificationSnapshot: metadata, createdByUserId: access.actor.id, updatedByUserId: access.actor.id,
+      versions: { create: { id: versionId, organizationId: access.organizationId, version: 1, storageProvider: "INTERNAL", storageReference: stored.reference, fileName, contentType: "application/pdf", sizeBytes: bytes.length, checksumSha256, createdByUserId: access.actor.id } }
+    } });
+    await tx.documentLibraryAuditEvent.create({ data: { organizationId: access.organizationId, documentId: generationId, actorUserId: access.actor.id, subjectType: "DOCUMENT", subjectId: generationId, action: "CREATE_DOCUMENT", idempotencyKey: generationId, note: "Internal financial review retained; not issued to customer.", metadata } });
+    await recordAccountEvent(tx, { organizationId: access.organizationId, accountId, userId: access.actor.id, type: FINANCIAL_DOCUMENT_EVENT, reason: kind, after: metadata });
+    return { bytes, fileName, documentId: generationId, reused: false };
   }, { timeout: 30_000 });
 }

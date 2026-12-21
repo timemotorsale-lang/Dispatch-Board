@@ -3,16 +3,17 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
-import { FileText, FolderOpen, Library, Printer, Search } from "lucide-react";
+import { FileText, FolderOpen, Library, Printer, Search, Send } from "lucide-react";
 import { FORM_CATEGORIES, filterFormCatalog, packetBlockReason, type PacketFormKind } from "../domain/account-form-catalog";
 import type { getAccountLibraryContext } from "../server/account-library-context";
 import { formatWhen, label, uploadAccountDocument } from "./client-api";
 import { CustomFormTemplates } from "./custom-form-templates";
+import { DocumentExchange } from "./document-exchange";
 import styles from "./collections.module.css";
 import library from "./account-forms-library.module.css";
 
 type Data = Awaited<ReturnType<typeof getAccountLibraryContext>>;
-type Tab = "forms" | "files" | "templates";
+type Tab = "forms" | "files" | "templates" | "exchange";
 type Preview = { forms: { kind: PacketFormKind; title: string; sourceLabel: string; asOf: string; lines: string[] }[]; token: string; accountName: string; accountRefs: string; storageReady: boolean; notice: string };
 type SavedPacket = { documentId: string; fileName: string; href: string; reused: boolean };
 
@@ -61,7 +62,7 @@ export function AccountFormsLibrary({ data, accountPath, contextQuery, libraryHr
   const pageHref = (page: number) => `${libraryHref}${libraryHref.includes("?") ? "&" : "?"}tab=files&page=${page}`;
   return <div className={library.workspace}>
     <div className={library.tabbar} role="group" aria-label="Document Library sections">
-      {([["forms", "Forms catalog", FileText], ["files", "Account files", FolderOpen], ["templates", "Custom templates", Library]] as const).map(([key, title, Icon]) => <button key={key} type="button" aria-pressed={tab === key} disabled={busy} onClick={() => setTab(key)}><Icon size={16} aria-hidden="true" />{title}{key === "files" ? ` (${data.total})` : ""}</button>)}
+      {([["forms", "Forms catalog", FileText], ["files", "Account files", FolderOpen], ["templates", "Custom templates", Library], ["exchange", "Requests & delivery", Send]] as const).map(([key, title, Icon]) => <button key={key} type="button" aria-pressed={tab === key} disabled={busy} onClick={() => setTab(key)}><Icon size={16} aria-hidden="true" />{title}{key === "files" ? ` (${data.total})` : ""}</button>)}
     </div>
     {error && <p role="alert" className={styles.error}>{error}</p>}
     {message && <p role="status" className={styles.notice}>{message}</p>}
@@ -103,6 +104,7 @@ export function AccountFormsLibrary({ data, accountPath, contextQuery, libraryHr
       {!files.length && <p className={styles.empty}>{data.total ? "No files match on this page." : "No private files are saved on this account yet."}</p>}
       <div className={library.footer}>{data.page > 1 && <Link href={pageHref(data.page - 1)} className={styles.button}>Previous</Link>}<span>Page {data.page} of {Math.max(1, Math.ceil(data.total / data.pageSize))}</span>{data.page * data.pageSize < data.total && <Link href={pageHref(data.page + 1)} className={styles.button}>Next</Link>}</div>
     </section>}
-    {tab === "templates" && <CustomFormTemplates />}
+    {tab === "templates" && <CustomFormTemplates accountId={data.accountId} canGenerate={data.canUpload} />}
+    {tab === "exchange" && <DocumentExchange accountId={data.accountId} />}
   </div>;
 }

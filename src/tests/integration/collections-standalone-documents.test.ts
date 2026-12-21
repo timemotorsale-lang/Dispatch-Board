@@ -1,12 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { PDFDocument } from "pdf-lib";
 import { prisma } from "@/server/db/client";
 import { contractOpeningAction } from "@/features/collections/server/contract-opening";
-import { generateStandaloneDocument, getStandaloneDocuments } from "@/features/collections/server/standalone-documents";
+import { generateStandaloneDocument, getStandaloneDocuments, getStandaloneDocumentHistory, openStandaloneDocument, STANDALONE_FINANCIAL_DOCUMENT_TYPE } from "@/features/collections/server/standalone-documents";
 import { addDays, chicagoToday } from "@/features/collections/domain/money-dates";
 import { createCollectionsTestOrg, RUN_COLLECTIONS_DB } from "./collections-helpers";
 
 describe.skipIf(!RUN_COLLECTIONS_DB)("standalone evidence documents (isolated DB)", () => {
+  let root: string | undefined;
+  beforeAll(async () => { root = await mkdtemp(join(tmpdir(), "collections-standalone-db-test-")); vi.stubEnv("DOCUMENT_LIBRARY_LOCAL_STORAGE_ROOT", root); });
+  afterAll(async () => { vi.unstubAllEnvs(); if (root) await rm(root, { recursive: true, force: true }); });
   it("uses a single audit generation per review retry, rejects stale evidence and foreign organizations, and never posts money", async () => {
     const ctx = await createCollectionsTestOrg(), today = chicagoToday(), month = today.slice(0, 7);
     const customerId = `docs-c-${ctx.suffix}`, vehicleId = `docs-v-${ctx.suffix}`;
@@ -22,9 +28,12 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("standalone evidence documents (isolated DB
     expect(both[0].bytes).toEqual(both[1].bytes);
     expect((await PDFDocument.load(both[0].bytes)).getTitle()).toContain("INTERNAL STAFF REVIEW");
     expect((await getStandaloneDocuments(ctx.owner, openingId)).history).toHaveLength(1);
+    expect(both[0].documentId).toBe(both[1].documentId);
+    expect((await openStandaloneDocument(ctx.owner, openingId, both[0].documentId)).bytes).toEqual(both[0].bytes);
     const other = await createCollectionsTestOrg();
     await expect(getStandaloneDocuments(other.owner, openingId)).rejects.toThrow(/not available/);
     await expect(generateStandaloneDocument(other.owner, openingId, request)).rejects.toThrow(/not available/);
+    await expect(openStandaloneDocument(other.owner, openingId, both[0].documentId)).rejects.toThrow(/not available/);
     await contractOpeningAction(ctx.owner, { action: "PAYMENT", openingId, amount: "100", effectiveDate: today, reference: "Synthetic-Payment", evidence: "Synthetic source receipt", confirmed: true });
     await expect(generateStandaloneDocument(ctx.owner, openingId, request)).rejects.toThrow(/evidence changed/);
     const payment = (await getStandaloneDocuments(ctx.owner, openingId)).receipts[0];
@@ -37,9 +46,12 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("standalone evidence documents (isolated DB
     await generateStandaloneDocument(ctx.owner, openingId, returnReq);
     await expect(generateStandaloneDocument(ctx.owner, openingId, { ...returnReq, kind: "PAYMENT_EVIDENCE" })).rejects.toThrow(/not available/);
     expect((await getStandaloneDocuments(ctx.owner, openingId)).history).toHaveLength(3);
+    expect(await prisma.documentLibraryDocument.count({ where: { organizationId: ctx.organizationId, ownerType: "COLLECTION_CONTRACT_OPENING", ownerId: openingId, documentType: STANDALONE_FINANCIAL_DOCUMENT_TYPE } })).toBe(3);
     expect(await prisma.collectionAccount.count({ where: { organizationId: ctx.organizationId } })).toBe(0);
     expect(await prisma.ledgerTransaction.count({ where: { organizationId: ctx.organizationId } })).toBe(0);
     await prisma.collectionContractOpening.update({ where: { id: openingId }, data: { status: "VOIDED", voidReason: "Synthetic fixture only" } });
     await expect(getStandaloneDocuments(ctx.owner, openingId)).rejects.toThrow(/Only open/);
+    expect((await getStandaloneDocumentHistory(ctx.owner, openingId, "1")).count).toBe(3);
+    expect((await openStandaloneDocument(ctx.owner, openingId, both[0].documentId)).bytes).toEqual(both[0].bytes);
   });
 });

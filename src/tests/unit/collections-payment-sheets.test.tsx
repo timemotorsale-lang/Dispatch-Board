@@ -18,7 +18,7 @@ describe("Collections payment workbook", () => {
       expect(html).toContain(`id="payment-sheet-${key}" role="tab" aria-selected="${key === sheet}" aria-controls="payment-page-${key}" tabindex="${key === sheet ? 0 : -1}"`);
       expect(html).toContain(`id="payment-page-${key}" aria-labelledby="payment-sheet-${key}"${key === sheet ? ">" : ' hidden=""'}`);
     }
-    expect(html).toContain("This does not charge the customer or post money to the official ledger.");
+    expect(html).toContain("This does not charge the customer, allocate money or post to the official ledger.");
   });
 
   it("preserves existing promise cancellation and financial freeze behavior", () => {

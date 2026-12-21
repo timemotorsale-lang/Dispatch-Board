@@ -24,6 +24,6 @@ export default async function AccountDocumentLibraryPage({ params, searchParams 
   try { data = await getAccountLibraryContext(user, accountId, query.page); }
   catch (error) { if (error instanceof CollectionsError && error.status === 404) notFound(); throw error; }
   return <CollectionsFrame compact section="accounts" title="Document Library" description={[data.name, data.refs, data.vehicle].filter(Boolean).join(" · ")} actions={<Link href={back} className={styles.button}>Back to account</Link>}>
-    <AccountFormsLibrary key={accountId} data={data} accountPath={accountPath} contextQuery={context.toString()} libraryHref={`${accountPath}/document-library${suffix}`} initialTab={query.tab === "files" ? "files" : query.tab === "templates" ? "templates" : "forms"} />
+    <AccountFormsLibrary key={accountId} data={data} accountPath={accountPath} contextQuery={context.toString()} libraryHref={`${accountPath}/document-library${suffix}`} initialTab={query.tab === "files" ? "files" : query.tab === "templates" ? "templates" : query.tab === "exchange" ? "exchange" : "forms"} />
   </CollectionsFrame>;
 }

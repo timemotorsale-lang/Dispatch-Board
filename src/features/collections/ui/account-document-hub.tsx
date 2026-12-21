@@ -62,7 +62,7 @@ export function AccountDocumentHub({ d, financialHref, libraryHref, onOpen, hasS
   return (
     <section className={styles.panel} aria-labelledby="account-documents-heading">
       <h2 id="account-documents-heading">Documents & reports</h2>
-      {libraryHref && <div className={styles.actions} style={{ marginBottom: 12 }}><Link href={libraryHref} className={`${styles.button} ${styles.primary}`}>Open Document Library / Print Forms</Link><Link href={`${libraryHref}${libraryHref.includes("?") ? "&" : "?"}tab=files`} className={styles.button}>All account files</Link></div>}
+      {libraryHref && <div className={styles.actions} style={{ marginBottom: 12 }}><Link href={libraryHref} className={`${styles.button} ${styles.primary}`}>Open Document Library / Print Forms</Link><Link href={`${libraryHref}${libraryHref.includes("?") ? "&" : "?"}tab=files`} className={styles.button}>All account files</Link><Link href={`${libraryHref}${libraryHref.includes("?") ? "&" : "?"}tab=exchange`} className={styles.button}>Requests &amp; delivery</Link></div>}
       <div className={styles.actions} style={{ alignItems: "end", marginBottom: 12 }}>
         <label style={{ flex: "1 1 200px" }}>Find document or worksheet<input type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search title, type or status" /></label>
         <label style={{ flex: "0 1 190px" }}>Category<select value={category} onChange={e => setCategory(e.target.value)}><option value="all">All categories</option>{categories.map(value => <option key={value} value={value}>{value}</option>)}</select></label>

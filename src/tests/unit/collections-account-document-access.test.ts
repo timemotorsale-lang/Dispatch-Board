@@ -69,9 +69,9 @@ describe("private Collections account documents", () => {
     expect(db.readFile).not.toHaveBeenCalled();
   });
 
-  it("opens a generated packet only when its recorded size and SHA-256 match", async () => {
+  it.each(["COLLECTIONS_INTERNAL_FORM_PACKET", "COLLECTIONS_INTERNAL_FINANCIAL_DOCUMENT", "COLLECTIONS_INTERNAL_MERGED_TEMPLATE"])("opens %s only when its recorded size and SHA-256 match", async documentType => {
     const bytes = Buffer.from("sample packet");
-    const packet = { ...document, documentType: "COLLECTIONS_INTERNAL_FORM_PACKET", contentType: "application/pdf", checksumSha256: createHash("sha256").update(bytes).digest("hex"), sizeBytes: bytes.length };
+    const packet = { ...document, documentType, contentType: "application/pdf", checksumSha256: createHash("sha256").update(bytes).digest("hex"), sizeBytes: bytes.length };
     db.document.mockResolvedValue(packet);
     db.readFile.mockResolvedValueOnce(bytes);
     expect((await open()).status).toBe(200);
@@ -79,6 +79,14 @@ describe("private Collections account documents", () => {
     expect((await open()).status).toBe(409);
     db.document.mockResolvedValue({ ...packet, checksumSha256: null });
     db.readFile.mockResolvedValueOnce(bytes);
+    expect((await open()).status).toBe(409);
+  });
+
+  it("verifies recorded integrity for manually uploaded current evidence too", async () => {
+    const bytes = Buffer.from("sample card");
+    db.document.mockResolvedValue({ ...document, documentType: "COLLECTIONS_ACCOUNT_DOCUMENT", checksumSha256: createHash("sha256").update(bytes).digest("hex"), sizeBytes: bytes.length });
+    expect((await open()).status).toBe(200);
+    db.readFile.mockResolvedValueOnce(Buffer.from("sample Xard"));
     expect((await open()).status).toBe(409);
   });
 });

@@ -120,6 +120,7 @@ export function ContractOpeningsScreen({ data }: { data: Data }) {
     {data.selected && <section className={styles.panel}>
       <h2>{data.selected.reference} · {label(data.selected.status)}</h2><p>Recorded {formatWhen(data.selected.createdAt)}. This schedule does not represent payments already made or an official balance.</p><Schedule preview={data.selected} /><ShadowEntries key={data.selected.id} selected={data.selected} />
       {data.selected.status === "OPEN" && <Link href={`/collections/openings/${encodeURIComponent(data.selected.id)}/financial-documents`} className={styles.button}>Financial review documents</Link>}
+      <Link href={`/collections/openings/${encodeURIComponent(data.selected.id)}/financial-documents?history=1`} className={styles.button}>Retained financial document history</Link>
       {data.selected.status === "ATTACHED" && data.selected.attachedAccountId && <Link href={`/collections/accounts/${encodeURIComponent(data.selected.attachedAccountId)}?view=ledger`} className={styles.button}>Open linked ledger</Link>}
       {data.selected.status === "VOIDED" && <p>Void reason: {data.selected.voidReason}</p>}
       {data.selected.status === "OPEN" && <><h3>Attach when imported</h3><p>While DealerCenter remains authoritative, standalone payment evidence remains separate. Attach only to a current matching imported account. If this opening has payment evidence, each entry must match an exact imported history reference in the existing ledger; no financial entry is reposted.</p>

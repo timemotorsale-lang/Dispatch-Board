@@ -1,8 +1,12 @@
 import { PDFDocument } from "pdf-lib";
-import { beforeAll, describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
+import { mkdtemp, rm, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/server/db/client";
 import { chicagoToday, addDays } from "@/features/collections/domain/money-dates";
-import { getFinancialDocuments, generateFinancialDocument, FINANCIAL_DOCUMENT_EVENT } from "@/features/collections/server/financial-documents";
+import { getFinancialDocuments, generateFinancialDocument, FINANCIAL_DOCUMENT_EVENT, FINANCIAL_DOCUMENT_TYPE } from "@/features/collections/server/financial-documents";
 import { previewCollectionsImport, commitCollectionsImport } from "@/features/collections/server/import-service";
 import { importHistory } from "@/features/collections/server/migration-service";
 import { createCollectionsTestOrg, fixtureBytes, RUN_COLLECTIONS_DB } from "./collections-helpers";
@@ -12,15 +16,20 @@ const enc = (str: string) => new TextEncoder().encode(str);
 describe.skipIf(!RUN_COLLECTIONS_DB)("internal financial document workflow (database)", () => {
   let ctx: Awaited<ReturnType<typeof createCollectionsTestOrg>>;
   let accountId: string;
+  let storageRoot: string | undefined;
   const today = chicagoToday();
   const month = today.slice(0, 7);
 
   beforeAll(async () => {
     ctx = await createCollectionsTestOrg();
+    storageRoot = await mkdtemp(join(tmpdir(), "collections-financial-db-test-"));
+    vi.stubEnv("DOCUMENT_LIBRARY_LOCAL_STORAGE_ROOT", storageRoot);
     const initial = await previewCollectionsImport(ctx.owner, { fileName: "active.csv", bytes: fixtureBytes("active-accounts.sample.csv"), asOfDate: today });
     await commitCollectionsImport(ctx.owner, initial.runId);
     accountId = (await prisma.collectionAccount.findFirstOrThrow({ where: { organizationId: ctx.organizationId, externalAccountId: "FAKE-1001" } })).id;
   });
+
+  afterAll(async () => { vi.unstubAllEnvs(); if (storageRoot) await rm(storageRoot, { recursive: true, force: true }); });
 
   it("does not let a reported balance substitute for contract and transaction evidence", async () => {
     const result = await getFinancialDocuments(ctx.owner, accountId, month);
@@ -53,7 +62,16 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("internal financial document workflow (data
       const pdf = await generateFinancialDocument(ctx.owner, accountId, request);
       expect(pdf.fileName).toMatch(/^internal-.*\.pdf$/);
       expect((await PDFDocument.load(pdf.bytes)).getPageCount()).toBeGreaterThan(0);
+      const row = await prisma.documentLibraryDocument.findFirstOrThrow({ where: { id: pdf.documentId, organizationId: ctx.organizationId, ownerType: "COLLECTION_ACCOUNT", ownerId: accountId, documentType: FINANCIAL_DOCUMENT_TYPE }, include: { versions: true } });
+      expect(row.checksumSha256).toBe(createHash("sha256").update(pdf.bytes).digest("hex"));
+      expect(row.versions).toHaveLength(1);
+      expect(await readFile(join(storageRoot!, row.storageReference.slice("local-private://".length)))).toEqual(Buffer.from(pdf.bytes));
+      const retry = await generateFinancialDocument(ctx.owner, accountId, request);
+      expect(retry.reused).toBe(true);
+      expect(retry.documentId).toBe(pdf.documentId);
+      expect(Buffer.from(retry.bytes)).toEqual(Buffer.from(pdf.bytes));
     }
+    expect(await prisma.documentLibraryDocument.count({ where: { organizationId: ctx.organizationId, ownerType: "COLLECTION_ACCOUNT", ownerId: accountId, documentType: FINANCIAL_DOCUMENT_TYPE } })).toBe(3);
     expect(await prisma.collectionAccountEvent.count({ where: { accountId, type: FINANCIAL_DOCUMENT_EVENT } })).toBe(3);
     expect(await prisma.ledgerTransaction.count({ where: { accountId } })).toBe(ledgerCount);
     expect(await prisma.collectionAccountSnapshot.count({ where: { accountId } })).toBe(snapshotCount);
