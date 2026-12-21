@@ -1,5 +1,6 @@
 import { readFile, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import { createHash } from "node:crypto";
 
 import { getCurrentUser } from "@/server/auth/current-user";
 import { prisma } from "@/server/db/client";
@@ -28,6 +29,9 @@ export async function GET(_request: Request, context: { params: Promise<{ accoun
     const withinRoot = relative(root, path);
     if (!withinRoot || isAbsolute(withinRoot) || withinRoot === ".." || withinRoot.startsWith(".." + sep)) throw new CollectionsError("This document can't be opened.", 404);
     const bytes = await readFile(path);
+    if (document.documentType === "COLLECTIONS_INTERNAL_FORM_PACKET" && (
+      !document.checksumSha256 || document.sizeBytes !== bytes.length || createHash("sha256").update(bytes).digest("hex") !== document.checksumSha256
+    )) throw new CollectionsError("The saved form packet did not pass its integrity check. Ask an administrator to review it before opening.", 409);
     const type = VIEWABLE.has(document.contentType ?? "") ? document.contentType! : "application/octet-stream";
     const name = document.fileName.replace(/["\r\n]/g, "_");
     return new Response(new Uint8Array(bytes), { headers: {

@@ -2,7 +2,7 @@ import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import { INTERNAL_DOCUMENT_NOTICE, type FinancialDocumentKind } from "../domain/financial-documents";
 
 export type InternalFinancialDocument = {
-  kind: FinancialDocumentKind | "RETURN_EVIDENCE"; title: string; accountName: string; accountRefs: string; externalAccountId: string; asOf: string;
+  kind: FinancialDocumentKind | "RETURN_EVIDENCE" | "ACCOUNT_FORMS"; title: string; accountName: string; accountRefs: string; externalAccountId: string; asOf: string;
   generatedAt: string; generationId: string; lines: string[];
   sourceLabel?: string; notice?: string;
 };

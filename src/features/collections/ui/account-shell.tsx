@@ -63,6 +63,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
   if (nav.continuation?.queue) financialContext.set("queue", nav.continuation.queue);
   if (nav.backLabel === "Back to report") financialContext.set("reportReturn", nav.backHref);
   const financialHref = `/collections/accounts/${encodeURIComponent(a.id)}/financial-documents${financialContext.size ? `?${financialContext}` : ""}`;
+  const libraryHref = `/collections/accounts/${encodeURIComponent(a.id)}/document-library${financialContext.size ? `?${financialContext}` : ""}`;
 
   const workbook = (section: SectionView, title: string, pages: Record<string, ReactNode>, visibleSheets: readonly (readonly [string, string])[] = SECTION_SHEETS[section]) => (
     <AccountWorkbook id={section} title={title} sheets={visibleSheets} selected={sectionSheetFrom(section, sheets[section])} onSelect={key => selectSheet(section, key)} pages={pages} />
@@ -133,7 +134,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
       details: <DetailsPanel d={d} part="details" />, link: <DetailsPanel d={d} part="link" />, flags: <FlagsPanel d={d} />, account: <DetailsPanel d={d} part="account" />
     }),
     history: <Timeline d={d} />,
-    documents: <AccountDocumentHub d={d} financialHref={financialHref} hasSchedule={Boolean(l.contract)} onOpen={destination => {
+    documents: <AccountDocumentHub d={d} financialHref={financialHref} libraryHref={libraryHref} hasSchedule={Boolean(l.contract)} onOpen={destination => {
       if (destination === "insurance-proof") goSheet("insurance", "proof");
       else if (destination === "insurance-policy") goSheet("insurance", "policy");
       else if (destination === "letters") goSheet("recovery", "letters");
@@ -170,7 +171,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
         <button type="button" className={!phone || callBlocked ? styles.primary : undefined} onClick={() => goPayment("payment")}>Record payment</button>
         <button type="button" onClick={() => go("overview", "follow-up")}>Follow-up</button>
         <button type="button" onClick={() => goPayment("extensions")}>Fee / credit</button>
-        <button type="button" onClick={() => go("documents")}>Documents</button>
+        <Link className={styles.button} href={libraryHref}>Document Library / Print Forms</Link>
         <details ref={moreMenu} className={styles.menu}>
           <summary>More actions ▾</summary>
           <div className={styles.menuList}>

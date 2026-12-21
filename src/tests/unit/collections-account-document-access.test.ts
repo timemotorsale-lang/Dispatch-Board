@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CollectionsError } from "@/features/collections/config/permissions";
@@ -66,5 +67,18 @@ describe("private Collections account documents", () => {
     db.realpath.mockResolvedValueOnce(root).mockResolvedValueOnce(resolve(root, "..", "other-private", "outside.jpg"));
     expect((await open()).status).toBe(404);
     expect(db.readFile).not.toHaveBeenCalled();
+  });
+
+  it("opens a generated packet only when its recorded size and SHA-256 match", async () => {
+    const bytes = Buffer.from("sample packet");
+    const packet = { ...document, documentType: "COLLECTIONS_INTERNAL_FORM_PACKET", contentType: "application/pdf", checksumSha256: createHash("sha256").update(bytes).digest("hex"), sizeBytes: bytes.length };
+    db.document.mockResolvedValue(packet);
+    db.readFile.mockResolvedValueOnce(bytes);
+    expect((await open()).status).toBe(200);
+    db.readFile.mockResolvedValueOnce(Buffer.from("altered bytes"));
+    expect((await open()).status).toBe(409);
+    db.document.mockResolvedValue({ ...packet, checksumSha256: null });
+    db.readFile.mockResolvedValueOnce(bytes);
+    expect((await open()).status).toBe(409);
   });
 });
