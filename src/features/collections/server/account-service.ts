@@ -61,12 +61,13 @@ export async function findAccount(db: Db, access: CollectionsAccess, id: string)
 // Queue
 // ---------------------------------------------------------------------------
 
-export async function loadQueueFacts(access: CollectionsAccess): Promise<QueueFacts[]> {
-  const today = dateOnly(chicagoToday());
-  const brokenSince = new Date(Date.now() - 14 * 86_400_000);
-  const insuranceSoonDays = (await loadCollectionsSettings(access.organizationId)).insuranceExpiringSoonDays;
-  const scope = { organizationId: access.organizationId, archivedAt: null, closedStatus: null, ...(await visibilityWhere(access)) };
-  return collectQueueBatches((after, limit) => prisma.collectionAccount.findMany({
+export async function loadQueueFacts(access: CollectionsAccess, db: Db = prisma, now = new Date()): Promise<QueueFacts[]> {
+  const todayYmd = chicagoToday(now);
+  const today = dateOnly(todayYmd);
+  const brokenSince = new Date(now.getTime() - 14 * 86_400_000);
+  const insuranceSoonDays = (await loadCollectionsSettings(access.organizationId, db)).insuranceExpiringSoonDays;
+  const scope = { organizationId: access.organizationId, archivedAt: null, closedStatus: null, ...(await visibilityWhere(access, db)) };
+  return collectQueueBatches((after, limit) => db.collectionAccount.findMany({
     where: { ...scope, ...(after ? { id: { gt: after } } : {}) },
     orderBy: { id: "asc" },
     take: limit,
@@ -87,7 +88,7 @@ export async function loadQueueFacts(access: CollectionsAccess): Promise<QueueFa
     const latestBroken = broken.reduce<Date | null>((max, p) => (p.resolvedAt && (!max || p.resolvedAt > max) ? p.resolvedAt : max), null);
     const record = account.insuranceRecords[0];
     // Records are append-only, so expired/expiring is worked out from the dates.
-    const insurance = record ? effectiveInsuranceStatus({ status: record.status, effectiveDate: toYmd(record.effectiveDate), expirationDate: toYmd(record.expirationDate) }, chicagoToday(), insuranceSoonDays) : null;
+    const insurance = record ? effectiveInsuranceStatus({ status: record.status, effectiveDate: toYmd(record.effectiveDate), expirationDate: toYmd(record.expirationDate) }, todayYmd, insuranceSoonDays) : null;
     const dmsInsurance = (account.snapshots[0]?.dmsInsuranceStatus ?? "").toUpperCase();
     return {
       id: account.id,

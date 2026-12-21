@@ -24,7 +24,7 @@ import { consentForAddress } from "../domain/messaging";
 import { ChargeOffPanel, ExtensionsAndFeesPanel, SkipPanel } from "./upgrades-panels";
 
 
-type Nav = { position: number | null; total: number; backHref: string; prevHref: string | null; nextHref: string | null; scoped: boolean };
+type Nav = { position: number | null; total: number; backHref: string; backLabel?: string; prevHref: string | null; nextHref: string | null; scoped: boolean };
 
 const INSURANCE_TONE: Record<string, string> = { VERIFIED: "chipGood", EXPIRING_SOON: "chipWarn", EXPIRED: "chipDanger", MISSING: "chipDanger", NOT_STARTED: "chipWarn" };
 
@@ -107,7 +107,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
   return (
     <>
       <div className={styles.topbar}>
-        <Link href={nav.backHref}>← Back to queue</Link>
+        <Link href={nav.backHref}>← {nav.backLabel ?? "Back to queue"}</Link>
         {nav.position ? (
           <span className={styles.actions}>
             <span className={styles.muted}>{nav.position} of {nav.total} in this queue</span>

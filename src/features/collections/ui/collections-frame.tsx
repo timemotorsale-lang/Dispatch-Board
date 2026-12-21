@@ -30,19 +30,20 @@ const SECTION_ICONS: Record<CollectionsSectionKey, LucideIcon> = {
 };
 
 /** Shared page frame: title, Collections menu, and a REVIEW-mode reminder. */
-export async function CollectionsFrame({ section, title, description, actions, children }: {
+export async function CollectionsFrame({ section, title, description, actions, children, compact = false }: {
   section: CollectionsSectionKey;
   title: string;
   description?: string;
   actions?: ReactNode;
   children: ReactNode;
+  compact?: boolean;
 }) {
   const mode = resolveCollectionsMode();
   // Only show menu links this person can open.
   const user = await getCurrentUser();
   const sections = COLLECTIONS_SECTIONS.filter(item => item.key === "queue" ? user?.isActive : hasCollectionsPermission(user, item.permission));
   return (
-    <div className={styles.page} data-collections-page="">
+    <div className={`${styles.page}${compact ? ` ${styles.commandFrame}` : ""}`} data-collections-page="">
       <div className={styles.moduleBar}>
         <nav aria-label="Collections" className={styles.moduleNav}>
           <ul>
@@ -60,7 +61,7 @@ export async function CollectionsFrame({ section, title, description, actions, c
       </div>
       <header className={styles.pageHeader}>
         <div>
-          <p className={styles.eyebrow}>Collections</p>
+          {!compact && <p className={styles.eyebrow}>Collections</p>}
           <h1>{title}</h1>
           {description ? <p className={styles.pageDescription}>{description}</p> : null}
         </div>

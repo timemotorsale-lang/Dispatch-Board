@@ -7,7 +7,7 @@ function queryFrom(href: string) {
 }
 
 const context = parseQueueContext(key => ({
-  tab: "ALL", bucket: "D15_30", status: "PAST_DUE", collector: "collector-1", q: "A & B / #2",
+  tab: "ALL", bucket: "D15_30", aging: "D1_30", status: "PAST_DUE", collector: "collector-1", q: "A & B / #2",
   type: "BHPH", sort: "RISK", dateField: "followup", when: "custom", from: "2026-12-18", to: "2026-12-22", page: "2"
 } as Record<string, string>)[key]);
 
@@ -18,6 +18,7 @@ describe("Collections queue context", () => {
     expect(query.from).toBe("ALL");
     expect(queueContextFromAccount(query)).toEqual(context);
     expect(queueContextFromAccount({ from: "BROKEN" }).tab).toBe("BROKEN");
+    expect(queueContextFromAccount(queryFrom(queueAccountHref("a", { ...context, tab: "WORK" })))).toEqual({ ...context, tab: "WORK" });
     expect(queueContextFromAccount({ from: "https://external.test" }).tab).toBe("PAST_DUE");
   });
 
@@ -25,7 +26,7 @@ describe("Collections queue context", () => {
     const nav = queueAccountNavigation(context, ["a", "b", "c", "d", "e"], "c", 2, 2);
     expect(nav.position).toBe(3);
     expect(nav.total).toBe(5);
-    expect(queryFrom(nav.backHref)).toMatchObject({ page: "2", collector: context.collector, from: context.from, sort: "RISK", q: context.q });
+    expect(queryFrom(nav.backHref)).toMatchObject({ page: "2", collector: context.collector, from: context.from, sort: "RISK", q: context.q, aging: "D1_30" });
     expect(nav.prevHref).toMatch(/^\/collections\/accounts\/b\?/);
     expect(queueContextFromAccount(queryFrom(nav.prevHref!))).toEqual({ ...context, page: 1 });
     expect(nav.nextHref).toMatch(/^\/collections\/accounts\/d\?/);
@@ -40,9 +41,10 @@ describe("Collections queue context", () => {
   });
 
   it("ignores arbitrary nested routes and unknown parameters; validates date search and page", () => {
-    const parsed = queueContextFromAccount({ queue: "redirect=https%3A%2F%2Fexample.org&tab=ALL&page=-5&sort=unknown&dateField=notADate&when=unknown&from=bad&view=history" });
-    expect(parsed).toMatchObject({ tab: "ALL", page: 1, sort: "", dateField: "", when: "", from: "" });
+    const parsed = queueContextFromAccount({ queue: "redirect=https%3A%2F%2Fexample.org&tab=ALL&page=-5&sort=unknown&dateField=notADate&when=unknown&from=bad&view=history&aging=unknown" });
+    expect(parsed).toMatchObject({ tab: "ALL", page: 1, sort: "", dateField: "", when: "", from: "", aging: "" });
     expect(queueAccountNavigation(parsed, [], "none", 500, 1).backHref).toBe("/collections/queue?tab=ALL");
+    expect(parseQueueContext(key => key === "aging" ? "CURRENT" : null)).toMatchObject({ tab: "ALL", aging: "CURRENT" });
   });
 
   it("sorts otherwise tied accounts deterministically and preserves actual server-side filters", () => {

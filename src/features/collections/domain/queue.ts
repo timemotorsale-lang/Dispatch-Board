@@ -3,6 +3,7 @@ import { addDays, chicagoToday } from "./money-dates";
 import type { Bucket } from "./status";
 
 export const QUEUE_TABS = [
+  { key: "WORK", label: "Routine work" },
   { key: "PAST_DUE", label: "All past due" },
   { key: "BROKEN", label: "Broken promises" },
   { key: "PROMISES_TODAY", label: "Promises due today" },
@@ -15,6 +16,28 @@ export const QUEUE_TABS = [
   { key: "ALL", label: "All open accounts" }
 ] as const;
 export type QueueTab = (typeof QUEUE_TABS)[number]["key"];
+
+/** Stable reporting bands, independent of configurable operational grace buckets. */
+export const ANALYTICAL_AGING = [
+  { key: "CURRENT", label: "Current" },
+  { key: "D1_30", label: "1–30 days" },
+  { key: "D31_60", label: "31–60 days" },
+  { key: "D61_90", label: "61–90 days" },
+  { key: "D91_PLUS", label: "91+ days" }
+] as const;
+export type AnalyticalAging = (typeof ANALYTICAL_AGING)[number]["key"];
+
+export function analyticalAging(daysPastDue: number): AnalyticalAging {
+  if (daysPastDue <= 0) return "CURRENT";
+  if (daysPastDue <= 30) return "D1_30";
+  if (daysPastDue <= 60) return "D31_60";
+  if (daysPastDue <= 90) return "D61_90";
+  return "D91_PLUS";
+}
+
+export function parseAnalyticalAging(value: string | null | undefined): AnalyticalAging | "" {
+  return ANALYTICAL_AGING.find(band => band.key === value)?.key ?? "";
+}
 
 export type QueueFacts = {
   id: string;
@@ -53,6 +76,8 @@ export type QueueFilters = {
   page?: number;
   tab?: QueueTab;
   bucket?: Bucket | "";
+  /** Fixed portfolio report band, independently intersected with operational bucket. */
+  aging?: AnalyticalAging | "";
   type?: "LEASE_TO_OWN" | "BHPH" | "";
   collector?: string;
   status?: string;
@@ -171,7 +196,40 @@ export function isFrozen(facts: Pick<QueueFacts, "status" | "activeFlags">) {
   return facts.status === "BANKRUPTCY_FROZEN" || facts.activeFlags.includes("BANKRUPTCY");
 }
 
-export function inTab(facts: QueueFacts, tab: QueueTab) {
+/** Holds are review destinations, not suggested customer contact. This is a
+ * conservative queue selection rule; it grants no permission to collect or send. */
+export function routineWorkReviewReason(facts: QueueFacts): string | null {
+  if (isFrozen(facts)) return "Bankruptcy freeze: no collection contact";
+  if (facts.status === "REPO_ASSIGNED") return "Repo assigned: review recovery case";
+  if (["PAID_OFF", "CLOSED", "REPOSSESSED"].includes(facts.status)) return "Account status requires review";
+  if (facts.activeFlags.includes("DECEASED")) return "Deceased flag: review required";
+  if (facts.activeFlags.includes("ATTORNEY_REPRESENTED")) return "Attorney represented: review contact eligibility";
+  if (facts.activeFlags.includes("DISPUTE")) return "Dispute: review required";
+  if (facts.activeFlags.includes("CONTACT_RESTRICTED")) return "Contact restricted: review permitted channels";
+  if (facts.activeFlags.includes("SKIP")) return "Possible skip: review required";
+  if (facts.missingFromImport) return "Not in latest import: confirm status";
+  return null;
+}
+
+export function inRoutineWork(facts: QueueFacts, today: string) {
+  return !routineWorkReviewReason(facts) && (
+    facts.daysPastDue > 0 || facts.brokenPromise || facts.promiseDueToday || facts.dueDate === today || facts.reportedNotFound || facts.unreadInbound > 0 ||
+    followUpDue(facts, today)
+  );
+}
+
+function followUpDue(facts: QueueFacts, today: string) {
+  return Boolean(facts.nextActionAt && chicagoToday(new Date(facts.nextActionAt)) <= today);
+}
+
+/** A due date by itself calls for monitoring, not unsolicited contact. */
+export function watchingPayment(facts: QueueFacts, today: string) {
+  return !facts.unreadInbound && !facts.brokenPromise && !facts.reportedNotFound && !followUpDue(facts, today) &&
+    (facts.promiseDueToday || (facts.daysPastDue <= 0 && facts.dueDate === today));
+}
+
+export function inTab(facts: QueueFacts, tab: QueueTab, today = chicagoToday()) {
+  if (tab === "WORK") return inRoutineWork(facts, today);
   // Every open account, current or late (used with the date search, e.g. "due this week").
   if (tab === "ALL") return true;
   // Frozen (bankruptcy) accounts only appear in their own tab.
@@ -208,33 +266,47 @@ export function compareQueue(a: QueueFacts, b: QueueFacts) {
     a.id.localeCompare(b.id);
 }
 
+function compareWork(a: QueueFacts, b: QueueFacts, today: string) {
+  return Number(b.unreadInbound > 0) - Number(a.unreadInbound > 0) ||
+    Number(b.brokenPromise) - Number(a.brokenPromise) ||
+    Number(b.reportedNotFound) - Number(a.reportedNotFound) ||
+    Number(b.promiseDueToday) - Number(a.promiseDueToday) ||
+    Number(followUpDue(b, today)) - Number(followUpDue(a, today)) ||
+    Number(b.dueDate === today) - Number(a.dueDate === today) || compareQueue(a, b);
+}
+
 export function buildQueue(all: QueueFacts[], filters: QueueFilters, today = chicagoToday()) {
   const tab = filters.tab ?? "PAST_DUE";
-  const counts = Object.fromEntries(QUEUE_TABS.map(item => [item.key, all.filter(facts => inTab(facts, item.key)).length])) as Record<QueueTab, number>;
+  const compare = tab === "WORK" ? (a: QueueFacts, b: QueueFacts) => compareWork(a, b, today) : compareQueue;
+  const counts = Object.fromEntries(QUEUE_TABS.map(item => [item.key, all.filter(facts => inTab(facts, item.key, today)).length])) as Record<QueueTab, number>;
   const rows = all
-    .filter(facts => inTab(facts, tab))
+    .filter(facts => inTab(facts, tab, today))
     .filter(facts => !filters.bucket || facts.bucket === filters.bucket)
+    .filter(facts => !filters.aging || analyticalAging(facts.daysPastDue) === filters.aging)
     .filter(facts => !filters.type || facts.accountType === filters.type)
     .filter(facts => !filters.collector || (filters.collector === "unassigned" ? facts.assignedCollectorUserId === null : facts.assignedCollectorUserId === filters.collector))
     .filter(facts => !filters.status || facts.status === filters.status)
     .filter(facts => matchesSearch(facts, filters.q ?? ""))
     .filter(facts => matchesDate(facts, filters, today))
-    .sort(filters.sort === "RISK" ? (a, b) => (b.riskScore ?? -1) - (a.riskScore ?? -1) || compareQueue(a, b) : compareQueue);
+    .sort(filters.sort === "RISK" ? (a, b) => (b.riskScore ?? -1) - (a.riskScore ?? -1) || compare(a, b) : compare);
   return { tab, counts, rows };
 }
 
 /** The one-line "why call" shown on each queue row, in priority order. */
 export function queueReason(f: QueueFacts, today: string): { text: string; tone: "danger" | "warning" | "neutral" } {
-  if (f.activeFlags.includes("BANKRUPTCY")) return { text: "Bankruptcy freeze: don't collect", tone: "neutral" };
+  const reviewReason = routineWorkReviewReason(f);
+  if (reviewReason) return { text: reviewReason, tone: "warning" };
   if (f.unreadInbound) return { text: `New text: reply waiting${f.unreadInbound > 1 ? ` (${f.unreadInbound})` : ""}`, tone: "danger" };
   if (f.brokenPromise) return { text: "Promise broken", tone: "danger" };
   if (f.reportedNotFound) return { text: "Reported payment not found", tone: "danger" };
+  if (watchingPayment(f, today)) return { text: f.promiseDueToday ? "Promise due today: watch payment" : "Payment due today: watch payment", tone: "warning" };
   if (f.promiseDueToday) return { text: "Promise due today", tone: "warning" };
   if (f.status === "REPO_REVIEW" || f.status === "REPO_ASSIGNED") return { text: f.status === "REPO_ASSIGNED" ? "Repo assigned" : "Repo review", tone: "danger" };
   if (f.status === "DISABLE_ELIGIBLE") return { text: "Starter-disable review", tone: "warning" };
   if (f.status === "STARTER_DISABLED") return { text: "Starter disabled", tone: "warning" };
   if (f.missingFromImport) return { text: "Not in latest import: confirm status", tone: "warning" };
   if (f.insuranceProblem) return { text: "Insurance problem", tone: "warning" };
+  if (followUpDue(f, today)) return { text: "Scheduled follow-up due", tone: "warning" };
   if (f.daysPastDue > 0) {
     if (!f.lastContactAt) return { text: "Never contacted", tone: "warning" };
     const days = Math.max(0, Math.round((Date.parse(`${today}T12:00:00Z`) - Date.parse(f.lastContactAt)) / 86_400_000));
@@ -245,11 +317,11 @@ export function queueReason(f: QueueFacts, today: string): { text: string; tone:
 
 /** Summary tiles above the queue (across all accounts, not just the open tab). */
 export function queueSummary(all: QueueFacts[], today: string) {
-  const pastDue = all.filter(f => f.daysPastDue > 0 && !isFrozen(f));
+  const pastDue = all.filter(f => inTab(f, "PAST_DUE", today));
   const contactedToday = pastDue.filter(f => f.lastContactAt && chicagoToday(new Date(f.lastContactAt)) === today).length;
   return {
-    brokenPromises: all.filter(f => f.brokenPromise && !isFrozen(f)).length,
-    promisesDueToday: all.filter(f => f.promiseDueToday && !isFrozen(f)).length,
+    brokenPromises: all.filter(f => inTab(f, "BROKEN", today)).length,
+    promisesDueToday: all.filter(f => inTab(f, "PROMISES_TODAY", today)).length,
     pastDueAccounts: pastDue.length,
     pastDueCents: pastDue.reduce((s, f) => s + f.amountDueCents, 0),
     contactedToday

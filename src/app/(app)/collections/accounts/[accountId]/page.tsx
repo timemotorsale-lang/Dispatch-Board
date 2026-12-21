@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 
 import { CollectionsError } from "@/features/collections/config/permissions";
 import { queueAccountNavigation, queueContextFromAccount } from "@/features/collections/domain/queue-navigation";
+import { commandReportReturn } from "@/features/collections/domain/command-navigation";
 import { getAccountDetail, getQueue } from "@/features/collections/server/account-service";
 import { getAccountLedger } from "@/features/collections/server/ledger-service";
 import { requireCollectionsPage } from "@/features/collections/server/page-gate";
@@ -26,17 +27,17 @@ export default async function CollectionsAccountPage({ params, searchParams }: P
   const { accountId } = await params;
   const query = (await searchParams) ?? {};
   const context = queueContextFromAccount(query);
+  const reportReturn = commandReportReturn(query.reportReturn);
   let detail, upgrades, ledger, queue;
   try {
-    [detail, upgrades, ledger, queue] = await Promise.all([getAccountDetail(user, accountId), getAccountUpgrades(user, accountId), getAccountLedger(user, accountId), getQueue(user, context)]);
+    [detail, upgrades, ledger, queue] = await Promise.all([getAccountDetail(user, accountId), getAccountUpgrades(user, accountId), getAccountLedger(user, accountId), reportReturn ? Promise.resolve(null) : getQueue(user, context)]);
   } catch (error) {
     if (error instanceof CollectionsError && error.status === 404) notFound();
     throw error;
   }
-  const nav = {
-    ...queueAccountNavigation(context, queue.orderIds, accountId, queue.pageSize, queue.page),
-    scoped: typeof query.queue === "string"
-  };
+  const nav = reportReturn || !queue
+    ? { position: null, total: 0, backHref: reportReturn ?? "/collections", backLabel: "Back to report", prevHref: null, nextHref: null, scoped: false }
+    : { ...queueAccountNavigation(context, queue.orderIds, accountId, queue.pageSize, queue.page), scoped: typeof query.queue === "string" };
   const log = typeof query.log === "string" ? (query.log === "1" ? "CALL_OUT" : query.log) : "";
   return (
     <CollectionsFrame section="accounts" title={detail.customer?.displayName ?? detail.account.buyerNameRaw} description={`${detail.account.vehicleDescriptionRaw ?? "Vehicle not listed"}${detail.snapshot?.asOfDate ? ` · DealerCenter data as of ${formatDay(detail.snapshot.asOfDate)}` : ""}`}>

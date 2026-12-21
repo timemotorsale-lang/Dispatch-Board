@@ -1,4 +1,11 @@
 .page { --muted: #4a5b71; max-width: 1240px; margin: 0 auto; padding: 20px; color: var(--ink, #172c46); overflow-wrap: anywhere; }
+.page.commandFrame { max-width: 1680px; padding: 12px clamp(10px, 1.4vw, 24px); }
+.commandFrame .moduleBar { margin-bottom: 10px; }
+.commandFrame .moduleNav a { min-height: 38px; padding-inline: 10px; font-size: 13px; }
+.commandFrame .pageHeader { margin-bottom: 10px; align-items: center; }
+.commandFrame .pageHeader h1 { font-size: clamp(19px, 1.8vw, 24px); margin: 0 0 3px; }
+.commandFrame .pageDescription { font-size: 13px; }
+.commandFrame .pageHeader .button { min-height: 34px; padding: 5px 10px; font-size: 13px; }
 .header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .header h1 { margin: 6px 0; font-size: 26px; }
 .header p, .muted, .page small { color: var(--muted, #5c6f86); }

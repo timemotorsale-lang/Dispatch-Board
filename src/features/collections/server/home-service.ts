@@ -33,7 +33,7 @@ export async function getHome(actor: AuthenticatedUser | null) {
   const since30 = chicagoDateTime(addDays(today, -30), "00:00");
 
   const [lastImport, dailyRun, openTasks, recon, promises30, inbound, unreadCount] = await Promise.all([
-    prisma.collectionsImportRun.findFirst({ where: { organizationId: org, status: "COMMITTED" }, orderBy: [{ asOfDate: "desc" }, { committedAt: "desc" }, { id: "desc" }], select: { id: true, committedAt: true, asOfDate: true } }),
+    prisma.collectionsImportRun.findFirst({ where: { organizationId: org, status: "COMMITTED", profileKey: "DEALERCENTER_ACTIVE_ACCOUNTS", committedAt: { not: null }, errorCount: 0 }, orderBy: [{ asOfDate: "desc" }, { committedAt: "desc" }, { id: "desc" }], select: { id: true, committedAt: true, asOfDate: true } }),
     prisma.collectionAccountEvent.findFirst({ where: { organizationId: org, type: "DAILY_AUTOMATION_RUN", reason: today }, select: { occurredAt: true } }),
     prisma.collectionTaskLink.count({ where: { organizationId: org, status: "OPEN", account: visible } }),
     prisma.collectionAccountEvent.findFirst({ where: { organizationId: org, type: "RECONCILIATION_SUMMARY" }, orderBy: { occurredAt: "desc" }, select: { after: true } }),

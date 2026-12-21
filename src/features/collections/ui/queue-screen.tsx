@@ -2,8 +2,8 @@ import { formatDay } from "../domain/account-ref";
 import Link from "next/link";
 
 import { formatCents } from "../domain/money-dates";
-import { QUEUE_DATE_FIELDS, QUEUE_TABS, QUEUE_WHEN, queueDateRange, type QueueFacts, type QueueTab, type QueueWhen } from "../domain/queue";
-import { queueAccountHref } from "../domain/queue-navigation";
+import { ANALYTICAL_AGING, QUEUE_DATE_FIELDS, QUEUE_TABS, QUEUE_WHEN, queueDateRange, routineWorkReviewReason, watchingPayment, type AnalyticalAging, type QueueFacts, type QueueTab, type QueueWhen } from "../domain/queue";
+import { queueAccountHref, queueHref } from "../domain/queue-navigation";
 import { chicagoToday } from "../domain/money-dates";
 import { BUCKET_LABELS, BUCKETS, STATUS_LABELS, type AccountStatus } from "../domain/status";
 import styles from "./collections.module.css";
@@ -15,7 +15,7 @@ type Summary = { brokenPromises: number; promisesDueToday: number; pastDueAccoun
 const FLAG_LABELS: Record<string, string> = {
   BANKRUPTCY: "Bankruptcy", ATTORNEY_REPRESENTED: "Attorney", CONTACT_RESTRICTED: "Restricted", DISPUTE: "Dispute", DECEASED: "Deceased", SKIP: "Skip", DO_NOT_REPO_REVIEW_HOLD: "Repo hold"
 };
-const SHORT_TAB: Partial<Record<QueueTab, string>> = { PAST_DUE: "Call list", BROKEN: "Broken", PROMISES_TODAY: "Due today", DISABLE: "Disable review", REPO: "Repo", INSURANCE: "Insurance", NEEDS_REVIEW: "Needs review", FLAGGED: "Flagged", MISSING: "Not in import", ALL: "All accounts" };
+const SHORT_TAB: Partial<Record<QueueTab, string>> = { WORK: "Routine work", PAST_DUE: "Past due", BROKEN: "Broken", PROMISES_TODAY: "Promises due", DISABLE: "Disable review", REPO: "Repo", INSURANCE: "Insurance", NEEDS_REVIEW: "Needs review", FLAGGED: "Flagged", MISSING: "Not in import", ALL: "All accounts" };
 
 /** One-click date searches staff use most. */
 const QUICK_DATES = [
@@ -47,7 +47,7 @@ export function QueueScreen({ tab, counts, rows, totalRows, filters, lastImport,
   counts: Record<QueueTab, number>;
   rows: Row[];
   totalRows: number;
-  filters: { bucket: string; type: string; q: string; status: string; collector?: string; sort?: string; dateField?: string; when?: string; from?: string; to?: string };
+  filters: { bucket: string; aging?: AnalyticalAging | ""; type: string; q: string; status: string; collector?: string; sort?: string; dateField?: string; when?: string; from?: string; to?: string };
   lastImport: { committedAt: string | null; asOfDate: string | null } | null;
   importedToday: boolean;
   canImport: boolean;
@@ -63,7 +63,7 @@ export function QueueScreen({ tab, counts, rows, totalRows, filters, lastImport,
     for (const [key, value] of [...params.entries()]) if (!value) params.delete(key);
     return `/collections/queue?${params.toString()}`;
   };
-  const filtered = Boolean(filters.bucket || filters.type || filters.status || filters.collector);
+  const filtered = Boolean(filters.bucket || filters.aging || filters.type || filters.status || filters.collector);
   const dateOn = Boolean(filters.dateField && filters.when);
   const dateLabel = dateOn ? `${QUEUE_DATE_FIELDS.find(f => f.key === filters.dateField)?.label ?? "Date"}: ${filters.when === "custom" ? "" : `${QUEUE_WHEN.find(w => w.key === filters.when)?.label ?? ""} · `}${rangeText(filters.when ?? "", filters.from ?? "", filters.to ?? "")}` : "";
   const quickHref = (dateField: string, when: string) => {
@@ -80,9 +80,9 @@ export function QueueScreen({ tab, counts, rows, totalRows, filters, lastImport,
       ) : null}
 
       <div className={styles.kpis}>
-        <Link className={`${styles.kpi} ${styles.kpiDanger}`} href={query({ tab: "BROKEN" })}><strong>{summary.brokenPromises}</strong><span>Broken promises</span></Link>
-        <Link className={`${styles.kpi} ${styles.kpiWarn}`} href={query({ tab: "PROMISES_TODAY" })}><strong>{summary.promisesDueToday}</strong><span>Promises due today</span></Link>
-        <Link className={`${styles.kpi} ${styles.kpiAccent}`} href={query({ tab: "PAST_DUE" })}><strong>{summary.pastDueAccounts} · {formatCents(summary.pastDueCents)}</strong><span>Past due</span></Link>
+        <Link className={`${styles.kpi} ${styles.kpiDanger}`} href={queueHref({ tab: "BROKEN" })}><strong>{summary.brokenPromises}</strong><span>Broken promises</span></Link>
+        <Link className={`${styles.kpi} ${styles.kpiWarn}`} href={queueHref({ tab: "PROMISES_TODAY" })}><strong>{summary.promisesDueToday}</strong><span>Promises due today</span></Link>
+        <Link className={`${styles.kpi} ${styles.kpiAccent}`} href={queueHref({ tab: "PAST_DUE" })}><strong>{!lastImport && !summary.pastDueAccounts ? "—" : `${summary.pastDueAccounts} · ${formatCents(summary.pastDueCents)}`}</strong><span>Past due</span></Link>
         <div className={`${styles.kpi} ${styles.kpiGood}`}><strong>{summary.contactedToday} / {summary.pastDueAccounts}</strong><span>Contacted today</span></div>
       </div>
 
@@ -93,6 +93,8 @@ export function QueueScreen({ tab, counts, rows, totalRows, filters, lastImport,
           ))}
         </ul>
       </nav>
+
+      {tab === "WORK" && <p className={styles.muted}>Routine work excludes restricted accounts and accounts needing status review. Use Flagged, Repo or Not in import for exceptions. Confirm contact eligibility before contacting a customer.</p>}
 
       <form className={styles.toolbar} action="/collections/queue" method="get" role="search" aria-label="Search and filter the queue">
         <input type="hidden" name="tab" value={tab} />
@@ -113,7 +115,8 @@ export function QueueScreen({ tab, counts, rows, totalRows, filters, lastImport,
         <details className={styles.menu} open={filtered}>
           <summary>Filters{filtered ? " (on)" : ""}</summary>
           <div className={styles.menuList} style={{ display: "grid", gap: 8, padding: 12 }}>
-            <label>Bucket<select name="bucket" defaultValue={filters.bucket}><option value="">All buckets</option>{BUCKETS.map(b => <option key={b} value={b}>{BUCKET_LABELS[b]}</option>)}</select></label>
+            <label>Portfolio aging<select name="aging" defaultValue={filters.aging ?? ""}><option value="">All aging bands</option>{ANALYTICAL_AGING.map(b => <option key={b.key} value={b.key}>{b.label}</option>)}</select></label>
+            <label>Operational bucket<select name="bucket" defaultValue={filters.bucket}><option value="">All buckets</option>{BUCKETS.map(b => <option key={b} value={b}>{BUCKET_LABELS[b]}</option>)}</select></label>
             <label>Type<select name="type" defaultValue={filters.type}><option value="">Lease-to-own and BHPH</option><option value="LEASE_TO_OWN">Lease-to-own</option><option value="BHPH">BHPH</option></select></label>
             {collectors.length > 0 && <label>Assigned to<select name="collector" defaultValue={filters.collector ?? ""}><option value="">All visible accounts</option>{collectors.map(c => <option key={c.id} value={c.id}>{c.id === currentUserId ? `${c.name} (me)` : c.name}</option>)}</select></label>}
             <label>Status<select name="status" defaultValue={filters.status}><option value="">Any status</option>{(Object.keys(STATUS_LABELS) as AccountStatus[]).map(s => <option key={s} value={s}>{STATUS_LABELS[s]}</option>)}</select></label>
@@ -135,7 +138,9 @@ export function QueueScreen({ tab, counts, rows, totalRows, filters, lastImport,
       {rows.length === 0 ? <p className={styles.empty}>{!lastImport ? "No imported accounts match this view. Check the import status above." : "No accounts match this view."}</p> : (
         <ul className={styles.callList} aria-label="Accounts to work, most urgent first" style={{ listStyle: "none", margin: 0, padding: 0 }}>
           {rows.map(row => {
-            const frozen = row.activeFlags.includes("BANKRUPTCY");
+            // A held or otherwise review-only row is still visible in analytical
+            // queues, but should not have one-click outbound contact controls.
+            const reviewRequired = routineWorkReviewReason(row) !== null || watchingPayment(row, chicagoToday());
             const urgent = row.reason.tone === "danger";
             const href = queueAccountHref(row.id, { tab, ...filters, page });
             const flags = row.activeFlags.filter(f => FLAG_LABELS[f]);
@@ -150,7 +155,7 @@ export function QueueScreen({ tab, counts, rows, totalRows, filters, lastImport,
                 <div>{daysChip(row.daysPastDue)}</div>
                 <div style={{ fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{formatCents(row.amountDueCents)}</div>
                 <div className={row.reason.tone === "danger" ? styles.reasonDanger : row.reason.tone === "warning" ? styles.reasonWarn : styles.reasonNeutral}>{row.reason.text}</div>
-                <QueueRowActions href={href} phone={row.phone} frozen={frozen} callRestricted={row.activeFlags.includes("ATTORNEY_REPRESENTED") || (row.activeFlags.includes("CONTACT_RESTRICTED") && (!row.activeFlagScopes?.length || row.activeFlagScopes.some(s => ["NO_CONTACT", "ATTORNEY_ONLY", "NO_CALL"].includes(s))))} textRestricted={row.activeFlags.includes("ATTORNEY_REPRESENTED") || (row.activeFlags.includes("CONTACT_RESTRICTED") && (!row.activeFlagScopes?.length || row.activeFlagScopes.some(s => ["NO_CONTACT", "ATTORNEY_ONLY", "NO_TEXT"].includes(s))))} />
+                <QueueRowActions href={href} phone={row.phone} frozen={reviewRequired} />
               </li>
             );
           })}

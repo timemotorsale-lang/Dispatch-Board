@@ -1,19 +1,21 @@
-import { parseQueueDateFilters, QUEUE_TABS, type QueueTab } from "./queue";
+import { parseAnalyticalAging, parseQueueDateFilters, QUEUE_TABS, type AnalyticalAging, type QueueTab } from "./queue";
 import { BUCKETS, type Bucket } from "./status";
 
 type Query = Record<string, string | string[] | undefined>;
-type QueueLinkContext = { tab: QueueTab; page?: number; bucket?: string; type?: string; status?: string; q?: string; collector?: string; sort?: string; dateField?: string; when?: string; from?: string; to?: string };
+type QueueLinkContext = { tab: QueueTab; page?: number; bucket?: string; aging?: AnalyticalAging | ""; type?: string; status?: string; q?: string; collector?: string; sort?: string; dateField?: string; when?: string; from?: string; to?: string };
 
 /** Both queue and account pages must run exactly the same filters. */
 export function parseQueueContext(get: (key: string) => string | null | undefined) {
   const dates = parseQueueDateFilters(get);
-  const tab = QUEUE_TABS.find(item => item.key === get("tab"))?.key ?? (dates.dateField && dates.when ? "ALL" : "PAST_DUE");
+  const aging = parseAnalyticalAging(get("aging"));
+  const tab = QUEUE_TABS.find(item => item.key === get("tab"))?.key ?? ((dates.dateField && dates.when) || aging ? "ALL" : "PAST_DUE");
   const bucket = get("bucket") ?? "";
   const type = get("type") ?? "";
   const page = Number(get("page"));
   return {
     tab,
     bucket: (BUCKETS.includes(bucket as Bucket) ? bucket : "") as Bucket | "",
+    aging,
     type: (type === "LEASE_TO_OWN" || type === "BHPH" ? type : "") as "LEASE_TO_OWN" | "BHPH" | "",
     status: get("status") ?? "",
     collector: get("collector") ?? "",
@@ -34,7 +36,7 @@ export function queueContextFromAccount(query: Query) {
 
 function parameters(context: QueueLinkContext) {
   const params = new URLSearchParams({ tab: context.tab });
-  for (const key of ["bucket", "type", "status", "q", "collector", "sort", "dateField", "when", "from", "to"] as const) {
+  for (const key of ["bucket", "aging", "type", "status", "q", "collector", "sort", "dateField", "when", "from", "to"] as const) {
     const value = context[key];
     if (value) params.set(key, value);
   }
