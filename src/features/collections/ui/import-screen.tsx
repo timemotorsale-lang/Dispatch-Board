@@ -12,8 +12,8 @@ import { DESTINATION_LABEL, type ImportRecovery } from "@/server/migration/recei
 
 type Summary = { totalRows: number; created: number; updated: number; unchanged: number; needsReview: number; errors: number; missing: number; totalBalanceCents: number; bucketCounts: Record<Bucket, number> };
 type Issue = { rowNumber: number | null; message: string };
-type PreviewRow = { rowNumber: number; externalAccountId: string; buyerName: string; dealNumber: string | null; stockNumber: string | null; daysPastDue: number; amountDueCents: number; totalBalanceCents: number; bucket: Bucket; change: "NEW" | "UPDATED" | "UNCHANGED"; needsReview: boolean; reviewReasons: string[] };
-type Preview = { id: string; fileStored: boolean; status: string; fileName: string; asOfDate: string; summary: Summary | null; errors: Issue[]; unknownColumns: string[]; rows: PreviewRow[]; missing: Array<{ id: string; externalAccountId: string; buyerNameRaw: string; dealNumber: string | null }> };
+type PreviewRow = { rowNumber: number; externalAccountId: string; buyerName: string; dealNumber: string | null; stockNumber: string | null; daysPastDue: number; amountDueCents: number; totalBalanceCents: number; bucket: Bucket; change: "NEW" | "UPDATED" | "UNCHANGED"; needsReview: boolean; identityConflict?: boolean; reviewReasons: string[]; changedFields?: string[] };
+type Preview = { id: string; fileStored: boolean; status: string; fileName: string; asOfDate: string; summary: Summary | null; errors: Issue[]; blockedIdentityRows?: number; unknownColumns: string[]; rows: PreviewRow[]; missing: Array<{ id: string; externalAccountId: string; buyerNameRaw: string; dealNumber: string | null }> };
 export type ImportRunSummary = { id: string; fileName: string; status: string; asOfDate: string | null; createdAt: string; totalRows: number; createdCount: number; updatedCount: number; needsReviewCount: number; errorCount: number; missingCount: number; totalBalanceCents: number; fileStored: boolean; recovery?: ImportRecovery | null };
 
 async function readJson<T>(response: Response): Promise<T> {
@@ -27,7 +27,8 @@ const FILTERS = [
   { key: "NEW", label: "New" },
   { key: "UPDATED", label: "Updated" },
   { key: "UNCHANGED", label: "Unchanged" },
-  { key: "REVIEW", label: "Needs review" }
+  { key: "REVIEW", label: "Needs review" },
+  { key: "BLOCKED", label: "Blocked identity" }
 ] as const;
 
 export function ImportScreen({ initialRuns, initialReceipt = null, initialSupplementary = null, initialError = "" }: { initialRuns: ImportRunSummary[]; initialReceipt?: string | null; initialSupplementary?: string | null; initialError?: string }) {
@@ -96,7 +97,7 @@ export function ImportScreen({ initialRuns, initialReceipt = null, initialSupple
   }
 
   async function commit() {
-    if (!preview || preview.errors.length || preview.status !== "PREVIEW") return;
+    if (!preview || preview.errors.length || preview.blockedIdentityRows || preview.status !== "PREVIEW") return;
     setBusy(true); setError("");
     try {
       const result = await readJson<{ created: number; updated: number; unchanged: number; needsReview: number; missing: number; dmsPromisesCreated: number }>(await fetch(`/api/collections/import/${preview.id}/commit`, { method: "POST" }));
@@ -120,7 +121,7 @@ export function ImportScreen({ initialRuns, initialReceipt = null, initialSupple
   }
 
   const rows = useMemo(() => (preview?.rows ?? []).filter(row =>
-    filter === "ALL" ? true : filter === "REVIEW" ? row.needsReview : row.change === filter), [preview, filter]);
+    filter === "ALL" ? true : filter === "REVIEW" ? row.needsReview : filter === "BLOCKED" ? row.identityConflict : row.change === filter), [preview, filter]);
 
   return (
     <>
@@ -169,6 +170,12 @@ export function ImportScreen({ initialRuns, initialReceipt = null, initialSupple
           {preview.status === "PREVIEW" && preview.errors.length ? <button type="button" disabled={busy} onClick={cancel}>Cancel blocked preview</button> : null}
           {preview.summary && !preview.errors.length ? (
             <>
+              {Boolean(preview.blockedIdentityRows) && (
+                <div className={styles.warning} role="alert">
+                  <strong>Financial confirmation blocked: {preview.blockedIdentityRows} linked account identity conflict(s).</strong> No accounts were changed. Verify the reported buyer, vehicle and deal against the confirmed account, resolve the discrepancy at the source, and upload a fresh complete report.
+                  <div className={styles.actions}><button type="button" onClick={() => setFilter("BLOCKED")}>Show blocked rows</button></div>
+                </div>
+              )}
               <div className={styles.tiles}>
                 <div className={styles.tile}>Accounts<strong>{preview.summary.totalRows}</strong></div>
                 <div className={styles.tile}>Total balance<strong>{formatCents(preview.summary.totalBalanceCents)}</strong></div>
@@ -206,7 +213,10 @@ export function ImportScreen({ initialRuns, initialReceipt = null, initialSupple
                         <td className={styles.num}>{formatCents(row.amountDueCents)}</td>
                         <td className={styles.num}>{formatCents(row.totalBalanceCents)}</td>
                         <td><span className={styles.badge}>{row.change.toLowerCase()}</span></td>
-                        <td>{row.needsReview ? <span className={`${styles.badge} ${styles.badgeWarn}`} title={row.reviewReasons.join(" ")}>needs review</span> : "—"}</td>
+                        <td>{row.needsReview ? <details><summary><span className={`${styles.badge} ${row.identityConflict ? styles.badgeBad : styles.badgeWarn}`}>{row.identityConflict ? "Blocked · identity conflict" : "Needs review"}</span></summary>
+                          <ul>{row.reviewReasons.map((reason, index) => <li key={index}>{reason}</li>)}</ul>
+                          {row.changedFields?.length ? <small>Changed source fields: {row.changedFields.join(", ")}</small> : null}
+                        </details> : "—"}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -214,7 +224,7 @@ export function ImportScreen({ initialRuns, initialReceipt = null, initialSupple
                 {rows.length === 0 ? <p className={styles.empty}>No rows in this view.</p> : null}
               </div>
               <div className={styles.actions}>
-                <button type="button" className={styles.primary} disabled={busy || preview.status !== "PREVIEW" || preview.errors.length > 0} onClick={commit}>{busy ? "Saving…" : "Confirm import"}</button>
+                <button type="button" className={styles.primary} disabled={busy || preview.status !== "PREVIEW" || preview.errors.length > 0 || Boolean(preview.blockedIdentityRows)} onClick={commit}>{busy ? "Saving…" : "Confirm import"}</button>
                 <button type="button" disabled={busy || preview.status !== "PREVIEW"} onClick={cancel}>Cancel</button>
               </div>
             </>

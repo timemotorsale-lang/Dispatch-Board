@@ -54,8 +54,9 @@ async function optionalCollectionsScope(actor: AuthenticatedUser | null) {
 }
 
 /** Exact-file evidence is obtained separately from the recent list so archival age cannot hide recovery. */
-export async function listCollectionsImportRecovery(actor: AuthenticatedUser | null, attempts: Array<{ id: string; fileHash: string; status: string; createdAt: Date }>): Promise<Map<string, ImportRecovery>> {
+export async function listCollectionsImportRecovery(actor: AuthenticatedUser | null, attempts: Array<{ id: string; fileHash: string; status: string; createdAt: Date }>, expectedOrganizationId: string): Promise<Map<string, ImportRecovery>> {
   const { organizationId } = await collectionsAccess(actor, "IMPORT");
+  if (organizationId !== expectedOrganizationId) throw new CollectionsError("Company assignment changed. Reload the migration workspace.", 409);
   const failures = attempts.filter(r => r.status === "FAILED" && /^[a-f0-9]{64}$/i.test(r.fileHash));
   if (!failures.length) return new Map();
   const hashes = [...new Set(failures.map(r => r.fileHash))];
@@ -87,10 +88,12 @@ export async function resolveMigrationReceiptScope(actor: AuthenticatedUser | nu
 }
 
 /** Workspace listing uses only the domains this actor can already administer. Counts represent recent receipts, not all-time totals. */
-export async function listMigrationReceipts(actor: AuthenticatedUser | null): Promise<MigrationReceipt[]> {
+export async function listMigrationReceipts(actor: AuthenticatedUser | null, expectedOrganizationId?: string): Promise<MigrationReceipt[]> {
   const [collections, crm] = await Promise.all([optionalCollectionsScope(actor), optionalCrmScope(actor)]);
   if (!collections && !crm) throw new CollectionsError("Import management access is required.", 403);
+  const company = expectedOrganizationId ?? collections?.organizationId ?? crm?.organizationId;
+  if ([collections, crm].some(scope => scope && scope.organizationId !== company)) throw new CollectionsError("Company assignment changed. Reload the migration workspace.", 409);
   const [collectionRows, crmRows] = await Promise.all([collections ? readCollectionRecords(collections.organizationId) : Promise.resolve([]), crm ? readCrmRecords(crm.organizationId) : Promise.resolve([])]);
-  const recovery = collectionRows.length ? await listCollectionsImportRecovery(actor, collectionRows) : new Map<string, ImportRecovery>();
+  const recovery = collections && collectionRows.length ? await listCollectionsImportRecovery(actor, collectionRows, collections.organizationId) : new Map<string, ImportRecovery>();
   return [...collectionRows.map(fromCollections).map(r => ({ ...r, recovery: recovery.get(r.id) ?? null })), ...crmRows.map(fromCrm)].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(publicReceipt);
 }

@@ -76,13 +76,25 @@ describe("read-only receipt adapters", () => {
   });
   it("does not query CRM evidence without CRM authorization or from another company", async () => {
     mocks.crm.mockRejectedValueOnce(new DirectoryImportError("Denied", 403)).mockResolvedValue({ organizationId: "other" });
-    expect(await listCollectionsImportRecovery(actor, [failedRun])).toEqual(new Map());
-    expect(await listCollectionsImportRecovery(actor, [failedRun])).toEqual(new Map());
+    expect(await listCollectionsImportRecovery(actor, [failedRun], "company")).toEqual(new Map());
+    expect(await listCollectionsImportRecovery(actor, [failedRun], "company")).toEqual(new Map());
+    expect(mocks.crmFind).not.toHaveBeenCalled();
+  });
+  it("rejects a changed company scope before querying synchronization receipts", async () => {
+    mocks.crm.mockResolvedValue({ organizationId: "other" });
+    await expect(listMigrationReceipts(actor, "company")).rejects.toMatchObject({ status: 409 });
+    expect(mocks.collectionFind).not.toHaveBeenCalled();
+    expect(mocks.crmFind).not.toHaveBeenCalled();
+  });
+  it("rejects recovery when company scope changes between reads", async () => {
+    mocks.collections.mockResolvedValue({ organizationId: "other" });
+    await expect(listCollectionsImportRecovery(actor, [failedRun], "company")).rejects.toMatchObject({ status: 409 });
+    expect(mocks.collectionFind).not.toHaveBeenCalled();
     expect(mocks.crmFind).not.toHaveBeenCalled();
   });
   it("looks up exact committed evidence independently of the recent window", async () => {
     mocks.crmFind.mockResolvedValue([crmEvent]);
-    const result = await listCollectionsImportRecovery(actor, [failedRun]);
+    const result = await listCollectionsImportRecovery(actor, [failedRun], "company");
     expect(mocks.crmFind).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: "company", subjectId: { in: [hash] }, domain: "UNIFIED_CRM", subjectType: "CUSTOMER_DIRECTORY_IMPORT", eventType: "CRM_CUSTOMER_DIRECTORY_IMPORTED" }) }));
     expect(mocks.crmFind.mock.calls[0][0]).not.toHaveProperty("take");
     expect(result.get("failure")).toMatchObject({ destination: "CRM", counts: { total: 17867, created: 15000 } });

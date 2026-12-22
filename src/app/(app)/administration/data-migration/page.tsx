@@ -45,6 +45,7 @@ export default async function DataMigrationPage({ searchParams }: { searchParams
       <div className={styles.tableWrap}><table className={styles.table}>
         <thead><tr><th>Workspace</th><th>Purpose</th><th>Action</th></tr></thead>
         <tbody>
+          <tr><td><strong>Data Synchronization Center</strong></td><td>Track source report changes, financial evidence, conflicts and controlled recovery across authorized domains.</td><td><Link className={`${styles.button} ${styles.primary}`} href={`${path}/synchronization`}>Open synchronization</Link></td></tr>
           <tr><td><strong>Exception Resolution Center</strong></td><td>Review conflicting identities, historical records and import failures; preserve original receipt evidence.</td><td><Link className={`${styles.button} ${styles.primary}`} href={`${path}/exceptions`}>Review exceptions</Link></td></tr>
           {scope.collections && <tr><td><strong>Identity reconciliation</strong></td><td>Review corroborated CRM matches before linking existing accounts.</td><td><Link className={styles.button} href="/collections/reconciliation/customers">Review matches</Link></td></tr>}
           {approveMoney && <tr><td><strong>Mapping versions</strong></td><td>Manage source-history column definitions without modifying servicing balances.</td><td><Link className={styles.button} href={`${path}/mappings`}>Manage mappings</Link></td></tr>}

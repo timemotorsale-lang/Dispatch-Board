@@ -36,13 +36,32 @@ export type ImportRecord = {
   bucket: Bucket;
 };
 
+/** All source fields persisted by the import. Exclude derived bucket and local-only
+ * contact, consent, assignment, workflow status, account type and canonical links. */
+export const COMPARED_FIELDS = [
+  "totalBalanceCents", "amountDueCents", "daysPastDue", "paymentDueDate", "dmsRepoStatus", "dmsAccountStatus", "lateCents", "paymentsRemaining", "promiseDate",
+  "contractDate", "dealNumber", "buyerName", "vehicleDescription", "stockNumber", "dmsInsuranceStatus", "dmsAutopayStatus", "dmsCollectorName", "dmsLenderType",
+  "downCents", "principalCents", "interestCents", "otherCents", "sideNoteCents", "creditCents", "paymentAmountCents"
+] as const satisfies readonly (keyof ImportRecord)[];
+
+export type SourceField = typeof COMPARED_FIELDS[number];
+
 export type ExistingAccount = {
   id: string;
   externalAccountId: string;
   customerId: string | null;
   vehicleId: string | null;
   closed: boolean;
-  latest: Pick<ImportRecord, "totalBalanceCents" | "amountDueCents" | "daysPastDue" | "paymentDueDate" | "dmsRepoStatus" | "dmsAccountStatus" | "lateCents" | "paymentsRemaining" | "promiseDate"> | null;
+  archived?: boolean;
+  missingFromImport?: boolean;
+  /** False for local-only accounts without evidence that the source ever listed them. */
+  previouslyReported?: boolean;
+  sourceSnapshotId?: string | null;
+  /** Fresh commit-time concurrency fence, never part of the preview digest. */
+  version?: number;
+  sourceProjection?: readonly unknown[];
+  suggestedCustomerId?: string | null;
+  latest: Partial<Pick<ImportRecord, SourceField>> | null;
 };
 
 export type RowMatch = { vehicleId: string | null; suggestedCustomerId: string | null; suggestionSource: "VEHICLE" | "NAME" | null };
@@ -52,6 +71,7 @@ export type PreviewRow = ImportRecord & {
   change: PreviewChange;
   accountId: string | null;
   needsReview: boolean;
+  identityConflict: boolean;
   reviewReasons: string[];
   match: RowMatch;
   changedFields: string[];
@@ -112,7 +132,28 @@ export function toImportRecord(row: ParsedRow, graceDays: number): ImportRecord 
   };
 }
 
-const COMPARED_FIELDS = ["totalBalanceCents", "amountDueCents", "daysPastDue", "paymentDueDate", "dmsRepoStatus", "dmsAccountStatus", "lateCents", "paymentsRemaining", "promiseDate"] as const;
+export function changedSourceFields(record: ImportRecord, existing: ExistingAccount): string[] {
+  // Older/synthetic comparisons may not have every persisted value. Don't turn
+  // unknown evidence into a false change; the server loads the full source projection.
+  const latest = existing.latest;
+  const fields: string[] = latest ? COMPARED_FIELDS.filter(field => field in latest && latest[field] !== record[field]) : [];
+  if (existing.missingFromImport) fields.push("returnedToSourceReport");
+  return fields;
+}
+
+/** A reused source account ID must not route a different borrower or deal's
+ * balance into an already linked local account. Name formatting alone isn't
+ * contradictory evidence. A different current registry vehicle owner is
+ * review-only if the source identity is unchanged: ownership can change upon
+ * repossession/resale without changing the borrower on the original contract. */
+export function hasLinkedIdentityConflict(record: ImportRecord, existing: ExistingAccount | undefined, match: RowMatch): boolean {
+  if (!existing || (!existing.customerId && !existing.vehicleId)) return false;
+  const latest = existing.latest;
+  if (!latest) return false;
+  const identityChanged = (["dealNumber", "contractDate", "stockNumber"] as const).some(field => Boolean(latest[field]) && latest[field] !== record[field])
+    || Boolean(latest.buyerName && nameKey(latest.buyerName) !== nameKey(record.buyerName));
+  return identityChanged || Boolean(existing.vehicleId && match.vehicleId && existing.vehicleId !== match.vehicleId);
+}
 
 export function buildPreview(input: {
   records: ImportRecord[];
@@ -127,19 +168,23 @@ export function buildPreview(input: {
     bucketCounts[record.bucket] += 1;
     const existing = byExternal.get(record.externalAccountId);
     const match = input.matches.get(record.externalAccountId) ?? { vehicleId: null, suggestedCustomerId: null, suggestionSource: null };
-    const changedFields = existing?.latest
-      ? COMPARED_FIELDS.filter(field => (existing.latest![field] ?? null) !== (record[field] ?? null))
-      : [];
+    const changedFields = existing ? changedSourceFields(record, existing) : [];
     const change: PreviewChange = !existing ? "NEW" : !existing.latest || changedFields.length ? "UPDATED" : "UNCHANGED";
     const vehicleId = existing?.vehicleId ?? match.vehicleId;
     const customerId = existing?.customerId ?? null;
+    const identityConflict = hasLinkedIdentityConflict(record, existing, match);
     const reviewReasons = [
       ...(!vehicleId ? [record.stockNumber ? `No vehicle found with stock number ${record.stockNumber}.` : "No stock number in the file."] : []),
-      ...(!customerId ? [match.suggestedCustomerId ? "Customer suggested; confirm the link on the account page." : "No customer match yet; link the customer on the account page."] : [])
+      ...(!customerId ? [match.suggestedCustomerId ? "Customer suggested; confirm the link on the account page." : "No customer match yet; link the customer on the account page."] : []),
+      ...(existing?.closed ? ["The source lists a locally closed account. Review the discrepancy; the local closure is preserved."] : []),
+      ...(existing?.customerId && changedFields.some(field => ["buyerName", "contractDate", "dealNumber"].includes(field)) ? ["Reported customer or deal evidence changed. Verify the existing customer link; it will not be replaced."] : []),
+      ...(existing?.customerId && match.suggestionSource === "VEHICLE" && match.suggestedCustomerId !== existing.customerId ? ["The vehicle's reported owner conflicts with the confirmed customer. Review the link; it will not be replaced."] : []),
+      ...(existing?.vehicleId && (changedFields.includes("stockNumber") || (match.vehicleId && match.vehicleId !== existing.vehicleId)) ? ["Reported vehicle evidence conflicts with the existing link. Verify the vehicle; the link will not be replaced."] : []),
+      ...(identityConflict ? ["Financial confirmation blocked: linked account identity or deal evidence changed. Resolve the discrepancy at the source before importing."] : [])
     ];
-    return { ...record, change, accountId: existing?.id ?? null, needsReview: reviewReasons.length > 0, reviewReasons, match, changedFields };
+    return { ...record, change, accountId: existing?.id ?? null, needsReview: reviewReasons.length > 0, identityConflict, reviewReasons, match, changedFields };
   });
-  const missing = input.existing.filter(account => !account.closed && !inFile.has(account.externalAccountId));
+  const missing = input.existing.filter(account => !account.closed && !account.archived && account.previouslyReported !== false && !inFile.has(account.externalAccountId));
   const summary: PreviewSummary = {
     totalRows: rows.length,
     created: rows.filter(row => row.change === "NEW").length,

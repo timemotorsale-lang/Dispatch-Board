@@ -12,8 +12,8 @@ import { normalizeStockNumber } from "@/server/vehicle-registry/domain";
 
 import { CollectionsError } from "../config/permissions";
 import { chicagoToday, dateFromFileName, dateOnly, toYmd } from "../domain/money-dates";
-import { MAX_IMPORT_BYTES, parseTable, readTable, type ParseIssue } from "../import/parse";
-import { buildPreview, nameKey, toImportRecord, type ExistingAccount, type ImportRecord, type PreviewRow, type PreviewSummary, type RowMatch } from "../import/preview";
+import { MAX_IMPORT_BYTES, normalizeHeader, parseTable, readTable, type ParseIssue } from "../import/parse";
+import { COMPARED_FIELDS, buildPreview, hasLinkedIdentityConflict, nameKey, toImportRecord, type ExistingAccount, type ImportRecord, type PreviewRow, type PreviewSummary, type RowMatch } from "../import/preview";
 import { resolveActiveAccountsDate } from "../import/report-date";
 import { isSupplementalReport } from "../import/supplemental";
 import { DEALERCENTER_ACTIVE_ACCOUNTS } from "../import/profiles";
@@ -25,7 +25,7 @@ import { listCollectionsImportRecovery } from "@/server/migration/import-receipt
 
 type Db = Prisma.TransactionClient;
 
-export type StoredPreview = { rows: PreviewRow[]; missingAccountIds: string[]; validatedReportDate?: string };
+export type StoredPreview = { rows: PreviewRow[]; missingAccountIds: string[]; validatedReportDate?: string; sourceBaseline?: string };
 
 function storedPreviewIssue(stored: StoredPreview | null, run: { asOfDate: Date; fileName: string; totalRows: number }) {
   if (!Array.isArray(stored?.rows) || stored.rows.length === 0 || stored.rows.length !== run.totalRows || !Array.isArray(stored.missingAccountIds)) {
@@ -35,6 +35,8 @@ function storedPreviewIssue(stored: StoredPreview | null, run: { asOfDate: Date;
   if (ids.size !== stored.rows.length || [...ids].some(id => typeof id !== "string" || !id.trim())) return "This preview has invalid or repeated AccountIds. Upload the corrected complete report again.";
   const asOf = toYmd(run.asOfDate);
   if ((stored.validatedReportDate ?? dateFromFileName(run.fileName)) !== asOf) return "This older preview does not have a verified report date. Select the actual data-as-of date and upload again.";
+  if (typeof stored.sourceBaseline !== "string" || !/^[a-f0-9]{64}$/.test(stored.sourceBaseline)) return "This older preview has no verified change baseline. Upload the complete report again before confirming.";
+  if (stored.rows.some(row => typeof row.identityConflict !== "boolean")) return "This older preview has no verified linked-account identity check. Upload the complete report again before confirming.";
   return null;
 }
 
@@ -52,20 +54,24 @@ async function findMatches(db: Db, organizationId: string, records: ImportRecord
   }
   const vehicles = stockKeys.size
     ? await db.vehicle.findMany({
-      where: { organizationId, mergedIntoVehicleId: null, stockNumberNormalized: { in: [...new Set(stockKeys.values())] } },
-      select: { id: true, stockNumberNormalized: true, customerRelationships: { where: { effectiveTo: null }, orderBy: { effectiveFrom: "desc" }, take: 1, select: { customerId: true } } }
+      where: { organizationId, status: "ACTIVE", mergedIntoVehicleId: null, stockNumberNormalized: { in: [...new Set(stockKeys.values())] } },
+      select: { id: true, stockNumberNormalized: true, customerRelationships: { where: { effectiveTo: null, relationshipType: "OWNER" }, select: { customerId: true } } }
     })
     : [];
-  const vehicleByStock = new Map(vehicles.map(vehicle => [vehicle.stockNumberNormalized, vehicle]));
-  const customers = await db.customer.findMany({ where: { organizationId, mergedIntoCustomerId: null }, select: { id: true, displayName: true } });
+  const vehiclesByStock = new Map<string, typeof vehicles>();
+  for (const vehicle of vehicles) if (vehicle.stockNumberNormalized) vehiclesByStock.set(vehicle.stockNumberNormalized, [...(vehiclesByStock.get(vehicle.stockNumberNormalized) ?? []), vehicle]);
+  const customers = await db.customer.findMany({ where: { organizationId, mergedIntoCustomerId: null, archivedAt: null, status: "ACTIVE" }, select: { id: true, displayName: true } });
+  const eligibleCustomerIds = new Set(customers.map(customer => customer.id));
   const byName = new Map<string, string[]>();
   for (const customer of customers) {
     const key = nameKey(customer.displayName);
-    byName.set(key, [...(byName.get(key) ?? []), customer.id]);
+    if (key) byName.set(key, [...(byName.get(key) ?? []), customer.id]);
   }
   for (const record of records) {
-    const vehicle = vehicleByStock.get(stockKeys.get(record.externalAccountId) ?? "");
-    const vehicleCustomer = vehicle?.customerRelationships[0]?.customerId ?? null;
+    const possibleVehicles = vehiclesByStock.get(stockKeys.get(record.externalAccountId) ?? "") ?? [];
+    const vehicle = possibleVehicles.length === 1 ? possibleVehicles[0] : null;
+    const owners = [...new Set(vehicle?.customerRelationships.map(relationship => relationship.customerId) ?? [])];
+    const vehicleCustomer = owners.length === 1 && eligibleCustomerIds.has(owners[0]) ? owners[0] : null;
     const nameMatches = byName.get(nameKey(record.buyerName)) ?? [];
     matches.set(record.externalAccountId, {
       vehicleId: vehicle?.id ?? null,
@@ -76,12 +82,29 @@ async function findMatches(db: Db, organizationId: string, records: ImportRecord
   return matches;
 }
 
-async function loadExisting(db: Db, organizationId: string): Promise<ExistingAccount[]> {
+/** Re-read candidate identity only after locking the canonical rows. The CRM
+ * link workflow locks Customer then Vehicle in this order, and registry
+ * identity/owner updates must acquire the same Vehicle row. Suggestions are
+ * not confirmed customer identities. */
+async function lockMatchEvidence(db: Db, organizationId: string, matches: Map<string, RowMatch>) {
+  const candidates = [...matches.values()];
+  const customers = [...new Set(candidates.flatMap(match => match.suggestedCustomerId ? [match.suggestedCustomerId] : []))].sort();
+  const vehicles = [...new Set(candidates.flatMap(match => match.vehicleId ? [match.vehicleId] : []))].sort();
+  if (customers.length) await db.$queryRaw`SELECT id FROM "Customer" WHERE "organizationId" = ${organizationId} AND id IN (${Prisma.join(customers)}) ORDER BY id FOR UPDATE`;
+  if (vehicles.length) {
+    await db.$queryRaw`SELECT id FROM "Vehicle" WHERE "organizationId" = ${organizationId} AND id IN (${Prisma.join(vehicles)}) ORDER BY id FOR UPDATE`;
+    await db.$queryRaw`SELECT cv.id FROM "CustomerVehicle" cv JOIN "Vehicle" v ON v.id = cv."vehicleId" WHERE v."organizationId" = ${organizationId} AND cv."vehicleId" IN (${Prisma.join(vehicles)}) ORDER BY cv.id FOR UPDATE OF cv`;
+  }
+}
+
+async function loadExisting(db: Db, organizationId: string, records: ImportRecord[]): Promise<ExistingAccount[]> {
   const accounts = await db.collectionAccount.findMany({
-    where: { organizationId, archivedAt: null },
+    where: { organizationId, OR: [{ archivedAt: null }, { externalAccountId: { in: records.map(row => row.externalAccountId) } }] },
     select: {
-      id: true, externalAccountId: true, customerId: true, vehicleId: true, closedStatus: true,
-      snapshots: { orderBy: [{ asOfDate: "desc" }, { createdAt: "desc" }], take: 1 }
+      id: true, externalAccountId: true, customerId: true, suggestedCustomerId: true, vehicleId: true, closedStatus: true, archivedAt: true,
+      lastImportRunId: true, missingFromImportAt: true, dealNumber: true, buyerNameRaw: true, contractDate: true, vehicleDescriptionRaw: true, stockNumberRaw: true,
+      amountDueCents: true, totalBalanceCents: true, daysPastDue: true, paymentAmountCents: true, version: true,
+      snapshots: { where: { organizationId, importRun: { organizationId, status: "COMMITTED", profileKey: DEALERCENTER_ACTIVE_ACCOUNTS.key } }, orderBy: [{ asOfDate: "desc" }, { importRun: { committedAt: "desc" } }, { createdAt: "desc" }, { id: "desc" }], take: 1 }
     }
   });
   return accounts.map(account => {
@@ -90,15 +113,60 @@ async function loadExisting(db: Db, organizationId: string): Promise<ExistingAcc
       id: account.id,
       externalAccountId: account.externalAccountId,
       customerId: account.customerId,
+      suggestedCustomerId: account.suggestedCustomerId,
       vehicleId: account.vehicleId,
       closed: Boolean(account.closedStatus),
+      archived: Boolean(account.archivedAt),
+      missingFromImport: Boolean(account.missingFromImportAt),
+      // Only a snapshot tied to a committed, organization-scoped financial
+      // import establishes source ownership; legacy missing/last-run flags do not.
+      previouslyReported: Boolean(s),
+      sourceSnapshotId: s?.id ?? null,
+      version: account.version,
+      sourceProjection: [account.lastImportRunId, account.daysPastDue, account.amountDueCents, account.totalBalanceCents, account.paymentAmountCents, account.buyerNameRaw, account.dealNumber, toYmd(account.contractDate), account.vehicleDescriptionRaw, account.stockNumberRaw],
       latest: s ? {
         totalBalanceCents: s.totalBalanceCents, amountDueCents: s.amountDueCents, daysPastDue: s.daysPastDue,
         paymentDueDate: toYmd(s.paymentDueDate), dmsRepoStatus: s.dmsRepoStatus, dmsAccountStatus: s.dmsAccountStatus,
-        lateCents: s.lateCents, paymentsRemaining: s.paymentsRemaining, promiseDate: toYmd(s.promiseDateFromDms)
+        lateCents: s.lateCents, paymentsRemaining: s.paymentsRemaining, promiseDate: toYmd(s.promiseDateFromDms),
+        contractDate: toYmd(account.contractDate), dealNumber: account.dealNumber, buyerName: account.buyerNameRaw, vehicleDescription: account.vehicleDescriptionRaw, stockNumber: account.stockNumberRaw,
+        dmsInsuranceStatus: s.dmsInsuranceStatus, dmsAutopayStatus: s.dmsAutopayStatus, dmsCollectorName: s.dmsCollectorName, dmsLenderType: s.dmsLenderType,
+        downCents: s.downCents, principalCents: s.principalCents, interestCents: s.interestCents, otherCents: s.otherCents, sideNoteCents: s.sideNoteCents, creditCents: s.creditCents, paymentAmountCents: s.paymentAmountCents
       } : null
     };
   });
+}
+
+/** Hash the exact source/canonical-link evidence presented to the manager; do
+ * not bind unrelated local-only contacts, assignments, or workflow activity. */
+async function sourceBaseline(db: Db, organizationId: string, existing: ExistingAccount[], matches: Map<string, RowMatch>, graceDays: number) {
+  const latest = await db.collectionsImportRun.findFirst({ where: { organizationId, profileKey: DEALERCENTER_ACTIVE_ACCOUNTS.key, status: "COMMITTED" }, orderBy: [{ asOfDate: "desc" }, { committedAt: "desc" }, { id: "desc" }], select: { id: true } });
+  const order = ([a]: [string, unknown], [b]: [string, unknown]) => a < b ? -1 : a > b ? 1 : 0;
+  const accounts = existing.filter(account => account.previouslyReported || matches.has(account.externalAccountId)).map(account => [account.externalAccountId, [account.id, account.sourceSnapshotId, account.sourceProjection, account.customerId, account.vehicleId, account.suggestedCustomerId, account.closed, account.archived, account.missingFromImport, account.previouslyReported, account.latest ? COMPARED_FIELDS.map(field => account.latest![field] ?? null) : null]] as [string, unknown]).sort(order);
+  return createHash("sha256").update(JSON.stringify([organizationId, latest?.id ?? null, graceDays, accounts, Array.from(matches).sort(order)])).digest("hex");
+}
+
+function assertNoAccountCollision(existing: ExistingAccount[], records: ImportRecord[]) {
+  if (existing.some(account => account.archived)) throw new CollectionsError("A source AccountId matches an archived account. Resolve that archive conflict before importing the complete report. No accounts were changed.", 409);
+  const ids = new Set(records.map(row => row.externalAccountId));
+  if (existing.some(account => !account.previouslyReported && ids.has(account.externalAccountId))) {
+    throw new CollectionsError("A source AccountId matches a locally originated account. Verify the account identity and source ownership in reconciliation before importing. No accounts were changed.", 409);
+  }
+}
+
+/** A shortened export must not erase known source evidence by omitting a column.
+ * Blank values in a present column retain the established report semantics. */
+function assertKnownColumnsPresent(headers: string[], records: ImportRecord[], existing: ExistingAccount[]) {
+  const provided = new Set(headers.map(normalizeHeader));
+  const byKey = new Set(records.map(record => record.externalAccountId));
+  const missingKnown = DEALERCENTER_ACTIVE_ACCOUNTS.fields.filter(field => {
+    if (field.columns.some(column => provided.has(normalizeHeader(column)))) return false;
+    const sourceField = COMPARED_FIELDS.find(key => key === field.field);
+    return sourceField && existing.some(account => {
+      const value = account.latest?.[sourceField];
+      return byKey.has(account.externalAccountId) && value !== undefined && value !== null && value !== "" && value !== 0;
+    });
+  });
+  if (missingKnown.length) throw new CollectionsError(`This export omits previously reported source columns (${missingKnown.map(field => field.columns[0]).join(", ")}). Export the complete Active Accounts report; existing evidence must not be replaced by blank or zero values.`, 409);
 }
 
 async function storeImportFile(organizationId: string, actorId: string, runId: string, fileName: string, bytes: Uint8Array) {
@@ -168,16 +236,18 @@ export async function previewCollectionsImport(
   if (reportDate.error || !reportDate.date) throw new CollectionsError(reportDate.error ?? "Choose the actual report date.");
   const asOfDate = reportDate.date;
   await assertCurrentSnapshot(prisma, access.organizationId, dateOnly(asOfDate));
-  const settings = await loadCollectionsSettings(access.organizationId);
-  const records = parsed.rows.map(row => toImportRecord(row, settings.graceDays));
   const preview = await prisma.$transaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
     await assertCurrentSnapshot(tx, access.organizationId, dateOnly(asOfDate));
     const duplicate = await tx.collectionsImportRun.findFirst({ where: { organizationId: access.organizationId, profileKey: DEALERCENTER_ACTIVE_ACCOUNTS.key, fileHash, status: "COMMITTED" }, select: { id: true } });
     if (duplicate) throw new CollectionsError("This exact file was already imported. Nothing was changed.", 409);
-    const [existing, matches] = await Promise.all([loadExisting(tx, access.organizationId), findMatches(tx, access.organizationId, records)]);
+    const settings = await loadCollectionsSettings(access.organizationId, tx);
+    const records = parsed.rows.map(row => toImportRecord(row, settings.graceDays));
+    const [existing, matches] = await Promise.all([loadExisting(tx, access.organizationId, records), findMatches(tx, access.organizationId, records)]);
+    assertNoAccountCollision(existing, records);
+    assertKnownColumnsPresent(table.headers, records, existing);
     const result = buildPreview({ records, existing, matches, errorCount: 0 });
-    const stored: StoredPreview = { rows: result.rows, missingAccountIds: result.missing.map(account => account.id), validatedReportDate: asOfDate };
+    const stored: StoredPreview = { rows: result.rows, missingAccountIds: result.missing.map(account => account.id), validatedReportDate: asOfDate, sourceBaseline: await sourceBaseline(tx, access.organizationId, existing, matches, settings.graceDays) };
     // Replace the previous preview atomically; a failed upload never cancels it.
     await tx.collectionsImportRun.updateMany({ where: { organizationId: access.organizationId, profileKey: DEALERCENTER_ACTIVE_ACCOUNTS.key, status: "PREVIEW" }, data: { status: "CANCELLED", finishedAt: new Date(), previewRows: Prisma.DbNull } });
     await tx.collectionsImportRun.create({
@@ -219,13 +289,14 @@ export async function getImportPreview(actor: AuthenticatedUser | null, runId: s
   const missing = !errors.length && Array.isArray(stored.missingAccountIds) && stored.missingAccountIds.length
     ? await prisma.collectionAccount.findMany({ where: { organizationId: access.organizationId, id: { in: stored.missingAccountIds } }, select: { id: true, externalAccountId: true, buyerNameRaw: true, dealNumber: true } })
     : [];
+  const blockedIdentityRows = run.status === "PREVIEW" && !errors.length ? stored.rows.filter(row => row.identityConflict).length : 0;
   return {
     id: run.id, status: run.status, fileName: run.fileName, asOfDate: toYmd(run.asOfDate), createdAt: run.createdAt.toISOString(), fileStored: Boolean(run.fileDocumentId),
-    summary: run.summary as PreviewSummary | null, errors, unknownColumns: (run.unknownColumns ?? []) as string[],
+    summary: run.summary as PreviewSummary | null, errors, blockedIdentityRows, unknownColumns: (run.unknownColumns ?? []) as string[],
     rows: (!errors.length && Array.isArray(stored.rows) ? stored.rows : []).map(row => ({
       rowNumber: row.rowNumber, externalAccountId: row.externalAccountId, buyerName: row.buyerName, dealNumber: row.dealNumber,
       stockNumber: row.stockNumber, daysPastDue: row.daysPastDue, amountDueCents: row.amountDueCents, totalBalanceCents: row.totalBalanceCents,
-      bucket: row.bucket, change: row.change, needsReview: row.needsReview, reviewReasons: row.reviewReasons, changedFields: row.changedFields
+      bucket: row.bucket, change: row.change, needsReview: row.needsReview, identityConflict: row.identityConflict, reviewReasons: row.reviewReasons, changedFields: row.changedFields
     })),
     missing
   };
@@ -245,7 +316,6 @@ export type CommitResult = { runId: string; created: number; updated: number; un
 
 export async function commitCollectionsImport(actor: AuthenticatedUser | null, runId: string, clock = new Date()): Promise<CommitResult> {
   const access = await collectionsAccess(actor, "IMPORT");
-  const settings = await loadCollectionsSettings(access.organizationId);
   return prisma.$transaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
     const run = await tx.collectionsImportRun.findFirst({ where: { id: runId, organizationId: access.organizationId, profileKey: DEALERCENTER_ACTIVE_ACCOUNTS.key } });
@@ -259,15 +329,38 @@ export async function commitCollectionsImport(actor: AuthenticatedUser | null, r
     const stored = run.previewRows as unknown as StoredPreview;
     const integrityIssue = storedPreviewIssue(stored, run);
     if (integrityIssue) throw new CollectionsError(integrityIssue, 409);
+    const settings = await loadCollectionsSettings(access.organizationId, tx);
+    const initialMatches = await findMatches(tx, access.organizationId, stored.rows);
+    await lockMatchEvidence(tx, access.organizationId, initialMatches);
+    const [sourceAccounts, sourceMatches] = await Promise.all([loadExisting(tx, access.organizationId, stored.rows), findMatches(tx, access.organizationId, stored.rows)]);
+    assertNoAccountCollision(sourceAccounts, stored.rows);
+    // If an entirely new candidate appeared while waiting on locks, it was not
+    // locked and cannot be used by this confirmation. Require a fresh preview.
+    if ([...sourceMatches].some(([id, match]) => {
+      const initial = initialMatches.get(id);
+      return initial?.vehicleId !== match.vehicleId || initial?.suggestedCustomerId !== match.suggestedCustomerId || initial?.suggestionSource !== match.suggestionSource;
+    })) throw new CollectionsError("The source identity candidates changed during confirmation. Upload and review the complete report again. No accounts were changed.", 409);
+    if (await sourceBaseline(tx, access.organizationId, sourceAccounts, sourceMatches, settings.graceDays) !== stored.sourceBaseline) {
+      throw new CollectionsError("The source or identity evidence changed after preview. Upload and review the complete report again. No accounts were changed.", 409);
+    }
+    const freshPreview = buildPreview({ records: stored.rows, existing: sourceAccounts, matches: sourceMatches, errorCount: 0 });
+    const sourceByExternal = new Map(sourceAccounts.map(account => [account.externalAccountId, account]));
+    if (freshPreview.rows.some(row => hasLinkedIdentityConflict(row, sourceByExternal.get(row.externalAccountId), row.match))) {
+      throw new CollectionsError("A linked account's reported buyer, vehicle or deal evidence conflicts with its existing identity. Resolve the discrepancy at the source and review a fresh report. No accounts were changed.", 409);
+    }
+    if (JSON.stringify([...freshPreview.missing.map(account => account.id)].sort()) !== JSON.stringify([...stored.missingAccountIds].sort())) {
+      throw new CollectionsError("The missing-account evidence changed after preview. Upload and review the complete report again. No accounts were changed.", 409);
+    }
     const now = new Date();
     const asOf = run.asOfDate;
     const result: CommitResult = { runId, created: 0, updated: 0, unchanged: 0, needsReview: 0, missing: 0, dmsPromisesCreated: 0, accountIds: [] };
 
     const existing = await tx.collectionAccount.findMany({ where: { organizationId: access.organizationId, externalAccountId: { in: stored.rows.map(row => row.externalAccountId) } } });
     const byExternal = new Map(existing.map(account => [account.externalAccountId, account]));
+    const sourceById = new Map(sourceAccounts.map(account => [account.id, account]));
     const repoById = new Map<string, string | null>();
 
-    for (const row of stored.rows) {
+    for (const row of freshPreview.rows) {
       const current = byExternal.get(row.externalAccountId);
       const common = {
         dealNumber: row.dealNumber,
@@ -302,11 +395,11 @@ export async function commitCollectionsImport(actor: AuthenticatedUser | null, r
         });
         accountId = created.id;
         result.created += 1;
-        await recordAccountEvent(tx, { organizationId: access.organizationId, accountId, type: "IMPORT_CREATED", after: { externalAccountId: row.externalAccountId, importRunId: runId } });
+        await recordAccountEvent(tx, { organizationId: access.organizationId, accountId, userId: access.actor.id, type: "IMPORT_CREATED", after: { externalAccountId: row.externalAccountId, importRunId: runId } });
       } else {
         accountId = current.id;
-        await tx.collectionAccount.update({
-          where: { id: current.id },
+        const applied = await tx.collectionAccount.updateMany({
+          where: { id: current.id, organizationId: access.organizationId, version: sourceById.get(current.id)?.version ?? -1 },
           data: {
             ...common,
             // Only fill links that are still empty; never replace what the owner confirmed.
@@ -315,12 +408,13 @@ export async function commitCollectionsImport(actor: AuthenticatedUser | null, r
             version: { increment: 1 }
           }
         });
+        if (applied.count !== 1) throw new CollectionsError("An account changed during import confirmation. Review the complete report again. No accounts were changed.", 409);
         if (row.change === "UPDATED" || current.missingFromImportAt) {
           result.updated += 1;
           await recordAccountEvent(tx, {
-            organizationId: access.organizationId, accountId, type: "IMPORT_UPDATED", reason: `Source import ${toYmd(asOf)}`,
+            organizationId: access.organizationId, accountId, userId: access.actor.id, type: "IMPORT_UPDATED", reason: `Source import ${toYmd(asOf)}`,
             before: { daysPastDue: current.daysPastDue, amountDueCents: current.amountDueCents, totalBalanceCents: current.totalBalanceCents, missingFromImportAt: current.missingFromImportAt },
-            after: { daysPastDue: row.daysPastDue, amountDueCents: row.amountDueCents, totalBalanceCents: row.totalBalanceCents, changedFields: row.changedFields }
+            after: { daysPastDue: row.daysPastDue, amountDueCents: row.amountDueCents, totalBalanceCents: row.totalBalanceCents, changedFields: row.changedFields, importRunId: runId }
           });
         } else {
           result.unchanged += 1;
@@ -358,11 +452,15 @@ export async function commitCollectionsImport(actor: AuthenticatedUser | null, r
     // Accounts that were active but are missing from this file: flag, never delete.
     const missingIds = stored.missingAccountIds;
     if (missingIds.length) {
-      const toFlag = await tx.collectionAccount.findMany({ where: { organizationId: access.organizationId, id: { in: missingIds }, closedStatus: null }, select: { id: true, missingFromImportAt: true } });
+      const toFlag = await tx.collectionAccount.findMany({ where: { organizationId: access.organizationId, id: { in: missingIds }, archivedAt: null, closedStatus: null }, select: { id: true, missingFromImportAt: true, version: true } });
+      if (toFlag.length !== missingIds.length || toFlag.some(account => sourceById.get(account.id)?.version !== account.version)) {
+        throw new CollectionsError("A missing account changed during import confirmation. Review the complete report again. No accounts were changed.", 409);
+      }
       for (const account of toFlag) {
         if (!account.missingFromImportAt) {
-          await tx.collectionAccount.update({ where: { id: account.id }, data: { missingFromImportAt: now, missingFromImportRunId: runId, version: { increment: 1 } } });
-          await recordAccountEvent(tx, { organizationId: access.organizationId, accountId: account.id, type: "NOT_IN_LATEST_IMPORT", reason: "Missing from the latest source import. Confirm whether it was paid off, closed or repossessed.", after: { importRunId: runId } });
+          const flagged = await tx.collectionAccount.updateMany({ where: { id: account.id, organizationId: access.organizationId, archivedAt: null, closedStatus: null, missingFromImportAt: null, version: sourceById.get(account.id)?.version ?? -1 }, data: { missingFromImportAt: now, missingFromImportRunId: runId, version: { increment: 1 } } });
+          if (flagged.count !== 1) throw new CollectionsError("A missing account changed during import confirmation. Review the complete report again. No accounts were changed.", 409);
+          await recordAccountEvent(tx, { organizationId: access.organizationId, accountId: account.id, userId: access.actor.id, type: "NOT_IN_LATEST_IMPORT", reason: "Missing from the latest source import. Confirm whether it was paid off, closed or repossessed.", after: { importRunId: runId } });
         }
         result.missing += 1;
       }
@@ -400,6 +498,6 @@ export async function listCollectionsImports(actor: AuthenticatedUser | null) {
     take: 30,
     select: { id: true, fileHash: true, fileName: true, status: true, asOfDate: true, createdAt: true, committedAt: true, totalRows: true, createdCount: true, updatedCount: true, unchangedCount: true, needsReviewCount: true, errorCount: true, missingCount: true, totalBalanceCents: true, fileDocumentId: true }
   });
-  const recovery = await listCollectionsImportRecovery(actor, runs);
+  const recovery = await listCollectionsImportRecovery(actor, runs, access.organizationId);
   return runs.map(run => ({ id: run.id, fileName: run.fileName, status: run.status, asOfDate: toYmd(run.asOfDate), createdAt: run.createdAt.toISOString(), committedAt: run.committedAt?.toISOString() ?? null, totalRows: run.totalRows, createdCount: run.createdCount, updatedCount: run.updatedCount, unchangedCount: run.unchangedCount, needsReviewCount: run.needsReviewCount, errorCount: run.errorCount, missingCount: run.missingCount, totalBalanceCents: run.totalBalanceCents, fileDocumentId: run.fileDocumentId, fileStored: Boolean(run.fileDocumentId), recovery: recovery.get(run.id) ?? null }));
 }

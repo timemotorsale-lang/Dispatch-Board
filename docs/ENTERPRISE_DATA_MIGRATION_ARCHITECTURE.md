@@ -235,3 +235,24 @@ this run. The four previously missing neighboring browser cases are now
 verified. The approved pilot operating policies are recorded above. The
 management walkthrough and explicit scoped local commit authorization are
 the remaining gate; production remains inactive.
+
+## Phase 3 — Incremental synchronization and reconciliation (local refinement)
+
+The synchronization center is available at `/administration/data-migration/synchronization` from the migration hub. It projects the existing organization-scoped financial, supplementary and CRM receipts, persisted exceptions, validation jobs, financial reconciliation and readiness evidence. There is no new ledger, customer database or schema migration.
+
+- Financial report previews distinguish newly discovered, changed and unchanged normalized source records. Unchanged records still retain immutable dated source evidence; an exact-byte replay is rejected. Confirmation rejects stale evidence, legacy local-origin collisions and contradictory linked identity evidence instead of allowing an older preview to overwrite newer data. Candidate registry rows are locked and rechecked; normalized name-only suggestions remain unconfirmed. The import screen displays blocking row evidence and disables confirmation. Exact duplicate bytes remain blocked even if relabeled with a later date; a repeated unchanged source file therefore needs independently verified new report evidence before it can count toward readiness. The existing missing-account review safeguards remain; a structurally valid report is not proof of a complete source export.
+- Source ownership is explicit and read-only during parallel operation. Imported evidence does not grant contact consent, change a verified customer/vehicle link, approve recovery, close an account, or transfer financial authority. Supplementary and CRM imports remain separate from financial snapshots.
+- Financial reconciliation and readiness reuse the existing authorized comparison and policy checks; no duplicate accounting engine or automatic posting. A recorded receipt, a validated job and a reconciliation pass are distinct outcomes. The cutover lock remains in force.
+- The new center separates latest reported date from latest attempted upload, identifies exact-file recovery and unresolved observations, and links to canonical exception, import, identity, ledger and readiness workflows. Receipt observations are bounded to the recent authorized history (100 Collections and 100 CRM receipts); job and exception counts are organization-scoped. These counts do not certify worker heartbeat or legal readiness.
+- Corrective financial transactions remain in the existing authorized posting/reversal workflow. No direct writes from the synchronization center, configurable ownership-transfer policy, automated connector polling or production worker activation are included. Existing pilot retention and supervision policies remain in effect; worker installation/alert delivery and production cutover require separate management authorization.
+
+Do not treat the code refinement as approval to deploy or activate live financial processing. The latest committed baseline remains preserved pending management review and explicit scoped commit authorization.
+
+### Phase 3 verification — December 21, 2026
+
+- Final affected-domain unit regression: **97 files, 594 tests passed**.
+- Final isolated database regression: **37 files, 167 tests passed**. The fixture database has all 232 migrations applied. No new schema migration was necessary. An earlier parallel browser/database rerun exhausted PostgreSQL connection slots (four Stage 12 failures); all four passed in the sequential rerun with the fixture browser server stopped. Do not overlap the browser server and broad integration suite on this small fixture cluster.
+- Browser: **6/6** combined Collections and migration scenarios passed using Playwright's bundled Chromium, with synthetic data and external requests blocked. A follow-up visual review identified clipped mobile table columns; the revised labeled vertical records passed the desktop/phone scenario again, including an explicit no-horizontal-table-overflow assertion. No live provider or real customer operations were exercised.
+- Independent review and re-review: source ownership proof, linked-identity conflicts, canonical relationship locking, and organization-scope consistency strengthened; responsive semantics reviewed. No outstanding material review blocker. Named table captions are a possible accessibility improvement.
+- Targeted ESLint and whitespace checks passed. No unrelated worktree changes were staged or removed. Production data, scheduler activation, cutover authority, and the Phase 2 commit remain unchanged.
+- Final full TypeScript verification (`tsc --noEmit --incremental false`): passed after the review and responsive changes.

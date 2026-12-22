@@ -25,6 +25,7 @@ test("migration workspaces load signed in and fit desktop and phone", async ({ b
   page.on("pageerror", error => errors.push(error.message));
   const pages = [
     ["/administration/data-migration", /data migration/i, "hub"],
+    ["/administration/data-migration/synchronization", /data synchronization center/i, "synchronization"],
     ["/administration/data-migration/exceptions", /exception/i, "exceptions"],
     ["/administration/data-migration/mappings", /mapping/i, "mappings"],
     ["/administration/data-migration/jobs", /import processing|job|background|staging/i, "jobs"],
@@ -44,6 +45,19 @@ test("migration workspaces load signed in and fit desktop and phone", async ({ b
       expect((box?.x ?? 0) + (box?.width ?? 0), `${name} heading not clipped on right`).toBeLessThanOrEqual(width + 1);
       await page.screenshot({ path: test.info().outputPath(`${name}-${width}.png`), fullPage: true });
     }
+    if (name === "synchronization") {
+      await expect(page.getByRole("heading", { name: "Source report status" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Financial reconciliation & readiness" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Controlled recovery" })).toBeVisible();
+      await expect(page.getByText("Cutover locked", { exact: false }).first()).toBeVisible();
+      await expect(page.getByRole("link", { name: "Full cutover packet" })).toBeVisible();
+      // At phone width, each table becomes a labeled vertical record list.
+      const tables = page.getByRole("table");
+      expect(await tables.count()).toBeGreaterThan(3);
+      for (const table of await tables.all()) {
+        expect(await table.evaluate(el => el.scrollWidth <= el.parentElement!.clientWidth + 1)).toBe(true);
+      }
+    }
   }
   expect(errors).toEqual([]);
   await context.clearCookies();
@@ -51,6 +65,9 @@ test("migration workspaces load signed in and fit desktop and phone", async ({ b
   const forbidden = await page.goto("/administration/data-migration/mappings");
   expect(forbidden?.status()).toBeLessThan(500);
   await expect(page.getByRole("heading", { level: 1, name: /mapping/i })).not.toBeVisible();
+  const deniedSync = await page.goto("/administration/data-migration/synchronization");
+  expect(deniedSync?.status()).toBeLessThan(500);
+  await expect(page.getByRole("heading", { level: 1, name: /data synchronization center/i })).not.toBeVisible();
   await context.close();
 });
 
