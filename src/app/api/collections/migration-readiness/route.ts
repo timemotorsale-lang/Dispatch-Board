@@ -22,7 +22,7 @@ export async function POST(request: Request) {
     if (file.size > MAX_IMPORT_BYTES) throw new CollectionsError("The source file is larger than 10 MB.", 413);
     let columnMap: unknown;
     try { columnMap = JSON.parse(String(form.get("columnMap") ?? "{}") || "{}"); } catch { throw new CollectionsError("The column map is not valid JSON."); }
-    const input = { kind: form.get("kind"), through: form.get("through"), sourceLocator: form.get("sourceLocator"), declaredRows: form.get("declaredRows"), fileName: file.name, bytes: new Uint8Array(await file.arrayBuffer()), columnMap };
+    const input = { kind: form.get("kind"), through: form.get("through"), sourceLocator: form.get("sourceLocator"), declaredRows: form.get("declaredRows"), fileName: file.name, bytes: new Uint8Array(await file.arrayBuffer()), columnMap, mappingVersionId: form.get("mappingVersionId") };
     if (action === "PREVIEW") return collectionsJson(await previewMigrationReview(actor, input));
     return collectionsJson(await recordMigrationReview(actor, { ...input, previousId, token: form.get("token"), confirmed: form.get("confirmed") === "yes" }));
   } catch (error) { return collectionsErrorResponse(error); }

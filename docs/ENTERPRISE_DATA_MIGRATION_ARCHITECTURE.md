@@ -82,3 +82,156 @@ capabilities; the shared workspace does not claim they are implemented.
 
 This verification supports local review of the implemented increment, not
 production cutover or certification of the deferred architecture backlog.
+
+## Phase 2 — controlled exception resolution and staging
+
+Entry point: `/administration/data-migration`. The central workspace links to
+Exceptions, Identity reconciliation, Mapping versions and Background staging.
+Phase 2 adds three tables to the existing database, each with a required
+organization foreign key; it does not introduce a new customer registry,
+servicing ledger or operational database.
+
+| Workspace | Allowed transition | Evidence / boundary |
+| --- | --- | --- |
+| Exceptions | Open → reviewed exclusion, verified duplicate, or proven recovery; reopen reviewed exclusions | Retain original attempt and audit. Duplicate verification identifies an existing canonical customer; does not merge or modify it. Earlier CRM batches may reconstruct skipped records only from the exact original file and creation audit. |
+| Identity | Candidate → manager-confirmed canonical customer link | Conflicting evidence and ambiguous identities block confirmation. Names alone, address agreement, and prior import suggestions are not sufficient. No changes to payment or consent. |
+| Mapping | Current version → new immutable version | Organization, profile, expected version, reviewer and reason recorded. Supported profiles: contracts, payments, notes source-history review. Mapping changes never post or establish financial authority. |
+| Staging | Queued → fenced worker lease → validated/failed/expired/cancelled | Customer directory and supplementary customer/vehicle details only. Scoped permission is rechecked before and after processing. No import commits from worker; re-upload original file into existing preview/confirmation flow. |
+
+### Worker operations
+
+An authorized manager may use the monitor to process pending validation, or an
+administrator may run the bounded worker explicitly in the intended environment:
+
+```shell
+node node_modules/tsx/dist/cli.mjs scripts/run-migration-worker.ts --execute
+```
+
+Configure a recurring supervised worker with the intended database connection
+before relying on unattended background processing. The worker only validates
+staged identities; original upload bytes are not retained by the job. It stores
+only normalized fields needed for validation, purges them on terminal completion,
+and sweeps expired payloads (24-hour eligibility limit) while running. During a
+worker outage, overdue payloads can remain stored until the next sweep. Job
+summaries describe validation at a point in time, not the current portfolio or a
+committed import. Explicit original-file review remains required. No schedule is
+installed or activated by these code changes.
+
+Exceptions are different from transient jobs: skipped CRM identity evidence is
+retained to support authorized staff resolution and audit. Management must adopt
+an approved retention/archival policy for that evidence before production rollout.
+No full source workbook, credit application, transaction ledger or contact
+consent is copied into the new exception/job records.
+
+### Phase 2 boundaries and rollout
+
+- Do not activate a worker against operational data until management reviews the
+  implementation, privacy policy and execution configuration.
+- New mapping versions apply only to the supported history-review profiles.
+- No automatic duplicate merge, financial cutover, live communication or
+  payment posting. Unresolved identities remain separate and excluded.
+- Financial snapshots still use the existing direct import, validation and
+  approval workflow. No background financial import adapter is introduced.
+- Recovery is retry, cancel, expiry or evidence-based disposition; this is not
+  a generalized financial rollback facility.
+- Migration is additive; roll back application code independently if needed,
+  preserving review/job audit records. Do not drop the added tables to recover a
+  deployment without a separately approved retention and recovery plan.
+### Phase 2 verification and management gate - December 21, 2026
+
+- Full TypeScript check passed. Focused lint and change whitespace checks passed.
+- Regression suite: 93 files, 571 tests passed. Isolated database integration:
+  35 files, 161 tests passed, including migration exception, mapping, identity,
+  durable job and existing Collections/CRM coverage.
+- Fresh isolated PostgreSQL database: all 232 migrations applied. Prisma schema
+  validation passed; schema comparison showed the same pre-existing drift as
+  Phase 1, with no additional Phase 2 drift. Standard client generation was
+  blocked by a Windows native engine file lock. Generated the client into an
+  alternate location, verified engine hashes, and updated generated client code
+  without replacing the locked engine; exercised new delegates in integration.
+- Independent code review identified upload bounds/authorization, stale summary,
+  payload retention and cross-organization vehicle evidence issues. Corrections
+  were independently re-reviewed with no remaining blocking findings.
+- Signed-in isolated browser review covered the hub, exceptions, mapping,
+  background jobs and identity screens at desktop and narrow widths. Saved and
+  reloaded a synthetic mapping version and verified identity filtering. The
+  standalone Playwright test could not launch Edge in the managed Windows
+  runtime; visual checks used the in-app browser instead. Automated browser
+  regression remains outstanding.
+- No production database, integration provider or live customer was used. The
+  original committed baseline remains intact. No commit or deployment was made.
+
+Management gate: review the implemented scope, staged-data retention and worker
+supervision, then authorize a commit separately. Production rollout requires
+successful automated browser regression and an approved retention/worker plan.
+
+### Management-approved pilot operating policy - December 21, 2026
+
+Management approved the following **pilot policy and supervision plan**, not
+production deployment, data deletion, or worker activation.
+
+| Data class | Pilot handling |
+| --- | --- |
+| Normalized staged identity payload | Ineligible after 24 hours; cleared on terminal completion or next worker sweep. Never retain original workbook bytes in jobs. |
+| Import receipts, mapping history and audit events | Preserve; do not delete or rewrite earlier evidence to conceal an unsuccessful attempt. |
+| Open identity exceptions | Keep necessary evidence available to authorized reviewers until resolution. |
+| Resolved exception evidence | GM reviews archival eligibility quarterly. No automatic purge before approved applicable retention and legal-hold requirements; preserve the disposition and audit trail. |
+
+**Supervised background processing plan (not installed):**
+
+- GM is accountable; administrator owns scheduler configuration, monitoring,
+  permission changes and incident triage. Use a dedicated approved execution
+  identity and the intended database connection. Do not expose credentials or
+  payloads in scheduler logs. The service rechecks submitter permissions.
+- Schedule one bounded worker pass each minute, up to 10 jobs per pass,
+  using the existing `--execute` command. Avoid scheduler overlap; fenced
+  two-minute leases protect abandoned work, with at most three attempts.
+- Record run timestamp, exit status, and non-sensitive ready/failed/swept
+  counts; alert the administrator if no successful run for five minutes or
+  there is a recoverable failure backlog. Independently check expired staged
+  payloads were cleared after a healthy sweep.
+- Stop the schedule on access, database, repeated failure or retention
+  incidents. Review the affected job in the monitor, retry eligible transient
+  failures or re-upload the original file for expired/terminal jobs. Restore
+  normal runs only after the administrator verifies the fix and the GM
+  authorizes resumption. No direct ledger or customer-record writes by worker.
+- Before activation, prove scheduler, monitoring, alert delivery and stop/
+  restart on synthetic data, approve the retention/legal-hold schedule, and
+  separately approve deployment. The existing manual bounded pass remains
+  available for isolated review; this policy does not install monitoring.
+
+### Browser verification follow-up - December 21, 2026
+
+Installed Edge reproducibly exited during initialization, before any page
+loaded (Crashpad named-pipe failure). The official Playwright-managed Chromium
+headless shell launched successfully. The explicit
+`PLAYWRIGHT_BROWSER_CHANNEL=bundled` option in the Playwright configuration
+selects that browser; existing Edge/channel defaults are unchanged. For a
+local fixture, install it with
+`node node_modules/@playwright/test/cli.js install chromium --only-shell`,
+set the fixture-only environment described in COLLECTIONS_PARALLEL_TESTING.md,
+and run `node node_modules/@playwright/test/cli.js test collections.spec.ts migration-phase2.spec.ts`.
+Use a private browser download/test output directory, not source control.
+
+Both Phase 2 browser cases passed: five workspace routes at desktop and
+phone widths, manager mapping save/reload, supplementary historical report
+staging/deduplication/validation/reload, revalidation/cancellation/reload,
+receipt scan, exception and identity filtering, and collector permission
+denials. Record-level exception dispositions and identity-link persistence
+are covered by isolated database integration rather than browser mutations.
+
+The neighboring Collections suite initially failed at two different read-only
+navigation calls during development compilation. Both target routes returned
+HTTP 200 in the isolated server log. The browser harness now retries only one
+aborted GET navigation, logs it, and still requires the destination and
+substantive assertions; all write actions remain single-attempt. The full
+screen/accessibility check and the three workflow/permission cases passed in
+focused reruns. Full TypeScript, targeted lint, and independent review of the
+follow-up passed. No operating data was used.
+
+Final combined Playwright run against the reviewed test files: **6 passed**
+in 1.4 minutes (2 migration, 4 Collections); no retries were reported on
+this run. The four previously missing neighboring browser cases are now
+verified. The approved pilot operating policies are recorded above. The
+management walkthrough and explicit scoped local commit authorization are
+the remaining gate; production remains inactive.

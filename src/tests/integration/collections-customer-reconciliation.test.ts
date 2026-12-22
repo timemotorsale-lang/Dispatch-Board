@@ -67,15 +67,18 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("manager-only identity reconciliation", () 
     const fixture = await createCollectionsTestOrg();
     const sourceAccount = await prisma.collectionAccount.create({ data: {
       organizationId: fixture.organizationId, externalAccountId: "SUP-ID", dealNumber: "D-1", stockNumberRaw: "STOCK-1",
-      contractDate: new Date("2026-01-01"), buyerNameRaw: "Source Buyer", amountDueCents: 1000
+      contractDate: new Date("2026-01-01"), buyerNameRaw: "Source Buyer", vin: "1HGCM82633A004352", amountDueCents: 1000
     } });
     const crm = await prisma.customer.create({ data: { organizationId: fixture.organizationId, customerNumber: "S-1", displayName: "Source Buyer", phoneNumber: "+16515550123" } });
-    const values = ["D-1","2026-01-01","ACTIVE","Source","Buyer","STOCK-1","2019","Example","Car","","100","2000","20","Monthly","999","","651-555-0123","","Example street",""];
+    const values = ["D-1","2026-01-01","ACTIVE","Source","Buyer","STOCK-1","2019","Example","Car","1HGCM82633A004352","100","2000","20","Monthly","999","","651-555-0123","","Example street",""];
     const bytes = new TextEncoder().encode([SUPPLEMENTAL_HEADERS.join(","), values.join(",")].join("\n"));
     const preview = await previewSupplementalImport(fixture.owner, { fileName: "Customer details " + chicagoToday() + ".csv", bytes });
     expect(preview.summary).toMatchObject({ matched: 1 });
     expect((await listCustomerReconciliation(fixture.owner))[0].status).toBe("NAME_ONLY");
     await finishSupplementalImport(fixture.owner, preview.runId, "commit");
+    // An inconsistent legacy foreign vehicle association must not become VIN evidence.
+    const foreignVehicle = await prisma.vehicle.create({ data: { organizationId: other.organizationId, vehicleNumber: "FOREIGN-" + fixture.suffix, vin: "1M8GDM9AXKP042788", vinState: "LEGACY_UNVERIFIED", vinValidationSource: "SYNTHETIC" } });
+    await prisma.collectionAccount.update({ where: { id: sourceAccount.id }, data: { vehicleId: foreignVehicle.id } });
     const [row] = await listCustomerReconciliation(fixture.owner);
     expect(row).toMatchObject({ status: "CORROBORATED", candidates: [{ id: crm.id, evidence: ["Name", "Supplementary signer phone"] }] });
     const input = { accountId: sourceAccount.id, customerId: crm.id, version: row.version, evidenceKey: row.evidenceKey, reason: "Verified independent signed agreement", confirmed: true };
@@ -84,5 +87,35 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("manager-only identity reconciliation", () 
     await expect(confirmCustomerReconciliation(fixture.owner, input)).rejects.toThrow(/evidence changed/i);
     expect(await prisma.collectionAccount.findUniqueOrThrow({ where: { id: sourceAccount.id } })).toMatchObject({ customerId: null, amountDueCents: 1000, primaryPhone: null });
     expect(await prisma.collectionAccountEvent.count({ where: { accountId: sourceAccount.id, type: "CUSTOMER_LINKED" } })).toBe(0);
+  });
+  it("rechecks canonical ownership, rejects conflicts, and flags contradictory existing links", async () => {
+    const fixture = await createCollectionsTestOrg();
+    const vehicle = await prisma.vehicle.create({ data: { organizationId: fixture.organizationId, vehicleNumber: "V-" + fixture.suffix, stockNumber: "OWN-1", stockNumberNormalized: "OWN-1", vinState: "NON_VIN_EXCEPTION", nonVinReason: "Synthetic fixture", vinValidationSource: "SYNTHETIC" } });
+    const crm = await prisma.customer.create({ data: { organizationId: fixture.organizationId, customerNumber: "OWN-1", displayName: "Owner Buyer", phoneNumber: "+16515550123" } });
+    const otherCandidate = await prisma.customer.create({ data: { organizationId: fixture.organizationId, customerNumber: "OWN-2", displayName: "Other Buyer" } });
+    const relationship = await prisma.customerVehicle.create({ data: { customerId: crm.id, vehicleId: vehicle.id, relationshipType: "OWNER", effectiveFrom: new Date("2025-01-15") } });
+    const acct = await prisma.collectionAccount.create({ data: { organizationId: fixture.organizationId, externalAccountId: "VEH-ID", buyerNameRaw: "Owner Buyer", vehicleId: vehicle.id, suggestedCustomerId: crm.id, amountDueCents: 1000 } });
+    let [row] = await listCustomerReconciliation(fixture.owner);
+    expect(row).toMatchObject({ status: "CORROBORATED", candidates: [{ id: crm.id, suggested: true, evidence: ["Name", "Current vehicle ownership", "Prior import suggestion (unverified)"] }] });
+    const input = { accountId: acct.id, customerId: crm.id, version: row.version, evidenceKey: row.evidenceKey, reason: "Verified independent signed agreement", confirmed: true };
+    await prisma.customerVehicle.update({ where: { id: relationship.id }, data: { effectiveTo: new Date("2025-02-01") } });
+    [row] = await listCustomerReconciliation(fixture.owner);
+    expect(row.status).toBe("NAME_ONLY");
+    await expect(confirmCustomerReconciliation(fixture.owner, input)).rejects.toThrow(/evidence changed/i);
+
+    await prisma.customerVehicle.create({ data: { customerId: otherCandidate.id, vehicleId: vehicle.id, relationshipType: "OWNER", effectiveFrom: new Date("2025-02-01") } });
+    [row] = await listCustomerReconciliation(fixture.owner);
+    expect(row).toMatchObject({ status: "AMBIGUOUS", hasConflicts: true });
+    expect(row.candidates.find(c => c.id === crm.id)).toMatchObject({ suggested: false, conflicts: ["Current vehicle ownership points to another customer"] });
+    await expect(confirmCustomerReconciliation(fixture.owner, { ...input, evidenceKey: row.evidenceKey })).rejects.toThrow(/conflicting identity evidence/i);
+    expect(await prisma.collectionAccount.findUniqueOrThrow({ where: { id: acct.id } })).toMatchObject({ customerId: null, amountDueCents: 1000 });
+    expect(await prisma.collectionAccountEvent.count({ where: { accountId: acct.id, type: "CUSTOMER_LINKED" } })).toBe(0);
+
+    // A pre-existing link remains untouched, but the manager sees the contradictory evidence.
+    await prisma.collectionAccount.update({ where: { id: acct.id }, data: { customerId: crm.id, suggestedCustomerId: null } });
+    [row] = await listCustomerReconciliation(fixture.owner);
+    expect(row).toMatchObject({ status: "LINK_REVIEW", linkedName: crm.displayName, linkedConflicts: ["Current vehicle ownership points to another customer"] });
+    expect(summarizeCustomerReconciliation([row])).toMatchObject({ linked: 1, needsAttention: 1, conflictsPresent: 1, linkReview: 1 });
+    expect(await prisma.collectionAccount.findUniqueOrThrow({ where: { id: acct.id } })).toMatchObject({ customerId: crm.id, amountDueCents: 1000 });
   });
 });

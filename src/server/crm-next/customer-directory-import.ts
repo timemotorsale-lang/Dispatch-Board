@@ -7,6 +7,7 @@ import { evaluateUnifiedCrmCapability } from "@/server/policies/unified-crm-acce
 import { createEnterpriseCommandRepository } from "@/server/enterprise-command/repository";
 import { evaluateVehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
 import { parseCustomerDirectory, classifyDirectory, directorySummary } from "./customer-directory-import-parser";
+import { persistDirectoryExceptions } from "@/server/migration/exception-write";
 
 export class DirectoryImportError extends Error {
   constructor(message: string, public status = 400) { super(message); }
@@ -71,7 +72,8 @@ export async function importCustomerDirectory(actor: AuthenticatedUser | null, i
       if (points.length) await tx.customerContactPoint.createMany({ data: points });
       await tx.enterpriseAuditEvent.createMany({ data: chunk.map(r => ({ organizationId, locationId: access.locationId, actorUserId: access.actor.id, domain: "UNIFIED_CRM", subjectType: "CUSTOMER", subjectId: r.id, eventType: "CRM_CUSTOMER_DIRECTORY_RECORD_CREATED", reason: "Manager confirmed customer directory import", metadata: { fileHash, sourceRow: r.row, reportDate: parsed.reportDate }, correlationId: batchId })) });
     }
-    await tx.enterpriseAuditEvent.create({ data: { organizationId, locationId: access.locationId, actorUserId: access.actor.id, domain: "UNIFIED_CRM", subjectType: "CUSTOMER_DIRECTORY_IMPORT", subjectId: fileHash, eventType, reason: "Manager confirmed customer directory import; existing and ambiguous records skipped", newValue: summary, metadata: { reportDate: parsed.reportDate, fileName: input.fileName.slice(0, 200) }, correlationId: batchId } });
+    const receipt = await tx.enterpriseAuditEvent.create({ data: { organizationId, locationId: access.locationId, actorUserId: access.actor.id, domain: "UNIFIED_CRM", subjectType: "CUSTOMER_DIRECTORY_IMPORT", subjectId: fileHash, eventType, reason: "Manager confirmed customer directory import; existing and ambiguous records skipped", newValue: summary, metadata: { reportDate: parsed.reportDate, fileName: input.fileName.slice(0, 200) }, correlationId: batchId } });
+    if (summary.existing || summary.review) await persistDirectoryExceptions(tx, organizationId, receipt.id, rows);
     return { status: "COMMITTED" as const, summary, reportDate: parsed.reportDate, rows: [], token: null };
   }, { timeout: 120_000, maxWait: 10_000 });
 }

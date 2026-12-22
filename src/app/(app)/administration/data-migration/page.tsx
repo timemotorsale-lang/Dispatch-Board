@@ -41,9 +41,21 @@ export default async function DataMigrationPage({ searchParams }: { searchParams
         <Link key={key} href={`${path}?status=${key}`} className={`${styles.kpi} ${key === "FAILED" ? styles.kpiDanger : key === "COMMITTED" || key === "RECOVERED" ? styles.kpiGood : styles.kpiAccent}`}><strong>{n}</strong><span>{label}</span></Link>)}
     </section>
     <section className={styles.panel}>
+      <h2>Migration operations</h2>
+      <div className={styles.tableWrap}><table className={styles.table}>
+        <thead><tr><th>Workspace</th><th>Purpose</th><th>Action</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Exception Resolution Center</strong></td><td>Review conflicting identities, historical records and import failures; preserve original receipt evidence.</td><td><Link className={`${styles.button} ${styles.primary}`} href={`${path}/exceptions`}>Review exceptions</Link></td></tr>
+          {scope.collections && <tr><td><strong>Identity reconciliation</strong></td><td>Review corroborated CRM matches before linking existing accounts.</td><td><Link className={styles.button} href="/collections/reconciliation/customers">Review matches</Link></td></tr>}
+          {approveMoney && <tr><td><strong>Mapping versions</strong></td><td>Manage source-history column definitions without modifying servicing balances.</td><td><Link className={styles.button} href={`${path}/mappings`}>Manage mappings</Link></td></tr>}
+          <tr><td><strong>Background staging</strong></td><td>Queue validation, monitor progress and retry eligible failures. Final import confirmation remains separate.</td><td><Link className={styles.button} href={`${path}/jobs`}>Open import jobs</Link></td></tr>
+        </tbody>
+      </table></div>
+    </section>
+    <section className={styles.panel}>
       <h2>Migration tools</h2>
       <div className={styles.actions}>
-        {scope.collections && <><Link className={`${styles.button} ${styles.primary}`} href="/collections/import">Import account reports</Link><Link className={styles.button} href="/collections/reconciliation/customers">Reconcile customer identities</Link><Link className={styles.button} href="/collections/reconciliation">Reconcile balances</Link></>}
+        {scope.collections && <><Link className={`${styles.button} ${styles.primary}`} href="/collections/import">Import account reports</Link><Link className={styles.button} href="/collections/reconciliation">Reconcile balances</Link></>}
         {scope.crm && <Link className={`${styles.button} ${!scope.collections ? styles.primary : ""}`} href="/crm-next/customers/import">Import customer directory</Link>}
         {approveMoney && <><Link className={styles.button} href="/collections/migration-readiness">Review source history</Link><Link className={styles.button} href="/collections/cutover-readiness">Cutover readiness</Link></>}
       </div>

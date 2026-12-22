@@ -2673,6 +2673,9 @@ model MoneyDailyClose {
 }
 
 model Organization {
+  migrationExceptions MigrationException[]
+  migrationMappingVersions MigrationMappingVersion[]
+  migrationImportJobs MigrationImportJob[]
   collectionContractOpenings CollectionContractOpening[]
   accountingConsolePilot AccountingConsolePilot?
   shadowJournals AccountingShadowJournal[]
@@ -12999,4 +13002,71 @@ model CollectionsPortalSession {
 
   @@index([grantId])
   @@index([expiresAt])
+}
+
+/// Organization-scoped migration review; never an authority to modify a ledger.
+model MigrationException {
+  id               String @id @default(cuid())
+  organizationId   String
+  sourceType       String
+  sourceId         String
+  sourceRow        Int @default(0)
+  kind             String
+  message          String
+  evidence         Json
+  status           String @default("OPEN")
+  version          Int @default(1)
+  resolution       String?
+  resolutionReason String?
+  resolvedByUserId String?
+  resolvedAt       DateTime?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  @@unique([organizationId, sourceType, sourceId, sourceRow, kind])
+  @@index([organizationId, status, createdAt])
+}
+
+/// Immutable version of a source-history review column mapping.
+model MigrationMappingVersion {
+  id             String @id @default(cuid())
+  organizationId String
+  profile        String
+  version        Int
+  columnMap      Json
+  reason         String
+  createdById    String
+  createdAt      DateTime @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  @@unique([organizationId, profile, version])
+  @@index([organizationId, profile, createdAt])
+}
+
+/// Durable staging jobs only; commit authority remains in each existing import service.
+model MigrationImportJob {
+  id              String @id @default(cuid())
+  organizationId  String
+  createdByUserId String
+  profileKey      String
+  fileName        String
+  fileHash        String
+  reportDate      String
+  status          String @default("QUEUED")
+  payload         Json?
+  summary         Json?
+  failureCode     String?
+  attempts        Int @default(0)
+  leaseToken      String?
+  leaseUntil      DateTime?
+  createdAt       DateTime @default(now())
+  stagedAt        DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  finishedAt      DateTime?
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  @@unique([organizationId, profileKey, fileHash, reportDate])
+  @@index([organizationId, status, createdAt])
+  @@index([status, leaseUntil, createdAt])
 }

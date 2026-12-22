@@ -57,6 +57,7 @@ export function MigrationReadinessScreen({ data }: { data: Data }) {
   const [count, setCount] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [mapping, setMapping] = useState<Record<string, string>>({});
+  const [mappingVersionId, setMappingVersionId] = useState(data.activeMappings.find(m => m.kind === "CONTRACTS")?.id ?? "");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -64,10 +65,11 @@ export function MigrationReadinessScreen({ data }: { data: Data }) {
   const [error, setError] = useState("");
   const [reason, setReason] = useState("");
   const review = data.reviews.find(r => r.kind === kind)!;
+  const activeMapping = data.activeMappings.find(m => m.kind === kind);
   const fields = kind === "NOTES" ? ["externalAccountId", "date", "reference"] : HISTORY_PROFILES[kind].fields.map(f => f.field);
   function invalidate() { setPreview(null); setConfirmed(false); setFeedback(""); setError(""); }
   function switchKind(next: MigrationKind) {
-    setKind(next); setFile(null); setCount(""); setLocator(""); setMapping({}); setReason(""); invalidate();
+    setKind(next); setFile(null); setCount(""); setLocator(""); setMapping({}); setMappingVersionId(data.activeMappings.find(m => m.kind === next)?.id ?? ""); setReason(""); invalidate();
   }
   async function submit(action: "PREVIEW" | "RECORD" | "WITHDRAW", event?: FormEvent) {
     event?.preventDefault();
@@ -78,7 +80,8 @@ export function MigrationReadinessScreen({ data }: { data: Data }) {
       form.set("previousId", review.reviewId ?? ""); form.set("reason", reason);
     } else {
       form.set("file", file!); form.set("through", through); form.set("sourceLocator", locator); form.set("declaredRows", count);
-      form.set("columnMap", JSON.stringify(Object.fromEntries(Object.entries(mapping).filter(([, value]) => value.trim()))));
+      form.set("columnMap", JSON.stringify(mappingVersionId ? {} : Object.fromEntries(Object.entries(mapping).filter(([, value]) => value.trim()))));
+      if (mappingVersionId) form.set("mappingVersionId", mappingVersionId);
       if (action === "RECORD" && preview) {
         form.set("previousId", preview.previousId ?? ""); form.set("token", preview.token); form.set("confirmed", confirmed ? "yes" : "no");
       }
@@ -95,7 +98,7 @@ export function MigrationReadinessScreen({ data }: { data: Data }) {
     finally { setBusy(false); }
   }
   return <>
-    <div className={styles.actions}><Link className={styles.button} href="/collections/reconciliation">Reconciliation and history import</Link><Link className={styles.button} href="/collections/cutover-readiness">Parallel-run readiness</Link></div>
+    <div className={styles.actions}><Link className={styles.button} href="/collections/reconciliation">Reconciliation and history import</Link><Link className={styles.button} href="/collections/cutover-readiness">Parallel-run readiness</Link><Link className={styles.button} href="/administration/data-migration/mappings">Manage mapping versions</Link></div>
     <div className={styles.warning}>The existing financial system remains authoritative. These reviews do not import records, certify balances, waive differences, or authorize cutover. Keep the complete original files in your approved private archive; the review stores the checksum and row comparisons, not the file or note contents.</div>
     <nav className={styles.tabbar} aria-label="Migration evidence sheets">
       {MIGRATION_KINDS.map(k => <button key={k} type="button" disabled={busy} aria-pressed={kind === k} aria-current={kind === k ? "page" : undefined} onClick={() => switchKind(k)}>{labels[k]} · {statusLabels[data.reviews.find(r => r.kind === k)!.status]}</button>)}
@@ -109,7 +112,12 @@ export function MigrationReadinessScreen({ data }: { data: Data }) {
           <label>Report cutoff<input type="date" max={data.today} required value={through} onChange={e => { setThrough(e.target.value); invalidate(); }} /></label>
           <label>Record count from original report<input type="number" min={0} max={20000} step={1} required value={count} onChange={e => { setCount(e.target.value); invalidate(); }} /></label>
           <label>Private archive / report reference<input value={locator} minLength={5} maxLength={180} required onChange={e => { setLocator(e.target.value); invalidate(); }} placeholder="Archive ID or approved report reference" /></label>
-          <details className={styles.wide}><summary>Column mapping (if export headers differ)</summary><div className={styles.form}>{fields.map(f => <label key={f}>{f.replace(/([A-Z])/g, " $1")}<input value={mapping[f] ?? ""} maxLength={150} placeholder="Auto-detect header" onChange={e => { setMapping(m => ({ ...m, [f]: e.target.value })); invalidate(); }} /></label>)}</div></details>
+          <label>Column mapping<select value={mappingVersionId} onChange={e => { setMappingVersionId(e.target.value); invalidate(); }}>
+            <option value="">One-time / standard headers</option>
+            {activeMapping && <option value={activeMapping.id}>Saved company mapping · v{activeMapping.version}</option>}
+            {mappingVersionId && activeMapping?.id !== mappingVersionId && <option value={mappingVersionId} disabled>Mapping changed · select current version</option>}
+          </select></label>
+          <details className={styles.wide}><summary>{mappingVersionId ? "View saved mapping" : "Column mapping (if export headers differ)"}</summary><div className={styles.form}>{fields.map(f => <label key={f}>{f.replace(/([A-Z])/g, " $1")}<input value={mappingVersionId ? (activeMapping?.id === mappingVersionId ? activeMapping.columnMap[f] ?? "" : "") : mapping[f] ?? ""} readOnly={Boolean(mappingVersionId)} maxLength={150} placeholder="Auto-detect header" onChange={e => { setMapping(m => ({ ...m, [f]: e.target.value })); invalidate(); }} /></label>)}</div></details>
           <div className={styles.actions}><button type="submit" className={styles.primary}>{busy ? "Checking..." : "Compare source records"}</button></div>
         </fieldset>
       </form>
@@ -118,6 +126,7 @@ export function MigrationReadinessScreen({ data }: { data: Data }) {
     </section>
     {preview ? <section className={styles.panel}>
       <h2>2. Preview — {preview.summary.fileName}</h2>
+      {preview.summary.mappingVersion && <p>Company mapping version {preview.summary.mappingVersion.version}</p>}
       <p className={styles.muted}>Source SHA-256: {preview.summary.sourceHash}</p>
       <Comparison key={preview.token} summary={preview.summary} />
       <label className={styles.check}><input type="checkbox" disabled={busy} checked={confirmed} onChange={e => setConfirmed(e.target.checked)} /> I reviewed the original source, declared count and exceptions; this record does not change financial readiness by itself.</label>
@@ -128,6 +137,7 @@ export function MigrationReadinessScreen({ data }: { data: Data }) {
       <p><span className={review.status === "CURRENT_MATCHED" ? styles.chipGood : styles.chipWarn}>{statusLabels[review.status]}</span> {review.recordedAt ? `${formatWhen(review.recordedAt)} · ${review.reviewer ?? ""}` : ""}</p>
       {review.summary ? <>
         <p>{review.summary.fileName} · Through {review.summary.through} · Archive {review.summary.sourceLocator}</p>
+        {review.summary.mappingVersion && <p>Company mapping version {review.summary.mappingVersion.version} · saved with this review</p>}
         <p className={styles.muted}>Source SHA-256: {review.summary.sourceHash}</p>
         {review.status === "STALE" ? <p className={styles.warning}>Underlying account/contract/ledger evidence changed. Saved results below are historical; preview the original or updated export again.</p> : <p className={styles.muted}>This review establishes only the compared file through its cutoff, not later transactions or completeness of the source export itself.</p>}
         <Comparison key={review.reviewId} summary={review.summary} />

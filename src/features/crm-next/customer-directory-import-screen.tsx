@@ -36,7 +36,7 @@ export function CustomerDirectoryImportScreen({ receipts, selectedReceipt }: { r
     <section className={styles.panel}>
       <Link href="/crm-next/customers">← Customer Records</Link>
       <h1>Import customer directory</h1>
-      <div className={styles.actions}><Link href="/administration/data-migration">Migration Center</Link><a href="#import-receipts">Saved import receipts</a></div>
+      <div className={styles.actions}><Link href="/administration/data-migration">Migration Center</Link><Link href="/administration/data-migration/jobs">Background staging</Link><Link href="/administration/data-migration/exceptions">Import exceptions</Link><a href="#import-receipts">Saved import receipts</a></div>
       <p>Upload the printed <strong>All Customers</strong> Excel report. Only basic identity, phone and email are imported. Existing and ambiguous records are skipped. No credit applications, loans, payments, marketing permission or contact consent are imported.</p>
       <label>Customer workbook <input type="file" accept=".xlsx" disabled={busy} onChange={e => { setFile(e.target.files?.[0] ?? null); setResult(null); setError(""); }} /></label>
       <div className={styles.actions}><button type="button" className={styles.primary} disabled={!file || busy} onClick={() => void submit()}>{busy ? "Working…" : "Preview customers"}</button></div>

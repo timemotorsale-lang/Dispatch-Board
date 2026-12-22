@@ -5,9 +5,9 @@ import { prisma } from "@/server/db/client";
 import { CollectionsError } from "../config/permissions";
 import { compareMigrationFile, MIGRATION_KINDS, type MigrationAccount, type MigrationComparison, type MigrationKind } from "../domain/migration-readiness";
 import { chicagoToday, dateOnly, parseBusinessDate, toYmd } from "../domain/money-dates";
-import { HISTORY_PROFILES, withColumnMap } from "../import/history-profiles";
+import { activeMappingForReview, getActiveMigrationMappings, lockMigrationMapping } from "@/server/migration/mapping-versions";
+import { strictMappedProfile, validateColumnMap } from "../import/migration-mapping";
 import { MAX_IMPORT_BYTES, MAX_IMPORT_ROWS, normalizeHeader, parseTable, readTable } from "../import/parse";
-import type { ImportProfile } from "../import/profiles";
 import { collectionsAccess } from "./access";
 import { lockShadowPostingWrites } from "./period-control";
 
@@ -16,21 +16,11 @@ const EVENT = "MIGRATION_SOURCE_FILE_REVIEW";
 const MAX_ACCOUNTS = 10_000;
 const MAX_LEDGER = 100_000;
 const VERSION = 1;
-const NOTES_PROFILE: ImportProfile = {
-  key: "DEALERCENTER_HISTORY_NOTES",
-  label: "Source note inventory (account, date, reference)",
-  matchFields: ["externalAccountId"], allowRepeatedMatch: true,
-  fields: [
-    { field: "externalAccountId", columns: ["AccountId", "Account Id", "Account Number", "AcctId", "Account"], kind: "text", required: true },
-    { field: "date", columns: ["NoteDate", "Note Date", "CreatedDate", "Date"], kind: "date", required: true },
-    { field: "reference", columns: ["NoteId", "Note ID", "Reference", "Note Reference"], kind: "text", required: true }
-  ]
-};
 const sha = (input: string | Uint8Array) => createHash("sha256").update(input).digest("hex");
 const hash = (value: unknown) => sha(JSON.stringify(value));
 const isDigest = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 export type MigrationReviewStatus = "MISSING" | "WITHDRAWN" | "STALE" | "CURRENT_MATCHED" | "CURRENT_EXCEPTIONS" | "CURRENT_INVENTORY";
-type FileSummary = { version: 1; kind: MigrationKind; fileName: string; sourceHash: string; sourceLocator: string; through: string; declaredRows: number; columns: Record<string, string>; dataFingerprint: string; qualified: boolean; matched: number; inventoried: number; exceptions: number; activeExceptions: number; accounts: MigrationComparison["accounts"]; sourceChecks: MigrationComparison["sourceChecks"] };
+type FileSummary = { version: 1; kind: MigrationKind; fileName: string; sourceHash: string; sourceLocator: string; through: string; declaredRows: number; columns: Record<string, string>; mappingVersion?: { id: string; version: number }; dataFingerprint: string; qualified: boolean; matched: number; inventoried: number; exceptions: number; activeExceptions: number; accounts: MigrationComparison["accounts"]; sourceChecks: MigrationComparison["sourceChecks"] };
 type Review = { version: 1; kind: MigrationKind; state: "REVIEWED" | "WITHDRAWN"; previousId: string | null; requestToken: string; reviewerId: string; reviewer: string; reason: string; summary: FileSummary | null };
 type Tip = { id: string; occurredAt: Date; after: unknown };
 
@@ -104,27 +94,24 @@ export async function getMigrationReadiness(actor: AuthenticatedUser | null) {
   return prisma.$transaction(async db => {
     const access = await collectionsAccess(actor, "APPROVE_MONEY", db);
     const reviews = await getMigrationReviewStatuses(db, access.organizationId);
-    return { reviews, today: chicagoToday() };
+    const activeMappings = await getActiveMigrationMappings(db, access.organizationId);
+    return { reviews, activeMappings, today: chicagoToday() };
   }, { isolationLevel: "RepeatableRead", timeout: 120_000 });
 }
 
-type FileInput = { kind: unknown; through: unknown; sourceLocator: unknown; declaredRows: unknown; fileName: string; bytes: Uint8Array; columnMap?: unknown };
-async function parseFile(input: FileInput) {
+type FileInput = { kind: unknown; through: unknown; sourceLocator: unknown; declaredRows: unknown; fileName: string; bytes: Uint8Array; columnMap?: unknown; mappingVersionId?: unknown };
+async function parseFile(input: FileInput, db: Db, organizationId: string) {
   const kind = kindOf(input.kind), through = dateOf(input.through), sourceLocator = required(input.sourceLocator, "a secure source archive/report reference", 5, 180);
   const rowInput = String(input.declaredRows ?? "");
   if (!/^\d+$/.test(rowInput) || !Number.isSafeInteger(Number(rowInput)) || Number(rowInput) < 0 || Number(rowInput) > MAX_IMPORT_ROWS) throw new CollectionsError(`Enter the original report's exact row count (0-${MAX_IMPORT_ROWS}).`);
   const declaredRows = Number(rowInput);
   const fileName = required(input.fileName, "a source file name", 1, 200);
   if (!input.bytes.length || input.bytes.length > MAX_IMPORT_BYTES) throw new CollectionsError("Choose a source file up to 10 MB.", 413);
-  const base = kind === "NOTES" ? NOTES_PROFILE : HISTORY_PROFILES[kind];
-  const map = input.columnMap ?? {};
-  if (!map || typeof map !== "object" || Array.isArray(map)) throw new CollectionsError("Column mapping must be a JSON object.");
-  const columnMap: Record<string, string> = {};
-  for (const [field, value] of Object.entries(map)) {
-    if (!base.fields.some(f => f.field === field) || typeof value !== "string" || !value.trim() || value.length > 150) throw new CollectionsError("Choose valid column mapping field names and headers.");
-    columnMap[field] = value.trim();
-  }
-  const profile = withColumnMap(base, columnMap);
+  const suppliedMap = validateColumnMap(kind, input.columnMap ?? {});
+  const savedMapping = input.mappingVersionId != null && input.mappingVersionId !== "" ? await activeMappingForReview(db, organizationId, kind, input.mappingVersionId) : null;
+  if (savedMapping && Object.keys(suppliedMap).length) throw new CollectionsError("Use either a saved mapping version or a one-time mapping, not both.");
+  const columnMap = savedMapping?.columnMap ?? suppliedMap;
+  const profile = strictMappedProfile(kind, columnMap);
   const table = await readTable(input.bytes, fileName, profile).catch(() => { throw new CollectionsError("The source file could not be read. Choose a CSV or XLSX export."); });
   // No ambiguous header alias or duplicate mapping. The standard parser would otherwise select the first one.
   const normalize = normalizeHeader;
@@ -140,7 +127,8 @@ async function parseFile(input: FileInput) {
     const detail = parsed.errors[0]?.message ?? `Source contains ${table.rows.length} nonempty rows; ${parsed.rows.length} valid rows.`;
     throw new CollectionsError(`No partial review recorded. Declared ${declaredRows} rows. ${detail}`, 409);
   }
-  return { kind, through, sourceLocator, declaredRows, columns, fileName, sourceHash: sha(input.bytes), rows: parsed.rows };
+  return { kind, through, sourceLocator, declaredRows, columns, fileName, sourceHash: sha(input.bytes), rows: parsed.rows,
+    ...(savedMapping ? { mappingVersion: { id: savedMapping.id, version: savedMapping.version } } : {}) };
 }
 
 async function compare(db: Db, org: string, source: Awaited<ReturnType<typeof parseFile>>) {
@@ -152,9 +140,9 @@ async function compare(db: Db, org: string, source: Awaited<ReturnType<typeof pa
 
 export async function previewMigrationReview(actor: AuthenticatedUser | null, input: FileInput) {
   await collectionsAccess(actor, "APPROVE_MONEY");
-  const source = await parseFile(input);
   return prisma.$transaction(async db => {
     const access = await collectionsAccess(actor, "APPROVE_MONEY", db);
+    const source = await parseFile(input, db, access.organizationId);
     const tip = await latest(db, access.organizationId, source.kind);
     const summary = await compare(db, access.organizationId, source);
     const previousId = tip?.id ?? null;
@@ -166,9 +154,10 @@ export async function previewMigrationReview(actor: AuthenticatedUser | null, in
 export async function recordMigrationReview(actor: AuthenticatedUser | null, input: FileInput & { previousId: unknown; token: unknown; confirmed: unknown }) {
   await collectionsAccess(actor, "APPROVE_MONEY");
   if (!isDigest(input.token) || !(input.previousId === null || typeof input.previousId === "string") || input.confirmed !== true) throw new CollectionsError("Preview the exact file and confirm that you reviewed the source and exceptions.", 409);
-  const source = await parseFile(input);
   return prisma.$transaction(async db => {
     const access = await collectionsAccess(actor, "APPROVE_MONEY", db), org = access.organizationId;
+    if (input.mappingVersionId != null && input.mappingVersionId !== "") await lockMigrationMapping(db, org, kindOf(input.kind));
+    const source = await parseFile(input, db, org);
     await lockShadowPostingWrites(db, org);
     const tip = await latest(db, org, source.kind), previous = tip ? reviewOf(tip.after, source.kind) : null;
     const summary = await compare(db, org, source);

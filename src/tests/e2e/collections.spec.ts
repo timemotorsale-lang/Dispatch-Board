@@ -37,9 +37,22 @@ function watchErrors(page: Page) {
   return errors;
 }
 
+async function navigateReadOnly(page: Page, path: string) {
+  // The local Next dev server may refresh the preceding route while a newly
+  // requested route/API compiles. Retry only an aborted read-only navigation
+  // once, then require the actual target response, URL, heading and checks.
+  const navigate = () => page.goto(path, { waitUntil: "domcontentloaded" });
+  return navigate().catch(error => {
+    if (!(error instanceof Error) || !error.message.includes("net::ERR_ABORTED")) throw error;
+    console.warn(`Retrying one aborted read-only navigation: ${path}`);
+    return navigate();
+  });
+}
+
 async function checkPage(page: Page, path: string, heading: string | RegExp, name: string) {
-  const response = await page.goto(path);
+  const response = await navigateReadOnly(page, path);
   expect(response?.status(), `${path} should load`).toBeLessThan(400);
+  await expect(page).toHaveURL(new URL(path, page.url()).href);
   await expect(page.getByRole("heading", { level: 1, name: heading })).toBeVisible({ timeout: 30_000 });
   const axe = await new AxeBuilder({ page }).include("[data-collections-page]").withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
   expect(axe.violations.map(v => `${v.id}: ${v.nodes.slice(0, 3).map(n => `${n.target.join(" ")} (${n.any[0]?.message ?? ""})`).join(" | ")}`), `${path} accessibility`).toEqual([]);
@@ -145,7 +158,8 @@ test.describe("Collections screens", () => {
     await page.getByRole("button", { name: "Save settings" }).click();
     await expect(page.getByRole("status")).toContainText(/saved|Nothing changed/);
 
-    await page.goto("/collections/dashboard");
+    await navigateReadOnly(page, "/collections/dashboard");
+    await expect(page.getByRole("heading", { level: 1, name: "Collections dashboard" })).toBeVisible();
     const csv = await page.request.get("/api/collections/dashboard?format=csv&table=buckets", { maxRedirects: 0 });
     expect(csv.status()).toBe(200);
     expect(await csv.text()).toContain("Bucket,Accounts");

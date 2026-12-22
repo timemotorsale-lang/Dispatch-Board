@@ -14,7 +14,7 @@ export default async function CollectionsImportPage({ searchParams }: { searchPa
   const supplemental = validId(query.supplementary) && query.receipt === undefined ? query.supplementary : null;
   const invalid = !financial && !supplemental && (query.receipt !== undefined || query.supplementary !== undefined);
   return (
-    <CollectionsFrame section="import" title="Import account reports" description="Upload account reports and review the preview before confirming." actions={<Link className={styles.button} href="/administration/data-migration">Migration center</Link>}>
+    <CollectionsFrame section="import" title="Import account reports" description="Upload account reports and review the preview before confirming." actions={<><Link className={styles.button} href="/administration/data-migration/jobs">Background staging</Link><Link className={styles.button} href="/administration/data-migration/exceptions">Import exceptions</Link><Link className={styles.button} href="/administration/data-migration">Migration center</Link></>}>
       <ImportScreen key={financial ? "financial:" + financial : supplemental ? "supplementary:" + supplemental : invalid ? "invalid" : "history"} initialRuns={runs} initialReceipt={financial} initialSupplementary={supplemental} initialError={invalid ? "This receipt link is invalid. Open a report from the import history." : ""} />
     </CollectionsFrame>
   );
