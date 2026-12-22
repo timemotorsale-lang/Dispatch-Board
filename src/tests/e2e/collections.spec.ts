@@ -264,3 +264,25 @@ test.describe("Collections screens", () => {
     expect(hook.status()).toBe(404);
   });
 });
+
+// Payment operations is intentionally verified against the same isolated fixture only.
+test("payment register, activation and receipt-close navigation", async ({ browser, baseURL }) => {
+  test.setTimeout(180_000);
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  try {
+    await signedIn(context, fixture().adminToken, baseURL!);
+    const page = await context.newPage();
+    const errors = watchErrors(page);
+    await checkPage(page, "/collections/payments", "Payments", "payment-register");
+    await expect(page.getByRole("heading", { name: "Payment register" })).toBeVisible();
+    await page.getByRole("combobox", { name: "Status" }).selectOption("PENDING");
+    await page.getByRole("button", { name: "Apply filters" }).click();
+    await expect(page).toHaveURL(/status=PENDING/);
+    await checkPage(page, "/collections/activation", "Account servicing activation", "servicing-activation");
+    await expect(page.getByRole("button", { name: "Apply filters" })).toBeVisible();
+    await checkPage(page, "/collections/daily-close?view=receipts", "Daily close", "receipt-close");
+    await expect(page.getByRole("heading", { name: "Receipt reconciliation" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Save receipt reconciliation" })).toBeVisible();
+    expect(errors).toEqual([]);
+  } finally { await context.close(); }
+});

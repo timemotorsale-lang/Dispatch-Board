@@ -28,7 +28,7 @@ export default async function CollectionsReconciliationPage({ searchParams }: { 
       <nav className={styles.tabbar} aria-label="Reconciliation worksheets">
         <Link className={styles.button} aria-current={!postings && !provenance ? "page" : undefined} href="/collections/reconciliation">Balance comparison</Link>
         <Link className={styles.button} aria-current={postings ? "page" : undefined} href="/collections/reconciliation?sheet=postings">Posting verification</Link>
-        {manager && <><Link className={styles.button} href="/collections/reconciliation/customers">Customer identities</Link><Link className={styles.button} aria-current={provenance ? "page" : undefined} href="/collections/reconciliation?sheet=provenance">Source evidence</Link><Link className={styles.button} href="/collections/cutover-readiness">Cutover readiness</Link></>}
+        {manager && <><Link className={styles.button} href="/collections/daily-close?view=receipts">Receipt close</Link><Link className={styles.button} href="/collections/reconciliation/customers">Customer identities</Link><Link className={styles.button} aria-current={provenance ? "page" : undefined} href="/collections/reconciliation?sheet=provenance">Source evidence</Link><Link className={styles.button} href="/collections/cutover-readiness">Cutover readiness</Link></>}
         {hasCollectionsPermission(user, "IMPORT") && <Link className={styles.button} href="/administration/data-migration">Migration center</Link>}
       </nav>
       {postingQueue ? <PostingQueue data={postingQueue} /> : evidence ? <SourceEvidenceScreen data={evidence} /> : data ? <ReconciliationScreen data={data} /> : null}

@@ -44,7 +44,7 @@ export function DailyCloseScreen({ data, today, invalidDate, view }: { data: Dat
       {!data.entryCount ? <p>No recorded ledger entries for this date; actual payments may exist.</p> : null}
     </section>
     <nav className={styles.tabbar} aria-label="Daily close sheets">
-      {([["review", "Daily review"], ["evidence", "Tender evidence"], ["seal", "Review seal"]] as const).map(([key, name]) => <Link key={key} href={`/collections/daily-close?date=${data.date}&view=${key}`} aria-current={view === key ? "page" : undefined}>{name}</Link>)}
+      {([["receipts", "Receipt reconciliation"], ["review", "Ledger review"], ["evidence", "Tender evidence"], ["seal", "Review seal"]] as const).map(([key, name]) => <Link key={key} href={`/collections/daily-close?date=${data.date}&view=${key}`} aria-current={view === key ? "page" : undefined}>{name}</Link>)}
     </nav>
     {view === "evidence" ? <CashierEvidenceScreen data={data} /> : view === "seal" ? <ShadowSealScreen data={data} /> : <>
     <section className={styles.panel} aria-labelledby="close-review">

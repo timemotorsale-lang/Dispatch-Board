@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest";
+import { prisma } from "@/server/db/client";
+import { getPaymentRegister, parseRegisterQuery } from "@/features/collections/server/payment-register";
+import { ledgerAction, getAccountLedger } from "@/features/collections/server/ledger-service";
+import { loadOpeningBalances } from "@/features/collections/server/migration-service";
+import { promiseAction } from "@/features/collections/server/promise-service";
+import { previewCollectionsImport, commitCollectionsImport } from "@/features/collections/server/import-service";
+import { addDays, chicagoToday, dateOnly } from "@/features/collections/domain/money-dates";
+import { createCollectionsTestOrg, fixtureBytes, RUN_COLLECTIONS_DB } from "./collections-helpers";
+
+describe.skipIf(!RUN_COLLECTIONS_DB)("payment register (isolated database)", () => {
+  it("pages receipt/report records, searches, filters, and enforces organization and assigned collector scope", async () => {
+    const ctx = await createCollectionsTestOrg(), today = chicagoToday();
+    const preview = await previewCollectionsImport(ctx.owner, { fileName: "active.csv", bytes: fixtureBytes("active-accounts.sample.csv"), asOfDate: today });
+    await commitCollectionsImport(ctx.owner, preview.runId);
+    const account = await prisma.collectionAccount.findFirstOrThrow({ where: { organizationId: ctx.organizationId, externalAccountId: "FAKE-1003" } });
+    const second = await prisma.collectionAccount.findFirstOrThrow({ where: { organizationId: ctx.organizationId, externalAccountId: "FAKE-1017" } });
+    const received = await promiseAction(ctx.owner, account.id, { action: "REPORT_PAYMENT", amount: "100", paymentMethod: "CASH", received: true, requestId: crypto.randomUUID(), paidDate: today });
+    const reference = received.receiptNumber!;
+    const receiptId = received.reportedPaymentId!;
+    const old = addDays(today, -1);
+    await prisma.customerReportedPayment.createMany({ data: [...Array.from({ length: 41 }, (_, i) => ({ organizationId: ctx.organizationId, accountId: second.id, amountCents: 500 + i, method: "IN_PERSON" as const, paidDate: dateOnly(today) })),
+      { organizationId: ctx.organizationId, accountId: second.id, amountCents: 99, method: "IN_PERSON", paidDate: dateOnly(old) }] });
+    const query = (raw: Record<string, unknown> = {}) => parseRegisterQuery({ from: today, to: today, ...raw }, today);
+    const initial = await getPaymentRegister(ctx.owner, query());
+    expect(initial).toMatchObject({ total: 42, pageCount: 2, totals: { receivedCount: 1, receivedCents: 10000, pendingCount: 1 } });
+    expect(initial.rows).toHaveLength(40);
+    const next = await getPaymentRegister(ctx.owner, query({ page: "2" }));
+    expect(next.rows).toHaveLength(2);
+    expect(new Set([...initial.rows, ...next.rows].map(r => r.id)).size).toBe(42);
+    const search = await getPaymentRegister(ctx.owner, query({ q: reference, status: "PENDING", tender: "CASH" }));
+    expect(search).toMatchObject({ total: 1, rows: [{ receiptNumber: reference, receiptStatus: "RECEIVED", applicationStatus: "PENDING", settlementStatus: "CASH_CLOSE" }] });
+    expect(await getPaymentRegister(ctx.owner, query({ status: "REPORTED" }))).toMatchObject({ total: 41, totals: { receivedCount: 0, receivedCents: 0 } });
+    const otherOrg = await createCollectionsTestOrg();
+    expect(await getPaymentRegister(otherOrg.owner, query())).toMatchObject({ total: 0 });
+    const collector = { ...ctx.owner, id: ctx.owner.id + "-collector", name: "Test Collector", email: ctx.owner.id + "-c@example.test", roles: ["Collections"] };
+    await prisma.user.create({ data: { id: collector.id, name: collector.name, email: collector.email, passwordHash: "isolated-test-only" } });
+    await prisma.userLocationAccess.create({ data: { userId: collector.id, locationId: ctx.locationId, validFrom: new Date("2020-01-01") } });
+    await prisma.collectionsSetting.upsert({ where: { organizationId: ctx.organizationId }, update: { values: { collectorVisibility: "ASSIGNED_ONLY" } }, create: { organizationId: ctx.organizationId, values: { collectorVisibility: "ASSIGNED_ONLY" } } });
+    await prisma.collectionAccount.update({ where: { id: account.id }, data: { assignedCollectorUserId: collector.id } });
+    const act = (input: Record<string, unknown>) => ledgerAction(ctx.owner, account.id, input);
+    await act({ action: "CREATE_CONTRACT", frequency: "MONTHLY", paymentAmount: "500", numberOfPayments: "10", contractDate: addDays(today, -30), firstDueDate: addDays(today, -20) });
+    await loadOpeningBalances(ctx.owner, { dryRun: false });
+    const ledger = await getAccountLedger(ctx.owner, account.id);
+    await act({ action: "VERIFY_PAYMENT_OPENING", basis: ledger.readiness.basis, confirmed: true, contractReference: "Signed synthetic contract", balanceReference: "Synthetic balance source" });
+    const applied = await act({ action: "APPLY_REPORTED_PAYMENT", reportedPaymentId: receiptId, confirmed: true });
+    const transactionId = applied.posting!.transactionId;
+    expect(await getPaymentRegister(ctx.owner, query({ q: reference, status: "APPLIED" }))).toMatchObject({ total: 1, rows: [{ transactionId, applicationStatus: "APPLIED" }] });
+    await act({ action: "POST_LEDGER_TRANSACTION", type: "PAYMENT_REVERSAL", reversesTransactionId: transactionId, memo: "Synthetic register reversal" });
+    expect(await getPaymentRegister(ctx.owner, query({ q: reference, status: "REVERSED" }))).toMatchObject({ total: 1, rows: [{ transactionId, applicationStatus: "REVERSED" }] });
+    process.env.COLLECTIONS_MODULE = "LIVE";
+    expect(await getPaymentRegister(collector, query())).toMatchObject({ mayReview: false, total: 1, rows: [{ accountId: account.id }] });
+  }, 30000);
+});

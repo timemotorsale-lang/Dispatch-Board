@@ -1,0 +1,13 @@
+# Collections payment operations and activation
+
+## Design
+- Payment register: `/collections/payments`, receipt/customer-report records for a bounded seven-day period, scoped to organization and assigned collector visibility. Gross receipt, application and settlement states are distinct. Ledger-only and standalone transactions remain accessible through existing servicing/ledger review; they are not counted as receipt records.
+- Account servicing activation: `/collections/activation`, paginated contract and opening evidence review, existing readiness algorithm, individually attested terms and opening balances, manager-only verification. Batch operations commit each account independently with live validation and existing financial protections; no automatic ledger posting.
+- Receipt reconciliation: `/collections/daily-close?view=receipts`. Existing ledger review, tender evidence and review seal remain separate and unchanged in meaning. Received funds are counted once by payment date regardless of subsequent ledger application; reported-only rows and voids are excluded. A ledger reversal is not an external refund. Pending applications carry forward only with manager acknowledgment and follow-up; observed differences or malformed evidence prevent receipt reconciliation. Store an immutable audit comparison, fingerprint and independent evidence reference; later source changes stale the review. No financial entries or customer balance changes are performed by receipt close.
+- Security: existing Collections mode, organization/location scope, financial permission checks, account access, same-origin checks, append-only audit, transaction locks and exact receipt/ledger evidence. No schema or provider changes. No new database or live payment processor.
+
+## Benchmark and review rationale
+The workflow borrows functional patterns (not proprietary appearance) from enterprise payment journals, settlement workspaces, and deposit reconciliation: keep intake, allocation, and independent bank/drawer evidence distinct; use reference-based matching and an auditable exception workflow. Existing Collections sources remain canonical.
+
+## Operational verification
+Use isolated synthetic accounts and mock integrations. Validate received-only, applied, reversed, void and legacy reports; receipt closing with a pending application and exact observations; unresolved differences blocked; stale evidence and repeated submissions; role and tenant scope; batch mixed results, stale evidence, and unchanged imported/ledger balances. Do not activate or deploy without management review. The receipt register is not an accounting journal, a bank settlement certification or an all-channel general ledger.

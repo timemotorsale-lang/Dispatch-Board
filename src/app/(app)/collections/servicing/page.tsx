@@ -19,6 +19,7 @@ export default async function CollectionsServicingPage({ searchParams }: { searc
   return <CollectionsFrame section="servicing" title="Servicing workbench">
     {d.isAdmin && <nav className={styles.tabbar} aria-label="Servicing worksheets">
       <Link href="/collections/servicing" aria-current="page">Imported accounts</Link>
+      <Link href="/collections/activation">Activation</Link>
       <Link href="/collections/portfolio">Portfolio</Link>
       <Link href="/collections/openings">Standalone contracts</Link>
       <Link href="/collections/onboarding">Retail handoff</Link>

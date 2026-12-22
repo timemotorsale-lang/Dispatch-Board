@@ -24,6 +24,7 @@ import { assertShadowPostingOpen, lockShadowPostingWrites } from "./period-contr
 import { loadCollectionsSettings } from "./settings-store";
 import { isPaymentEntry, isPaymentTender, PAYMENT_TENDERS, readPaymentPosting, readPaymentIntake, receiptNumberFor, type PaymentPosting } from "../domain/payment-posting";
 import { paymentReadiness, requirePaymentReadiness, PAYMENT_VERIFIED, PAYMENT_POSTED } from "./payment-readiness";
+import { batchActivationBlock } from "../domain/servicing-activation";
 
 type Db = Prisma.TransactionClient;
 
@@ -152,14 +153,22 @@ export async function ledgerAction(actor: AuthenticatedUser | null, accountId: s
         return { ok: true as const, message: `Shadow contract created with ${count} ${frequency.toLowerCase()} payments.` };
       }
       case "VERIFY_PAYMENT_OPENING": {
+        if (input.activationBatch === true) {
+          const [flags, standalone] = await Promise.all([
+            tx.collectionFlag.findMany({ where: { organizationId: org, accountId, clearedAt: null }, select: { type: true } }),
+            tx.collectionContractOpening.findFirst({ where: { organizationId: org, attachedAccountId: accountId }, select: { id: true } })
+          ]);
+          const hold = batchActivationBlock(account, flags.map(flag => flag.type), Boolean(standalone));
+          if (hold) throw new CollectionsError(hold, 409);
+        }
         const readiness = await paymentReadiness(tx, org, accountId, settings);
-        if (readiness.ready) return { ok: true as const, message: "Starting balance already verified." };
+        if (readiness.ready) return { ok: true as const, message: "Starting balance already verified.", verificationStatus: "already-verified" as const };
         if (!readiness.canVerify || !readiness.basis || !readiness.snapshotId) throw new CollectionsError(readiness.reason, 409);
         const contractReference = text(input.contractReference, 150), balanceReference = text(input.balanceReference, 150);
         if (input.confirmed !== true || !contractReference || !balanceReference) throw new CollectionsError("Confirm the signed contract and opening balance using both evidence references.");
         if (input.basis !== readiness.basis) throw new CollectionsError("Opening evidence changed. Refresh and review it again.", 409);
-        await recordAccountEvent(tx, { organizationId: org, accountId, type: PAYMENT_VERIFIED, userId: access.actor.id, after: { basis: readiness.basis, snapshotId: readiness.snapshotId, asOf: readiness.asOf, balanceCents: readiness.balanceCents, contractReference, balanceReference } });
-        return { ok: true as const, message: "Signed terms and starting balance verified. Payment entry is available." };
+        await recordAccountEvent(tx, { organizationId: org, accountId, type: PAYMENT_VERIFIED, userId: access.actor.id, after: { basis: readiness.basis, snapshotId: readiness.snapshotId, asOf: readiness.asOf, balanceCents: readiness.balanceCents, contractReference, balanceReference, ...(input.activationBatch === true ? { workflow: "SERVICING_ACTIVATION" } : {}) } });
+        return { ok: true as const, message: "Signed terms and starting balance verified. Payment entry is available.", verificationStatus: "verified" as const };
       }
       case "APPLY_REPORTED_PAYMENT":
       case "POST_LEDGER_TRANSACTION": {
