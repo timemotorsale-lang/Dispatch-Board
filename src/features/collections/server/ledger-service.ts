@@ -16,6 +16,7 @@ import { resolveSystemOfRecord } from "../config/flags";
 import { CollectionsError } from "../config/permissions";
 import { buildSchedule, NEEDS_APPROVAL, replayLedger, REVERSIBLE_TYPES, type ContractTerms, type Frequency, type Installment, type LedgerTx } from "../domain/ledger";
 import { addDays, chicagoToday, dateOnly, parseBusinessDate, parseMoneyToCents, parseWholeNumber, toYmd } from "../domain/money-dates";
+import { summarizePaymentPerformance } from "../domain/payment-performance";
 import type { CollectionsSettings } from "../domain/settings";
 import { collectionsAccess, recordAccountEvent } from "./access";
 import { findAccount, text } from "./account-service";
@@ -234,13 +235,21 @@ export async function getAccountLedger(actor: AuthenticatedUser | null, accountI
   if (!contract) return { ...base, contract: null };
   const l = await prisma.$transaction(tx => loadLedger(tx, contract.id, settings));
   const allocs = await prisma.ledgerAllocation.findMany({ where: { transaction: { contractId: contract.id } } });
+  const allocationsByTransaction = new Map<string, typeof allocs>();
+  for (const allocation of allocs) {
+    const existing = allocationsByTransaction.get(allocation.transactionId);
+    if (existing) existing.push(allocation);
+    else allocationsByTransaction.set(allocation.transactionId, [allocation]);
+  }
+  const reversed = new Set(l.state.reversed);
   return {
     ...base,
     contract: { id: l.contract.id, calcMethod: l.contract.calcMethod, frequency: l.contract.frequency, numberOfPayments: l.contract.numberOfPayments, paymentAmountCents: l.contract.paymentAmountCents, aprBasisPoints: l.contract.aprBasisPoints, source: l.contract.source, status: l.contract.status },
     scheduleVersion: l.schedule?.version ?? null,
+    paymentPerformance: summarizePaymentPerformance(l.contract, l.state, l.transactions),
     scheduleHistory: l.schedules.map(s => ({ version: s.version, effectiveDate: scheduleDate(s, l.contract.contractDate), reason: s.reason, recordedAt: s.createdAt.toISOString(), approved: Boolean(s.approvedByUserId), installments: s.installments.map(i => ({ number: i.number, dueDate: toYmd(i.dueDate)!, amountCents: i.amountCents })) })),
     state: { ...l.state, allocations: undefined },
-    transactions: l.transactions.map(t => ({ id: t.id, type: t.type, amountCents: t.amountCents, effectiveDate: toYmd(t.effectiveDate), source: t.source, referenceNumber: t.referenceNumber, memo: t.memo, reversed: l.state.reversed.includes(t.id), reversesTransactionId: t.reversesTransactionId,
-      split: (l.state.allocations[t.id] ?? allocs.filter(a => a.transactionId === t.id).map(a => ({ bucket: a.bucket, amountCents: a.amountCents, installmentNumber: a.installmentNumber ?? undefined }))) }))
+    transactions: l.transactions.map(t => ({ id: t.id, type: t.type, amountCents: t.amountCents, effectiveDate: toYmd(t.effectiveDate), source: t.source, referenceNumber: t.referenceNumber, memo: t.memo, reversed: reversed.has(t.id), reversesTransactionId: t.reversesTransactionId,
+      split: (l.state.allocations[t.id] ?? (allocationsByTransaction.get(t.id) ?? []).map(a => ({ bucket: a.bucket, amountCents: a.amountCents, installmentNumber: a.installmentNumber ?? undefined }))) }))
   };
 }

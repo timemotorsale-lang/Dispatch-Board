@@ -2,7 +2,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { AccountSummary, ServicingLedgerSummary } from "@/features/collections/ui/account-summary";
 import { MoneyPanel } from "@/features/collections/ui/account-workspace";
-import { ACCOUNT_VIEWS, financialDocumentSheetFrom } from "@/features/collections/ui/account-views";
+import { ACCOUNT_GROUPS, ACCOUNT_VIEWS, accountGroupFor, financialDocumentSheetFrom, guidanceDestination, SECTION_SHEETS, PAYMENT_SHEETS } from "@/features/collections/ui/account-views";
+import { AccountPaymentEvidence, AccountPaymentPerformance } from "@/features/collections/ui/account-payment-evidence";
 import { FinancialDocumentsScreen } from "@/features/collections/ui/financial-documents-screen";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
@@ -36,8 +37,70 @@ describe("Account overview financial context", () => {
     const html = renderToStaticMarkup(<><AccountSummary d={{ ...detail, snapshot: { daysPastDue: 31, amountDueCents: 0, totalBalanceCents: 200000, paymentDueDate: "2026-12-20" }, insurance: { effectiveStatus: "NOT_STARTED" } }} /><MoneyPanel d={{ ...detail, snapshot: { asOfDate: "2026-12-20", lateCents: 0 } }} /></>);
     for (const value of ["31 days late", "$0.00", "$2,000.00", "Dec 20, 2026", "Not yet effective", "not payoff", "optional balance component"]) expect(html).toContain(value);
   });
+  it("shows AutoPay and past due separately, and never infers past due from an imported demand", () => {
+    const html = renderToStaticMarkup(<AccountSummary d={{ ...detail, snapshot: { amountDueCents: 40000, daysPastDue: 30, dmsAutopayStatus: "INACTIVE" } }} />);
+    expect(html).toContain("Calculated past due");
+    expect(html).toContain("Not verified");
+    expect(html).toContain("AutoPay");
+    expect(html).toContain("Inactive");
+    expect(html).not.toContain("$0.00");
+  });
+  it("keeps the compact header free of redundant captions and retains source context and setup access", () => {
+    const d = { ...detail, snapshot: { asOfDate: "2026-12-20", amountDueCents: 38000, totalBalanceCents: 192778, daysPastDue: 0, paymentDueDate: "2027-01-15", dmsAutopayStatus: "INACTIVE" } };
+    const ledger = { systemOfRecord: "DEALERCENTER", canPost: true, contract: null } as const;
+    const html = renderToStaticMarkup(<AccountSummary d={d} ledger={ledger} onOpenLedger={() => {}} />);
+    for (const value of ["Account status", "Payment status", "$380.00", "$1,927.78", "Payment report as of Dec 20, 2026", "Balance is not payoff", "Not verified", "Contract required", "Set up contract"]) expect(html).toContain(value);
+    for (const caption of ["Servicing status", "Imported account report", "Imported due date", "Reported status", "Coverage evidence", "No local contract"]) expect(html).not.toContain(caption);
+    const collector = renderToStaticMarkup(<AccountSummary d={d} ledger={{ ...ledger, canPost: false }} onOpenLedger={() => {}} />);
+    expect(collector).toContain("Contract requirements");
+    expect(collector).not.toContain("Set up contract");
+  });
+  it("withholds performance metrics without a contract", () => {
+    const html = renderToStaticMarkup(<AccountPaymentPerformance ledger={{ systemOfRecord: "DEALERCENTER", canPost: false, contract: null }} onReview={() => {}} />);
+    expect(html).toContain("Insufficient verified history");
+    expect(html).not.toContain("On time");
+  });
   it("preserves all existing section keys and exposes documents", () => {
     expect(ACCOUNT_VIEWS.map(([key]) => key)).toEqual(expect.arrayContaining(["overview", "contact", "promises", "ledger", "insurance", "recovery", "details", "history", "documents"]));
+  });
+  it("places every existing deep-link view in exactly one navigation group", () => {
+    expect(ACCOUNT_GROUPS.flatMap(group => [...group.views]).sort()).toEqual(ACCOUNT_VIEWS.map(([key]) => key).sort());
+    expect(accountGroupFor("ledger").id).toBe("payments");
+    expect(accountGroupFor("details").id).toBe("collections");
+    expect(accountGroupFor("insurance").id).toBe("protection");
+  });
+  it("routes guidance to existing review forms without treating a suggestion as authority to contact or execute", () => {
+    const allowed = { callBlocked: false, textBlocked: false, contactHold: false, hasPhone: true, frozen: false };
+    expect(guidanceDestination("Call today", allowed)).toMatchObject({ view: "contact", sheet: "log" });
+    expect(guidanceDestination("Call today", { ...allowed, callBlocked: true })).toMatchObject({ view: "details", sheet: "flags" });
+    expect(guidanceDestination("Call the customer", { ...allowed, hasPhone: false })).toMatchObject({ view: "details", sheet: "details" });
+    expect(guidanceDestination("Reply to the customer's text", { ...allowed, textBlocked: true })).toMatchObject({ view: "contact", sheet: "consent" });
+    expect(guidanceDestination("Work the skip-trace checklist", { ...allowed, contactHold: true })).toMatchObject({ view: "details", sheet: "flags", blockedReason: expect.any(String) });
+    expect(guidanceDestination("Review a starter disable", { ...allowed, frozen: true })).toMatchObject({ view: "details", sheet: "flags" });
+    expect(guidanceDestination("Nothing needed today", allowed)).toBeNull();
+    expect(guidanceDestination("Unrecognized advice", allowed)).toBeNull();
+    for (const action of ["Re-enable the starter", "Update the repo case", "Work the skip-trace checklist", "Verify the reported payment against source evidence", "Watch for today's promised payment", "Review scheduled follow-up", "Get proof of insurance"]) {
+      const target = guidanceDestination(action, allowed)!;
+      if (target.view === "overview") expect(target.anchor).toBe("follow-up");
+      else if (target.view === "promises") expect(PAYMENT_SHEETS.some(([key]) => key === target.sheet)).toBe(true);
+      else expect(SECTION_SHEETS[target.view].some(([key]) => key === target.sheet)).toBe(true);
+    }
+  });
+  it("separates unverified reports from unavailable local history", () => {
+    const html = renderToStaticMarkup(<AccountPaymentEvidence ledger={{ systemOfRecord: "DEALERCENTER", canPost: false, contract: null }} reports={[{ id: "r", amountCents: 10000, paidDate: "2026-12-20", status: "PENDING_CONFIRMATION", method: null }]} onLedger={() => {}} onReports={() => {}} />);
+    expect(html).toContain("No servicing contract; local payment history is unavailable");
+    expect(html).toContain("$100.00");
+    expect(html).toContain("Pending confirmation");
+    expect(html).toContain("not proof of settlement");
+  });
+  it("displays reversed local entries distinctly, without converting them into payment totals", () => {
+    const ledger = { contract: { id: "c" }, state: { asOf: "2026-12-21" }, transactions: [{ id: "p", type: "PAYMENT", amountCents: 12500, effectiveDate: "2026-12-20", reversed: true, source: "MANUAL" }, { id: "f", type: "FEE", amountCents: 500, effectiveDate: "2026-12-21", reversed: false, source: "MANUAL" }, { id: "future", type: "PAYMENT", amountCents: 99900, effectiveDate: "2026-12-22", reversed: false, source: "MANUAL" }] } as unknown as Parameters<typeof AccountPaymentEvidence>[0]["ledger"];
+    const html = renderToStaticMarkup(<AccountPaymentEvidence ledger={ledger} reports={[]} onLedger={() => {}} onReports={() => {}} />);
+    expect(html).toContain("Reversed");
+    expect(html).toContain("$125.00");
+    expect(html).not.toContain("$5.00");
+    expect(html).not.toContain("$999.00");
+    expect(html).toContain("No customer-reported payments");
   });
   it("only permits known financial review sheet keys", () => {
     expect(financialDocumentSheetFrom("payments")).toBe("payments");

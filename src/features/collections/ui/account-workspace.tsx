@@ -71,7 +71,7 @@ export function Panel({ id, title, children, open = true }: { id?: string; title
   );
 }
 
-export function MoneyPanel({ d }: { d: AccountDetail }) {
+export function MoneyPanel({ d, paymentFacts, paymentActions }: { d: AccountDetail; paymentFacts?: ReactNode; paymentActions?: ReactNode }) {
   const s = d.snapshot;
   const a = d.account;
   return (
@@ -89,7 +89,9 @@ export function MoneyPanel({ d }: { d: AccountDetail }) {
         <div><dt>Other balance</dt><dd>{formatCents(s?.otherCents)}</dd></div>
         <div><dt>Side note</dt><dd>{formatCents(s?.sideNoteCents)}</dd></div>
         <div><dt>Credits</dt><dd>{formatCents(s?.creditCents)}</dd></div>
+        {paymentFacts}
       </dl>
+      {paymentActions}
       <p className={styles.muted}>{s ? `account import as of ${formatDay(s.asOfDate)}. During parallel testing, the existing financial system remains authoritative. A zero in an optional balance component may mean the source did not supply that value.` : "No imported account snapshot. Imported financial fields are unavailable; review the servicing ledger separately."}</p>
     </section>
   );

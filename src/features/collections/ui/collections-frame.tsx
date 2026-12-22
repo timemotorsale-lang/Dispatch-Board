@@ -31,13 +31,14 @@ const SECTION_ICONS: Record<CollectionsSectionKey, LucideIcon> = {
 };
 
 /** Shared page frame: title, Collections menu, and a REVIEW-mode reminder. */
-export async function CollectionsFrame({ section, title, description, actions, children, compact = false }: {
+export async function CollectionsFrame({ section, title, description, actions, children, compact = false, embeddedHeader = false }: {
   section: CollectionsSectionKey;
   title: string;
   description?: string;
   actions?: ReactNode;
   children: ReactNode;
   compact?: boolean;
+  embeddedHeader?: boolean;
 }) {
   const mode = resolveCollectionsMode();
   // Only show menu links this person can open.
@@ -60,14 +61,14 @@ export async function CollectionsFrame({ section, title, description, actions, c
         </nav>
         {mode !== "OFF" && hasCollectionsPermission(user, "VIEW") ? <span className={styles.modePill} role="note" title={`SMS: ${resolveSendingMode("SMS")}; email: ${resolveSendingMode("EMAIL")}. External execution and financial cutover remain restricted.`}>{mode === "REVIEW" ? "Manager review" : mode === "PILOT" ? "Staff pilot" : "Staff access"} · parallel testing</span> : null}
       </div>
-      <header className={styles.pageHeader}>
+      {!embeddedHeader && <header className={styles.pageHeader}>
         <div>
           {!compact && <p className={styles.eyebrow}>Collections</p>}
           <h1>{title}</h1>
           {description ? <p className={styles.pageDescription}>{description}</p> : null}
         </div>
         {actions ? <div className={styles.actions}>{actions}</div> : null}
-      </header>
+      </header>}
       {children}
     </div>
   );

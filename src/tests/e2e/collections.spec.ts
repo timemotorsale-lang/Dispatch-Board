@@ -71,6 +71,52 @@ async function checkPage(page: Page, path: string, heading: string | RegExp, nam
 test.describe("Collections screens", () => {
   test.describe.configure({ mode: "serial" });
 
+  test("account workbench keeps grouped navigation, evidence and responsive controls", async ({ browser, baseURL }) => {
+    test.setTimeout(180_000);
+    const f = fixture();
+    const context = await browser.newContext({ serviceWorkers: "block" });
+    await signedIn(context, f.adminToken, baseURL!);
+    const page = await context.newPage();
+    const errors = watchErrors(page);
+    const path = `/collections/accounts/${f.accountId}`;
+    await checkPage(page, path, /\w+/, "account-workbench");
+    await expect(page.getByRole("heading", { name: "Account conditions" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Recent payment evidence" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Payment performance" })).toBeVisible();
+    const summary = page.getByRole("region", { name: "Account summary" });
+    await expect(summary.getByText("Calculated past due", { exact: true })).toBeVisible();
+    await expect(summary.getByText("AutoPay", { exact: true })).toBeVisible();
+    await expect(page.getByRole("complementary", { name: "Customer and vehicle" }).getByRole("button", { name: "Manage contact" })).toBeVisible();
+    const nav = page.getByRole("tablist", { name: "Account sections" });
+    await expect(nav.getByRole("tab")).toHaveCount(6);
+    await nav.getByRole("tab", { name: "Overview" }).focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(nav.getByRole("tab", { name: "Collections", exact: true })).toBeFocused();
+    await expect(page.getByRole("group", { name: "Collections views" }).getByRole("button", { name: "Contact", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("group", { name: "Collections views" }).getByRole("button", { name: "Flags & details" }).click();
+    await expect(page.getByRole("tab", { name: "Customer link" })).toBeVisible();
+    await navigateReadOnly(page, `${path}?view=ledger&sheet=contract`);
+    await expect(nav.getByRole("tab", { name: "Payments", exact: true })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("group", { name: "Payments views" }).getByRole("button", { name: "Ledger", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await page.setViewportSize({ width: 1024, height: 900 });
+    await nav.getByRole("tab", { name: "Overview" }).click();
+    expect(await page.locator("[data-collections-page]").evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const customerToggle = page.getByRole("button", { name: "Customer & vehicle details" });
+    await expect(customerToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(page.locator("#account-customer-details")).toBeHidden();
+    await customerToggle.click();
+    await expect(page.locator("#account-customer-details")).toBeVisible();
+    await customerToggle.click();
+    await page.getByRole("group", { name: "Account actions" }).getByRole("button", { name: "Record payment" }).click();
+    await expect(page.getByRole("tabpanel", { name: "Record payment" })).toBeFocused();
+    expect(await page.locator("[data-collections-page]").evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(page.locator("#account-customer-details")).toBeVisible();
+    expect(errors).toEqual([]);
+    await context.close();
+  });
+
   test("every screen loads, is accessible, and fits a phone", async ({ browser, baseURL }) => {
     test.setTimeout(300_000);
     const f = fixture();
@@ -134,7 +180,7 @@ test.describe("Collections screens", () => {
     await expect(promise.getByRole("status")).toBeVisible();
     await expect(promise.getByText("$125.00").first()).toBeVisible();
 
-    await page.getByRole("tablist", { name: "Account sections" }).getByRole("tab", { name: "Contact", exact: true }).click();
+    await page.getByRole("tablist", { name: "Account sections" }).getByRole("tab", { name: "Collections", exact: true }).click();
     const log = page.locator("#log");
     await expect(log).toBeVisible();
     await log.getByLabel("How").selectOption("EMAIL_OUT");
