@@ -18,7 +18,7 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("Collections shadow posting freeze", () => 
     await ledgerAction(ctx.owner, accountId, { action: "CREATE_CONTRACT", frequency: "WEEKLY", paymentAmount: "100", numberOfPayments: "10", contractDate: opening, firstDueDate: addDays(opening, 7) });
   });
   it("freezes an inclusive date; retries remain idempotent, new backdated entries are blocked, current-date entries are allowed", async () => {
-    const post = { action: "POST_LEDGER_TRANSACTION", type: "PAYMENT", amount: "100", effectiveDate: closed, source: "MANUAL", referenceNumber: "test-closed", requestId: crypto.randomUUID() };
+    const post = { action: "POST_LEDGER_TRANSACTION", type: "FEE", amount: "100", effectiveDate: closed, source: "MANUAL", referenceNumber: "test-closed", requestId: crypto.randomUUID() };
     await ledgerAction(ctx.owner, accountId, post);
     const freeze = { action: "FREEZE", throughDate: closed, expectedId: null, evidence: "Reviewed source report", reason: "Reviewed shadow history", confirmed: true };
     await savePeriodControl(ctx.owner, freeze);

@@ -35,7 +35,10 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections shadow ledger (database)", () 
   });
 
   it("posts payments, stores the split, and recalculates", async () => {
-    await act({ action: "POST_LEDGER_TRANSACTION", type: "PAYMENT", amount: "250", effectiveDate: today, source: "ZELLE" });
+    const contract = await prisma.servicingContract.findUniqueOrThrow({ where: { accountId } });
+    const settings = await loadCollectionsSettings(ctx.organizationId);
+    // Legacy ledger replay fixture, not the newly gated staff entry point.
+    await prisma.$transaction(tx => postLedgerTransaction(tx, { organizationId: ctx.organizationId, accountId, contractId: contract.id, type: "PAYMENT", amountCents: 25000, effectiveDate: today, source: "ZELLE", enteredByUserId: ctx.owner.id, settings }));
     const l = await ledger();
     expect(l.state).toMatchObject({ pastDueCents: 5000, daysPastDue: 7 }); // $250 pays #1, #2 and half of #3
     const payment = l.transactions.find(t => t.type === "PAYMENT")!;

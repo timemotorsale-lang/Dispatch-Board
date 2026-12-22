@@ -161,7 +161,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
       consent: <MessagesPanel d={d} part="consent" />,
       "contact-history": <Timeline d={{ ...d, timeline: d.timeline.filter((t: { kind: string }) => ["contact", "message-out", "message-in"].includes(t.kind)) }} />
     }),
-    promises: <PromisesPanel d={d} sheet={paymentSheet} onSheetChange={setPaymentSheet} extensions={<ExtensionsAndFeesPanel d={d} u={u} />} />,
+    promises: <PromisesPanel d={d} sheet={paymentSheet} onSheetChange={setPaymentSheet} extensions={<ExtensionsAndFeesPanel d={d} u={u} />} ledger={l} onSetup={() => goSheet("ledger", "contract")} />,
     insurance: workbook("insurance", "Insurance", {
       policy: <InsurancePanel d={d} part="policy" />, proof: <InsurancePanel d={d} part="proof" />, missing: <InsurancePanel d={d} part="missing" />
     }),

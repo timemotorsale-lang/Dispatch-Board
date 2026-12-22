@@ -14,16 +14,17 @@ const detail = {
   snapshot: { asOfDate: "2026-12-20", amountDueCents: 10000, totalBalanceCents: 50000, principalCents: 50000, paymentAmountCents: null, paymentDueDate: "2026-12-30", lateCents: 0 },
 };
 
-function render(d: typeof detail | Record<string, unknown>) {
-  return renderToStaticMarkup(<PromisesPanel d={d} sheet="payment" onSheetChange={() => {}} extensions={null} />);
+function render(d: typeof detail | Record<string, unknown>, ready = true) {
+  return renderToStaticMarkup(<PromisesPanel d={d} ledger={{ readiness: { ready, canVerify: false }, canPost: true, postings: [] } as never} sheet="payment" onSheetChange={() => {}} extensions={null} />);
 }
 
 describe("Collections reported payment workspace", () => {
+  it("allows receiving before verification while blocking application", () => { const html = render(detail, false); expect(html).toContain("Balance verification required to apply credit"); expect(html).toContain("Record received payment"); expect(html).toContain('name="paymentMethod"'); expect(html).not.toContain('>Apply payment</button>'); });
   it("separates the report form from dated imported balance components, including missing values and ambiguous zero", () => {
     const html = render(detail);
     expect(html).toContain('id="payment-page-payment" aria-labelledby="payment-sheet-payment">');
-    expect(html).toContain("Save reported payment");
-    expect(html).toContain("does not charge the customer, allocate money or post to the official ledger");
+    expect(html).toContain("Record received payment");
+    expect(html).toContain("Apply credit separately to the verified servicing balance.");
     expect(html).toContain("Dec 20, 2026");
     expect(html).toContain("$100.00");
     expect(html).toContain("$500.00");
@@ -37,14 +38,14 @@ describe("Collections reported payment workspace", () => {
     expect(html).toContain('aria-label="Recent reported payments"');
     expect(html).toContain("Pending confirmation");
     expect(html).toContain("Confirmed by import");
-    expect(html).toContain("not mean a transaction has been verified as posted");
+    expect(html).toContain("shown separately from ledger application");
     expect(html).toContain("TEST-REF");
     expect(html).toContain('id="rp-pending"');
     expect(html).not.toContain('id="rp-confirmed"');
   });
 
   it("does not present absent financial evidence or reports as zeros", () => {
-    const html = render({ ...detail, snapshot: null, reportedPayments: [] });
+    const html = render({ ...detail, snapshot: null, reportedPayments: [] }, false);
     expect(html).toContain("No imported financial snapshot is available");
     expect(html).toContain("No reported payments recorded");
     expect(html.split('id="payment-page-payment"')[1]?.split('id="payment-page-extensions"')[0]).not.toContain("$0.00");

@@ -9,6 +9,7 @@ import { accountAction, formatWhen, label, uploadAccountDocument } from "./clien
 import styles from "./collections.module.css";
 import { contactPoints, contactPointLabel } from "./contact-points";
 import { formatDay } from "../domain/account-ref";
+import type { PaymentPosting } from "../domain/payment-posting";
 
 // The detail shape comes from getAccountDetail(); kept loose here so later stages can add fields.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -39,7 +40,7 @@ export function useAccountAction(accountId: string) {
   async function run(action: string, values: Record<string, unknown>, onDone?: () => void) {
     setBusy(true); setError(""); setMessage("");
     try {
-      const result = await accountAction<{ ok: true; message: string; nextHref?: string }>(accountId, action, values);
+      const result = await accountAction<{ ok: true; message: string; nextHref?: string; posting?: PaymentPosting; reportedPaymentId?: string; receiptNumber?: string | null }>(accountId, action, values);
       setMessage(result.message);
       onDone?.();
       router.refresh();

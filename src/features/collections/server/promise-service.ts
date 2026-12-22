@@ -8,7 +8,7 @@ import type { AuthenticatedUser } from "@/server/auth/store";
 import { prisma } from "@/server/db/client";
 
 import { CollectionsError } from "../config/permissions";
-import { chicagoToday, dateOnly, parseBusinessDate, parseMoneyToCents, toYmd } from "../domain/money-dates";
+import { chicagoToday, chicagoClock, chicagoDateTime, timeToMinutes, dateOnly, parseBusinessDate, parseMoneyToCents, toYmd } from "../domain/money-dates";
 import { resolveAccountPromises, resolveAccountReportedPayments, resolvePlanStatus, validatePlan, type AccountPromiseFact, type AccountReportedFact, type InstallmentStatus, type SnapshotPoint } from "../domain/resolution";
 import type { CollectionsSettings } from "../domain/settings";
 import { collectionsAccess, recordAccountEvent, type CollectionsAccess } from "./access";
@@ -16,6 +16,8 @@ import { recalculateAccounts } from "./account-state";
 import { findAccount, text } from "./account-service";
 import { loadCollectionsSettings } from "./settings-store";
 import { formatDay } from "../domain/account-ref";
+import { PAYMENT_POSTED } from "./payment-readiness";
+import { isPaymentTender, receiptNumberFor, readPaymentIntake, reportMethodForTender, PAYMENT_TENDERS } from "../domain/payment-posting";
 
 type Db = Prisma.TransactionClient;
 
@@ -45,6 +47,25 @@ async function runArrangementHooks(db: Db, access: CollectionsAccess, accountId:
 async function assertNotFrozen(db: Db, accountId: string) {
   const freeze = await db.collectionFlag.findFirst({ where: { accountId, type: "BANKRUPTCY", clearedAt: null }, select: { id: true } });
   if (freeze) throw new CollectionsError("This account has a bankruptcy freeze. Don't make collection arrangements; review with your bankruptcy attorney.", 409);
+}
+
+/** Allocate under the existing organization transaction lock, including voided and historical records.
+ * The audit event is the durable receipt register; external references must not collide with it. */
+async function nextReceiptNumber(tx: Db, organizationId: string) {
+  const [row] = await tx.$queryRaw<{ maximum: bigint }[]>`
+    SELECT COALESCE(MAX(CASE WHEN number ~ '^R-[0-9]{6,12}$' THEN substring(number from 3)::bigint END), 0) AS maximum
+    FROM (
+      SELECT upper("after"->>'receiptNumber') AS number FROM "CollectionAccountEvent"
+        WHERE "organizationId" = ${organizationId} AND "type" = 'PAYMENT_REPORTED'
+      UNION ALL
+      SELECT upper("referenceNumber") FROM "CustomerReportedPayment" WHERE "organizationId" = ${organizationId}
+      UNION ALL
+      SELECT upper("referenceNumber") FROM "LedgerTransaction" WHERE "organizationId" = ${organizationId}
+    ) receipts
+  `;
+  const next = Number(row.maximum) + 1;
+  if (!Number.isSafeInteger(next) || next > 999999999999) throw new CollectionsError("Receipt numbering capacity reached. Contact administration.", 409);
+  return "R-" + next.toString().padStart(6, "0");
 }
 
 export async function promiseAction(actor: AuthenticatedUser | null, accountId: string, input: Record<string, unknown>) {
@@ -133,17 +154,48 @@ export async function promiseAction(actor: AuthenticatedUser | null, accountId: 
         return { ok: true as const, message: "Plan cancelled." };
       }
       case "REPORT_PAYMENT": {
+        const tender = isPaymentTender(input.paymentMethod) ? input.paymentMethod : null;
+        const received = input.received === true;
+        const requestId = text(input.requestId, 100);
+        if ((received && (!tender || !requestId)) || (requestId && !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(requestId))) throw new CollectionsError("Choose a payment method and use a valid request reference.");
         const cents = amount(input.amount, "payment amount");
-        const method = METHODS.includes(input.method as CustomerReportedPaymentMethod) ? input.method as CustomerReportedPaymentMethod : (() => { throw new CollectionsError("Choose how they paid."); })();
+        const method = tender ? reportMethodForTender(tender) : METHODS.includes(input.method as CustomerReportedPaymentMethod) ? input.method as CustomerReportedPaymentMethod : (() => { throw new CollectionsError("Choose how they paid."); })();
         const paidDate = date(input.paidDate, "paid date");
-        if (paidDate > today) throw new CollectionsError("The paid date can't be in the future.");
+        const recordedAt = new Date(), clock = chicagoClock(recordedAt);
+        if (paidDate > clock.ymd) throw new CollectionsError("The paid date can't be in the future.");
+        const enteredTime = received ? text(input.receivedTime, 20) || null : null;
+        if (enteredTime) {
+          if (!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(enteredTime)) throw new CollectionsError("Enter a valid received time.");
+          const instant = chicagoDateTime(paidDate, enteredTime), local = chicagoClock(instant);
+          if (local.ymd !== paidDate || local.minutes !== timeToMinutes(enteredTime) || instant > recordedAt) throw new CollectionsError("Enter a valid Central Time that is not in the future.");
+        }
+        const receivedTime = received ? enteredTime ?? (paidDate === clock.ymd ? `${String(Math.floor(clock.minutes / 60)).padStart(2, "0")}:${String(clock.minutes % 60).padStart(2, "0")}` : null) : null;
+        const externalReference = text(input.referenceNumber, received ? 80 : 100) || null;
+        if (requestId || externalReference) {
+          const previousRequest = requestId ? await tx.collectionAccountEvent.findFirst({ where: { organizationId: access.organizationId, type: "PAYMENT_REPORTED", after: { path: ["requestId"], equals: requestId } } }) : null;
+          const previousId = readPaymentIntake(previousRequest?.after)?.reportedPaymentId;
+          const existing = previousId ? await tx.customerReportedPayment.findFirst({ where: { organizationId: access.organizationId, id: previousId } }) : externalReference ? await tx.customerReportedPayment.findFirst({ where: { organizationId: access.organizationId, referenceNumber: { equals: externalReference, mode: "insensitive" } } }) : null;
+          if (previousRequest && !existing) throw new CollectionsError("Receipt history is incomplete. Review the original payment.", 409);
+          if (existing) {
+            const original = await tx.collectionAccountEvent.findFirst({ where: { organizationId: access.organizationId, accountId: existing.accountId, type: "PAYMENT_REPORTED", after: { path: ["reportedPaymentId"], equals: existing.id } } });
+            const intake = readPaymentIntake(original?.after);
+            const expectedReference = externalReference ?? (received ? receiptNumberFor(existing.id, intake) : null);
+            if (existing.accountId === accountId && existing.amountCents === cents && toYmd(existing.paidDate) === paidDate && intake?.tender === tender && intake?.received === received && existing.referenceNumber === expectedReference && intake.enteredTime === enteredTime && existing.status !== "CANCELLED") return { ok: true as const, message: "Payment already recorded. No duplicate was recorded.", reportedPaymentId: existing.id, receiptNumber: received ? receiptNumberFor(existing.id, intake) : null };
+            throw new CollectionsError("This receipt reference already exists. Review the original payment.", 409);
+          }
+          if (externalReference && await tx.ledgerTransaction.findFirst({ where: { organizationId: access.organizationId, referenceNumber: { equals: externalReference, mode: "insensitive" }, type: { in: ["PAYMENT", "PAYOFF", "SIDE_NOTE_PAYMENT"] } }, select: { id: true } })) throw new CollectionsError("This receipt is already in the servicing ledger.", 409);
+        }
+        if (externalReference && /^R-(?:[a-f0-9-]{36}|[0-9]{6,12})$/i.test(externalReference)) throw new CollectionsError("Enter the external confirmation, not a system receipt number.");
+        const receiptNumber = received ? await nextReceiptNumber(tx, access.organizationId) : null;
+        const referenceNumber = externalReference ?? receiptNumber;
         const reported = await tx.customerReportedPayment.create({
-          data: { organizationId: access.organizationId, accountId, method, amountCents: cents, paidDate: dateOnly(paidDate), referenceNumber: text(input.referenceNumber, 100) || null, notes: text(input.notes, 2000), enteredByUserId: access.actor.id, baselineAmountDueCents: account.amountDueCents, baselineDaysPastDue: account.daysPastDue }
+          data: { organizationId: access.organizationId, accountId, method, amountCents: cents, paidDate: dateOnly(paidDate), reportedAt: recordedAt, referenceNumber, notes: text(input.notes, 2000), enteredByUserId: access.actor.id, baselineAmountDueCents: account.amountDueCents, baselineDaysPastDue: account.daysPastDue }
         });
-        await tx.collectionContactAttempt.create({ data: { organizationId: access.organizationId, accountId, userId: access.actor.id, channel: (text(input.channel, 20) || "CALL_IN") as never, outcome: "PAYMENT_REPORTED", notes: `Says they paid $${(cents / 100).toFixed(2)} by ${method.toLowerCase().replaceAll("_", " ")} on ${paidDate}.` } });
-        await event("PAYMENT_REPORTED", { reportedPaymentId: reported.id, amountCents: cents, method, paidDate });
+        await tx.collectionContactAttempt.create({ data: { organizationId: access.organizationId, accountId, userId: access.actor.id, channel: (text(input.channel, 20) || "CALL_IN") as never, outcome: "PAYMENT_REPORTED", notes: `${received ? "Received" : "Says they paid"} $${(cents / 100).toFixed(2)} by ${tender ? PAYMENT_TENDERS[tender].label : method.toLowerCase().replaceAll("_", " ")} on ${paidDate}.` } });
+        await event("PAYMENT_REPORTED", { reportedPaymentId: reported.id, amountCents: cents, method, paidDate, ...(tender ? { tender, received, requestId, receiptNumber, externalReference, receivedTime, enteredTime } : {}), ...(received ? { receiptIdentity: { customerName: account.buyerNameRaw, dealNumber: account.dealNumber, vehicle: account.vehicleDescriptionRaw, stockNumber: account.stockNumberRaw } } : {}) });
         await runArrangementHooks(tx, access, accountId, "REPORTED_PAYMENT");
         await finish();
+        if (received) return { ok: true as const, message: "Payment received and recorded. Apply it to the servicing balance when ready.", reportedPaymentId: reported.id, receiptNumber };
         const outside = method === "ZELLE" || method === "OTHER" || method === "CASH_AT_STORE";
         return { ok: true as const, message: `Saved. It will be confirmed automatically when a source import shows it.${outside ? " Reminder: ensure this payment is posted to the authoritative financial record." : ""}` };
       }
@@ -152,6 +204,7 @@ export async function promiseAction(actor: AuthenticatedUser | null, accountId: 
         if (!reported) throw new CollectionsError("This reported payment can't be cancelled.", 404);
         const reason = text(input.reason, 500);
         if (reason.length < 5) throw new CollectionsError("Write a short reason.");
+        if (await tx.collectionAccountEvent.findFirst({ where: { organizationId: access.organizationId, accountId, type: PAYMENT_POSTED, after: { path: ["reportedPaymentId"], equals: reported.id } } })) throw new CollectionsError("This payment was applied. Reverse the ledger entry instead.", 409);
         await tx.customerReportedPayment.update({ where: { id: reported.id }, data: { status: "CANCELLED", resolvedAt: new Date(), resolutionNote: reason } });
         await event("REPORTED_PAYMENT_CANCELLED", { reportedPaymentId: reported.id }, reason);
         return { ok: true as const, message: "Reported payment cancelled." };

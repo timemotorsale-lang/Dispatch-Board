@@ -29,13 +29,13 @@ function clearPendingRequest(key: string) {
   try { localStorage.removeItem(key); } catch { /* Browser storage is optional. */ }
 }
 
-const TYPES = ["PAYMENT", "LATE_FEE", "FEE", "LATE_FEE_WAIVER", "CREDIT", "ADJUSTMENT", "PAYMENT_REVERSAL", "RETURNED_PAYMENT", "PAYOFF", "SIDE_NOTE_PAYMENT", "REPO_EXPENSE", "SALE_PROCEEDS", "CHARGE_OFF", "RECOVERY", "OPENING_BALANCE"];
+const TYPES = ["LATE_FEE", "FEE", "LATE_FEE_WAIVER", "CREDIT", "ADJUSTMENT", "PAYMENT_REVERSAL", "RETURNED_PAYMENT", "REPO_EXPENSE", "SALE_PROCEEDS", "CHARGE_OFF", "RECOVERY", "OPENING_BALANCE"];
 const REVERSAL = new Set(["PAYMENT_REVERSAL", "RETURNED_PAYMENT"]);
 
 /** Account page: the shadow servicing ledger (spec 25). Existing financial authority is unchanged during parallel testing. */
 export function LedgerPanel({ d, l, part }: { d: AccountDetail; l: Ledger; part: "contract" | "schedule" | "entries" | "post" }) {
   const { busy, run, feedback } = useAccountAction(d.account.id);
-  const [type, setType] = useState("PAYMENT");
+  const [type, setType] = useState("FEE");
   const [method, setMethod] = useState("FIXED_PAYMENT");
   const pendingEntry = useRef<PendingRequest | null>(null);
   const pendingSchedule = useRef<PendingRequest | null>(null);
@@ -127,6 +127,7 @@ export function LedgerPanel({ d, l, part }: { d: AccountDetail; l: Ledger; part:
           ) : <p className={styles.muted}>No entries yet.</p>}
           </> : null}
           {part === "post" ? <>
+          <p className={styles.muted}>For payments, use Record payment in the Payments workspace. Record adjustments and reversals here.</p>
           {l.canPost ? (
             <form className={styles.form} onSubmit={event => {
               const f = event.currentTarget, values = formValues(event);

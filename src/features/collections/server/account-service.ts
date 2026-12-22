@@ -25,6 +25,7 @@ import { formatDay } from "../domain/account-ref";
 import { collectQueueBatches } from "./queue-batches";
 import { ACCOUNT_NOTE, appendAccountNote } from "./account-notes";
 import { noteMetadata } from "../domain/account-activity";
+import { receiptNumberFor, readPaymentIntake, readPaymentPosting } from "../domain/payment-posting";
 
 type Db = Prisma.TransactionClient;
 
@@ -267,6 +268,12 @@ export async function getAccountDetail(actor: AuthenticatedUser | null, accountI
   const who = (id: string | null | undefined) => (id ? names.get(id) ?? "Staff" : "System");
   const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
   const importantCorrections = importantNotes.length ? await prisma.collectionAccountEvent.findMany({ where: { accountId, organizationId: access.organizationId, type: ACCOUNT_NOTE, OR: importantNotes.map(n => ({ after: { path: ["correctionOf"], equals: n.id } })) }, select: { after: true } }) : [];
+  const receiptEvents = reported.length ? await prisma.collectionAccountEvent.findMany({
+    where: { organizationId: access.organizationId, accountId, type: { in: ["PAYMENT_REPORTED", "PAYMENT_POSTING_ACKNOWLEDGMENT"] }, OR: reported.map(r => ({ after: { path: ["reportedPaymentId"], equals: r.id } })) },
+    select: { type: true, after: true }
+  }) : [];
+  const receiptDetails = new Map(receiptEvents.flatMap(e => { const intake = readPaymentIntake(e.type === "PAYMENT_REPORTED" ? e.after : null); return intake ? [[intake.reportedPaymentId, intake] as const] : []; }));
+  const receiptPostings = new Map(receiptEvents.flatMap(e => { const posting = readPaymentPosting(e.type === "PAYMENT_POSTING_ACKNOWLEDGMENT" ? e.after : null); return posting?.reportedPaymentId ? [[posting.reportedPaymentId, posting.transactionId] as const] : []; }));
   const correctedImportantIds = new Set(importantCorrections.map(n => noteMetadata(n.after).correctionOf));
   const noteItem = (n: typeof notes[number]): TimelineItem => ({ id: n.id, at: n.occurredAt.toISOString(), kind: "note", title: noteMetadata(n.after).correctionOf ? "Note correction" : "Internal note", detail: n.reason, by: who(n.userId), important: noteMetadata(n.after).important });
   const timeline: TimelineItem[] = [
@@ -308,7 +315,7 @@ export async function getAccountDetail(actor: AuthenticatedUser | null, accountI
     activeFlags: flags.filter(f => !f.clearedAt).map(f => ({ id: f.id, type: f.type, scope: f.scope, setAt: f.setAt.toISOString(), setReason: f.setReason, attorneyName: f.attorneyName, attorneyFirm: f.attorneyFirm, attorneyPhone: f.attorneyPhone, attorneyEmail: f.attorneyEmail, bankruptcyChapter: f.bankruptcyChapter, bankruptcyCaseNumber: f.bankruptcyCaseNumber })),
     openPromises: openPromises.map(p => ({ id: p.id, amountCents: p.promisedAmountCents, date: toYmd(p.promisedDate), source: p.source, planId: p.planId })),
     plans: plans.map(p => ({ id: p.id, status: p.status, reason: p.reason, totalCatchUpCents: p.totalCatchUpCents, installments: p.installments.map(i => ({ id: i.id, number: i.installmentNumber, amountCents: i.promisedAmountCents, date: toYmd(i.promisedDate), status: i.status })) })),
-    reportedPayments: reported.map(r => ({ id: r.id, amountCents: r.amountCents, method: r.method, paidDate: toYmd(r.paidDate), status: r.status, referenceNumber: r.referenceNumber })),
+    reportedPayments: reported.map(r => ({ id: r.id, amountCents: r.amountCents, method: r.method, paidDate: toYmd(r.paidDate), status: r.status, referenceNumber: r.referenceNumber, receiptNumber: receiptDetails.get(r.id)?.received ? receiptNumberFor(r.id, receiptDetails.get(r.id)) : null, tender: receiptDetails.get(r.id)?.tender ?? null, received: receiptDetails.get(r.id)?.received ?? false, appliedTransactionId: receiptPostings.get(r.id) ?? null })),
     insurance: latestInsurance ? {
       ...latestInsurance, effectiveDate: toYmd(latestInsurance.effectiveDate), expirationDate: toYmd(latestInsurance.expirationDate), verifiedAt: latestInsurance.verifiedAt?.toISOString() ?? null, createdAt: latestInsurance.createdAt.toISOString(),
       effectiveStatus: effectiveInsuranceStatus({ status: latestInsurance.status, effectiveDate: toYmd(latestInsurance.effectiveDate), expirationDate: toYmd(latestInsurance.expirationDate) }, chicagoToday(), (await loadCollectionsSettings(access.organizationId)).insuranceExpiringSoonDays),

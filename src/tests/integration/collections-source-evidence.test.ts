@@ -1,4 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
+import { postLedgerTransaction } from "@/features/collections/server/ledger-service";
+import { loadCollectionsSettings } from "@/features/collections/server/settings-store";
 import { prisma } from "@/server/db/client";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { runAccountAction } from "@/features/collections/server/action-router";
@@ -13,6 +15,7 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("shadow source evidence remediation (isolat
   let accountId: string, entryId: string, secondId: string;
   const today = chicagoToday();
   const actualDate = addDays(today, -1);
+  const legacyPost = async (id: string, amountCents: number, referenceNumber?: string) => { const contract = await prisma.servicingContract.findUniqueOrThrow({ where: { accountId: id } }); const settings = await loadCollectionsSettings(ctx.organizationId); return prisma.$transaction(tx => postLedgerTransaction(tx, { organizationId: ctx.organizationId, accountId: id, contractId: contract.id, type: "PAYMENT", source: "MANUAL", amountCents, effectiveDate: actualDate, enteredByUserId: ctx.owner.id, referenceNumber, settings })); };
   const worksheet = () => getSourceEvidenceWorksheet(ctx.owner, { accountId, show: "ALL" });
   const saveInput = (row: Awaited<ReturnType<typeof worksheet>>["rows"][number]) => ({ entryKey: row.entryKey, expectedEvidenceId: row.latest?.id ?? null, state: "DOCUMENTED", sourceType: "DEALERCENTER_TRANSACTION", sourceLocator: "Synthetic payment history", entryReference: "TEST-PAYMENT-1", sourceDate: actualDate, sourceAmount: "125.00", note: "Reviewed exact original synthetic transaction row.", confirmed: true });
   beforeAll(async () => {
@@ -21,8 +24,8 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("shadow source evidence remediation (isolat
     await commitCollectionsImport(ctx.owner, preview.runId);
     accountId = (await prisma.collectionAccount.findFirstOrThrow({ where: { organizationId: ctx.organizationId, externalAccountId: "FAKE-1001" } })).id;
     await runAccountAction(ctx.owner, accountId, { action: "CREATE_CONTRACT", calcMethod: "FIXED_PAYMENT", frequency: "WEEKLY", paymentAmount: "100", numberOfPayments: "40", contractDate: addDays(today, -30), firstDueDate: today });
-    await runAccountAction(ctx.owner, accountId, { action: "POST_LEDGER_TRANSACTION", type: "PAYMENT", source: "MANUAL", amount: "125", effectiveDate: actualDate });
-    await runAccountAction(ctx.owner, accountId, { action: "POST_LEDGER_TRANSACTION", type: "PAYMENT", source: "MANUAL", amount: "75", effectiveDate: actualDate });
+    await legacyPost(accountId, 12500);
+    await legacyPost(accountId, 7500);
     const entries = await prisma.ledgerTransaction.findMany({ where: { accountId, organizationId: ctx.organizationId } });
     entryId = entries.find(e => e.amountCents === 12500)!.id; secondId = entries.find(e => e.amountCents === 7500)!.id;
   });
@@ -75,7 +78,7 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("shadow source evidence remediation (isolat
   it("requires distinct original source rows when a native reference is also used by another account", async () => {
     const otherAccount = await prisma.collectionAccount.findFirstOrThrow({ where: { organizationId: ctx.organizationId, externalAccountId: "FAKE-1002" } });
     await runAccountAction(ctx.owner, otherAccount.id, { action: "CREATE_CONTRACT", calcMethod: "FIXED_PAYMENT", frequency: "WEEKLY", paymentAmount: "100", numberOfPayments: "40", contractDate: addDays(today, -30), firstDueDate: today });
-    for (const id of [accountId, otherAccount.id]) await runAccountAction(ctx.owner, id, { action: "POST_LEDGER_TRANSACTION", type: "PAYMENT", source: "MANUAL", amount: "55", effectiveDate: actualDate, referenceNumber: "DUPLICATE-NATIVE" });
+    for (const id of [accountId, otherAccount.id]) await legacyPost(id, 5500, "DUPLICATE-NATIVE");
     const row = (await worksheet()).rows.find(r => r.transaction.referenceNumber === "DUPLICATE-NATIVE")!;
     expect(row).toMatchObject({ duplicateNativeReference: true, documented: false, eligible: true });
     const before = (await getReconciliation(ctx.owner, "MISSING_PROVENANCE")).rows.find(r => r.accountId === accountId)!;

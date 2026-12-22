@@ -1,16 +1,18 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 
-import { formatCents } from "../domain/money-dates";
-import { formValues, useAccountAction, type AccountDetail } from "./account-workspace";
+import { chicagoToday, formatCents } from "../domain/money-dates";
+import { contactRequestId, formValues, useAccountAction, type AccountDetail } from "./account-workspace";
 import { PAYMENT_SHEETS, type PaymentSheet } from "./account-views";
 import { label } from "./client-api";
 import styles from "./collections.module.css";
 import paymentStyles from "./account-payment.module.css";
 import { formatDay } from "../domain/account-ref";
+import { PaymentPostingPanel, printHref, type ReceivablePayment } from "./payment-posting-panel";
+import type { getAccountLedger } from "../server/ledger-service";
 
-const METHODS = ["ONLINE", "IN_PERSON", "PHONE", "CASH_AT_STORE", "ZELLE", "OTHER"];
+import { PAYMENT_TENDERS, isPaymentTender } from "../domain/payment-posting";
 
 function importedMoney(cents: number | null | undefined) {
   return cents == null ? "Not available" : formatCents(cents);
@@ -47,9 +49,14 @@ function ImportedPaymentContext({ d }: { d: AccountDetail }) {
   );
 }
 
-export function PromisesPanel({ d, sheet, onSheetChange, extensions }: { d: AccountDetail; sheet: PaymentSheet; onSheetChange: (sheet: PaymentSheet) => void; extensions: ReactNode }) {
+export function PromisesPanel({ d, sheet, onSheetChange, extensions, ledger, onSetup }: { d: AccountDetail; sheet: PaymentSheet; onSheetChange: (sheet: PaymentSheet) => void; extensions: ReactNode; ledger?: Awaited<ReturnType<typeof getAccountLedger>>; onSetup?: () => void }) {
   const { busy, run, feedback } = useAccountAction(d.account.id);
   const frozen = d.activeFlags.some((f: { type: string }) => f.type === "BANKRUPTCY");
+  const [received, setReceived] = useState(true);
+  const [tender, setTender] = useState("");
+  const [lastReceipt, setLastReceipt] = useState<{ id: string; number: string | null } | null>(null);
+  const receiptRequest = useRef<string | null>(null);
+  const receiptPending = useRef(false);
   const [rows, setRows] = useState([{ date: "", amount: "" }, { date: "", amount: "" }]);
   const activePlan = d.plans.find((p: { status: string }) => p.status === "ACTIVE");
   const total = rows.reduce((sum, row) => sum + (Number(row.amount.replace(/[$,]/g, "")) || 0), 0);
@@ -147,29 +154,47 @@ export function PromisesPanel({ d, sheet, onSheetChange, extensions }: { d: Acco
       <div role="tabpanel" id="payment-page-payment" aria-labelledby="payment-sheet-payment" hidden={sheet !== "payment"}>
       <div className={paymentStyles.workspace}>
       <div className={paymentStyles.entry}>
-      <h3>Record a received or reported payment</h3>
-      <p className={paymentStyles.source}>For payments already received or reported. This does not charge the customer, allocate money or post to the official ledger.</p>
-      <form className={`${styles.form} ${paymentStyles.form}`} onSubmit={event => { const form = event.currentTarget; void run("REPORT_PAYMENT", formValues(event), () => form.reset()); }}>
+      <h3>Record payment</h3>
+      <p className={paymentStyles.source}>Record funds received immediately. Apply credit separately to the verified servicing balance.</p>
+      <form className={`${styles.form} ${paymentStyles.form}`} onSubmit={async event => {
+        const form = event.currentTarget, values = formValues(event);
+        if (receiptPending.current) return;
+        receiptPending.current = true;
+        try {
+          receiptRequest.current ??= contactRequestId();
+          const result = await run("REPORT_PAYMENT", { ...values, received, requestId: receiptRequest.current });
+          if (result) { if (received && result.reportedPaymentId) setLastReceipt({ id: result.reportedPaymentId, number: result.receiptNumber ?? null }); receiptRequest.current = null; form.reset(); setTender(""); }
+        } finally { receiptPending.current = false; }
+      }}>
         <label>Amount ($)<input name="amount" inputMode="decimal" required /></label>
-        <label>Method<select name="method">{METHODS.map(m => <option key={m} value={m}>{label(m)}</option>)}</select></label>
-        <label>Paid on<input type="date" name="paidDate" required /></label>
-        <label>Reference / confirmation #<input name="referenceNumber" /></label>
-        <label className={styles.wide}>Notes<input name="notes" /></label>
-        <p className={`${paymentStyles.source} ${styles.wide}`}>Post outside payments in the financial system. Balance changes alone do not verify individual transactions.</p>
-        <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy}>Save reported payment</button></div>
+        <label>Payment method<select name="paymentMethod" required value={tender} onChange={event => setTender(event.target.value)}><option value="" disabled>Select method</option>{Object.entries(PAYMENT_TENDERS).map(([key,t]) => <option key={key} value={key}>{t.label}</option>)}</select></label>
+        <label>Paid on<input type="date" name="paidDate" defaultValue={chicagoToday()} max={chicagoToday()} required /></label>
+        {received && <label>Received time (CT, optional)<input type="time" name="receivedTime" /></label>}
+        <label>External confirmation # (optional)<input name="referenceNumber" maxLength={80} autoComplete="off" /></label>
+        <small className={styles.wide}>Receipt number generated automatically. For payments received now, leave time blank. Do not enter card numbers.</small>
+        <label className={styles.wide}>Notes (optional)<input name="notes" maxLength={500} /></label>
+        <label className={styles.wide}><input type="checkbox" checked={received} onChange={event => setReceived(event.target.checked)} /> Funds received (uncheck for customer-reported payment only)</label>
+        <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy}>{received ? "Record received payment" : "Save reported payment"}</button></div>
       </form>
+      {lastReceipt && <p className={styles.notice} role="status">Payment received. {lastReceipt.number && <>Receipt {lastReceipt.number}. </>}<a href={`/api/collections/accounts/${encodeURIComponent(d.account.id)}/payment-acknowledgment?reportedPaymentId=${encodeURIComponent(lastReceipt.id)}`} target="_blank" rel="noopener">Print receipt</a></p>}
+      <details open={ledger?.readiness?.ready ? true : undefined}>
+        <summary>Apply payment to balance</summary>
+        <PaymentPostingPanel accountId={d.account.id} ledger={ledger} onSetup={onSetup} receipts={d.reportedPayments} />
+      </details>
       </div>
       <ImportedPaymentContext d={d} />
       </div>
-      <h3>Recent reported payments</h3>
-      <p className={paymentStyles.source}>Up to 50 latest reports. Import confirmation does not mean a transaction has been verified as posted.</p>
+      <h3>Recent payments</h3>
+      <p className={paymentStyles.source}>Received and reported payments are shown separately from ledger application.</p>
       {d.reportedPayments.length ? (
         <div className={styles.tableWrap}>
         <table className={`${styles.table} ${paymentStyles.ledger}`} aria-label="Recent reported payments">
-          <thead><tr><th scope="col">Paid on</th><th scope="col">Method</th><th scope="col" className={styles.num}>Amount</th><th scope="col">Reference</th><th scope="col">Report status</th><th scope="col">Actions</th></tr></thead>
-          <tbody>{d.reportedPayments.map((r: { id: string; amountCents: number; method: string; paidDate: string; status: string; referenceNumber?: string | null }) => (
-            <tr key={r.id}><td>{formatDay(r.paidDate)}</td><td>{label(r.method)}</td><td className={styles.num}>{formatCents(r.amountCents)}</td><td>{r.referenceNumber || "Not on file"}</td><td><span className={`${styles.badge} ${r.status === "NOT_FOUND" ? styles.badgeBad : r.status === "CONFIRMED_BY_IMPORT" ? styles.badgeGood : r.status === "PENDING_CONFIRMATION" ? styles.badgeWarn : ""}`}>{label(r.status)}</span></td><td>
-              {r.status === "PENDING_CONFIRMATION" || r.status === "NOT_FOUND" ? (
+          <thead><tr><th scope="col">Paid on</th><th scope="col">Method</th><th scope="col" className={styles.num}>Amount</th><th scope="col">Receipt / reference</th><th scope="col">Report status</th><th scope="col">Actions</th></tr></thead>
+          <tbody>{d.reportedPayments.map((r: ReceivablePayment & { method: string }) => (
+            <tr key={r.id}><td>{formatDay(r.paidDate)}</td><td>{isPaymentTender(r.tender) ? PAYMENT_TENDERS[r.tender].label : label(r.method)}</td><td className={styles.num}>{formatCents(r.amountCents)}</td><td>{r.receiptNumber ?? r.referenceNumber ?? "Not on file"}{r.receiptNumber && r.referenceNumber && r.referenceNumber !== r.receiptNumber && !r.referenceNumber.startsWith("CASH-") && <small className={styles.muted}> · {r.referenceNumber}</small>}</td><td><span className={`${styles.badge} ${r.status === "NOT_FOUND" ? styles.badgeBad : r.status === "CONFIRMED_BY_IMPORT" ? styles.badgeGood : r.status === "PENDING_CONFIRMATION" ? styles.badgeWarn : ""}`}>{r.appliedTransactionId ? (ledger?.contract && ledger.transactions.some(t => t.id === r.appliedTransactionId && t.reversed) ? "Reversed" : "Applied to ledger") : r.received ? "Received · " + label(r.status) : label(r.status)}</span></td><td>
+              {r.received ? <a href={`/api/collections/accounts/${encodeURIComponent(d.account.id)}/payment-acknowledgment?reportedPaymentId=${encodeURIComponent(r.id)}`} target="_blank" rel="noopener">Print receipt</a> : null}
+              {r.appliedTransactionId && <p><a href={printHref(d.account.id, r.appliedTransactionId)} target="_blank" rel="noopener">Ledger evidence</a></p>}
+              {!r.appliedTransactionId && (r.status === "PENDING_CONFIRMATION" || r.status === "NOT_FOUND") ? (
                 <details className={styles.paymentCancel}><summary>Cancel reported payment</summary><form className={styles.actions} onSubmit={event => void run("CANCEL_REPORTED_PAYMENT", { reportedPaymentId: r.id, ...formValues(event) })}>
                   <label className={styles.srOnly} htmlFor={`rp-${r.id}`}>Reason</label>
                   <input id={`rp-${r.id}`} name="reason" placeholder="Reason to cancel" minLength={5} required /><button disabled={busy}>Cancel</button>

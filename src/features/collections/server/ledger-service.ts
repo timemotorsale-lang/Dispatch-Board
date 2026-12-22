@@ -22,10 +22,12 @@ import { collectionsAccess, recordAccountEvent } from "./access";
 import { findAccount, text } from "./account-service";
 import { assertShadowPostingOpen, lockShadowPostingWrites } from "./period-control";
 import { loadCollectionsSettings } from "./settings-store";
+import { isPaymentEntry, isPaymentTender, PAYMENT_TENDERS, readPaymentPosting, readPaymentIntake, receiptNumberFor, type PaymentPosting } from "../domain/payment-posting";
+import { paymentReadiness, requirePaymentReadiness, PAYMENT_VERIFIED, PAYMENT_POSTED } from "./payment-readiness";
 
 type Db = Prisma.TransactionClient;
 
-export const LEDGER_ACTIONS = ["CREATE_CONTRACT", "POST_LEDGER_TRANSACTION", "RESCHEDULE"] as const;
+export const LEDGER_ACTIONS = ["CREATE_CONTRACT", "VERIFY_PAYMENT_OPENING", "APPLY_REPORTED_PAYMENT", "POST_LEDGER_TRANSACTION", "RESCHEDULE"] as const;
 const FREQUENCIES: Frequency[] = ["WEEKLY", "BIWEEKLY", "SEMIMONTHLY", "MONTHLY"];
 const TX_TYPES: LedgerTransactionType[] = ["PAYMENT", "PAYMENT_REVERSAL", "RETURNED_PAYMENT", "LATE_FEE", "LATE_FEE_WAIVER", "FEE", "CREDIT", "ADJUSTMENT", "PAYOFF", "CHARGE_OFF", "RECOVERY", "REPO_EXPENSE", "SALE_PROCEEDS", "SIDE_NOTE_PAYMENT", "OPENING_BALANCE"];
 const SOURCES: LedgerTransactionSource[] = ["CASH_DRAWER", "PROCESSOR", "ZELLE", "MONEY_ORDER", "IMPORT", "SYSTEM", "MANUAL"];
@@ -76,6 +78,7 @@ export async function postLedgerTransaction(db: Db, input: {
   if (NEEDS_APPROVAL.includes(input.type) && !input.approvedByUserId) throw new CollectionsError("This kind of entry needs an approver.", 403);
   if (input.type !== "ADJUSTMENT" && input.amountCents < 0) throw new CollectionsError("Amounts must be positive (use a reversal or a credit to take money back).");
   const isReversal = input.type === "PAYMENT_REVERSAL" || input.type === "RETURNED_PAYMENT";
+  if (!isReversal && input.reversesTransactionId) throw new CollectionsError("Only reversal entries may reference a reversed transaction.");
   if (isReversal) {
     const target = input.reversesTransactionId ? await db.ledgerTransaction.findFirst({ where: { id: input.reversesTransactionId, contractId: input.contractId } }) : null;
     if (!target || !REVERSIBLE_TYPES.includes(target.type)) throw new CollectionsError("Choose the payment to reverse.", 400);
@@ -114,6 +117,7 @@ export async function ledgerAction(actor: AuthenticatedUser | null, accountId: s
   const action = text(input.action, 40);
   const access = await collectionsAccess(actor, "APPROVE_MONEY");
   return prisma.$transaction(async tx => {
+    if (action === "APPLY_REPORTED_PAYMENT" || action === "POST_LEDGER_TRANSACTION") await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
     await lockShadowPostingWrites(tx, access.organizationId);
     const settings = await loadCollectionsSettings(access.organizationId, tx);
     const account = await findAccount(tx, access, accountId);
@@ -147,7 +151,38 @@ export async function ledgerAction(actor: AuthenticatedUser | null, accountId: s
         await recordAccountEvent(tx, { organizationId: org, accountId, type: "LEDGER_CONTRACT_CREATED", userId: access.actor.id, after: { contractId: contract.id, calcMethod, frequency, numberOfPayments: count } });
         return { ok: true as const, message: `Shadow contract created with ${count} ${frequency.toLowerCase()} payments.` };
       }
+      case "VERIFY_PAYMENT_OPENING": {
+        const readiness = await paymentReadiness(tx, org, accountId, settings);
+        if (readiness.ready) return { ok: true as const, message: "Starting balance already verified." };
+        if (!readiness.canVerify || !readiness.basis || !readiness.snapshotId) throw new CollectionsError(readiness.reason, 409);
+        const contractReference = text(input.contractReference, 150), balanceReference = text(input.balanceReference, 150);
+        if (input.confirmed !== true || !contractReference || !balanceReference) throw new CollectionsError("Confirm the signed contract and opening balance using both evidence references.");
+        if (input.basis !== readiness.basis) throw new CollectionsError("Opening evidence changed. Refresh and review it again.", 409);
+        await recordAccountEvent(tx, { organizationId: org, accountId, type: PAYMENT_VERIFIED, userId: access.actor.id, after: { basis: readiness.basis, snapshotId: readiness.snapshotId, asOf: readiness.asOf, balanceCents: readiness.balanceCents, contractReference, balanceReference } });
+        return { ok: true as const, message: "Signed terms and starting balance verified. Payment entry is available." };
+      }
+      case "APPLY_REPORTED_PAYMENT":
       case "POST_LEDGER_TRANSACTION": {
+        const reportedPaymentId = action === "APPLY_REPORTED_PAYMENT" ? text(input.reportedPaymentId, 100) : null;
+        let receiptNumber: string | undefined;
+        if (action === "APPLY_REPORTED_PAYMENT") {
+          if (!reportedPaymentId || input.confirmed !== true) throw new CollectionsError("Confirm the received payment is not already included in the opening balance.");
+          const report = await tx.customerReportedPayment.findFirst({ where: { id: reportedPaymentId, organizationId: org, accountId } });
+          if (!report) throw new CollectionsError("Payment record not found.", 404);
+          const prior = await tx.collectionAccountEvent.findFirst({ where: { organizationId: org, accountId, type: PAYMENT_POSTED, after: { path: ["reportedPaymentId"], equals: reportedPaymentId } } });
+          const saved = readPaymentPosting(prior?.after);
+          if (saved) {
+            const reversal = await tx.ledgerTransaction.findFirst({ where: { organizationId: org, accountId, reversesTransactionId: saved.transactionId, type: { in: ["PAYMENT_REVERSAL", "RETURNED_PAYMENT"] } } });
+            if (reversal) throw new CollectionsError("This receipt was applied and subsequently reversed. Review the ledger.", 409);
+            return { ok: true as const, message: "Payment already applied. No duplicate credit was applied.", posting: saved };
+          }
+          if (report.status === "CANCELLED" || report.status === "CONFIRMED_BY_IMPORT") throw new CollectionsError("This payment was cancelled or confirmed by import. Reconcile the source history before applying it.", 409);
+          const event = await tx.collectionAccountEvent.findFirst({ where: { organizationId: org, accountId, type: "PAYMENT_REPORTED", after: { path: ["reportedPaymentId"], equals: reportedPaymentId } } });
+          const intake = readPaymentIntake(event?.after);
+          if (!intake?.received || !report.referenceNumber) throw new CollectionsError("Verify the receipt and record funds received before applying this payment.", 409);
+          receiptNumber = receiptNumberFor(report.id, intake);
+          input = { type: "PAYMENT", amount: (report.amountCents / 100).toFixed(2), effectiveDate: toYmd(report.paidDate), paymentMethod: intake.tender, referenceNumber: report.referenceNumber, memo: "", requestId: intake.requestId, confirmed: true };
+        }
         const contract = await tx.servicingContract.findUnique({ where: { accountId } });
         if (!contract) throw new CollectionsError("Create the servicing contract first.", 409);
         const type = (TX_TYPES as string[]).includes(String(input.type)) ? (input.type as LedgerTransactionType) : null;
@@ -159,15 +194,45 @@ export async function ledgerAction(actor: AuthenticatedUser | null, accountId: s
         const date = enteredDate ?? chicagoToday();
         const memo = text(input.memo, 500);
         if (NEEDS_APPROVAL.includes(type) && memo.length < 5) throw new CollectionsError("Reversals, returned payments, adjustments, waivers, credits and charge-offs need a reason in the memo.");
-        const source = (SOURCES as string[]).includes(String(input.source)) ? (input.source as LedgerTransactionSource) : "MANUAL";
+        const payment = isPaymentEntry(type);
+        const tender = isPaymentTender(input.paymentMethod) ? input.paymentMethod : null;
+        const reference = text(input.referenceNumber, 80) || null;
+        const source = payment && tender ? PAYMENT_TENDERS[tender].source : (SOURCES as string[]).includes(String(input.source)) ? (input.source as LedgerTransactionSource) : "MANUAL";
         const requestId = text(input.requestId, 100);
         if (requestId && !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(requestId)) throw new CollectionsError("Invalid transaction request reference.");
+        let before: Awaited<ReturnType<typeof loadLedger>>["state"] | undefined;
+        if (payment) {
+          if (!tender || !reference || !requestId || input.confirmed !== true) throw new CollectionsError("Choose payment method, enter the external payment reference and confirm funds were received.");
+          if (date > chicagoToday()) throw new CollectionsError("A received payment cannot be future-dated.");
+          await lockLedgerContract(tx, { contractId: contract.id, organizationId: org, accountId });
+          const existing = await tx.ledgerTransaction.findFirst({ where: { organizationId: org, accountId, contractId: contract.id, OR: [{ idempotencyKey: reportedPaymentId ? `receipt:${reportedPaymentId}` : `manual:${contract.id}:${requestId}` }, { type: { in: ["PAYMENT", "PAYOFF", "SIDE_NOTE_PAYMENT"] }, referenceNumber: { equals: reference, mode: "insensitive" } }] } });
+          if (existing) {
+            const events = await tx.collectionAccountEvent.findMany({ where: { organizationId: org, accountId, type: PAYMENT_POSTED, after: { path: ["transactionId"], equals: existing.id } }, take: 1 });
+            const saved = readPaymentPosting(events[0]?.after);
+            if (!saved || (reportedPaymentId && saved.reportedPaymentId !== reportedPaymentId) || existing.type !== type || saved.tender !== tender || saved.amountCents !== amount || saved.date !== date || saved.reference !== reference || existing.memo !== memo) throw new CollectionsError("This payment reference already exists. Review the saved transaction before retrying.", 409);
+            return { ok: true as const, message: "Payment already recorded. No duplicate credit was applied.", posting: saved };
+          }
+          if (!reportedPaymentId && /^R-[0-9]{6,12}$/i.test(reference)) throw new CollectionsError("Use the received payment record to apply a system receipt number.", 409);
+          if (await tx.ledgerTransaction.findFirst({ where: { organizationId: org, accountId: { not: accountId }, type: { in: ["PAYMENT", "PAYOFF", "SIDE_NOTE_PAYMENT"] }, referenceNumber: { equals: reference, mode: "insensitive" } }, select: { id: true } })) throw new CollectionsError("Payment reference already exists on another account. Review the original payment.", 409);
+          if (!reportedPaymentId && await tx.customerReportedPayment.findFirst({ where: { organizationId: org, referenceNumber: { equals: reference, mode: "insensitive" }, status: { not: "CANCELLED" } }, select: { id: true } })) throw new CollectionsError("This payment was received already. Apply the existing payment record instead.", 409);
+          const readiness = await requirePaymentReadiness(tx, org, accountId, settings);
+          if (account.archivedAt || account.closedStatus || date < readiness.asOf!) throw new CollectionsError("Payment must be on an open account and not precede its verified opening date.", 409);
+          before = (await loadLedger(tx, contract.id, settings)).state;
+        }
         const result = await postLedgerTransaction(tx, {
-          organizationId: org, contractId: contract.id, accountId, type, amountCents: amount, effectiveDate: date, source, referenceNumber: text(input.referenceNumber, 80) || null, memo,
-          enteredByUserId: access.actor.id, approvedByUserId: NEEDS_APPROVAL.includes(type) ? access.actor.id : null, reversesTransactionId: text(input.reversesTransactionId, 100) || null, idempotencyKey: requestId ? `manual:${contract.id}:${requestId}` : null, settings
+          organizationId: org, contractId: contract.id, accountId, type, amountCents: amount, effectiveDate: date, source, referenceNumber: reference, memo,
+          enteredByUserId: access.actor.id, approvedByUserId: NEEDS_APPROVAL.includes(type) ? access.actor.id : null, reversesTransactionId: text(input.reversesTransactionId, 100) || null, idempotencyKey: reportedPaymentId ? `receipt:${reportedPaymentId}` : requestId ? `manual:${contract.id}:${requestId}` : null, settings
         });
         if (result.duplicate) return { ok: true as const, message: "This entry was already recorded in the shadow ledger." };
         await recordAccountEvent(tx, { organizationId: org, accountId, type: "LEDGER_TRANSACTION", userId: access.actor.id, after: { transactionId: result.transactionId, type, amountCents: amount, effectiveDate: date }, reason: memo });
+        if (payment && tender && before && reference) {
+          if (before.asOf !== result.state.asOf) throw new CollectionsError("The business date changed during posting. Retry the payment.", 409);
+          if (result.state.warnings.length) throw new CollectionsError("This payment would produce ledger warnings. Review the entry before posting.", 409);
+          const posting: PaymentPosting = { ...(reportedPaymentId ? { reportedPaymentId, receiptNumber: receiptNumber! } : {}), transactionId: result.transactionId, contractKind: contract.calcMethod, tender, amountCents: amount, reference, date, asOf: before.asOf, beforeCents: before.totalBalanceCents, afterCents: result.state.totalBalanceCents, beforeDueCents: before.amountDueCents, afterDueCents: result.state.amountDueCents, split: result.state.allocations[result.transactionId] ?? [], nextPayment: result.state.nextDue ? { dueDate: result.state.nextDue.dueDate, amountCents: result.state.nextDue.amountCents } : null };
+          if (!readPaymentPosting(posting)) throw new CollectionsError("Payment allocation could not be verified. No payment was recorded.", 409);
+          await recordAccountEvent(tx, { organizationId: org, accountId, type: PAYMENT_POSTED, userId: access.actor.id, after: posting });
+          return { ok: true as const, message: "Payment applied to the servicing balance.", posting };
+        }
         return { ok: true as const, message: `${type.toLowerCase().replaceAll("_", " ")} recorded in the shadow ledger.` };
       }
       case "RESCHEDULE": {
@@ -231,10 +296,12 @@ export async function getAccountLedger(actor: AuthenticatedUser | null, accountI
   await findAccount(prisma, access, accountId);
   const settings = await loadCollectionsSettings(access.organizationId);
   const contract = await prisma.servicingContract.findUnique({ where: { accountId }, select: { id: true } });
-  const base = { systemOfRecord: resolveSystemOfRecord(), canPost: access.role === "ADMIN" };
-  if (!contract) return { ...base, contract: null };
-  const l = await prisma.$transaction(tx => loadLedger(tx, contract.id, settings));
-  const allocs = await prisma.ledgerAllocation.findMany({ where: { transaction: { contractId: contract.id } } });
+  const { readiness, l } = await prisma.$transaction(async tx => { const l = contract ? await loadLedger(tx, contract.id, settings) : undefined; return { l, readiness: await paymentReadiness(tx, access.organizationId, accountId, settings, l) }; });
+  const postingEvents = await prisma.collectionAccountEvent.findMany({ where: { organizationId: access.organizationId, accountId, type: PAYMENT_POSTED }, orderBy: [{ occurredAt: "desc" }, { id: "desc" }], take: 50 });
+  const postings = postingEvents.flatMap(e => { const p = readPaymentPosting(e.after); return p ? [p] : []; });
+  const base = { systemOfRecord: resolveSystemOfRecord(), canPost: access.role === "ADMIN", readiness, postings };
+  if (!l) return { ...base, contract: null };
+  const allocs = await prisma.ledgerAllocation.findMany({ where: { transaction: { contractId: l.contract.id } } });
   const allocationsByTransaction = new Map<string, typeof allocs>();
   for (const allocation of allocs) {
     const existing = allocationsByTransaction.get(allocation.transactionId);
