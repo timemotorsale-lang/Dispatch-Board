@@ -1,10 +1,26 @@
 import { describe, expect, it } from "vitest";
 import { identityCandidates, identityStatus, type IdentityAccount, type IdentityCustomer } from "@/features/collections/domain/customer-reconciliation";
+import { buildVerificationReason, isVerificationMethod, requiresVerificationNote, verificationNoteLimit } from "@/features/collections/ui/customer-reconciliation-verification";
 
 const account: IdentityAccount = { buyerNameRaw: "Marie Garc\u00eda", primaryPhone: "(651) 555-0123", primaryEmail: null };
 const customer = (id: string, overrides: Partial<IdentityCustomer> = {}): IdentityCustomer => ({ id, displayName: "GARC\u00cdA Marie", customerNumber: id, phoneNumber: "+16515550123", email: null, contactPoints: [], ...overrides });
 
 describe("evidence-based identity candidate discovery", () => {
+  it("requires a real verification method and only requires notes for nonroutine matches", () => {
+    expect(isVerificationMethod("ORIGINAL_CONTRACT")).toBe(true);
+    expect(isVerificationMethod("toString")).toBe(false);
+    expect(isVerificationMethod("")).toBe(false);
+    expect(requiresVerificationNote("CORROBORATED", "DEAL_PAPERWORK")).toBe(false);
+    expect(buildVerificationReason("CORROBORATED", "INDEPENDENT_RECORD", "")).toBe("Verified against: Independent customer record");
+    expect(buildVerificationReason("CORROBORATED", "OTHER", "")).toBeNull();
+    expect(buildVerificationReason("CORROBORATED", "", "Reviewed signed contract")).toBeNull();
+    for (const status of ["AMBIGUOUS", "NAME_ONLY", "CONTACT_ONLY", "OTHER_EVIDENCE"] as const) {
+      expect(buildVerificationReason(status, "ORIGINAL_CONTRACT", "         ")).toBeNull();
+      expect(buildVerificationReason(status, "ORIGINAL_CONTRACT", "Reviewed signed contract")).toBe("Verified against: Original signed contract. Reviewed signed contract");
+    }
+    expect(buildVerificationReason("CORROBORATED", "ORIGINAL_CONTRACT", "a".repeat(verificationNoteLimit("ORIGINAL_CONTRACT")))?.length).toBe(500);
+    expect(buildVerificationReason("CORROBORATED", "ORIGINAL_CONTRACT", "a".repeat(501))).toBeNull();
+  });
   it("normalizes Unicode and formatted phones, retaining only masked contact hints", () => {
     const candidates = identityCandidates(account, [customer("1", { displayName: "Garci\u0301a Marie" })]);
     expect(candidates).toEqual([{ id: "1", displayName: "Garci\u0301a Marie", customerNumber: "1", phoneHint: "*** 0123", evidence: ["Name", "Account phone"], conflicts: [], corroborated: true, suggested: true }]);

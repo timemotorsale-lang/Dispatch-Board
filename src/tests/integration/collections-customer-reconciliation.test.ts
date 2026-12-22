@@ -5,6 +5,7 @@ import { chicagoToday } from "@/features/collections/domain/money-dates";
 import { previewSupplementalImport, finishSupplementalImport } from "@/features/collections/server/supplemental-import-service";
 import { confirmCustomerReconciliation, listCustomerReconciliation, summarizeCustomerReconciliation } from "@/features/collections/server/customer-reconciliation";
 import { accountAction } from "@/features/collections/server/account-service";
+import { buildVerificationReason } from "@/features/collections/ui/customer-reconciliation-verification";
 import { createCollectionsTestOrg, RUN_COLLECTIONS_DB } from "./collections-helpers";
 
 const auth = vi.hoisted(() => ({ getCurrentUser: vi.fn() }));
@@ -39,9 +40,10 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("manager-only identity reconciliation", () 
   });
   it("rejects unauthorized, cross-organization, unconfirmed and stale requests; then links only the relationship and audits it", async () => {
     let [row] = await listCustomerReconciliation(ctx.owner);
-    const input = { accountId: account.id, customerId: customer.id, version: row.version, evidenceKey: row.evidenceKey, reason: "Reviewed the signed account paperwork", confirmed: true };
+    const input = { accountId: account.id, customerId: customer.id, version: row.version, evidenceKey: row.evidenceKey, reason: buildVerificationReason(row.status, "ORIGINAL_CONTRACT", ""), confirmed: true };
     await expect(confirmCustomerReconciliation(null, input)).rejects.toThrow();
     await expect(confirmCustomerReconciliation(ctx.owner, { ...input, confirmed: false })).rejects.toThrow(/confirm/i);
+    await expect(confirmCustomerReconciliation(ctx.owner, { ...input, reason: "" })).rejects.toThrow(/describe the evidence/i);
     await expect(confirmCustomerReconciliation(ctx.owner, { ...input, customerId: otherCustomer.id })).rejects.toThrow(/eligible/);
     await expect(confirmCustomerReconciliation(other.owner, input)).rejects.toThrow();
     await expect(accountAction(ctx.owner, account.id, { action: "LINK_CUSTOMER", customerId: customer.id })).rejects.toThrow(/verified identity evidence/i);
@@ -58,7 +60,7 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("manager-only identity reconciliation", () 
     expect(await linked.json()).toEqual({ linked: true });
     const after = await prisma.collectionAccount.findUniqueOrThrow({ where: { id: account.id } });
     expect({ ...after, updatedAt: account.updatedAt }).toEqual({ ...account, customerId: customer.id, suggestedCustomerId: null, version: account.version + 1 });
-    expect(await prisma.collectionAccountEvent.findFirst({ where: { accountId: account.id, type: "CUSTOMER_LINKED" } })).toMatchObject({ userId: ctx.owner.id, reason: fresh.reason, after: { customerId: customer.id, sourceRunId: null, evidence: ["Name", "Account phone"], classification: "CORROBORATED" } });
+    expect(await prisma.collectionAccountEvent.findFirst({ where: { accountId: account.id, type: "CUSTOMER_LINKED" } })).toMatchObject({ userId: ctx.owner.id, reason: "Verified against: Original signed contract", after: { customerId: customer.id, sourceRunId: null, evidence: ["Name", "Account phone"], classification: "CORROBORATED" } });
     expect(summarizeCustomerReconciliation(await listCustomerReconciliation(ctx.owner))).toMatchObject({ total: 1, linked: 1, needsAttention: 0, unlinked: 0 });
     expect((await POST(request("http://localhost"))).status).toBe(409);
     expect(await prisma.collectionAccountEvent.count({ where: { accountId: account.id, type: "CUSTOMER_LINKED" } })).toBe(1);
@@ -88,6 +90,23 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("manager-only identity reconciliation", () 
     expect(await prisma.collectionAccount.findUniqueOrThrow({ where: { id: sourceAccount.id } })).toMatchObject({ customerId: null, amountDueCents: 1000, primaryPhone: null });
     expect(await prisma.collectionAccountEvent.count({ where: { accountId: sourceAccount.id, type: "CUSTOMER_LINKED" } })).toBe(0);
   });
+  it("requires an explanation for multiple candidates and preserves the selected method and note", async () => {
+    const fixture = await createCollectionsTestOrg();
+    const acct = await prisma.collectionAccount.create({ data: { organizationId: fixture.organizationId, externalAccountId: "AMBIGUOUS-1", buyerNameRaw: "Shared Buyer", primaryPhone: "+16515550123", amountDueCents: 5000 } });
+    const chosen = await prisma.customer.create({ data: { organizationId: fixture.organizationId, customerNumber: "MATCH-1", displayName: "Shared Buyer", phoneNumber: "+16515550123" } });
+    await prisma.customer.create({ data: { organizationId: fixture.organizationId, customerNumber: "MATCH-2", displayName: "Shared Buyer", phoneNumber: "+16515550123" } });
+    const [row] = await listCustomerReconciliation(fixture.owner);
+    expect(row.status).toBe("AMBIGUOUS");
+    const input = { accountId: acct.id, customerId: chosen.id, version: row.version, evidenceKey: row.evidenceKey, confirmed: true };
+    const incompleteReason = buildVerificationReason(row.status, "DEAL_PAPERWORK", "");
+    expect(incompleteReason).toBeNull();
+    await expect(confirmCustomerReconciliation(fixture.owner, { ...input, reason: incompleteReason })).rejects.toThrow(/describe the evidence/i);
+    expect(await prisma.collectionAccount.findUniqueOrThrow({ where: { id: acct.id } })).toEqual(acct);
+    const reason = buildVerificationReason(row.status, "DEAL_PAPERWORK", "Signed deal paperwork identifies the selected account holder.");
+    expect(reason).toContain("Verified against: Original deal paperwork");
+    expect(await confirmCustomerReconciliation(fixture.owner, { ...input, reason })).toEqual({ linked: true });
+    expect(await prisma.collectionAccountEvent.findFirst({ where: { accountId: acct.id, type: "CUSTOMER_LINKED" } })).toMatchObject({ reason, after: { customerId: chosen.id, classification: "AMBIGUOUS" } });
+  });
   it("rechecks canonical ownership, rejects conflicts, and flags contradictory existing links", async () => {
     const fixture = await createCollectionsTestOrg();
     const vehicle = await prisma.vehicle.create({ data: { organizationId: fixture.organizationId, vehicleNumber: "V-" + fixture.suffix, stockNumber: "OWN-1", stockNumberNormalized: "OWN-1", vinState: "NON_VIN_EXCEPTION", nonVinReason: "Synthetic fixture", vinValidationSource: "SYNTHETIC" } });
@@ -102,6 +121,7 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("manager-only identity reconciliation", () 
     [row] = await listCustomerReconciliation(fixture.owner);
     expect(row.status).toBe("NAME_ONLY");
     await expect(confirmCustomerReconciliation(fixture.owner, input)).rejects.toThrow(/evidence changed/i);
+    expect(buildVerificationReason(row.status, "ORIGINAL_CONTRACT", "")).toBeNull();
 
     await prisma.customerVehicle.create({ data: { customerId: otherCandidate.id, vehicleId: vehicle.id, relationshipType: "OWNER", effectiveFrom: new Date("2025-02-01") } });
     [row] = await listCustomerReconciliation(fixture.owner);

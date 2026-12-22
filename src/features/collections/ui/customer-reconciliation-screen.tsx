@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import type { CustomerReconciliationRow, summarizeCustomerReconciliation } from "../server/customer-reconciliation";
 import type { IdentityStatus } from "../domain/customer-reconciliation";
+import { buildVerificationReason, isVerificationMethod, requiresVerificationNote, verificationMethods, verificationNoteLimit, type VerificationMethod } from "./customer-reconciliation-verification";
 import styles from "./collections.module.css";
 import localStyles from "./customer-reconciliation-screen.module.css";
 
@@ -20,21 +21,26 @@ type Summary = ReturnType<typeof summarizeCustomerReconciliation>;
 function IdentityReview({ row }: { row: CustomerReconciliationRow }) {
   const router = useRouter();
   const [selected, setSelected] = useState("");
+  const [verificationMethod, setVerificationMethod] = useState<VerificationMethod | "">("");
   const [reason, setReason] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
   const [done, setDone] = useState(false);
   const eligible = row.candidates.some(c => c.conflicts.length === 0);
+  const selectedCandidate = row.candidates.find(c => c.id === selected);
+  const noteRequired = requiresVerificationNote(row.status, verificationMethod);
+  const auditReason = buildVerificationReason(row.status, verificationMethod, reason);
+  const canConfirm = !saving && !done && Boolean(selectedCandidate && selectedCandidate.conflicts.length === 0) && confirmed && auditReason !== null;
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (saving || done || !selected || !confirmed || row.candidates.find(c => c.id === selected)?.conflicts.length) return;
+    if (!canConfirm) return;
     setSaving(true);
     setMessage("");
     try {
       const response = await fetch("/api/collections/reconciliation/customers", {
         method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ accountId: row.id, customerId: selected, version: row.version, evidenceKey: row.evidenceKey, reason, confirmed })
+        body: JSON.stringify({ accountId: row.id, customerId: selected, version: row.version, evidenceKey: row.evidenceKey, reason: auditReason, confirmed })
       });
       const result = await response.json();
       if (!response.ok || result.linked !== true) {
@@ -56,7 +62,7 @@ function IdentityReview({ row }: { row: CustomerReconciliationRow }) {
           <legend>Choose the verified customer</legend>
           {row.candidates.map(c => <div key={c.id} style={{ margin: "6px 0" }}>
             <label className={styles.check}>
-              <input type="radio" name={`match-${row.id}`} value={c.id} checked={selected === c.id} disabled={saving || done || c.conflicts.length > 0} onChange={() => { setSelected(c.id); setConfirmed(false); }} />
+              <input type="radio" name={`match-${row.id}`} value={c.id} checked={selected === c.id} disabled={saving || done || c.conflicts.length > 0} onChange={() => { setSelected(c.id); setVerificationMethod(""); setReason(""); setConfirmed(false); }} />
               <span>{c.displayName} · {c.customerNumber}{c.phoneHint ? ` · ${c.phoneHint}` : ""}<br/><small>{c.evidence.join(" · ")}</small></span>
             </label>
             {c.conflicts.length > 0 && <p className={localStyles.conflict}>Conflicts: {c.conflicts.join("; ")}. Resolve before linking.</p>}
@@ -65,12 +71,19 @@ function IdentityReview({ row }: { row: CustomerReconciliationRow }) {
         </fieldset>
         <p className={`${styles.warning} ${styles.wide}`}>{eligible ? "Matching evidence is not proof of identity. Confirm using an independent record before linking. Never assume a shared name, vehicle or phone means the same customer." : "Resolve conflicting source or CRM evidence before this customer can be linked. Refresh after verified corrections."}</p>
         {eligible && <>
-        <label className={styles.wide}>Verification note
-          <textarea required minLength={10} maxLength={500} value={reason} disabled={saving || done} onChange={e => setReason(e.target.value)} placeholder="Describe the independent record checked. Do not enter full contact numbers or sensitive identifiers." />
+        <label className={styles.wide}>Verification method
+          <select required value={verificationMethod} disabled={saving || done} onChange={e => { const value = e.target.value; setVerificationMethod(isVerificationMethod(value) ? value : ""); setConfirmed(false); }}>
+            <option value="">Select the independent record checked</option>
+            {Object.entries(verificationMethods).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
+        <label className={styles.wide}>Verification note ({noteRequired ? "required" : "optional"})
+          <textarea rows={2} required={noteRequired} minLength={noteRequired ? 10 : undefined} maxLength={verificationNoteLimit(verificationMethod)} value={reason} disabled={saving || done} onChange={e => setReason(e.target.value)} placeholder={noteRequired ? "Describe the independent record checked (at least 10 characters). No sensitive identifiers." : "Additional details, if needed. No sensitive identifiers."} />
+          {reason.length > verificationNoteLimit(verificationMethod) && <small role="alert">Shorten the note to {verificationNoteLimit(verificationMethod)} characters.</small>}
         </label>
         <label className={`${styles.check} ${styles.wide}`}><input type="checkbox" checked={confirmed} disabled={saving || done} onChange={e => setConfirmed(e.target.checked)} />I verified that this CRM customer is the legal account holder against an independent record.</label>
         <div className={`${styles.actions} ${styles.wide}`}>
-          <button className={styles.primary} disabled={saving || done || !confirmed || !selected || reason.trim().length < 10}>{saving ? "Saving…" : done ? "Linked" : "Confirm customer link"}</button>
+          <button className={styles.primary} disabled={!canConfirm}>{saving ? "Saving…" : done ? "Linked" : "Confirm customer link"}</button>
           </div></> }
         <div className={`${styles.actions} ${styles.wide}`}><button type="button" disabled={saving} onClick={() => router.refresh()}>Refresh evidence</button>
         </div>
