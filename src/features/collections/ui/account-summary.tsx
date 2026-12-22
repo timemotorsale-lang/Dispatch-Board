@@ -1,5 +1,5 @@
 import { formatDay } from "../domain/account-ref";
-import { formatCents } from "../domain/money-dates";
+import { formatCents, parseBusinessDate } from "../domain/money-dates";
 import { STATUS_LABELS, type AccountStatus } from "../domain/status";
 import type { AccountDetail } from "./account-workspace";
 import type { getAccountLedger } from "../server/ledger-service";
@@ -12,12 +12,15 @@ const INSURANCE_TONE: Record<string, string> = { VERIFIED: "chipGood", EXPIRING_
 /** Never substitute local defaults or shadow balances for missing imported financial evidence. */
 export function AccountSummary({ d, ledger, onOpenLedger }: { d: AccountDetail; ledger?: Awaited<ReturnType<typeof getAccountLedger>>; onOpenLedger?: () => void }) {
   const a = d.account, s = d.snapshot;
+  const verifiedDate = ledger?.readiness?.ready && ledger.contract ? parseBusinessDate(ledger.contract.contractDate) : null;
+  const originationDate = verifiedDate ?? parseBusinessDate(a.contractDate);
   const dpd = s?.daysPastDue;
   const insurance = d.insurance?.effectiveStatus ?? d.insurance?.status ?? "NONE";
   const insuranceLabel = insurance === "NONE" ? "Not on file" : insurance === "UNKNOWN" ? "Not verified" : insurance === "NOT_STARTED" ? "Not yet effective" : label(insurance);
   const paymentState = typeof dpd === "number" ? dpd > 0 ? `${dpd} days late` : "Current" : "Not reported";
   return <section className={workbench.summaryStrip} aria-label="Account summary">
     <div className={workbench.metrics}>
+      <div><span>Origination date</span><strong title={verifiedDate ? "Verified servicing contract date" : originationDate ? "Account record date; signed contract not verified" : undefined}>{originationDate ? formatDay(originationDate) : "Not on file"}</strong></div>
       <div><span>Account status</span><strong>{STATUS_LABELS[a.status as AccountStatus] ?? a.status ?? "Unknown"}</strong></div>
       <div><span>Payment status</span><strong><span className={`${styles.chip} ${typeof dpd !== "number" ? styles.chipNeutral : dpd >= 30 ? styles.chipDanger : dpd > 0 ? styles.chipWarn : styles.chipGood}`}>{paymentState}</span></strong></div>
       <div className={workbench.amountDue}><span>Amount due</span><strong>{formatCents(s?.amountDueCents)}</strong></div>

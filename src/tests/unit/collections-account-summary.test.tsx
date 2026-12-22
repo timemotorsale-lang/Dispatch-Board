@@ -34,6 +34,24 @@ describe("Account overview financial context", () => {
     expect(html).not.toContain("$0.00");
     expect(html).not.toContain(">Current<");
   });
+  it("shows the recorded origination date without inferring it from a payment or report date", () => {
+    const d = { ...detail, account: { ...detail.account, contractDate: "2025-07-14" }, snapshot: { asOfDate: "2026-12-20", paymentDueDate: "2027-01-15" } };
+    const html = renderToStaticMarkup(<AccountSummary d={d} />);
+    expect(html).toContain('Origination date</span><strong title="Account record date; signed contract not verified">Jul 14, 2025</strong>');
+    for (const contractDate of [null, "2025-02-30"]) {
+      const missing = renderToStaticMarkup(<AccountSummary d={{ ...d, account: { ...d.account, contractDate } }} />);
+      expect(missing).toContain("Origination date</span><strong>Not on file</strong>");
+    }
+  });
+  it("prioritizes the verified contract date rather than unverified local terms", () => {
+    const d = { ...detail, account: { ...detail.account, contractDate: "2025-07-14" } };
+    const ledger = { canPost: true, contract: { contractDate: "2025-07-15" }, readiness: { ready: true }, state: { asOf: "2026-12-20", pastDueCents: 0, warnings: [] } } as unknown as NonNullable<Parameters<typeof AccountSummary>[0]["ledger"]>;
+    const verified = renderToStaticMarkup(<AccountSummary d={d} ledger={ledger} />);
+    expect(verified).toContain('Origination date</span><strong title="Verified servicing contract date">Jul 15, 2025</strong>');
+    const unverified = renderToStaticMarkup(<AccountSummary d={d} ledger={{ ...ledger, readiness: { ...ledger.readiness, ready: false } }} />);
+    expect(unverified).toContain("Jul 14, 2025");
+    expect(unverified).not.toContain("Jul 15, 2025");
+  });
   it("shows reported due, dated status, and future insurance as separate evidence", () => {
     const html = renderToStaticMarkup(<><AccountSummary d={{ ...detail, snapshot: { daysPastDue: 31, amountDueCents: 0, totalBalanceCents: 200000, paymentDueDate: "2026-12-20" }, insurance: { effectiveStatus: "NOT_STARTED" } }} /><MoneyPanel d={{ ...detail, snapshot: { asOfDate: "2026-12-20", lateCents: 0 } }} /></>);
     for (const value of ["31 days late", "$0.00", "$2,000.00", "Dec 20, 2026", "Not yet effective", "not payoff", "Optional balances may show zero when not reported"]) expect(html).toContain(value);

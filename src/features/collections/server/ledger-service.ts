@@ -320,7 +320,7 @@ export async function getAccountLedger(actor: AuthenticatedUser | null, accountI
   const reversed = new Set(l.state.reversed);
   return {
     ...base,
-    contract: { id: l.contract.id, calcMethod: l.contract.calcMethod, frequency: l.contract.frequency, numberOfPayments: l.contract.numberOfPayments, paymentAmountCents: l.contract.paymentAmountCents, aprBasisPoints: l.contract.aprBasisPoints, source: l.contract.source, status: l.contract.status },
+    contract: { id: l.contract.id, contractDate: toYmd(l.contract.contractDate), calcMethod: l.contract.calcMethod, frequency: l.contract.frequency, numberOfPayments: l.contract.numberOfPayments, paymentAmountCents: l.contract.paymentAmountCents, aprBasisPoints: l.contract.aprBasisPoints, source: l.contract.source, status: l.contract.status },
     scheduleVersion: l.schedule?.version ?? null,
     paymentPerformance: summarizePaymentPerformance(l.contract, l.state, l.transactions),
     scheduleHistory: l.schedules.map(s => ({ version: s.version, effectiveDate: scheduleDate(s, l.contract.contractDate), reason: s.reason, recordedAt: s.createdAt.toISOString(), approved: Boolean(s.approvedByUserId), installments: s.installments.map(i => ({ number: i.number, dueDate: toYmd(i.dueDate)!, amountCents: i.amountCents })) })),
