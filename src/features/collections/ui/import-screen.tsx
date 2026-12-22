@@ -1,17 +1,20 @@
 "use client";
+import Link from "next/link";
 
-import { useCallback, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 
 import { chicagoToday, formatCents } from "../domain/money-dates";
 import { BUCKET_LABELS, BUCKETS, type Bucket } from "../domain/status";
 import styles from "./collections.module.css";
+import { SupplementalImportPanel } from "./supplemental-import-panel";
 import { formatDay } from "../domain/account-ref";
+import { DESTINATION_LABEL, type ImportRecovery } from "@/server/migration/receipt-domain";
 
 type Summary = { totalRows: number; created: number; updated: number; unchanged: number; needsReview: number; errors: number; missing: number; totalBalanceCents: number; bucketCounts: Record<Bucket, number> };
 type Issue = { rowNumber: number | null; message: string };
 type PreviewRow = { rowNumber: number; externalAccountId: string; buyerName: string; dealNumber: string | null; stockNumber: string | null; daysPastDue: number; amountDueCents: number; totalBalanceCents: number; bucket: Bucket; change: "NEW" | "UPDATED" | "UNCHANGED"; needsReview: boolean; reviewReasons: string[] };
 type Preview = { id: string; fileStored: boolean; status: string; fileName: string; asOfDate: string; summary: Summary | null; errors: Issue[]; unknownColumns: string[]; rows: PreviewRow[]; missing: Array<{ id: string; externalAccountId: string; buyerNameRaw: string; dealNumber: string | null }> };
-export type ImportRunSummary = { id: string; fileName: string; status: string; asOfDate: string | null; createdAt: string; totalRows: number; createdCount: number; updatedCount: number; needsReviewCount: number; errorCount: number; missingCount: number; totalBalanceCents: number; fileStored: boolean };
+export type ImportRunSummary = { id: string; fileName: string; status: string; asOfDate: string | null; createdAt: string; totalRows: number; createdCount: number; updatedCount: number; needsReviewCount: number; errorCount: number; missingCount: number; totalBalanceCents: number; fileStored: boolean; recovery?: ImportRecovery | null };
 
 async function readJson<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => ({}));
@@ -27,39 +30,66 @@ const FILTERS = [
   { key: "REVIEW", label: "Needs review" }
 ] as const;
 
-export function ImportScreen({ initialRuns }: { initialRuns: ImportRunSummary[] }) {
+export function ImportScreen({ initialRuns, initialReceipt = null, initialSupplementary = null, initialError = "" }: { initialRuns: ImportRunSummary[]; initialReceipt?: string | null; initialSupplementary?: string | null; initialError?: string }) {
   const [file, setFile] = useState<File | null>(null);
   const [asOfDate, setAsOfDate] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(Boolean(initialReceipt));
+  const [error, setError] = useState(initialError);
   const [notice, setNotice] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
+  const [supplementalRunId, setSupplementalRunId] = useState<string | null>(initialSupplementary);
+  const [supplementalBusy, setSupplementalBusy] = useState(Boolean(initialSupplementary));
   const [filter, setFilter] = useState<(typeof FILTERS)[number]["key"]>("ALL");
   const [issuePage, setIssuePage] = useState(1);
   const [runs, setRuns] = useState<ImportRunSummary[]>(initialRuns);
+  const [historyStale, setHistoryStale] = useState(false);
+  const [openedLinkedReceipt, setOpenedLinkedReceipt] = useState(false);
+
+  useEffect(() => {
+    if (!initialReceipt) return;
+    const abort = new AbortController();
+    void fetch(`/api/collections/import/${encodeURIComponent(initialReceipt)}`, { cache: "no-store", signal: abort.signal })
+      .then(readJson<Preview>)
+      .then(result => { if (!abort.signal.aborted) { setPreview(result); setOpenedLinkedReceipt(true); } })
+      .catch(() => { if (!abort.signal.aborted) setError("This financial receipt is unavailable. Check the import history or ask a manager."); })
+      .finally(() => { if (!abort.signal.aborted) setBusy(false); });
+    return () => abort.abort();
+  }, [initialReceipt]);
+  useEffect(() => {
+    if (openedLinkedReceipt) document.getElementById("financial-receipt")?.scrollIntoView({ block: "start" });
+  }, [openedLinkedReceipt]);
 
   const loadRuns = useCallback(async () => {
-    try { setRuns((await readJson<{ imports: ImportRunSummary[] }>(await fetch("/api/collections/import", { cache: "no-store" }))).imports); }
-    catch (e) { setError(e instanceof Error ? e.message : String(e)); setRuns([]); }
+    try { setRuns((await readJson<{ imports: ImportRunSummary[] }>(await fetch("/api/collections/import", { cache: "no-store" }))).imports); setHistoryStale(false); }
+    catch { setHistoryStale(true); }
   }, []);
 
   async function upload(event: FormEvent) {
     event.preventDefault();
+    if (busy || supplementalBusy) return;
     if (!file) { setError("Choose the account file first."); return; }
-    setBusy(true); setError(""); setNotice(""); setPreview(null); setFilter("ALL"); setIssuePage(1);
+    setBusy(true); setError(""); setNotice(""); setPreview(null); setSupplementalRunId(null); setFilter("ALL"); setIssuePage(1);
     try {
       const form = new FormData();
       form.set("file", file);
       if (asOfDate) form.set("asOfDate", asOfDate);
-      const result = await readJson<{ runId: string; status: string; errors: Issue[] }>(await fetch("/api/collections/import", { method: "POST", body: form }));
-      setPreview(await readJson<Preview>(await fetch(`/api/collections/import/${result.runId}`, { cache: "no-store" })));
+      const result = await readJson<{ runId: string; kind: "FINANCIAL" | "SUPPLEMENTARY" | "CRM_CUSTOMERS" }>(await fetch("/api/collections/import", { method: "POST", body: form }));
+      if (result.kind === "CRM_CUSTOMERS") {
+        setNotice("All Customers is a CRM customer directory, not a Collections financial report. Open Customer Directory Import below and select the same file. No Collections records were changed.");
+      } else if (result.kind === "SUPPLEMENTARY") {
+        setSupplementalBusy(true);
+        setSupplementalRunId(result.runId);
+      } else {
+        setPreview(await readJson<Preview>(await fetch(`/api/collections/import/${result.runId}`, { cache: "no-store" })));
+      }
       await loadRuns();
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   }
 
   async function openPreview(runId: string) {
-    setBusy(true); setError(""); setNotice(""); setFilter("ALL"); setIssuePage(1);
+    if (busy || supplementalBusy) return;
+    setBusy(true); setError(""); setNotice(""); setSupplementalRunId(null); setFilter("ALL"); setIssuePage(1);
     try { setPreview(await readJson<Preview>(await fetch(`/api/collections/import/${runId}`, { cache: "no-store" }))); }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
@@ -98,11 +128,12 @@ export function ImportScreen({ initialRuns }: { initialRuns: ImportRunSummary[] 
       {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
 
       <section className={styles.panel} aria-labelledby="upload-heading">
-        <h2 id="upload-heading">1. Upload today&apos;s account file</h2>
-        <p className={styles.muted}>Export <strong>Active Accounts</strong> from the source system as Excel or CSV. The <strong>All Customers</strong> report cannot update balances. Accounts change only after you review and confirm the import.</p>
+        <h2 id="upload-heading">1. Upload a source report</h2>
+        <p className={styles.muted}>Upload either <strong>Active Accounts</strong> or <strong>Active Accounts with Customer Information</strong> in Excel or CSV. Collections identifies the report from its columns and opens the correct preview. Supplementary reports never change balances or aging.</p>
+        <p>Import the <strong>All Customers</strong> workbook in <Link href="/crm-next/customers/import">CRM Customer Directory Import</Link> instead.</p>
         <form className={styles.form} onSubmit={upload}>
           <label>
-            account file
+            Source report file
             <input type="file" accept=".xlsx,.csv" onChange={event => setFile(event.target.files?.[0] ?? null)} />
           </label>
           <label>
@@ -111,15 +142,15 @@ export function ImportScreen({ initialRuns }: { initialRuns: ImportRunSummary[] 
             <small>Use the actual report date. Leave empty only if the file name contains that date.</small>
           </label>
           <div className={`${styles.actions} ${styles.wide}`}>
-            <button className={styles.primary} type="submit" disabled={busy || !file}>{busy ? "Working…" : "Upload and preview"}</button>
+            <button className={styles.primary} type="submit" disabled={busy || supplementalBusy || !file}>{busy ? "Working…" : "Upload and preview"}</button>
           </div>
         </form>
       </section>
 
       {preview ? (
-        <section className={styles.panel} aria-labelledby="preview-heading">
-          <h2 id="preview-heading">2. Check the preview: {preview.fileName}</h2>
-          <p className={styles.muted}>{preview.status === "FAILED" ? "This report cannot update Collections." : <>Data as of {formatDay(preview.asOfDate)}. Compare the account count and total balance with the source report before confirming.</>}</p>
+        <section className={styles.panel} aria-labelledby="preview-heading" id="financial-receipt" style={{ scrollMarginTop: 100 }}>
+          <h2 id="preview-heading">{preview.status === "PREVIEW" ? "2. Check the preview" : "Import receipt"}: {preview.fileName}</h2>
+          <p className={styles.muted}>{preview.status === "FAILED" ? "This report cannot update Collections." : preview.status === "COMMITTED" ? <>Committed report. Data as of {formatDay(preview.asOfDate)}. No changes are made by reopening this receipt.</> : preview.status === "CANCELLED" ? "Cancelled. No account records were changed." : <>Data as of {formatDay(preview.asOfDate)}. Compare the account count and total balance with the source report before confirming.</>}</p>
           {preview.errors.length ? (
             <div className={styles.warning} role="alert">
               <strong>Import blocked: {preview.errors.length} issue(s).</strong>{" "}
@@ -191,8 +222,11 @@ export function ImportScreen({ initialRuns }: { initialRuns: ImportRunSummary[] 
         </section>
       ) : null}
 
+      <SupplementalImportPanel key={supplementalRunId ?? "history"} requestedRunId={supplementalRunId} onOpen={id => { setPreview(null); setSupplementalBusy(true); setSupplementalRunId(id); }} uploadBusy={busy} busy={supplementalBusy} setBusy={setSupplementalBusy} onSaved={loadRuns} />
       <section className={styles.panel} aria-labelledby="history-heading">
-        <h2 id="history-heading">Recent imports</h2>
+        <h2 id="history-heading">Recent financial imports</h2>
+        <p className={styles.muted}>Previous attempts remain unchanged for audit. A recovery badge means this exact file was successfully imported; financial values below refer only to the original financial attempt.</p>
+        {historyStale ? <p role="alert" className={styles.error}>Import receipt history could not refresh. Showing the last retrieved history. <button type="button" onClick={() => void loadRuns()}>Retry history</button></p> : null}
         {runs.length === 0 ? <p className={styles.empty}>No imports yet. Upload your first account file above.</p> : (
           <div className={styles.tableWrap}>
             <table className={styles.table}>
@@ -204,15 +238,20 @@ export function ImportScreen({ initialRuns }: { initialRuns: ImportRunSummary[] 
                     <td>{run.status === "FAILED" ? "Not applied" : formatDay(run.asOfDate)}</td>
                     <td>{run.fileName}
                       <div className={styles.actions}>
-                        {run.status === "FAILED" || run.status === "PREVIEW" ? <button type="button" disabled={busy} onClick={() => void openPreview(run.id)}>{run.status === "FAILED" ? "View issues" : "Resume preview"}</button> : null}
+                        {run.status === "FAILED" || run.status === "PREVIEW" ? <button type="button" disabled={busy || supplementalBusy} onClick={() => void openPreview(run.id)}>{run.status === "FAILED" ? "View issues" : "Resume preview"}</button> : null}
+                        {run.recovery?.destination === "CRM" ? <Link href={`/crm-next/customers/import?receipt=${encodeURIComponent(run.recovery.receiptId)}#receipt-${run.recovery.receiptId}`}>Open CRM receipt</Link> : null}
+                        {run.recovery?.destination === "SUPPLEMENTARY" ? <button type="button" disabled={busy || supplementalBusy} onClick={() => { setPreview(null); setSupplementalBusy(true); setSupplementalRunId(run.recovery!.receiptId); }}>Open saved supplementary report</button> : null}
+                        {run.recovery?.destination === "FINANCIAL" ? <button type="button" disabled={busy || supplementalBusy} onClick={() => void openPreview(run.recovery!.receiptId)}>Open saved financial report</button> : null}
+                        {!run.recovery && run.status === "FAILED" && /\ball[\s_-]+customers\b/i.test(run.fileName) ? <Link href="/crm-next/customers/import">Import in CRM</Link> : null}
+                        {!run.recovery && run.status === "FAILED" && /active accounts with customer information/i.test(run.fileName) ? <a href="#supplementary-import">Check supplementary archive</a> : null}
                         {run.fileStored ? <a href={`/api/collections/import/${run.id}/original`}>Original report</a> : run.status === "COMMITTED" ? <small>Original not saved</small> : null}
                       </div>
                     </td>
-                    <td><span className={`${styles.badge} ${run.status === "COMMITTED" ? styles.badgeGood : run.status === "FAILED" ? styles.badgeBad : ""}`}>{run.status.toLowerCase()}</span></td>
+                    <td>{run.recovery ? <><span className={`${styles.badge} ${styles.badgeGood}`}>{run.recovery.relationship === "LATER_IMPORT" ? "Recovered" : "Already imported"} · {DESTINATION_LABEL[run.recovery.destination]}</span><div><small>Original attempt: failed</small></div><div><small>{run.recovery.counts.total ?? "—"} records · {run.recovery.counts.created !== null ? `${run.recovery.counts.created} created` : run.recovery.counts.matched !== null ? `${run.recovery.counts.matched} matched` : "saved"}</small></div></> : <span className={`${styles.badge} ${run.status === "COMMITTED" ? styles.badgeGood : run.status === "FAILED" ? styles.badgeBad : ""}`}>{run.status.toLowerCase()}</span>}</td>
                     <td className={styles.num}>{run.totalRows}</td>
-                    <td className={styles.num}>{formatCents(run.totalBalanceCents)}</td>
-                    <td className={styles.num}>{run.needsReviewCount}</td>
-                    <td className={styles.num}>{run.missingCount}</td>
+                    <td className={styles.num}>{run.status === "FAILED" ? "—" : formatCents(run.totalBalanceCents)}</td>
+                    <td className={styles.num}>{run.status === "FAILED" ? "—" : run.needsReviewCount}</td>
+                    <td className={styles.num}>{run.status === "FAILED" ? "—" : run.missingCount}</td>
                   </tr>
                 ))}
               </tbody>

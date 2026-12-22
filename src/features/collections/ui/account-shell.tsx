@@ -201,7 +201,12 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
             <dt>Last contact</dt><dd>{formatWhen(a.lastContactAt)}</dd>
             {d.customer ? null : <><dt>Customer record</dt><dd><button type="button" className={styles.linkButton} onClick={() => goSheet("details", "link")}>Not linked: link now</button></dd></>}
           </dl>
-          <h2>Vehicle</h2>
+          {d.supplementalDetails && <details>
+              <summary>Imported customer / vehicle details</summary>
+              <p className={styles.muted}>Source evidence as of {formatDay(d.supplementalDetails.asOfDate)}. Verify before contact or vehicle action; not consent.</p>
+              <dl><dt>Home phone (unverified)</dt><dd>{d.supplementalDetails.homePhone || "Not reported"}</dd><dt>Street (unverified)</dt><dd>{d.supplementalDetails.street || "Not reported"}</dd><dt>Vehicle</dt><dd>{d.supplementalDetails.vehicle || "Not reported"}</dd><dt>VIN (unverified)</dt><dd>{d.supplementalDetails.vin || "Not reported"}</dd></dl>
+            </details>}
+            <h2>Vehicle</h2>
           <dl>
             <dt>Vehicle</dt><dd>{d.vehicle ? <Link href={`/vehicles/360/${d.vehicle.id}`}>{[d.vehicle.year, d.vehicle.make, d.vehicle.model].filter(Boolean).join(" ") || d.vehicle.vehicleNumber}</Link> : a.vehicleDescriptionRaw ?? "—"}</dd>
             <dt>Stock / VIN</dt><dd>{a.stockNumberRaw ?? "—"}{a.vin ? ` · ${a.vin}` : ""}</dd>

@@ -116,7 +116,7 @@ export async function runCollectionsAutomations(
     const markerReason = options.trigger === "DAILY" ? today : options.importRunId;
     if (markerType && markerReason && await tx.collectionAccountEvent.findFirst({ where: { organizationId, type: markerType, reason: markerReason }, select: { id: true } })) return skippedRun(options.trigger, "ALREADY_COMPLETED");
     if (options.trigger === "IMPORT" && options.importRunId) {
-      const latest = await tx.collectionsImportRun.findFirst({ where: { organizationId, status: "COMMITTED" }, orderBy: [{ asOfDate: "desc" }, { committedAt: "desc" }, { id: "desc" }], select: { id: true } });
+      const latest = await tx.collectionsImportRun.findFirst({ where: { organizationId, status: "COMMITTED", profileKey: "DEALERCENTER_ACTIVE_ACCOUNTS" }, orderBy: [{ asOfDate: "desc" }, { committedAt: "desc" }, { id: "desc" }], select: { id: true } });
       if (latest?.id !== options.importRunId) return skippedRun(options.trigger, "SUPERSEDED");
       // Seed under the same lock, so a failed first import can be retried atomically.
       await seedCollectionsForOrganization(tx, organizationId);
@@ -168,7 +168,7 @@ export async function runScheduledCollections(now = new Date()) {
   const ran: Array<{ organizationId: string; action: string; error?: string }> = [];
   for (const organizationId of organizations) {
     try {
-      const latest = await prisma.collectionsImportRun.findFirst({ where: { organizationId, status: "COMMITTED" }, orderBy: [{ asOfDate: "desc" }, { committedAt: "desc" }, { id: "desc" }], select: { id: true, committedByUserId: true } });
+      const latest = await prisma.collectionsImportRun.findFirst({ where: { organizationId, status: "COMMITTED", profileKey: "DEALERCENTER_ACTIVE_ACCOUNTS" }, orderBy: [{ asOfDate: "desc" }, { committedAt: "desc" }, { id: "desc" }], select: { id: true, committedByUserId: true } });
       if (latest) {
         const events = await prisma.collectionAccountEvent.findMany({ where: { organizationId, reason: latest.id, type: { in: ["IMPORT_AUTOMATION_PENDING", "IMPORT_AUTOMATION_RUN"] } }, select: { type: true } });
         if (events.some(e => e.type === "IMPORT_AUTOMATION_PENDING") && !events.some(e => e.type === "IMPORT_AUTOMATION_RUN")) {

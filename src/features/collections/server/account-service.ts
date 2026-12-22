@@ -142,7 +142,7 @@ export async function getQueue(actor: AuthenticatedUser | null, filters: QueueFi
   const queue = buildQueue(facts, filters, today);
   const assignedOnly = access.role === "COLLECTOR" && Boolean((await visibilityWhere(access)).assignedCollectorUserId);
   const [lastImport, collectors] = await Promise.all([
-    prisma.collectionsImportRun.findFirst({ where: { organizationId: access.organizationId, status: "COMMITTED" }, orderBy: [{ asOfDate: "desc" }, { committedAt: "desc" }, { id: "desc" }], select: { committedAt: true, asOfDate: true } }),
+    prisma.collectionsImportRun.findFirst({ where: { organizationId: access.organizationId, status: "COMMITTED", profileKey: "DEALERCENTER_ACTIVE_ACCOUNTS" }, orderBy: [{ asOfDate: "desc" }, { committedAt: "desc" }, { id: "desc" }], select: { committedAt: true, asOfDate: true } }),
     listEligibleCollectionsWorkers(prisma, access.organizationId, new Date(), assignedOnly ? [access.actor.id] : undefined)
   ]);
   const pageSize = 500;
@@ -234,7 +234,7 @@ export type TimelineItem = { id: string; at: string; kind: string; title: string
 export async function getAccountDetail(actor: AuthenticatedUser | null, accountId: string) {
   const access = await collectionsAccess(actor, "VIEW");
   const account = await findAccount(prisma, access, accountId);
-  const [snapshot, customer, suggestedCustomer, vehicle, flags, contacts, promises, plans, reported, outbound, inbound, insurance, starter, repoCases, letters, events, users, consents, followUp] = await Promise.all([
+  const [snapshot, customer, suggestedCustomer, vehicle, flags, contacts, promises, plans, reported, outbound, inbound, insurance, starter, repoCases, letters, events, users, consents, followUp, supplementalDetails] = await Promise.all([
     prisma.collectionAccountSnapshot.findFirst({ where: { accountId }, orderBy: [{ asOfDate: "desc" }, { createdAt: "desc" }] }),
     account.customerId ? prisma.customer.findFirst({ where: { id: account.customerId, organizationId: access.organizationId }, select: { id: true, displayName: true, phoneNumber: true, email: true } }) : null,
     account.suggestedCustomerId && !account.customerId ? prisma.customer.findFirst({ where: { id: account.suggestedCustomerId, organizationId: access.organizationId }, select: { id: true, displayName: true } }) : null,
@@ -253,7 +253,8 @@ export async function getAccountDetail(actor: AuthenticatedUser | null, accountI
     prisma.collectionAccountEvent.findMany({ where: { accountId, type: { in: ["IMPORT_UPDATED", "IMPORT_CREATED", "STATUS_CHANGE", "TYPE_CHANGE", "TYPE_CONFIRMED", "NOT_IN_LATEST_IMPORT", "CLOSURE_CONFIRMED", "CONTACT_INFO_CHANGE", "CUSTOMER_LINKED", "RETAIL_HANDOFF_LINKED", "STANDALONE_CONTRACT_ATTACHED", "ASSIGNMENT", "NEXT_ACTION"] } }, orderBy: { occurredAt: "desc" }, take: 100 }),
     prisma.user.findMany({ where: { isActive: true, appointmentLocationAccess: { some: { location: { organizationId: access.organizationId } } } }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
     prisma.contactConsent.findMany({ where: { accountId, organizationId: access.organizationId }, orderBy: [{ recordedAt: "desc" }, { id: "desc" }] }),
-    prisma.collectionTaskLink.findFirst({ where: { organizationId: access.organizationId, accountId, reason: "SCHEDULED_FOLLOW_UP", status: "OPEN" }, select: { task: { select: { id: true, status: true, dueAt: true, assignedUserId: true } } } })
+    prisma.collectionTaskLink.findFirst({ where: { organizationId: access.organizationId, accountId, reason: "SCHEDULED_FOLLOW_UP", status: "OPEN" }, select: { task: { select: { id: true, status: true, dueAt: true, assignedUserId: true } } } }),
+    prisma.collectionAccountEvent.findFirst({ where: { accountId, organizationId: access.organizationId, type: "SUPPLEMENTAL_DETAILS_IMPORTED" }, orderBy: [{ occurredAt: "desc" }, { id: "desc" }], select: { after: true } })
   ]);
   const eligibleOwners = access.role === "ADMIN" || followUp
     ? await listEligibleCollectionsWorkers(prisma, access.organizationId, new Date(), access.role === "ADMIN" ? undefined : [followUp!.task.assignedUserId])
@@ -281,6 +282,10 @@ export async function getAccountDetail(actor: AuthenticatedUser | null, accountI
 
   const openPromises = promises.filter(p => p.status === "OPEN");
   const latestInsurance = insurance[0] ?? null;
+  const source = supplementalDetails?.after;
+  const supplemental = source && typeof source === "object" && !Array.isArray(source) && typeof source.asOfDate === "string"
+    ? Object.fromEntries(["asOfDate", "homePhone", "street", "vin", "vehicle"].map(key => [key, typeof source[key] === "string" ? source[key] : ""]))
+    : null;
   return {
     account: {
       ...account,
@@ -291,7 +296,7 @@ export async function getAccountDetail(actor: AuthenticatedUser | null, accountI
       archivedAt: null
     },
     snapshot: snapshot ? { ...snapshot, asOfDate: toYmd(snapshot.asOfDate), paymentDueDate: toYmd(snapshot.paymentDueDate), promiseDateFromDms: toYmd(snapshot.promiseDateFromDms), createdAt: snapshot.createdAt.toISOString() } : null,
-    customer, suggestedCustomer, vehicle,
+    customer, suggestedCustomer, vehicle, supplementalDetails: supplemental,
     activeFlags: flags.filter(f => !f.clearedAt).map(f => ({ id: f.id, type: f.type, scope: f.scope, setAt: f.setAt.toISOString(), setReason: f.setReason, attorneyName: f.attorneyName, attorneyFirm: f.attorneyFirm, attorneyPhone: f.attorneyPhone, attorneyEmail: f.attorneyEmail, bankruptcyChapter: f.bankruptcyChapter, bankruptcyCaseNumber: f.bankruptcyCaseNumber })),
     openPromises: openPromises.map(p => ({ id: p.id, amountCents: p.promisedAmountCents, date: toYmd(p.promisedDate), source: p.source, planId: p.planId })),
     plans: plans.map(p => ({ id: p.id, status: p.status, reason: p.reason, totalCatchUpCents: p.totalCatchUpCents, installments: p.installments.map(i => ({ id: i.id, number: i.installmentNumber, amountCents: i.promisedAmountCents, date: toYmd(i.promisedDate), status: i.status })) })),
@@ -368,7 +373,7 @@ export async function accountAction(actor: AuthenticatedUser | null, accountId: 
   const action = text(input.action, 50);
   const permission = ({
     LOG_CONTACT: "LOG_ACTIVITY", SET_FLAG: "SET_FLAG", CLEAR_FLAG: "CLEAR_FLAG", CHANGE_TYPE: "CHANGE_ACCOUNT_TYPE", EDIT_CONTACT: "LOG_ACTIVITY",
-    LINK_CUSTOMER: "LOG_ACTIVITY", LINK_VEHICLE: "LOG_ACTIVITY", CONFIRM_MISSING: "IMPORT", ASSIGN_COLLECTOR: "EDIT_SETTINGS", CLAIM_ACCOUNT: "LOG_ACTIVITY", SET_NEXT_ACTION: "LOG_ACTIVITY"
+    LINK_CUSTOMER: "IMPORT", LINK_VEHICLE: "LOG_ACTIVITY", CONFIRM_MISSING: "IMPORT", ASSIGN_COLLECTOR: "EDIT_SETTINGS", CLAIM_ACCOUNT: "LOG_ACTIVITY", SET_NEXT_ACTION: "LOG_ACTIVITY"
   } as const)[action as "LOG_CONTACT"];
   if (!permission) throw new CollectionsError("Unknown action.");
   const access = await collectionsAccess(actor, permission);
@@ -494,12 +499,7 @@ export async function accountAction(actor: AuthenticatedUser | null, accountId: 
         return { ok: true, message: "Contact details saved." };
       }
       case "LINK_CUSTOMER": {
-        const customerId = text(input.customerId, 100);
-        const customer = await tx.customer.findFirst({ where: { id: customerId, organizationId: access.organizationId, mergedIntoCustomerId: null }, select: { id: true, displayName: true } });
-        if (!customer) throw new CollectionsError("Choose a customer from this company.");
-        await tx.collectionAccount.update({ where: { id: accountId }, data: { customerId: customer.id, suggestedCustomerId: null, version: { increment: 1 } } });
-        await event("CUSTOMER_LINKED", { customerId: account.customerId }, { customerId: customer.id }, `Linked to ${customer.displayName}`);
-        return { ok: true, message: `Linked to customer ${customer.displayName}.` };
+        throw new CollectionsError("Customer links require verified identity evidence. Use Customer identity reconciliation to confirm the relationship.", 409);
       }
       case "LINK_VEHICLE": {
         const vehicle = await tx.vehicle.findFirst({ where: { id: text(input.vehicleId, 100), organizationId: access.organizationId, mergedIntoVehicleId: null }, select: { id: true } });

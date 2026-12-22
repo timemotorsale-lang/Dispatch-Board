@@ -54,7 +54,7 @@ describe("private import original download", () => {
     expect(response.status).toBe(200);
     expect(await response.text()).toBe(original);
     expect(mocked.collectionsAccess).toHaveBeenCalledWith({ id: "manager" }, "IMPORT");
-    expect(mocked.findRun).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "run1", organizationId: "org1" } }));
+    expect(mocked.findRun).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "run1", organizationId: "org1", profileKey: "DEALERCENTER_ACTIVE_ACCOUNTS" } }));
     expect(mocked.findDocument).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: "org1", ownerType: "COLLECTIONS_IMPORT", ownerId: "run1", sensitivity: "RESTRICTED" }) }));
     expect(response.headers.get("cache-control")).toBe("private, no-store");
     expect(response.headers.get("content-disposition")).toBe('attachment; filename="report.csv"');

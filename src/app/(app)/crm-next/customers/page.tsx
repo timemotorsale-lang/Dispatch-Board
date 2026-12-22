@@ -1,6 +1,7 @@
 import { CrmNextCustomersListView, CrmNextUnavailable } from "@/features/crm-next/crm-next-shell";
 import { requireCurrentUser } from "@/server/auth/current-user";
 import { getCrmNextOperationalCommandCenter } from "@/server/crm-next/read-model";
+import { canImportCustomerDirectory } from "@/server/crm-next/customer-directory-import";
 
 export default async function CrmNextCustomersPage() {
   const user = await requireCurrentUser();
@@ -15,5 +16,5 @@ export default async function CrmNextCustomersPage() {
     return <CrmNextUnavailable fallbackHref="/customers" reason={reason} />;
   }
 
-  return <CrmNextCustomersListView model={model} />;
+  return <CrmNextCustomersListView model={model} canImportDirectory={canImportCustomerDirectory(user)} />;
 }

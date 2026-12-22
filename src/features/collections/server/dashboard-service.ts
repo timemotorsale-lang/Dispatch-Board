@@ -55,7 +55,7 @@ export async function getDashboard(actor: AuthenticatedUser | null) {
         inboundMessages: { where: { readAt: null }, select: { id: true } } }
     }),
     prisma.paymentPromise.count({ where: { organizationId: org, status: "BROKEN", resolvedAt: { gte: dayStart }, account: visible } }),
-    prisma.collectionsImportRun.findFirst({ where: { organizationId: org, status: "COMMITTED" }, orderBy: [{ asOfDate: "desc" }, { committedAt: "desc" }, { id: "desc" }], select: { committedAt: true, asOfDate: true } }),
+    prisma.collectionsImportRun.findFirst({ where: { organizationId: org, status: "COMMITTED", profileKey: "DEALERCENTER_ACTIVE_ACCOUNTS" }, orderBy: [{ asOfDate: "desc" }, { committedAt: "desc" }, { id: "desc" }], select: { committedAt: true, asOfDate: true } }),
     assignedOnly ? Promise.resolve([]) : prisma.collectionsDailyMetric.findMany({ where: { organizationId: org, metricDate: { gte: new Date(`${addDays(today, -7 * 13)}T00:00:00Z`) } }, orderBy: { metricDate: "asc" } }),
     prisma.collectionContactAttempt.findMany({ where: { organizationId: org, occurredAt: { gte: since(13) }, account: visible, ...(isAdmin ? {} : { userId: access.actor.id }) }, select: { occurredAt: true, userId: true } }),
     prisma.outboundMessage.findMany({ where: { organizationId: org, createdAt: { gte: since(13) }, sentByUserId: isAdmin ? { not: null } : access.actor.id, status: { in: ["SENT", "DELIVERED"] }, account: visible }, select: { createdAt: true, sentByUserId: true } }),

@@ -17,7 +17,7 @@ export async function GET(_request: Request, context: { params: Promise<{ runId:
     assertModuleOn();
     const access = await collectionsAccess(await getCurrentUser(), "IMPORT");
     const { runId } = await context.params;
-    const run = await prisma.collectionsImportRun.findFirst({ where: { id: runId, organizationId: access.organizationId }, select: { fileDocumentId: true, fileHash: true } });
+    const run = await prisma.collectionsImportRun.findFirst({ where: { id: runId, organizationId: access.organizationId, profileKey: "DEALERCENTER_ACTIVE_ACCOUNTS" }, select: { fileDocumentId: true, fileHash: true } });
     if (!run?.fileDocumentId) throw new CollectionsError("No original was saved for this import.", 404);
     const doc = await prisma.documentLibraryDocument.findFirst({
       where: { id: run.fileDocumentId, organizationId: access.organizationId, ownerType: "COLLECTIONS_IMPORT", ownerId: runId, documentType: "COLLECTIONS_IMPORT_FILE", sensitivity: "RESTRICTED", archivedAt: null, status: { not: "ARCHIVED" } },

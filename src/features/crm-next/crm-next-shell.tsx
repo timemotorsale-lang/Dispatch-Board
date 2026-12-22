@@ -998,7 +998,7 @@ export function CrmNextCommandCenterView({ model }: { model: CrmNextCommandCente
   );
 }
 
-export function CrmNextCustomersListView({ model }: { model: CrmNextCommandCenter }) {
+export function CrmNextCustomersListView({ model, canImportDirectory = false }: { model: CrmNextCommandCenter; canImportDirectory?: boolean }) {
   const customers = model.customers ?? [];
   const attention = model.attention ?? [];
   const hasVerifiedCustomers = customers.length > 0;
@@ -1046,6 +1046,7 @@ export function CrmNextCustomersListView({ model }: { model: CrmNextCommandCente
         </div>
         <div className={styles.quickActions}>
           <Link className={styles.primaryButton} href="/crm-next/new"><UserPlus size={16} /> Add Customer / Prospect</Link>
+          {canImportDirectory && <Link className={styles.secondaryButton} href="/crm-next/customers/import">Import customer directory</Link>}
           <Link className={styles.secondaryButton} href="/crm-next/search"><Search size={16} /> Search customer records</Link>
           <Link className={styles.secondaryButton} href="/crm-next/pipeline"><Target size={16} /> Leads</Link>
         </div>

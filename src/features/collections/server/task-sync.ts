@@ -286,7 +286,7 @@ export async function syncImportReminder(db: Db, organizationId: string, options
   const now = options.now ?? new Date();
   const today = chicagoToday(now);
   const key = openKeyFor(organizationId, null, "IMPORT_REMINDER", today);
-  const lastImport = await db.collectionsImportRun.findFirst({ where: { organizationId, status: "COMMITTED" }, orderBy: { committedAt: "desc" }, select: { committedAt: true } });
+  const lastImport = await db.collectionsImportRun.findFirst({ where: { organizationId, status: "COMMITTED", profileKey: "DEALERCENTER_ACTIVE_ACCOUNTS" }, orderBy: { committedAt: "desc" }, select: { committedAt: true } });
   const importedToday = Boolean(lastImport?.committedAt && chicagoToday(lastImport.committedAt) === today);
   const open = await db.collectionTaskLink.findMany({ where: { organizationId, accountId: null, reason: "IMPORT_REMINDER", status: "OPEN" }, select: { id: true, taskId: true, openKey: true, task: { select: { status: true, boardDayId: true } } } });
   let closed = 0;

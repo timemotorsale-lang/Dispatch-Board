@@ -15,11 +15,13 @@ import { chicagoToday, dateFromFileName, dateOnly, toYmd } from "../domain/money
 import { MAX_IMPORT_BYTES, parseTable, readTable, type ParseIssue } from "../import/parse";
 import { buildPreview, nameKey, toImportRecord, type ExistingAccount, type ImportRecord, type PreviewRow, type PreviewSummary, type RowMatch } from "../import/preview";
 import { resolveActiveAccountsDate } from "../import/report-date";
+import { isSupplementalReport } from "../import/supplemental";
 import { DEALERCENTER_ACTIVE_ACCOUNTS } from "../import/profiles";
 import { collectionsAccess, recordAccountEvent } from "./access";
 import { isStorageReady, storeRestrictedDocument } from "./documents";
 import { loadWorkflowState, statusFor } from "./account-state";
 import { loadCollectionsSettings } from "./settings-store";
+import { listCollectionsImportRecovery } from "@/server/migration/import-receipts";
 
 type Db = Prisma.TransactionClient;
 
@@ -118,7 +120,7 @@ export type PreviewResult = {
 
 async function assertCurrentSnapshot(db: Db, organizationId: string, asOf: Date) {
   const newer = await db.collectionsImportRun.findFirst({
-    where: { organizationId, status: "COMMITTED", asOfDate: { gt: asOf } },
+    where: { organizationId, profileKey: DEALERCENTER_ACTIVE_ACCOUNTS.key, status: "COMMITTED", asOfDate: { gt: asOf } },
     orderBy: { asOfDate: "desc" },
     select: { asOfDate: true }
   });
@@ -138,7 +140,7 @@ export async function previewCollectionsImport(
   if (input.bytes.byteLength < 1) throw new CollectionsError("The file is empty.");
   if (input.bytes.byteLength > MAX_IMPORT_BYTES) throw new CollectionsError("The file is larger than 10 MB. Export only the Active Accounts report.", 413);
   const fileHash = createHash("sha256").update(input.bytes).digest("hex");
-  const already = await prisma.collectionsImportRun.findFirst({ where: { organizationId: access.organizationId, fileHash, status: "COMMITTED" }, select: { committedAt: true } });
+  const already = await prisma.collectionsImportRun.findFirst({ where: { organizationId: access.organizationId, profileKey: DEALERCENTER_ACTIVE_ACCOUNTS.key, fileHash, status: "COMMITTED" }, select: { committedAt: true } });
   if (already) throw new CollectionsError(`This exact file was already imported${already.committedAt ? ` on ${already.committedAt.toLocaleDateString("en-US", { timeZone: "America/Chicago" })}` : ""}. Nothing was changed.`, 409);
 
   const reportDate = resolveActiveAccountsDate(fileName, input.asOfDate, chicagoToday(clock));
@@ -148,6 +150,7 @@ export async function previewCollectionsImport(
   } catch (error) {
     throw new CollectionsError(error instanceof Error && error.message.startsWith("Upload a") ? error.message : "The file couldn't be read. Export it again from the source system as .xlsx or .csv.");
   }
+  if (isSupplementalReport(table)) throw new CollectionsError("This is a customer and vehicle details report. Use the supplementary import workflow; this report cannot update financial balances.");
   const parsed = parseTable(table, DEALERCENTER_ACTIVE_ACCOUNTS);
   const runId = randomUUID();
   // Active Accounts is a complete financial snapshot. Skipping a bad row would
@@ -170,13 +173,13 @@ export async function previewCollectionsImport(
   const preview = await prisma.$transaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
     await assertCurrentSnapshot(tx, access.organizationId, dateOnly(asOfDate));
-    const duplicate = await tx.collectionsImportRun.findFirst({ where: { organizationId: access.organizationId, fileHash, status: "COMMITTED" }, select: { id: true } });
+    const duplicate = await tx.collectionsImportRun.findFirst({ where: { organizationId: access.organizationId, profileKey: DEALERCENTER_ACTIVE_ACCOUNTS.key, fileHash, status: "COMMITTED" }, select: { id: true } });
     if (duplicate) throw new CollectionsError("This exact file was already imported. Nothing was changed.", 409);
     const [existing, matches] = await Promise.all([loadExisting(tx, access.organizationId), findMatches(tx, access.organizationId, records)]);
     const result = buildPreview({ records, existing, matches, errorCount: 0 });
     const stored: StoredPreview = { rows: result.rows, missingAccountIds: result.missing.map(account => account.id), validatedReportDate: asOfDate };
     // Replace the previous preview atomically; a failed upload never cancels it.
-    await tx.collectionsImportRun.updateMany({ where: { organizationId: access.organizationId, status: "PREVIEW" }, data: { status: "CANCELLED", finishedAt: new Date(), previewRows: Prisma.DbNull } });
+    await tx.collectionsImportRun.updateMany({ where: { organizationId: access.organizationId, profileKey: DEALERCENTER_ACTIVE_ACCOUNTS.key, status: "PREVIEW" }, data: { status: "CANCELLED", finishedAt: new Date(), previewRows: Prisma.DbNull } });
     await tx.collectionsImportRun.create({
       data: {
         id: runId, organizationId: access.organizationId, fileName, fileHash, uploadedByUserId: access.actor.id, asOfDate: dateOnly(asOfDate),
@@ -203,7 +206,7 @@ export async function previewCollectionsImport(
 
 export async function getImportPreview(actor: AuthenticatedUser | null, runId: string) {
   const access = await collectionsAccess(actor, "IMPORT");
-  const run = await prisma.collectionsImportRun.findFirst({ where: { id: runId, organizationId: access.organizationId } });
+  const run = await prisma.collectionsImportRun.findFirst({ where: { id: runId, organizationId: access.organizationId, profileKey: DEALERCENTER_ACTIVE_ACCOUNTS.key } });
   if (!run) throw new CollectionsError("This import isn't available.", 404);
   const stored = (run.previewRows ?? { rows: [], missingAccountIds: [] }) as unknown as StoredPreview;
   const issues = (run.errorDetails ?? []) as ParseIssue[];
@@ -232,7 +235,7 @@ export async function cancelCollectionsImport(actor: AuthenticatedUser | null, r
   const access = await collectionsAccess(actor, "IMPORT");
   return prisma.$transaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
-    const result = await tx.collectionsImportRun.updateMany({ where: { id: runId, organizationId: access.organizationId, status: "PREVIEW" }, data: { status: "CANCELLED", finishedAt: new Date(), previewRows: Prisma.DbNull } });
+    const result = await tx.collectionsImportRun.updateMany({ where: { id: runId, organizationId: access.organizationId, profileKey: DEALERCENTER_ACTIVE_ACCOUNTS.key, status: "PREVIEW" }, data: { status: "CANCELLED", finishedAt: new Date(), previewRows: Prisma.DbNull } });
     if (result.count !== 1) throw new CollectionsError("Only an import that is still in preview can be cancelled.", 409);
     return { cancelled: true };
   }, { timeout: 120_000, maxWait: 10_000 });
@@ -245,12 +248,12 @@ export async function commitCollectionsImport(actor: AuthenticatedUser | null, r
   const settings = await loadCollectionsSettings(access.organizationId);
   return prisma.$transaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
-    const run = await tx.collectionsImportRun.findFirst({ where: { id: runId, organizationId: access.organizationId } });
+    const run = await tx.collectionsImportRun.findFirst({ where: { id: runId, organizationId: access.organizationId, profileKey: DEALERCENTER_ACTIVE_ACCOUNTS.key } });
     if (!run) throw new CollectionsError("This import isn't available.", 404);
     if (run.status !== "PREVIEW") throw new CollectionsError(`This import is already ${run.status.toLowerCase()}. Upload the file again to start over.`, 409);
     if (run.errorCount > 0) throw new CollectionsError("This preview contains row issues from an earlier import. Export a corrected complete report and preview it again. No accounts were changed.", 409);
     if (toYmd(run.asOfDate)! > chicagoToday(clock)) throw new CollectionsError("The report date cannot be in the future. Export or select the actual report date and preview again.", 409);
-    const duplicate = await tx.collectionsImportRun.findFirst({ where: { organizationId: access.organizationId, fileHash: run.fileHash, status: "COMMITTED" }, select: { id: true } });
+    const duplicate = await tx.collectionsImportRun.findFirst({ where: { organizationId: access.organizationId, profileKey: DEALERCENTER_ACTIVE_ACCOUNTS.key, fileHash: run.fileHash, status: "COMMITTED" }, select: { id: true } });
     if (duplicate) throw new CollectionsError("This exact file was already imported. Nothing was changed.", 409);
     await assertCurrentSnapshot(tx, access.organizationId, run.asOfDate);
     const stored = run.previewRows as unknown as StoredPreview;
@@ -392,10 +395,11 @@ export async function commitCollectionsImport(actor: AuthenticatedUser | null, r
 export async function listCollectionsImports(actor: AuthenticatedUser | null) {
   const access = await collectionsAccess(actor, "IMPORT");
   const runs = await prisma.collectionsImportRun.findMany({
-    where: { organizationId: access.organizationId },
+    where: { organizationId: access.organizationId, profileKey: DEALERCENTER_ACTIVE_ACCOUNTS.key },
     orderBy: { createdAt: "desc" },
     take: 30,
-    select: { id: true, fileName: true, status: true, asOfDate: true, createdAt: true, committedAt: true, totalRows: true, createdCount: true, updatedCount: true, unchangedCount: true, needsReviewCount: true, errorCount: true, missingCount: true, totalBalanceCents: true, fileDocumentId: true }
+    select: { id: true, fileHash: true, fileName: true, status: true, asOfDate: true, createdAt: true, committedAt: true, totalRows: true, createdCount: true, updatedCount: true, unchangedCount: true, needsReviewCount: true, errorCount: true, missingCount: true, totalBalanceCents: true, fileDocumentId: true }
   });
-  return runs.map(run => ({ ...run, asOfDate: toYmd(run.asOfDate), createdAt: run.createdAt.toISOString(), committedAt: run.committedAt?.toISOString() ?? null, fileStored: Boolean(run.fileDocumentId) }));
+  const recovery = await listCollectionsImportRecovery(actor, runs);
+  return runs.map(run => ({ id: run.id, fileName: run.fileName, status: run.status, asOfDate: toYmd(run.asOfDate), createdAt: run.createdAt.toISOString(), committedAt: run.committedAt?.toISOString() ?? null, totalRows: run.totalRows, createdCount: run.createdCount, updatedCount: run.updatedCount, unchangedCount: run.unchangedCount, needsReviewCount: run.needsReviewCount, errorCount: run.errorCount, missingCount: run.missingCount, totalBalanceCents: run.totalBalanceCents, fileDocumentId: run.fileDocumentId, fileStored: Boolean(run.fileDocumentId), recovery: recovery.get(run.id) ?? null }));
 }

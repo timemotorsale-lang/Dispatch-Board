@@ -1,10 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createContext, useContext, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import { formatCents } from "../domain/money-dates";
-import { accountAction, callCollections, formatWhen, label, uploadAccountDocument } from "./client-api";
+import { accountAction, formatWhen, label, uploadAccountDocument } from "./client-api";
 import styles from "./collections.module.css";
 import { contactPoints, contactPointLabel } from "./contact-points";
 import { formatDay } from "../domain/account-ref";
@@ -199,11 +200,6 @@ export function FlagsPanel({ d }: { d: AccountDetail }) {
 export function DetailsPanel({ d, part }: { d: AccountDetail; part: "details" | "link" | "account" }) {
   const { busy, run, feedback } = useAccountAction(d.account.id);
   const a = d.account;
-  const [results, setResults] = useState<Array<{ id: string; displayName: string; customerNumber: string }>>([]);
-  async function search(q: string) {
-    if (q.trim().length < 2) { setResults([]); return; }
-    try { setResults((await callCollections<{ customers: typeof results }>(`/api/collections/customers?q=${encodeURIComponent(q)}`)).customers); } catch { setResults([]); }
-  }
   return (
     <Panel id={part} title={part === "details" ? "Contact details" : part === "link" ? "Customer link" : "Account status and type"} open={false}>
       {feedback}
@@ -211,11 +207,7 @@ export function DetailsPanel({ d, part }: { d: AccountDetail; part: "details" | 
       {!d.customer ? (
         <>
           <h3>Link the customer</h3>
-          {d.suggestedCustomer ? (
-            <p>Suggested: <strong>{d.suggestedCustomer.displayName}</strong> <button type="button" disabled={busy} onClick={() => void run("LINK_CUSTOMER", { customerId: d.suggestedCustomer.id })}>Confirm this customer</button></p>
-          ) : <p className={styles.muted}>No suggestion. Search for the customer below.</p>}
-          <label>Find customer<input onChange={event => void search(event.target.value)} placeholder="Type a name" /></label>
-          <ul>{results.map(c => <li key={c.id}>{c.displayName} ({c.customerNumber}) <button type="button" disabled={busy} onClick={() => void run("LINK_CUSTOMER", { customerId: c.id })}>Link</button></li>)}</ul>
+          {d.permissions.isAdmin ? <Link className={styles.button} href={`/collections/reconciliation/customers?accountId=${encodeURIComponent(a.id)}`}>Review identity and link customer</Link> : <p className={styles.muted}>A manager must verify customer identity before linking this account.</p>}
         </>
       ) : <p>Linked to {d.customer.displayName}.</p>}
       </> : null}

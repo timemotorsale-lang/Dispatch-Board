@@ -24,7 +24,7 @@ export async function getServicingWorkbench(actor: AuthenticatedUser | null, fil
     prisma.collectionAccount.count({ where: missing }),
     prisma.collectionAccount.count({ where: has }),
     prisma.collectionAccount.count({ where: missingImport }),
-    prisma.collectionsImportRun.findFirst({ where: { organizationId: access.organizationId, status: "COMMITTED" }, orderBy: [{ asOfDate: "desc" }, { committedAt: "desc" }], select: { asOfDate: true } })
+    prisma.collectionsImportRun.findFirst({ where: { organizationId: access.organizationId, status: "COMMITTED", profileKey: "DEALERCENTER_ACTIVE_ACCOUNTS" }, orderBy: [{ asOfDate: "desc" }, { committedAt: "desc" }], select: { asOfDate: true } })
   ]);
   const filtered = filter === "missing-contract" ? missingContract : filter === "has-contract" ? hasContract : filter === "missing-import" ? missingFromImport : total;
   const pages = Math.max(1, Math.ceil(filtered / PAGE_SIZE));

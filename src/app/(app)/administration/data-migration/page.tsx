@@ -1,0 +1,77 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { requireCurrentUser } from "@/server/auth/current-user";
+import { hasCollectionsPermission } from "@/features/collections/config/permissions";
+import { listMigrationReceipts, resolveMigrationReceiptScope } from "@/server/migration/import-receipts";
+import { DESTINATION_LABEL, type ImportDestination } from "@/server/migration/receipt-domain";
+import { migrationProfiles, RECEIPT_FILTERS, receiptOutcome, summarizeReceipts, type ReceiptFilter } from "@/server/migration/profile-catalog";
+import styles from "@/features/collections/ui/collections.module.css";
+
+const path = "/administration/data-migration";
+const number = (n: number | null) => n === null ? "—" : n.toLocaleString("en-US");
+const date = (s: string | null) => s ? s.slice(0, 10) : "—";
+const timestamp = (s: string | null) => s ? new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", dateStyle: "medium", timeStyle: "short" }).format(new Date(s)) : "—";
+function receiptHref(destination: ImportDestination, id: string) {
+  const encoded = encodeURIComponent(id);
+  if (destination === "CRM") return `/crm-next/customers/import?receipt=${encoded}#receipt-${encoded}`;
+  if (destination === "SUPPLEMENTARY") return `/collections/import?supplementary=${encoded}#supplementary-import`;
+  return `/collections/import?receipt=${encoded}#financial-receipt`;
+}
+const filters: Record<ReceiptFilter, string> = { ALL: "All attempts", COMMITTED: "Committed", RECOVERED: "Verified recovery", FAILED: "Unresolved failure", OTHER: "Other states" };
+
+export default async function DataMigrationPage({ searchParams }: { searchParams?: Promise<{ status?: string }> }) {
+  const actor = await requireCurrentUser();
+  const scope = await resolveMigrationReceiptScope(actor);
+  if (!scope.collections && !scope.crm) notFound();
+  const receipts = await listMigrationReceipts(actor);
+  const approveMoney = scope.collections && hasCollectionsPermission(actor, "APPROVE_MONEY");
+  const profiles = migrationProfiles(scope, approveMoney);
+  const totals = summarizeReceipts(receipts);
+  const query = await searchParams;
+  const filter = RECEIPT_FILTERS.includes(query?.status as ReceiptFilter) ? query!.status as ReceiptFilter : "ALL";
+  const visible = receipts.filter(r => filter === "ALL" || receiptOutcome(r) === filter);
+  return <main className={`${styles.page} ${styles.commandFrame}`}>
+    <header className={styles.pageHeader}>
+      <div><h1>Data migration & reconciliation</h1><p className={styles.pageDescription}>Import evidence, identity exceptions and financial readiness in one workspace.</p></div>
+      <Link className={styles.button} href={path}>Refresh receipts</Link>
+    </header>
+    <div className={styles.modeBanner}>Parallel operation · Import confirmation is not financial cutover. Existing authorization and evidence checks remain in force.</div>
+    <section className={styles.kpis} aria-label="Recent import attempts">
+      {[[totals.total, "Recent attempts", "ALL"], [totals.committed, "Committed", "COMMITTED"], [totals.recovered, "Recovered earlier failures", "RECOVERED"], [totals.failed, "Unresolved failures", "FAILED"], [totals.other, "Other states", "OTHER"]].map(([n, label, key]) =>
+        <Link key={key} href={`${path}?status=${key}`} className={`${styles.kpi} ${key === "FAILED" ? styles.kpiDanger : key === "COMMITTED" || key === "RECOVERED" ? styles.kpiGood : styles.kpiAccent}`}><strong>{n}</strong><span>{label}</span></Link>)}
+    </section>
+    <section className={styles.panel}>
+      <h2>Migration tools</h2>
+      <div className={styles.actions}>
+        {scope.collections && <><Link className={`${styles.button} ${styles.primary}`} href="/collections/import">Import account reports</Link><Link className={styles.button} href="/collections/reconciliation/customers">Reconcile customer identities</Link><Link className={styles.button} href="/collections/reconciliation">Reconcile balances</Link></>}
+        {scope.crm && <Link className={`${styles.button} ${!scope.collections ? styles.primary : ""}`} href="/crm-next/customers/import">Import customer directory</Link>}
+        {approveMoney && <><Link className={styles.button} href="/collections/migration-readiness">Review source history</Link><Link className={styles.button} href="/collections/cutover-readiness">Cutover readiness</Link></>}
+      </div>
+    </section>
+    <section className={styles.panel}>
+      <h2>Import receipts</h2>
+      <p className={styles.muted}>Up to 100 recent receipts per source. Earlier failures are not deleted; recovery requires a committed receipt for the exact file. Counts are not portfolio totals.</p>
+      <nav className={styles.subnav} aria-label="Filter import receipts">{RECEIPT_FILTERS.map(f => <Link key={f} href={`${path}?status=${f}`} aria-current={filter === f ? "page" : undefined}>{filters[f]}</Link>)}</nav>
+      <div className={styles.tableWrap}><table className={styles.table}>
+        <thead><tr><th>File / attempt date</th><th>Destination</th><th>Outcome</th><th>Report date</th><th>Rows / records</th><th>Processed</th><th>Review / errors</th><th>Reported balance</th></tr></thead>
+        <tbody>{visible.map(r => <tr key={`${r.destination}:${r.id}`}>
+          <td><Link href={receiptHref(r.destination, r.id)}><strong>{r.fileName}</strong></Link><br/><small>{timestamp(r.createdAt)}</small></td>
+          <td>{DESTINATION_LABEL[r.destination]}</td>
+          <td>{r.recovery ? <><strong>{r.recovery.relationship === "ALREADY_IMPORTED" ? "Already imported" : "Recovered"}</strong><br/><small>Original attempt failed; exact file committed in {DESTINATION_LABEL[r.recovery.destination]} on {timestamp(r.recovery.committedAt)}.</small><br/><Link href={receiptHref(r.recovery.destination, r.recovery.receiptId)}>View saved receipt</Link></> : r.status === "COMMITTED" ? <><strong>Committed</strong><br/><small>{timestamp(r.committedAt)}</small></> : r.status === "FAILED" ? <><strong>Failed · unresolved</strong><br/><Link href={receiptHref(r.destination, r.id)}>View issues</Link></> : r.status}</td>
+          <td>{date(r.reportDate)}</td><td>{number(r.counts.total)}</td>
+          <td>{r.destination === "SUPPLEMENTARY" ? <>Matched {number(r.counts.matched)}<br/>Historical {number(r.counts.historical)}</> : <>Created {number(r.counts.created)}<br/>{r.destination === "CRM" ? <>Existing {number(r.counts.existing)}</> : <>Updated {number(r.counts.updated)} · unchanged {number(r.counts.unchanged)}</>}</>}</td>
+          <td>{number(r.counts.review)} / {number(r.counts.errors)}</td>
+          <td>{r.totalBalanceCents === null ? "—" : (r.totalBalanceCents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" })}</td>
+        </tr>)}</tbody>
+      </table></div>
+      {!visible.length && <p className={styles.muted}>No receipts in this view.</p>}
+    </section>
+    <section className={styles.panel}>
+      <h2>Supported report profiles</h2>
+      <div className={styles.tableWrap}><table className={styles.table}>
+        <thead><tr><th>Report / format</th><th>Destination and authority</th><th>Validation / mapping</th><th>Action</th></tr></thead>
+        <tbody>{profiles.map(p => <tr key={p.key}><td><strong>{p.label}</strong><br/><small>{p.format}</small></td><td><strong>{p.destination}</strong><br/>{p.authority}</td><td>{p.fields ? <details><summary>{p.fields.filter(f => f.required).length} required fields · View mapping</summary><ul>{p.fields.map(f => <li key={f.field}>{f.columns.join(" / ")} → {f.field}{f.required ? " (required)" : ""}</li>)}</ul></details> : p.key === "crm" ? "Single printed workbook; report date, name and contact validation" : "Account ID, note date and reference"}</td><td><Link className={styles.button} href={p.href}>Open</Link></td></tr>)}</tbody>
+      </table></div>
+    </section>
+  </main>;
+}
