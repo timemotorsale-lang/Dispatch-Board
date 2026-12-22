@@ -155,7 +155,7 @@ export function PromisesPanel({ d, sheet, onSheetChange, extensions }: { d: Acco
         <label>Paid on<input type="date" name="paidDate" required /></label>
         <label>Reference / confirmation #<input name="referenceNumber" /></label>
         <label className={styles.wide}>Notes<input name="notes" /></label>
-        <p className={`${paymentStyles.source} ${styles.wide}`}>Later imports may confirm a report from balance or delinquency changes; that is not transaction-level posting verification. Remember to post Zelle and other outside payments in the source system.</p>
+        <p className={`${paymentStyles.source} ${styles.wide}`}>Post outside payments in the financial system. Balance changes alone do not verify individual transactions.</p>
         <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy}>Save reported payment</button></div>
       </form>
       </div>

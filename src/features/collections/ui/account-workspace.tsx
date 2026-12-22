@@ -19,7 +19,7 @@ const OUTCOMES = ["NO_ANSWER", "LEFT_MESSAGE", "SPOKE_WITH_CUSTOMER", "WRONG_NUM
 const FLAGS = ["BANKRUPTCY", "ATTORNEY_REPRESENTED", "CONTACT_RESTRICTED", "DISPUTE", "DECEASED", "SKIP", "DO_NOT_REPO_REVIEW_HOLD"];
 const SCOPES = ["NO_TEXT", "NO_CALL", "NO_EMAIL", "NO_CONTACT", "ATTORNEY_ONLY"];
 
-function contactRequestId() {
+export function contactRequestId() {
   if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
   // randomUUID needs a secure context; getRandomValues is also available on
   // dealership LAN HTTP and still provides a cryptographically random token.
@@ -92,7 +92,7 @@ export function MoneyPanel({ d, paymentFacts, paymentActions }: { d: AccountDeta
         {paymentFacts}
       </dl>
       {paymentActions}
-      <p className={styles.muted}>{s ? `account import as of ${formatDay(s.asOfDate)}. During parallel testing, the existing financial system remains authoritative. A zero in an optional balance component may mean the source did not supply that value.` : "No imported account snapshot. Imported financial fields are unavailable; review the servicing ledger separately."}</p>
+      <p className={styles.muted}>{s ? `Financial report: ${formatDay(s.asOfDate)}. Optional balances may show zero when not reported.` : "No financial report on file. Review the servicing ledger."}</p>
     </section>
   );
 }

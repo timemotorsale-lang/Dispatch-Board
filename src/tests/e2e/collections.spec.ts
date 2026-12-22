@@ -93,6 +93,24 @@ test.describe("Collections screens", () => {
     await page.keyboard.press("ArrowRight");
     await expect(nav.getByRole("tab", { name: "Collections", exact: true })).toBeFocused();
     await expect(page.getByRole("group", { name: "Collections views" }).getByRole("button", { name: "Contact", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("tab", { name: "Account activity", exact: true })).toHaveAttribute("aria-selected", "true");
+    const activity = page.getByRole("region", { name: "Collections activity" });
+    await expect(activity.getByRole("group", { name: "Activity filters" })).toBeVisible();
+    const noteText = `Synthetic browser note ${Date.now()}`;
+    await page.getByRole("group", { name: "Account actions" }).getByRole("button", { name: "Add note", exact: true }).click();
+    await activity.getByLabel("Internal note").fill(noteText);
+    await activity.getByRole("button", { name: "Save note" }).click();
+    await expect(activity.getByText(noteText, { exact: true })).toBeVisible();
+    await navigateReadOnly(page, `${path}?view=contact&sheet=activity`);
+    await activity.getByRole("button", { name: "Notes", exact: true }).click();
+    await activity.getByLabel("Search activity comments").fill(noteText);
+    await activity.getByRole("button", { name: "Search", exact: true }).click();
+    await expect(activity.getByText(noteText, { exact: true })).toBeVisible();
+    await page.getByRole("group", { name: "Account actions" }).getByRole("button", { name: "Fee / credit" }).click();
+    await expect(page.getByRole("tab", { name: "Extensions / fees" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByText(/Post authorized entries in the financial system and record verification/)).toBeVisible();
+    await expect(page.getByText(/parallel testing/i)).toHaveCount(0);
+    await nav.getByRole("tab", { name: "Collections", exact: true }).click();
     await page.getByRole("group", { name: "Collections views" }).getByRole("button", { name: "Flags & details" }).click();
     await expect(page.getByRole("tab", { name: "Customer link" })).toBeVisible();
     await navigateReadOnly(page, `${path}?view=ledger&sheet=contract`);
@@ -181,6 +199,7 @@ test.describe("Collections screens", () => {
     await expect(promise.getByText("$125.00").first()).toBeVisible();
 
     await page.getByRole("tablist", { name: "Account sections" }).getByRole("tab", { name: "Collections", exact: true }).click();
+    await page.getByRole("tab", { name: "Log contact", exact: true }).click();
     const log = page.locator("#log");
     await expect(log).toBeVisible();
     await log.getByLabel("How").selectOption("EMAIL_OUT");

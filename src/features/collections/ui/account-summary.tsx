@@ -37,7 +37,7 @@ export function AccountSummary({ d, ledger, onOpenLedger }: { d: AccountDetail; 
 /** Keep independently calculated amounts separate from imported balances and payment demands. */
 export function ServicingLedgerSummary({ ledger: l, onOpen }: { ledger: Awaited<ReturnType<typeof getAccountLedger>>; onOpen: () => void }) {
   return <section className={styles.strip} aria-label="Independent servicing ledger summary" style={{ marginTop: 8 }}>
-    <div><strong>Servicing ledger</strong><small className={styles.stripLabel}>{l.contract ? `Calculated as of ${formatDay(l.state.asOf)} · parallel review, not payoff` : "Contract required"}</small>{l.contract && l.state.warnings.length > 0 && <small className={styles.reasonWarn}>Ledger exceptions need review</small>}</div>
+    <div><strong>Servicing ledger</strong><small className={styles.stripLabel}>{l.contract ? `Calculated as of ${formatDay(l.state.asOf)} · not a payoff quote` : "Contract required"}</small>{l.contract && l.state.warnings.length > 0 && <small className={styles.reasonWarn}>Ledger exceptions need review</small>}</div>
     <div><span className={styles.stripLabel}>Calculated balance</span><strong>{formatCents(l.contract ? l.state.totalBalanceCents : null)}</strong></div>
     <div><span className={styles.stripLabel}>Calculated due</span><strong>{formatCents(l.contract ? l.state.amountDueCents : null)}</strong></div>
     <div><span className={styles.stripLabel}>Calculated past due</span><strong>{formatCents(l.contract ? l.state.pastDueCents : null)}</strong></div>

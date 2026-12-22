@@ -34,14 +34,14 @@ export function DailyCloseScreen({ data, today, invalidDate, view }: { data: Dat
       <a className={styles.button} href={`/api/collections/daily-close?date=${data.date}&format=csv`}>Download unmapped inventory</a>
     </div>
     {invalidDate ? <p className={styles.warning}>Date was invalid or in the future. Showing today.</p> : null}
-    <p className={styles.warning}>Shadow review only. These are recorded ledger amounts, not verified deposits or receipts. Saving or sealing a review does not lock the ledger, post to accounting, change customer balances or satisfy cutover readiness.</p>
+    <p className={styles.warning}>Recorded amounts are not verified deposits or receipts. Saving or sealing a review does not lock the ledger, post entries, change balances or approve cutover.</p>
     <section className={styles.panel} aria-labelledby="close-totals">
       <h2 id="close-totals">Daily activity</h2>
       <div className={styles.actions}>
         <strong>{data.entryCount} ledger entries</strong><span>Payment credits: {formatCents(received)}</span><span>Reversals / returns: {formatCents(reversed)}</span>
         <span className={`${styles.chip} ${data.stale ? styles.chipWarn : latest?.status === "MATCHED" ? styles.chipGood : latest ? styles.chipDanger : styles.chipNeutral}`}>{data.stale ? "Review stale: ledger changed" : latest ? reviewLabel(latest.status) : "Not reviewed"}</span>
       </div>
-      {!data.entryCount ? <p>No shadow ledger entries for this date. This does not establish that no customer payments occurred.</p> : null}
+      {!data.entryCount ? <p>No recorded ledger entries for this date; actual payments may exist.</p> : null}
     </section>
     <nav className={styles.tabbar} aria-label="Daily close sheets">
       {([["review", "Daily review"], ["evidence", "Tender evidence"], ["seal", "Review seal"]] as const).map(([key, name]) => <Link key={key} href={`/collections/daily-close?date=${data.date}&view=${key}`} aria-current={view === key ? "page" : undefined}>{name}</Link>)}
@@ -83,7 +83,7 @@ export function DailyCloseScreen({ data, today, invalidDate, view }: { data: Dat
           <label className={styles.wide}>Discrepancy reason and follow-up (required if totals differ)<textarea name="note" maxLength={1000} defaultValue={latest?.note} /></label>
           <label className={styles.wide} style={{ display: "flex", alignItems: "center" }}><input type="checkbox" name="zero" /> I checked any blank amounts and confirmed zero activity.</label>
           <label className={styles.wide} style={{ display: "flex", alignItems: "center" }}><input type="checkbox" name="confirm" required /> I checked independent evidence for this business date.</label>
-          <div className={styles.actions}><button className={styles.primary} disabled={busy}>{busy ? "Saving…" : "Save shadow review"}</button></div>
+          <div className={styles.actions}><button className={styles.primary} disabled={busy}>{busy ? "Saving…" : "Save review"}</button></div>
           {feedback && <p className={feedback.ok ? styles.muted : styles.warning} role={feedback.ok ? "status" : "alert"}>{feedback.text}</p>}
         </div>
       </form>

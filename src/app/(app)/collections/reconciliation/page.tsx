@@ -24,7 +24,7 @@ export default async function CollectionsReconciliationPage({ searchParams }: { 
   const postingQueue = postings ? await getPostingQueue(user) : null;
   const data = postings || provenance ? null : await getReconciliation(user, filter, typeof query?.page === "string" ? Number(query.page) : 1);
   return (
-    <CollectionsFrame section="reconciliation" title="Reconciliation" description="Does the app's shadow ledger match source system, account by account?">
+    <CollectionsFrame section="reconciliation" title="Reconciliation" description="Compare servicing balances against financial reports.">
       <nav className={styles.tabbar} aria-label="Reconciliation worksheets">
         <Link className={styles.button} aria-current={!postings && !provenance ? "page" : undefined} href="/collections/reconciliation">Balance comparison</Link>
         <Link className={styles.button} aria-current={postings ? "page" : undefined} href="/collections/reconciliation?sheet=postings">Posting verification</Link>

@@ -44,11 +44,11 @@ export function LedgerPanel({ d, l, part }: { d: AccountDetail; l: Ledger; part:
   return (
     <Panel id={"ledger-" + part} title={{ contract: "Contract / balance", schedule: "Payment schedule", entries: "Ledger entries", post: "Record an entry" }[part]} open={false}>
       {feedback}
-      <p className={styles.notice}>Official record: <strong>{l.systemOfRecord === "DEALERCENTER" ? "Existing financial system" : "Collections ledger"}</strong>. This is the app&apos;s own calculation, kept alongside so it can be checked against the source report. Recording an entry here does not debit the customer or update the existing system.</p>
+      <p className={styles.notice}>Official record: <strong>{l.systemOfRecord === "DEALERCENTER" ? "Existing financial system" : "Collections ledger"}</strong>. Calculated ledger for reconciliation. Entries do not debit customers or post to the financial system.</p>
       {!l.contract ? (
         l.canPost ? (
           <>
-            <p className={styles.muted}>No servicing contract yet. Enter verified signed contract terms below, or import contract history. A manager must record the terms before the schedule and ledger are available.</p>
+            <p className={styles.muted}>Set up verified contract terms or import contract history to enable the schedule and ledger.</p>
             <form className={styles.form} onSubmit={event => void run("CREATE_CONTRACT", formValues(event))}>
               <label>How it works<select name="calcMethod" value={method} onChange={e => setMethod(e.target.value)}><option value="FIXED_PAYMENT">Fixed payments (precomputed)</option><option value="SIMPLE_INTEREST">Simple interest (daily)</option></select></label>
               <label>Frequency<select name="frequency"><option value="WEEKLY">Weekly</option><option value="BIWEEKLY">Every 2 weeks</option><option value="SEMIMONTHLY">Twice a month</option><option value="MONTHLY">Monthly</option></select></label>
@@ -64,7 +64,7 @@ export function LedgerPanel({ d, l, part }: { d: AccountDetail; l: Ledger; part:
               <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy}>Create servicing contract</button></div>
             </form>
           </>
-        ) : <p className={styles.muted}>No servicing contract yet. Ask the Collections manager to record the signed terms before using the ledger or schedule.</p>
+        ) : <p className={styles.muted}>Contract required. Ask a Collections manager to record signed terms.</p>
       ) : (
         <>
           {part === "contract" ? <>

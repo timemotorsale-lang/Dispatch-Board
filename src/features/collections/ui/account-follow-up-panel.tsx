@@ -6,9 +6,10 @@ import { formatDay } from "../domain/account-ref";
 import { followUpBlockReason, followUpDateLabel } from "../domain/follow-up";
 import { formValues, useAccountAction, type AccountDetail } from "./account-workspace";
 import styles from "./collections.module.css";
+import type { AccountActivity } from "../domain/account-activity";
 
 /** The scheduled date is a Collections account fact; one linked task carries it to Dispatch. */
-export function FollowUpPanel({ d }: { d: AccountDetail }) {
+export function FollowUpPanel({ d, note, onNoteLinked }: { d: AccountDetail; note?: AccountActivity | null; onNoteLinked?: () => void }) {
   const { busy, run, feedback } = useAccountAction(d.account.id);
   const saved: string | null = d.account.nextActionAt ?? null;
   const date = saved ? chicagoToday(new Date(saved)) : null;
@@ -20,6 +21,7 @@ export function FollowUpPanel({ d }: { d: AccountDetail }) {
   return (
     <section className={styles.panel} id="follow-up" aria-labelledby="follow-up-heading">
       <h2 id="follow-up-heading">Follow-up</h2>
+      {note && <p className={styles.muted}>From note: {note.detail}</p>}
       <p>
         <strong>{status}{date ? ` · ${formatDay(date)}` : ""}</strong>
         {" · "}{task?.assignedUserName || d.assignedCollectorName || "Collections manager (if unassigned)"}
@@ -31,7 +33,7 @@ export function FollowUpPanel({ d }: { d: AccountDetail }) {
       {blocked ? <p className={styles.muted}>{blocked}</p> : (
         <form key={saved ?? "unscheduled"} className={styles.form} onSubmit={event => {
           const values = formValues(event);
-          void run("SET_NEXT_ACTION", { nextActionAt: values.nextActionAt, expectedNextActionAt: saved });
+          void run("SET_NEXT_ACTION", { nextActionAt: values.nextActionAt, expectedNextActionAt: saved, ...(note ? { noteId: note.id } : {}) }, onNoteLinked);
         }}>
           <label>Follow-up date<input type="date" name="nextActionAt" required min={today} defaultValue={date ?? today} /></label>
           <button className={styles.primary} type="submit" disabled={busy}>{saved ? "Reschedule / save" : "Schedule follow-up"}</button>

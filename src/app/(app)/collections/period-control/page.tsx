@@ -6,7 +6,7 @@ import { requireCollectionsPage } from "@/features/collections/server/page-gate"
 export default async function PeriodControlPage() {
   const user = await requireCollectionsPage("APPROVE_MONEY");
   const data = await getPeriodControl(user);
-  return <CollectionsFrame section="reconciliation" title="Shadow posting freeze" description="Prevent backdated changes to reviewed internal shadow posting dates.">
+  return <CollectionsFrame section="reconciliation" title="Internal posting freeze" description="Control changes to reviewed posting periods.">
     <PeriodControlScreen key={data.current?.id ?? "open"} data={data} />
   </CollectionsFrame>;
 }

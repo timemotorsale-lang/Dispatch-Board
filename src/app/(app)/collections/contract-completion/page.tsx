@@ -7,7 +7,7 @@ export default async function ContractCompletionPage({ searchParams }: { searchP
   const actor = await requireCollectionsPage("APPROVE_MONEY"), query = await searchParams;
   const value = (key: string) => typeof query[key] === "string" ? query[key] : undefined;
   const data = await getContractCompletion(actor, { source: value("source"), id: value("id"), search: value("search"), page: Number(value("page") ?? 1) });
-  return <CollectionsFrame section="servicing" title="Contract completion" description="Review reconciled zero balances before future official payoff actions.">
+  return <CollectionsFrame section="servicing" title="Contract completion" description="Review zero balances and completion requirements.">
     <ContractCompletionScreen key={`${data.source}:${data.id}:${data.selected?.fingerprint ?? "list"}:${data.selected?.latest?.id ?? "new"}`} data={data} />
   </CollectionsFrame>;
 }

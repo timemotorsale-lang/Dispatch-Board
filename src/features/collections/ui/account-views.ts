@@ -34,7 +34,7 @@ export function financialDocumentSheetFrom(value: unknown): FinancialDocumentShe
 
 /** Secondary sheets keep each operation on its own compact page. */
 export const SECTION_SHEETS = {
-  contact: [["log", "Log contact"], ["message", "Send message"], ["consent", "Consent"], ["contact-history", "Contact history"]],
+  contact: [["activity", "Account activity"], ["log", "Log contact"], ["message", "Send message"], ["follow-up", "Follow-up"], ["consent", "Consent"], ["contact-history", "Contact history"]],
   insurance: [["policy", "Current policy"], ["proof", "Add proof"], ["missing", "Mark missing"]],
   recovery: [["starter", "Starter"], ["repo", "Repossession"], ["letters", "Letters"], ["skip", "Skip trace"], ["chargeoff", "Charge-off"]],
   ledger: [["contract", "Contract / balance"], ["schedule", "Schedule"], ["entries", "Entries"], ["post", "Record entry"]],

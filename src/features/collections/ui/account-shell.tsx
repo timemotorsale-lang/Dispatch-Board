@@ -24,6 +24,8 @@ import { ChargeOffPanel, ExtensionsAndFeesPanel, SkipPanel } from "./upgrades-pa
 import { AccountSummary, ServicingLedgerSummary } from "./account-summary";
 import { AccountDocumentHub } from "./account-document-hub";
 import { AccountPaymentEvidence, AccountPaymentPerformance } from "./account-payment-evidence";
+import { CollectionsActivity } from "./account-activity";
+import type { AccountActivity } from "../domain/account-activity";
 import wb from "./account-workbench.module.css";
 
 
@@ -38,8 +40,10 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
   const [callRequest, setCallRequest] = useState(0);
   const [paymentSheet, setPaymentSheet] = useState<PaymentSheet>(initialPaymentSheet);
   const [customerExpanded, setCustomerExpanded] = useState(false);
+  const [noteRequest, setNoteRequest] = useState(0);
+  const [followUpNote, setFollowUpNote] = useState<AccountActivity | null>(null);
   const moreMenu = useRef<HTMLDetailsElement>(null);
-  const [sheets, setSheets] = useState<Partial<Record<SectionView, string>>>(() => initialView in SECTION_SHEETS ? { [initialView]: sectionSheetFrom(initialView as SectionView, initialSectionSheet) } : {});
+  const [sheets, setSheets] = useState<Partial<Record<SectionView, string>>>(() => initialView in SECTION_SHEETS ? { [initialView]: sectionSheetFrom(initialView as SectionView, initialSectionSheet ?? (initialView === "contact" && initialLog ? "log" : undefined)) } : {});
   const selectSheet = (section: SectionView, sheet: string) => setSheets(previous => ({ ...previous, [section]: sheet }));
   const group = accountGroupFor(view);
   const a = d.account;
@@ -55,6 +59,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
   const textBlocked = contactHold || smsConsent?.status === "REVOKED" || d.activeFlags.some((f: { scope: string | null }) => f.scope === "NO_TEXT");
   const textStatus = textBlocked ? "Restricted" : !a.primaryPhone ? "No number on file" : smsConsent?.status === "GRANTED" ? "Account consent recorded — preview checks restrictions" : "Consent not verified";
   const go = (next: AccountView, anchor?: string) => {
+    if (next !== "contact") { setNoteRequest(0); setFollowUpNote(null); }
     const previousFocus = document.activeElement;
     const focusWasInMenu = Boolean(previousFocus && moreMenu.current?.contains(previousFocus));
     if (moreMenu.current) moreMenu.current.open = false;
@@ -73,6 +78,8 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
   };
   const goSheet = (section: SectionView, sheet: string, anchor?: string) => { selectSheet(section, sheet); go(section, anchor ?? `${section}-page-${sheet}`); };
   const goPayment = (sheet: PaymentSheet) => { setPaymentSheet(sheet); go("promises", `payment-page-${sheet}`); };
+  const addNote = () => { setNoteRequest(v => v + 1); goSheet("contact", "activity"); };
+  const openFollowUp = (note?: AccountActivity) => { setFollowUpNote(note ?? null); goSheet("contact", "follow-up"); };
   const next = u.insight?.next;
   const guidance = next ? guidanceDestination(next.action, { callBlocked, textBlocked, contactHold, hasPhone: Boolean(phone), frozen }) : null;
   const score = u.insight?.score ?? null;
@@ -83,7 +90,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
   const libraryHref = `/collections/accounts/${encodeURIComponent(a.id)}/document-library${financialContext.size ? `?${financialContext}` : ""}`;
 
   const workbook = (section: SectionView, title: string, pages: Record<string, ReactNode>, visibleSheets: readonly (readonly [string, string])[] = SECTION_SHEETS[section]) => (
-    <AccountWorkbook id={section} title={title} sheets={visibleSheets} selected={sectionSheetFrom(section, sheets[section])} onSelect={key => selectSheet(section, key)} pages={pages} />
+    <AccountWorkbook id={section} title={title} sheets={visibleSheets} selected={sectionSheetFrom(section, sheets[section])} onSelect={key => { if (section === "contact") setFollowUpNote(null); selectSheet(section, key); }} pages={pages} />
   );
   const panels: Record<AccountView, ReactNode> = {
     overview: (
@@ -112,6 +119,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
             </section>
           </div>
           <div>
+            {d.importantNotes?.length ? <section className={styles.panel} aria-label="Important notes"><h2>Important notes</h2><ol className={wb.activityList}>{d.importantNotes.map((n: { id: string; at: string; detail: string; by: string; corrected?: boolean }) => <li key={n.id}><small>{formatWhen(n.at)} · {n.by}{n.corrected ? " · Corrected; see newer note" : ""}</small><p>{n.detail}</p></li>)}</ol><button type="button" className={styles.linkButton} onClick={() => goSheet("contact", "activity")}>Review notes</button></section> : null}
             <section className={styles.panel} aria-labelledby="conditions-h">
               <h2 id="conditions-h">Account conditions</h2>
               <ul className={wb.conditions}>
@@ -138,7 +146,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
           {d.timeline.length ? (
             <div className={styles.tableWrap}><table className={styles.table}>
               <thead><tr><th scope="col">When</th><th scope="col">Activity</th><th scope="col">By</th></tr></thead>
-              <tbody>{d.timeline.slice(0, 6).map((t: { id: string; at: string; title: string; by?: string | null }) => <tr key={t.id}><td><time dateTime={t.at}>{formatWhen(t.at)}</time></td><td>{t.title}</td><td>{t.by ?? "-"}</td></tr>)}</tbody>
+              <tbody>{d.timeline.slice(0, 6).map((t: { id: string; at: string; title: string; detail?: string; by?: string | null }) => <tr key={t.id}><td><time dateTime={t.at}>{formatWhen(t.at)}</time></td><td>{t.title}{t.detail && <div className={wb.activityPreview}>{t.detail}</div>}</td><td>{t.by ?? "-"}</td></tr>)}</tbody>
             </table></div>
           ) : <p className={styles.muted}>Nothing has happened on this account yet.</p>}
           {d.timeline.length > 0 ? <button type="button" className={styles.linkButton} onClick={() => go("history")}>See full history</button> : null}
@@ -146,8 +154,10 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
       </>
     ),
     contact: workbook("contact", "Contact and texts", {
+      activity: <CollectionsActivity accountId={a.id} canWrite={Boolean(d.permissions.canLogActivity)} active={view === "contact" && sectionSheetFrom("contact", sheets.contact) === "activity"} noteRequest={noteRequest} onFollowUp={openFollowUp} />,
       log: <LogContactPanel key={logChannel + ":" + callRequest} d={d} initialChannel={logChannel || "CALL_OUT"} continuation={nav.continuation} />,
       message: <MessagesPanel d={d} part="message" />,
+      "follow-up": <FollowUpPanel d={d} note={followUpNote} onNoteLinked={() => setFollowUpNote(null)} />,
       consent: <MessagesPanel d={d} part="consent" />,
       "contact-history": <Timeline d={{ ...d, timeline: d.timeline.filter((t: { kind: string }) => ["contact", "message-out", "message-in"].includes(t.kind)) }} />
     }),
@@ -208,9 +218,10 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
         {phone && !callBlocked ? <a className={`${styles.button} ${styles.primary}`} href={`tel:${phone}`} onClick={() => { setLogChannel("CALL_OUT"); setCallRequest(n => n + 1); goSheet("contact", "log", "log"); }}>Call</a> : null}
         {!textBlocked ? <button type="button" onClick={() => goSheet("contact", "message", "message")}>Text</button> : null}
         <button type="button" onClick={() => { setLogChannel("CALL_OUT"); goSheet("contact", "log", "log"); }}>Log contact</button>
+        {d.permissions.canLogActivity ? <button type="button" onClick={addNote}>Add note</button> : null}
         {!frozen ? <button type="button" onClick={() => goPayment("promise")}>Add promise</button> : null}
         <button type="button" className={!phone || callBlocked ? styles.primary : undefined} onClick={() => goPayment("payment")}>Record payment</button>
-        <button type="button" onClick={() => go("overview", "follow-up")}>Follow-up</button>
+        <button type="button" onClick={() => openFollowUp()}>Follow-up</button>
         <button type="button" onClick={() => goPayment("extensions")}>Fee / credit</button>
         <Link className={styles.button} href={libraryHref}>Document Library / Print Forms</Link>
         <details ref={moreMenu} className={styles.menu}>

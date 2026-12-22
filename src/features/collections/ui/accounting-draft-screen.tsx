@@ -24,7 +24,7 @@ export function AccountingDraftScreen({ data, today, invalidDate }: { data: Data
       <Link href={`/collections/daily-close?date=${data.date}`} className={styles.button}>Daily close</Link>
     </div>
     {invalidDate && <p role="alert" className={styles.warning}>Invalid or future date. Showing today.</p>}
-    <p className={styles.warning}>Internal shadow draft only. The existing financial system remains authoritative. These are proposed paired lines from recorded ledger activity, not proof of settlement, tax treatment, QuickBooks import or authorization to post.</p>
+    <p className={styles.warning}>Internal accounting draft. Not approved for posting, tax reporting, QuickBooks import or settlement verification.</p>
     <section className={styles.panel}><h2>Accounting readiness</h2><div className={styles.actions}>
       <span>{data.entryCount} ledger entries</span><span>{data.categories.length - data.journal.unmapped.length} of {data.categories.length} categories mapped</span>
       <span className={`${styles.chip} ${data.closeMatched ? styles.chipGood : styles.chipWarn}`}>{data.closeMatched ? "Current daily review matched" : data.closeStale ? "Daily review stale" : "Daily review needed"}</span>
@@ -72,7 +72,7 @@ export function AccountingDraftScreen({ data, today, invalidDate }: { data: Data
           setFeedback({ ok: true, text: "Internal draft downloaded. Nothing was posted." });
         } catch (error) { setFeedback({ ok: false, text: error instanceof Error ? error.message : "Draft unavailable." }); }
         finally { setBusy(false); setConfirm(false); }
-      }}>Download shadow accounting draft</button>
+      }}>Download accounting draft</button>
     </section>
     {feedback && <p className={feedback.ok ? styles.muted : styles.warning} role={feedback.ok ? "status" : "alert"}>{feedback.text}</p>}
   </>;

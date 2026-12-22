@@ -1,0 +1,55 @@
+import { randomUUID } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import { prisma } from "@/server/db/client";
+import { createCollectionsTestOrg, RUN_COLLECTIONS_DB } from "./collections-helpers";
+import { runAccountAction } from "@/features/collections/server/action-router";
+import { listAccountActivity } from "@/features/collections/server/account-activity";
+import { ACCOUNT_NOTE } from "@/features/collections/server/account-notes";
+import { addDays, chicagoToday } from "@/features/collections/domain/money-dates";
+
+describe.skipIf(!RUN_COLLECTIONS_DB)("Collections account activity", () => {
+  it("persists notes without touching contact or money, searches older notes, and denies foreign access", async () => {
+    const ctx = await createCollectionsTestOrg();
+    const account = await prisma.collectionAccount.create({ data: { organizationId: ctx.organizationId, externalAccountId: "activity-test", buyerNameRaw: "Synthetic account" } });
+    const input = { action: "ADD_ACCOUNT_NOTE", note: "Original note search token", important: true, requestId: randomUUID() };
+    await runAccountAction(ctx.owner, account.id, input);
+    await runAccountAction(ctx.owner, account.id, input);
+    const original = await prisma.collectionAccountEvent.findFirstOrThrow({ where: { organizationId: ctx.organizationId, accountId: account.id, type: ACCOUNT_NOTE } });
+    expect(await prisma.collectionAccountEvent.count({ where: { accountId: account.id, type: ACCOUNT_NOTE } })).toBe(1);
+    expect(await prisma.collectionAccount.findUnique({ where: { id: account.id } })).toEqual(account);
+    expect(await prisma.collectionContactAttempt.count({ where: { accountId: account.id } })).toBe(0);
+    await runAccountAction(ctx.owner, account.id, { ...input, note: "Corrected instruction", correctionOf: original.id, requestId: randomUUID(), important: false });
+    const first = await listAccountActivity(ctx.owner, account.id, new URLSearchParams({ filter: "note", q: "search token" }));
+    expect(first.items).toEqual([expect.objectContaining({ id: original.id, detail: input.note, corrected: true, by: ctx.owner.name })]);
+    await prisma.collectionAccountEvent.createMany({ data: Array.from({ length: 25 }, (_, i) => ({ organizationId: ctx.organizationId, accountId: account.id, type: ACCOUNT_NOTE, userId: ctx.owner.id, reason: `Fixture note ${i}`, occurredAt: new Date("2020-01-01"), after: { important: false } })) });
+    const page1 = await listAccountActivity(ctx.owner, account.id, new URLSearchParams({ filter: "note" }));
+    expect(page1.items).toHaveLength(20); expect(page1.nextCursor).not.toBeNull();
+    const page2 = await listAccountActivity(ctx.owner, account.id, new URLSearchParams({ filter: "note", cursor: page1.nextCursor! }));
+    expect(page2.items).toHaveLength(7);
+    expect(new Set([...page1.items, ...page2.items].map(e => e.id)).size).toBe(27);
+    const other = await createCollectionsTestOrg();
+    await expect(listAccountActivity(other.owner, account.id, new URLSearchParams())).rejects.toThrow(/isn't available/);
+    await expect(runAccountAction(other.owner, account.id, input)).rejects.toThrow(/isn't available/);
+  });
+  it("allows a collector to save a note and link the existing reminder without duplicate tasks", async () => {
+    const ctx = await createCollectionsTestOrg();
+    const collector = { ...ctx.owner, id: `${ctx.owner.id}-collector`, name: "Synthetic collector", email: `${ctx.owner.id}-collector@example.test`, roles: ["Collections"] };
+    await prisma.user.create({ data: { id: collector.id, name: collector.name, email: collector.email, passwordHash: "isolated-test-only" } });
+    await prisma.userLocationAccess.create({ data: { userId: collector.id, locationId: ctx.locationId, validFrom: new Date("2020-01-01") } });
+    const role = await prisma.role.upsert({ where: { name: "Collections" }, create: { name: "Collections" }, update: {} });
+    await prisma.userRole.create({ data: { userId: collector.id, roleId: role.id } });
+    process.env.COLLECTIONS_MODULE = "LIVE";
+    const account = await prisma.collectionAccount.create({ data: { organizationId: ctx.organizationId, externalAccountId: "activity-follow-up", buyerNameRaw: "Synthetic account", assignedCollectorUserId: collector.id } });
+    await runAccountAction(collector, account.id, { action: "ADD_ACCOUNT_NOTE", note: "Follow-up context", requestId: randomUUID() });
+    const note = await prisma.collectionAccountEvent.findFirstOrThrow({ where: { accountId: account.id, type: ACCOUNT_NOTE } });
+    const input = { action: "SET_NEXT_ACTION", noteId: note.id, nextActionAt: addDays(chicagoToday(), 1), expectedNextActionAt: null };
+    await runAccountAction(collector, account.id, input);
+    await runAccountAction(collector, account.id, input);
+    const task = await prisma.collectionTaskLink.findFirstOrThrow({ where: { accountId: account.id, reason: "SCHEDULED_FOLLOW_UP", status: "OPEN" } });
+    const links = await prisma.collectionAccountEvent.findMany({ where: { accountId: account.id, type: "NOTE_FOLLOW_UP_LINKED" } });
+    expect(links).toHaveLength(1);
+    expect(links[0].after).toMatchObject({ noteId: note.id, taskId: task.taskId });
+    expect(await prisma.collectionTaskLink.count({ where: { accountId: account.id, reason: "SCHEDULED_FOLLOW_UP", status: "OPEN" } })).toBe(1);
+    await expect(runAccountAction(collector, account.id, { ...input, noteId: "foreign" })).rejects.toThrow(/not available/);
+  });
+});

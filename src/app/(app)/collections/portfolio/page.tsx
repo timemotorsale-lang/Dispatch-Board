@@ -28,12 +28,12 @@ export default async function PortfolioPage({ searchParams }: { searchParams: Pr
   const filter = PORTFOLIO_FILTERS.includes(value("filter") as PortfolioFilter) ? value("filter") as PortfolioFilter : "latest";
   const report = await getCollectionsPortfolio(user, filter, Number(value("page")), value("q"));
   const href = (f: PortfolioFilter, p = 1) => `/collections/portfolio?${new URLSearchParams({ filter: f, page: String(p), ...(report.search ? { q: report.search } : {}) })}`;
-  return <CollectionsFrame section="servicing" title="Portfolio workbench" description="Review the imported portfolio and independent shadow contracts side by side, without combining balances." actions={<><Link href="/collections/servicing" className={styles.button}>Back to servicing</Link><Link href="/collections/openings" className={styles.button}>Open signed contract</Link></>}>
-    <p className={styles.muted}>The existing financial system remains authoritative. Standalone balances are calculated from documented signed terms and payment evidence. Prior balances are historical and are not confirmed current receivables.</p>
+  return <CollectionsFrame section="servicing" title="Portfolio workbench" description="Review imported and standalone accounts separately." actions={<><Link href="/collections/servicing" className={styles.button}>Back to servicing</Link><Link href="/collections/openings" className={styles.button}>Open signed contract</Link></>}>
+    <p className={styles.muted}>Standalone balances are calculated from signed terms and payment evidence. Historical balances are not current receivables.</p>
     {!report.reportDate ? <p className={styles.warning}>No committed Active Accounts report. Current imported balances are not available.</p> : report.reportDate !== report.asOf && <p className={styles.warning}>The latest report is dated {formatDay(report.reportDate)}. Imported balances and amounts due reflect that report, not today.</p>}
     <section className={styles.kpis} aria-label="Separate portfolio totals">
       <Summary title={labels.latest} total={report.totals.latest} date={report.reportDate ? formatDay(report.reportDate) : "No report"} hasSource={Boolean(report.reportDate)} active={filter === "latest"} href={href("latest")}/>
-      <Summary title={labels.standalone + " · shadow"} total={report.totals.standalone} date={formatDay(report.asOf)} active={filter === "standalone"} href={href("standalone")}/>
+      <Summary title={labels.standalone + " · calculated"} total={report.totals.standalone} date={formatDay(report.asOf)} active={filter === "standalone"} href={href("standalone")}/>
       <Summary title={labels.prior + " · stale"} total={report.totals.prior} date="Various report dates" active={filter === "prior"} href={href("prior")}/>
     </section>
     <nav className={styles.tabbar} aria-label="Portfolio worksheets">{PORTFOLIO_FILTERS.map(f => <Link key={f} href={href(f)} aria-current={filter === f ? "page" : undefined}>{labels[f]} ({f === "exceptions" ? report.exceptions : report.totals[f].count})</Link>)}</nav>

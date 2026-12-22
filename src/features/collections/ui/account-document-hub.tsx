@@ -26,15 +26,15 @@ export function accountDocumentRows(d: AccountDetail, hasSchedule = false): Docu
   const frozen = (d.activeFlags ?? []).some((flag: { type: string }) => flag.type === "BANKRUPTCY");
   const manager = Boolean(d.permissions?.isAdmin);
   const rows: DocumentRow[] = [
-    { id: "financial", title: "Monthly statement", category: "Financial", detail: "Internal balance and statement review. During parallel testing, the existing financial system remains authoritative.", status: "Internal review only", tone: "badgeWarn", target: { kind: "financial", sheet: "statement" } },
+    { id: "financial", title: "Monthly statement", category: "Financial", detail: "Internal statement review; not an official statement.", status: "Internal review only", tone: "badgeWarn", target: { kind: "financial", sheet: "statement" } },
     { id: "payoff", title: "Payoff review", category: "Financial", detail: "Review reconciled evidence; not a binding payoff quote.", status: "Internal review only", tone: "badgeWarn", target: { kind: "financial", sheet: "payoff" } },
-    { id: "payments", title: "Payment history & receipt evidence", category: "Financial", detail: "Review imported payment evidence by month; official receipts remain in the existing financial system until cutover.", status: "Internal review only", tone: "badgeWarn", target: { kind: "financial", sheet: "payments" } },
+    { id: "payments", title: "Payment history & receipt evidence", category: "Financial", detail: "Review payment evidence by month. Official receipts: financial system.", status: "Internal review only", tone: "badgeWarn", target: { kind: "financial", sheet: "payments" } },
     { id: "generation-history", title: "Document generation history", category: "Financial", detail: "Review the recent internal document generation events.", status: "Review history", target: { kind: "financial", sheet: "history" } },
     { id: "insurance-policy", title: "Insurance policy", category: "Insurance", detail: "Review recorded coverage, evidence and manager verification status.", status: d.insurance ? "Review policy" : "No policy on file", target: { kind: "sheet", destination: "insurance-policy" } },
     { id: "insurance-proof", title: "Add insurance proof", category: "Insurance", detail: "Attach a card photo or insurer document using the existing proof worksheet.", status: "Upload / review", target: { kind: "sheet", destination: "insurance-proof" } },
     { id: "letters", title: "Repossession notices & correspondence", category: "Correspondence", detail: "Review notices, approved wording, draft status and recorded delivery in the existing letter worksheet.", status: frozen ? "Bankruptcy hold — review only" : manager ? "Manager review required" : "Review only — manager generates", tone: "badgeWarn", target: { kind: "sheet", destination: "letters" } }
   ];
-  if (hasSchedule) rows.splice(1, 0, { id: "schedule", title: "Servicing payment schedule", category: "Financial", detail: "Review the recorded installments and schedule revision history.", status: "Shadow ledger", target: { kind: "sheet", destination: "ledger-schedule" } });
+  if (hasSchedule) rows.splice(1, 0, { id: "schedule", title: "Servicing payment schedule", category: "Financial", detail: "Review the recorded installments and schedule revision history.", status: "Servicing schedule", target: { kind: "sheet", destination: "ledger-schedule" } });
   if (frozen) rows.push({ id: "bankruptcy", title: "Bankruptcy clearance evidence", category: "Account restrictions", detail: "Review the active hold. Clearance requires manager approval and supporting evidence in the flags worksheet.", status: "Restricted", tone: "badgeWarn", target: { kind: "sheet", destination: "flags" } });
 
   const proof = d.insurance;

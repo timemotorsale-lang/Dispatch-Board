@@ -27,9 +27,9 @@ export function PeriodControlScreen({ data }: { data: Data }) {
     <section className={styles.panel}>
       <h2>Posting status</h2>
       <strong className={cutoff ? styles.chipWarn : styles.chipGood}>{cutoff ? `Frozen through ${cutoff} (inclusive)` : "All posting dates open"}</strong>
-      <p>{cutoff ? `New shadow postings dated ${addDays(cutoff, 1)} and later remain open. Earlier corrections require reopening; use the actual effective date supported by source evidence.` : "There is no historical posting freeze for this company."}</p>
-      <p>Applies to internal ledger entries, schedule revisions, contract creation, shadow history imports and standalone openings, payments, returns, attachment and voids. Ledger policy changes require reopening all dates.</p>
-      <p className={styles.warning}>This is not an official financial period close. The existing financial system stays authoritative; normal Active Accounts uploads and evidence/reconciliation reviews are not frozen. A frozen period does not certify historical balances, match payment totals, or lock external systems.</p>
+      <p>{cutoff ? `New internal postings dated ${addDays(cutoff, 1)} and later remain open. Earlier corrections require reopening; use the actual effective date supported by source evidence.` : "There is no historical posting freeze for this company."}</p>
+      <p>Applies to internal ledger entries, schedule revisions, contract creation, ledger history imports and standalone openings, payments, returns, attachment and voids. Ledger policy changes require reopening all dates.</p>
+      <p className={styles.warning}>Internal posting freeze only. Imports and reconciliation reviews remain open; balances, payment totals and external systems are unaffected.</p>
     </section>
     <section className={styles.panel}>
       <h2>Change posting freeze</h2>
@@ -49,7 +49,7 @@ export function PeriodControlScreen({ data }: { data: Data }) {
         </div>
         <label>Reason<textarea maxLength={1000} minLength={5} required value={reason} onChange={event => setReason(event.target.value)} /></label>
         <label>Reviewed evidence reference {action === "REOPEN" ? "(optional)" : ""}<input maxLength={1000} minLength={action === "FREEZE" ? 5 : undefined} required={action === "FREEZE"} value={evidence} placeholder="Close review, bank/deposit comparison, source report reference" onChange={event => setEvidence(event.target.value)} /></label>
-        <label><input type="checkbox" required checked={confirmed} onChange={event => setConfirmed(event.target.checked)} /> {action === "FREEZE" ? "I reviewed the shadow posting history through this date and understand which entries will be blocked." : "I reviewed why the dates must reopen and understand that existing review evidence may become stale."}</label>
+        <label><input type="checkbox" required checked={confirmed} onChange={event => setConfirmed(event.target.checked)} /> {action === "FREEZE" ? "I reviewed the internal posting history through this date and understand which entries will be blocked." : "I reviewed why the dates must reopen and understand that existing review evidence may become stale."}</label>
         <div className={styles.actions}><button className={styles.primary} type="submit" disabled={busy || !confirmed}>{busy ? "Saving…" : action === "FREEZE" ? "Freeze posting dates" : "Reopen posting dates"}</button></div>
       </form>
       {feedback ? <p role="status">{feedback}</p> : null}

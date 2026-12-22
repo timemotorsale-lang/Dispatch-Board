@@ -21,7 +21,7 @@ export function PostingEvidenceControl({ accountId, kind, recordId, evidence, ca
     <p>Posted {formatDay(evidence.postedDate)} · Reference: {evidence.reference} · Verified {formatWhen(evidence.verifiedAt)}</p>
     <p>{evidence.note}</p>
   </details>;
-  if (!canVerify) return <p className={styles.muted}>Waiting for manager to verify in the source system.</p>;
+  if (!canVerify) return <p className={styles.muted}>Awaiting manager verification.</p>;
   const approve = status === "APPROVED" && (kind === "extension" || kind === "adjustment");
   return <details className={styles.paymentCancel}><summary>{buttonLabel ?? (review ? "Record source review" : approve ? "Confirm actual source posting" : "Record posting evidence")}</summary>
     {feedback}
@@ -30,7 +30,7 @@ export function PostingEvidenceControl({ accountId, kind, recordId, evidence, ca
       <label>Source reference<input name="reference" required maxLength={150} placeholder="Transaction or record reference" /></label>
       <label className={styles.wide}>What did you verify?<input name="note" required minLength={5} maxLength={1000} placeholder="Describe the matching entry or record" /></label>
       <label className={styles.wide}><input type="checkbox" name="verified" value="true" required /> I checked the actual entry in the source system.</label>
-      <p className={`${styles.wide} ${styles.muted}`}>{review ? "This records your review, not an import match. Resolve the discrepancy in reconciliation using authoritative evidence." : "Do not post twice. This saves evidence only; it does not post a transaction or change the balance."}</p>
+      <p className={`${styles.wide} ${styles.muted}`}>{review ? "Review only. Resolve discrepancies in Reconciliation." : "Verification only; no transaction or balance change. Do not post twice."}</p>
       <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy}>{review ? "Save review" : "Save verification"}</button></div>
     </form>
   </details>;
@@ -46,7 +46,7 @@ export function PostingQueue({ data }: { data: QueueData }) {
   const openCount = data.rows.filter(open).length;
   return <section className={styles.panel} aria-labelledby="posting-queue-heading">
     <h2 id="posting-queue-heading">source posting verification</h2>
-    <p className={styles.muted}>Review actual entries in the source system. These records are separate from shadow ledger reconciliation and cannot authorize cutover.</p>
+    <p className={styles.muted}>Verify entries in the financial system. Verification does not post transactions or change financial authority.</p>
     <div className={styles.paymentSheets} role="group" aria-label="Posting verification filter">
       {([["open", `Open / import exceptions (${openCount})`], ["reviewed", "Reviewed"], ["all", "All records"]] as const).map(([key, title]) => <button type="button" key={key} aria-pressed={filter === key} className={filter === key ? styles.chipOn : undefined} onClick={() => { setFilter(key); setLimit(25); }}>{title}</button>)}
     </div>

@@ -39,9 +39,9 @@ describe("DealerCenter posting evidence", () => {
     const props = { accountId: "a", kind: "chargeoff" as const, recordId: "c", status: "APPROVED" };
     const approved = renderToStaticMarkup(<PostingEvidenceControl {...props} canVerify />);
     expect(approved).toContain("Source reference");
-    expect(approved).toContain("does not post a transaction");
+    expect(approved).toContain("no transaction or balance change");
     const collector = renderToStaticMarkup(<PostingEvidenceControl {...props} canVerify={false} />);
-    expect(collector).toContain("Waiting for manager");
+    expect(collector).toContain("Awaiting manager verification");
     expect(collector).not.toContain("Save verification");
     const saved = renderToStaticMarkup(<PostingEvidenceControl {...props} canVerify evidence={{ ...evidence, verifiedAt: "2026-12-20T12:00:00Z", verifiedBy: "m" }} />);
     expect(saved).toContain("DC-123");

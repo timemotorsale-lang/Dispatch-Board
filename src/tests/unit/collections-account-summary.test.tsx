@@ -5,6 +5,7 @@ import { MoneyPanel } from "@/features/collections/ui/account-workspace";
 import { ACCOUNT_GROUPS, ACCOUNT_VIEWS, accountGroupFor, financialDocumentSheetFrom, guidanceDestination, SECTION_SHEETS, PAYMENT_SHEETS } from "@/features/collections/ui/account-views";
 import { AccountPaymentEvidence, AccountPaymentPerformance } from "@/features/collections/ui/account-payment-evidence";
 import { FinancialDocumentsScreen } from "@/features/collections/ui/financial-documents-screen";
+import { ExtensionsAndFeesPanel } from "@/features/collections/ui/upgrades-panels";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 
@@ -22,20 +23,32 @@ describe("Account overview financial context", () => {
   it("labels calculated amounts independently of imported facts and flags ledger exceptions", () => {
     const ledger = { systemOfRecord: "DEALERCENTER", canPost: true, contract: { id: "synthetic" }, state: { asOf: "2026-12-20", totalBalanceCents: 12345, amountDueCents: 2000, pastDueCents: 1000, warnings: ["Review"] } } as unknown as Parameters<typeof ServicingLedgerSummary>[0]["ledger"];
     const html = renderToStaticMarkup(<ServicingLedgerSummary ledger={ledger} onOpen={() => {}} />);
-    for (const text of ["Calculated balance", "$123.45", "$20.00", "$10.00", "parallel review, not payoff", "Ledger exceptions need review"]) expect(html).toContain(text);
+    for (const text of ["Calculated balance", "$123.45", "$20.00", "$10.00", "not a payoff quote", "Ledger exceptions need review"]) expect(html).toContain(text);
     expect(html).not.toMatch(/dealercenter/i);
   });
   it("does not infer current payment status or zero balance from a missing snapshot", () => {
     const html = renderToStaticMarkup(<><AccountSummary d={detail} /><MoneyPanel d={detail} /></>);
     expect(html).toContain("Not reported");
-    expect(html).toContain("No imported account snapshot");
+    expect(html).toContain("No financial report on file");
     expect(html).not.toMatch(/dealercenter/i);
     expect(html).not.toContain("$0.00");
     expect(html).not.toContain(">Current<");
   });
   it("shows reported due, dated status, and future insurance as separate evidence", () => {
     const html = renderToStaticMarkup(<><AccountSummary d={{ ...detail, snapshot: { daysPastDue: 31, amountDueCents: 0, totalBalanceCents: 200000, paymentDueDate: "2026-12-20" }, insurance: { effectiveStatus: "NOT_STARTED" } }} /><MoneyPanel d={{ ...detail, snapshot: { asOfDate: "2026-12-20", lateCents: 0 } }} /></>);
-    for (const value of ["31 days late", "$0.00", "$2,000.00", "Dec 20, 2026", "Not yet effective", "not payoff", "optional balance component"]) expect(html).toContain(value);
+    for (const value of ["31 days late", "$0.00", "$2,000.00", "Dec 20, 2026", "Not yet effective", "not payoff", "Optional balances may show zero when not reported"]) expect(html).toContain(value);
+  });
+  it("uses compact financial instructions while retaining approval thresholds and verification", () => {
+    const base = { feeDefaults: {}, extensions: [], adjustments: [], postingEvidence: {}, canApproveMoney: false };
+    const render = (threshold: number) => renderToStaticMarkup(<ExtensionsAndFeesPanel d={{ ...detail, account: { ...detail.account, id: "synthetic" } }} u={{ ...base, adjustmentApprovalThresholdCents: threshold } as unknown as Parameters<typeof ExtensionsAndFeesPanel>[0]["u"]} />);
+    const all = render(0), threshold = render(2500);
+    expect(all).toContain("Owner approval required.");
+    expect(threshold).toContain("Owner approval required over $25.00.");
+    for (const html of [all, threshold]) {
+      expect(html).toContain("Post authorized entries in the financial system and record verification.");
+      expect(html).toContain("Submit fee");
+      expect(html).not.toMatch(/parallel testing|ask your attorney|authoritative financial system/i);
+    }
   });
   it("shows AutoPay and past due separately, and never infers past due from an imported demand", () => {
     const html = renderToStaticMarkup(<AccountSummary d={{ ...detail, snapshot: { amountDueCents: 40000, daysPastDue: 30, dmsAutopayStatus: "INACTIVE" } }} />);

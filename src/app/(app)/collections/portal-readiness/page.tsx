@@ -15,7 +15,7 @@ export default async function CustomerPortalReadinessPage({ searchParams }: { se
   const page = Number(query?.page);
   const [data, runs] = await Promise.all([getCustomerPortalReadiness(user, { search, accountId, page }), getCustomerPortalRehearsals(user)]);
   const url = (p: number, id?: string) => `/collections/portal-readiness?${new URLSearchParams({ search: data.search, page: String(p), ...(id ? { accountId: id } : {}) })}`;
-  return <CollectionsFrame section="servicing" title="Customer portal readiness" description="Prepare independently verified customer-account identity and contact evidence for a future portal release.">
+  return <CollectionsFrame section="servicing" title="Customer portal readiness" description="Verify customer identity and contact details for portal setup.">
     <p><Link href="/collections/servicing">Back to servicing</Link></p>
     <p className={styles.warning}><strong>Portal locked.</strong> This workspace records manager preparation evidence only. No customer login, invitation, payment, official statement or account access can be activated here.</p>
     <section className={styles.panel}>

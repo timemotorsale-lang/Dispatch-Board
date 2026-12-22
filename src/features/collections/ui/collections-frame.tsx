@@ -5,7 +5,7 @@ import { BarChart3, Wallet, House, Inbox, Library, ListChecks, PhoneCall, Plug, 
 
 import { getCurrentUser } from "@/server/auth/current-user";
 
-import { resolveCollectionsMode, resolveSendingMode } from "../config/flags";
+import { resolveCollectionsMode } from "../config/flags";
 import { hasCollectionsPermission, type CollectionsPermission } from "../config/permissions";
 import styles from "./collections.module.css";
 
@@ -59,7 +59,7 @@ export async function CollectionsFrame({ section, title, description, actions, c
             })}
           </ul>
         </nav>
-        {mode !== "OFF" && hasCollectionsPermission(user, "VIEW") ? <span className={styles.modePill} role="note" title={`SMS: ${resolveSendingMode("SMS")}; email: ${resolveSendingMode("EMAIL")}. External execution and financial cutover remain restricted.`}>{mode === "REVIEW" ? "Manager review" : mode === "PILOT" ? "Staff pilot" : "Staff access"} · parallel testing</span> : null}
+        {mode === "REVIEW" && hasCollectionsPermission(user, "VIEW") ? <span className={styles.modePill} role="note">Manager review</span> : null}
       </div>
       {!embeddedHeader && <header className={styles.pageHeader}>
         <div>

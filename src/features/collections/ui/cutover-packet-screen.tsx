@@ -25,7 +25,7 @@ export function CutoverPacketScreen({ data }: { data: Data }) {
     finally { setBusy(false); }
   }
   return <>
-    <p className={styles.warning}><strong>Financial authority remains with the existing financial system during parallel testing.</strong> Passing these preflight checks is not approval to take payments, send notices, post the GL, or switch systems.</p>
+    <p className={styles.warning}><strong>Official financial record: existing financial system.</strong> Readiness checks do not authorize payment collection, notices, accounting posting or cutover.</p>
     <section className={styles.panel}><h2>Current preflight · {passed}/{data.checks.length} checks passed</h2>
       <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Control</th><th>Current evidence</th><th>Status</th></tr></thead><tbody>{data.checks.map(check => <tr key={check.key}><td><Link href={check.link}>{check.label}</Link></td><td>{check.detail}</td><td><span className={`${styles.badge} ${check.passed ? styles.badgeGood : styles.badgeWarn}`}>{check.passed ? "Checked" : "Needs review"}</span></td></tr>)}</tbody></table></div>
       <p className={styles.muted}>Bank settlement, accounting acceptance, historical notes, provider contracts, public customer access and backup restoration require separate verified evidence and approval. A planning reference is not proof of execution.</p>

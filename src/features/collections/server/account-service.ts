@@ -23,6 +23,8 @@ import { loadCollectionsSettings } from "./settings-store";
 import { listEligibleCollectionsWorkers, syncCollectionTasks, transferOpenCollectionTasks } from "./task-sync";
 import { formatDay } from "../domain/account-ref";
 import { collectQueueBatches } from "./queue-batches";
+import { ACCOUNT_NOTE, appendAccountNote } from "./account-notes";
+import { noteMetadata } from "../domain/account-activity";
 
 type Db = Prisma.TransactionClient;
 
@@ -229,12 +231,12 @@ export async function exportAccountsCsv(actor: AuthenticatedUser | null, query: 
 // Account detail
 // ---------------------------------------------------------------------------
 
-export type TimelineItem = { id: string; at: string; kind: string; title: string; detail?: string; by?: string | null };
+export type TimelineItem = { id: string; at: string; kind: string; title: string; detail?: string; by?: string | null; important?: boolean };
 
 export async function getAccountDetail(actor: AuthenticatedUser | null, accountId: string) {
   const access = await collectionsAccess(actor, "VIEW");
   const account = await findAccount(prisma, access, accountId);
-  const [snapshot, customer, suggestedCustomer, vehicle, flags, contacts, promises, plans, reported, outbound, inbound, insurance, starter, repoCases, letters, events, users, consents, followUp, supplementalDetails] = await Promise.all([
+  const [snapshot, customer, suggestedCustomer, vehicle, flags, contacts, promises, plans, reported, outbound, inbound, insurance, starter, repoCases, letters, events, users, consents, followUp, supplementalDetails, notes, importantNotes] = await Promise.all([
     prisma.collectionAccountSnapshot.findFirst({ where: { accountId }, orderBy: [{ asOfDate: "desc" }, { createdAt: "desc" }] }),
     account.customerId ? prisma.customer.findFirst({ where: { id: account.customerId, organizationId: access.organizationId }, select: { id: true, displayName: true, phoneNumber: true, email: true } }) : null,
     account.suggestedCustomerId && !account.customerId ? prisma.customer.findFirst({ where: { id: account.suggestedCustomerId, organizationId: access.organizationId }, select: { id: true, displayName: true } }) : null,
@@ -250,11 +252,13 @@ export async function getAccountDetail(actor: AuthenticatedUser | null, accountI
     prisma.starterDisableAction.findMany({ where: { accountId }, orderBy: { createdAt: "desc" }, take: 20 }),
     prisma.repossessionCase.findMany({ where: { accountId }, orderBy: { createdAt: "desc" }, include: { letters: true, vendor: { select: { name: true } } } }),
     prisma.collectionLetter.findMany({ where: { accountId }, orderBy: { createdAt: "desc" } }),
-    prisma.collectionAccountEvent.findMany({ where: { accountId, type: { in: ["IMPORT_UPDATED", "IMPORT_CREATED", "STATUS_CHANGE", "TYPE_CHANGE", "TYPE_CONFIRMED", "NOT_IN_LATEST_IMPORT", "CLOSURE_CONFIRMED", "CONTACT_INFO_CHANGE", "CUSTOMER_LINKED", "RETAIL_HANDOFF_LINKED", "STANDALONE_CONTRACT_ATTACHED", "ASSIGNMENT", "NEXT_ACTION"] } }, orderBy: { occurredAt: "desc" }, take: 100 }),
+    prisma.collectionAccountEvent.findMany({ where: { accountId, type: { in: ["IMPORT_UPDATED", "IMPORT_CREATED", "STATUS_CHANGE", "TYPE_CHANGE", "TYPE_CONFIRMED", "NOT_IN_LATEST_IMPORT", "CLOSURE_CONFIRMED", "CONTACT_INFO_CHANGE", "CUSTOMER_LINKED", "RETAIL_HANDOFF_LINKED", "STANDALONE_CONTRACT_ATTACHED", "ASSIGNMENT", "NEXT_ACTION", "NOTE_FOLLOW_UP_LINKED"] } }, orderBy: { occurredAt: "desc" }, take: 100 }),
     prisma.user.findMany({ where: { isActive: true, appointmentLocationAccess: { some: { location: { organizationId: access.organizationId } } } }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
     prisma.contactConsent.findMany({ where: { accountId, organizationId: access.organizationId }, orderBy: [{ recordedAt: "desc" }, { id: "desc" }] }),
     prisma.collectionTaskLink.findFirst({ where: { organizationId: access.organizationId, accountId, reason: "SCHEDULED_FOLLOW_UP", status: "OPEN" }, select: { task: { select: { id: true, status: true, dueAt: true, assignedUserId: true } } } }),
-    prisma.collectionAccountEvent.findFirst({ where: { accountId, organizationId: access.organizationId, type: "SUPPLEMENTAL_DETAILS_IMPORTED" }, orderBy: [{ occurredAt: "desc" }, { id: "desc" }], select: { after: true } })
+    prisma.collectionAccountEvent.findFirst({ where: { accountId, organizationId: access.organizationId, type: "SUPPLEMENTAL_DETAILS_IMPORTED" }, orderBy: [{ occurredAt: "desc" }, { id: "desc" }], select: { after: true } }),
+    prisma.collectionAccountEvent.findMany({ where: { accountId, organizationId: access.organizationId, type: ACCOUNT_NOTE }, orderBy: [{ occurredAt: "desc" }, { id: "desc" }], take: 100 }),
+    prisma.collectionAccountEvent.findMany({ where: { accountId, organizationId: access.organizationId, type: ACCOUNT_NOTE, after: { path: ["important"], equals: true } }, orderBy: [{ occurredAt: "desc" }, { id: "desc" }], take: 3 })
   ]);
   const eligibleOwners = access.role === "ADMIN" || followUp
     ? await listEligibleCollectionsWorkers(prisma, access.organizationId, new Date(), access.role === "ADMIN" ? undefined : [followUp!.task.assignedUserId])
@@ -262,7 +266,11 @@ export async function getAccountDetail(actor: AuthenticatedUser | null, accountI
   const names = new Map(users.map(user => [user.id, user.name]));
   const who = (id: string | null | undefined) => (id ? names.get(id) ?? "Staff" : "System");
   const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+  const importantCorrections = importantNotes.length ? await prisma.collectionAccountEvent.findMany({ where: { accountId, organizationId: access.organizationId, type: ACCOUNT_NOTE, OR: importantNotes.map(n => ({ after: { path: ["correctionOf"], equals: n.id } })) }, select: { after: true } }) : [];
+  const correctedImportantIds = new Set(importantCorrections.map(n => noteMetadata(n.after).correctionOf));
+  const noteItem = (n: typeof notes[number]): TimelineItem => ({ id: n.id, at: n.occurredAt.toISOString(), kind: "note", title: noteMetadata(n.after).correctionOf ? "Note correction" : "Internal note", detail: n.reason, by: who(n.userId), important: noteMetadata(n.after).important });
   const timeline: TimelineItem[] = [
+    ...notes.map(noteItem),
     ...contacts.map(c => ({ id: c.id, at: c.occurredAt.toISOString(), kind: "contact", title: `${c.channel.replaceAll("_", " ").toLowerCase()}: ${c.outcome.replaceAll("_", " ").toLowerCase()}`, detail: [c.contactPoint, c.notes].filter(Boolean).join(" · ") || undefined, by: who(c.userId) })),
     ...promises.map(p => ({ id: p.id, at: p.createdAt.toISOString(), kind: "promise", title: `Promise ${money(p.promisedAmountCents)} on ${formatDay(toYmd(p.promisedDate))} (${p.status.toLowerCase().replaceAll("_", " ")})`, detail: p.source === "IMPORTED_FROM_DMS" ? "Imported from source data" : p.resolutionNote ?? undefined, by: who(p.takenByUserId) })),
     ...plans.map(p => ({ id: p.id, at: p.createdAt.toISOString(), kind: "plan", title: `Payment plan ${money(p.totalCatchUpCents)} in ${p.installments.length} payments (${p.status.toLowerCase()})`, detail: p.reason, by: who(p.createdByUserId) })),
@@ -314,11 +322,13 @@ export async function getAccountDetail(actor: AuthenticatedUser | null, accountI
     repoCases: repoCases.map(r => ({ id: r.id, status: r.status, vendorName: r.vendor?.name ?? null, taskId: r.taskId, inventoryTaskId: r.inventoryTaskId, storageFeeCents: r.storageFeeCents, repoFeeCents: r.repoFeeCents, personalPropertyNotes: r.personalPropertyNotes, outcomeAt: r.outcomeAt?.toISOString() ?? null, storageLocation: r.storageLocation, assignedAt: r.assignedAt?.toISOString() ?? null, recoveredAt: r.recoveredAt?.toISOString() ?? null, outcomeNotes: r.outcomeNotes, letters: r.letters.map(l => ({ id: l.id, templateKey: l.templateKey, sentAt: l.sentAt?.toISOString() ?? null, sentMethod: l.sentMethod, certifiedTrackingNumber: l.certifiedTrackingNumber, isDraftWording: l.isDraftWording })) })),
     consents: consents.map(c => ({ id: c.id, channel: c.channel, address: c.address, status: c.status, source: c.source, evidence: c.evidence, recordedByUserId: c.recordedByUserId, recordedByName: who(c.recordedByUserId), recordedAt: c.recordedAt.toISOString() })),
     timeline,
+    importantNotes: importantNotes.map(n => ({ ...noteItem(n), corrected: correctedImportantIds.has(n.id) })),
     assignedCollectorName: account.assignedCollectorUserId ? who(account.assignedCollectorUserId) : null,
     followUpTask: followUp ? { id: followUp.task.id, status: followUp.task.status, dueAt: followUp.task.dueAt.toISOString(), assignedUserName: who(followUp.task.assignedUserId), ownerEligible: eligibleOwners.some(u => u.id === followUp.task.assignedUserId) } : null,
     collectors: access.role === "ADMIN" ? eligibleOwners.map(({ id, name }) => ({ id, name })) : [],
     permissions: {
       isAdmin: access.role === "ADMIN",
+      canLogActivity: hasCollectionsPermission(access.actor, "LOG_ACTIVITY"),
       canClaim: hasCollectionsPermission(access.actor, "LOG_ACTIVITY") && !account.assignedCollectorUserId && !account.archivedAt && !account.closedStatus &&
         !routineWorkReviewReason({ status: account.status, activeFlags: flags.filter(f => !f.clearedAt).map(f => f.type), missingFromImport: Boolean(account.missingFromImportAt) }),
       canClearFlag: hasCollectionsPermission(access.actor, "CLEAR_FLAG"),
@@ -372,7 +382,7 @@ export async function logContact(db: Db, access: CollectionsAccess, accountId: s
 export async function accountAction(actor: AuthenticatedUser | null, accountId: string, input: Record<string, unknown>): Promise<ActionResult> {
   const action = text(input.action, 50);
   const permission = ({
-    LOG_CONTACT: "LOG_ACTIVITY", SET_FLAG: "SET_FLAG", CLEAR_FLAG: "CLEAR_FLAG", CHANGE_TYPE: "CHANGE_ACCOUNT_TYPE", EDIT_CONTACT: "LOG_ACTIVITY",
+    LOG_CONTACT: "LOG_ACTIVITY", ADD_ACCOUNT_NOTE: "LOG_ACTIVITY", SET_FLAG: "SET_FLAG", CLEAR_FLAG: "CLEAR_FLAG", CHANGE_TYPE: "CHANGE_ACCOUNT_TYPE", EDIT_CONTACT: "LOG_ACTIVITY",
     LINK_CUSTOMER: "IMPORT", LINK_VEHICLE: "LOG_ACTIVITY", CONFIRM_MISSING: "IMPORT", ASSIGN_COLLECTOR: "EDIT_SETTINGS", CLAIM_ACCOUNT: "LOG_ACTIVITY", SET_NEXT_ACTION: "LOG_ACTIVITY"
   } as const)[action as "LOG_CONTACT"];
   if (!permission) throw new CollectionsError("Unknown action.");
@@ -384,6 +394,10 @@ export async function accountAction(actor: AuthenticatedUser | null, accountId: 
     const syncScheduled = async () => syncCollectionTasks(tx, access.organizationId, await loadCollectionsSettings(access.organizationId, tx), { accountIds: [accountId], fallbackUserId: access.actor.id, scheduledOnly: true });
 
     switch (action) {
+      case "ADD_ACCOUNT_NOTE": {
+        const note = await appendAccountNote(tx, access, accountId, input);
+        return { ok: true, message: "Note saved.", noteId: note.id };
+      }
       case "LOG_CONTACT": {
         const attempt = await logContact(tx, access, accountId, input);
         return { ok: true, message: "Contact logged.", contactId: attempt.id };
@@ -409,6 +423,8 @@ export async function accountAction(actor: AuthenticatedUser | null, accountId: 
         catch (error) { throw new CollectionsError(error instanceof Error ? error.message : "Choose a valid follow-up date."); }
         const previous = account.nextActionAt?.toISOString() ?? null;
         const next = when?.toISOString() ?? null;
+        const noteId = input.noteId === undefined ? null : text(input.noteId, 200);
+        if (input.noteId !== undefined && (!noteId || !when || !await tx.collectionAccountEvent.findFirst({ where: { id: noteId, organizationId: access.organizationId, accountId, type: ACCOUNT_NOTE }, select: { id: true } }))) throw new CollectionsError("The follow-up note is not available on this account.", 404);
         if ("expectedNextActionAt" in input && input.expectedNextActionAt !== previous && previous !== next) {
           throw new CollectionsError("Another staff member changed the follow-up. Reopen the account and try again.", 409);
         }
@@ -424,11 +440,14 @@ export async function accountAction(actor: AuthenticatedUser | null, accountId: 
         if (previous !== next) {
           const reason = when ? `Follow-up ${previous ? "rescheduled" : "scheduled"} for ${formatDay(chicagoToday(when))}.` : input.resolution === "COMPLETE" ? "Follow-up marked complete." : "Scheduled follow-up removed.";
           await tx.collectionAccount.update({ where: { id: accountId }, data: { nextActionAt: when, version: { increment: 1 } } });
-          await event("NEXT_ACTION", { nextActionAt: account.nextActionAt }, { nextActionAt: when }, reason);
+          await event("NEXT_ACTION", { nextActionAt: account.nextActionAt }, { nextActionAt: when, ...(noteId ? { noteId } : {}) }, reason);
         }
         await syncScheduled();
         const saved = await tx.collectionAccount.findUniqueOrThrow({ where: { id: accountId }, select: { nextActionAt: true } });
         const linked = await tx.collectionTaskLink.findFirst({ where: { organizationId: access.organizationId, accountId, reason: "SCHEDULED_FOLLOW_UP", status: "OPEN", task: { status: { not: "COMPLETED" } } }, select: { taskId: true } });
+        if (noteId && saved.nextActionAt && !await tx.collectionAccountEvent.findFirst({ where: { organizationId: access.organizationId, accountId, type: "NOTE_FOLLOW_UP_LINKED", AND: [{ after: { path: ["noteId"], equals: noteId } }, { after: { path: ["nextActionAt"], equals: saved.nextActionAt.toISOString() } }, { after: { path: ["taskId"], equals: linked?.taskId ?? "" } }] }, select: { id: true } })) {
+          await event("NOTE_FOLLOW_UP_LINKED", null, { noteId, nextActionAt: saved.nextActionAt, taskId: linked?.taskId ?? "" }, `Follow-up linked to an internal note for ${formatDay(chicagoToday(saved.nextActionAt))}.`);
+        }
         return { ok: true, message: saved.nextActionAt ? linked ? "Follow-up saved and linked to the Dispatch Board." : "Follow-up date saved. No active reminder; review the account status and assign an eligible Collections owner." : when ? "The previous reminder was already completed on the board. Schedule another follow-up if needed." : input.resolution === "COMPLETE" ? "Follow-up completed." : "Follow-up cleared.", nextActionAt: saved.nextActionAt?.toISOString() ?? null, taskId: linked?.taskId ?? null };
       }
       case "SET_FLAG": {

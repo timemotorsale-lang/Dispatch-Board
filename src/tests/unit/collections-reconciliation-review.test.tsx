@@ -15,7 +15,7 @@ const source: ReconciliationSource = {
 const base = { accountId: "a", externalAccountId: "external-a", refs: "Deal 10", name: "Test customer", asOfDate: today, status: "DIFFERENT" as const, compared: [{ field: "totalBalance" as const, dms: 15000, module: 10000, difference: 5000 }], causes: ["Evidence missing"], note: null, source };
 const review: SavedReconciliationReview = { id: "review-1", version: 1, ...parseReconciliationReview(details, today), comparisonKey: reconciliationComparisonKey(base), source, status: base.status, compared: base.compared, causes: base.causes, previousReviewId: null, reviewerName: "Test manager", recordedAt: "2026-12-20T12:00:00Z" };
 const data: Awaited<ReturnType<typeof getReconciliation>> = {
-  today, systemOfRecord: "DEALERCENTER", asOfDate: today, fresh: true, counts: { all: 1, matched: 0, different: 1, noContract: 0 }, matchRatePercent: 0,
+  today, systemOfRecord: "DEALERCENTER", asOfDate: today, evidenceFingerprint: null, fresh: true, counts: { all: 1, matched: 0, different: 1, noContract: 0 }, matchRatePercent: 0,
   rows: [{ ...base, comparisonKey: review.comparisonKey, reviewHistory: [review], reviewStale: false }], filter: "REVIEWS", pagination: { page: 1, total: 51, totalPages: 2 }, history: [],
   gate: { daysCovered: 0, daysNeeded: 52, days: [], unexplainedAccounts: 1, missingProvenance: 0, met: false, lockedInRelease1: true }, canAct: true
 };
@@ -57,7 +57,7 @@ describe("Controlled reconciliation exception reviews", () => {
     expect(html).toContain("Numerically matched");
     expect(html).toContain("1 ledger entry(s) without recorded source provenance");
     expect(html).toContain("1 missing transaction provenance");
-    expect(html).toContain("Not ready yet.");
+    expect(html).toContain("Evidence incomplete.");
   });
 
   it("keeps the exact evidence, open difference, and review controls visible without claiming a waiver", () => {
@@ -66,7 +66,7 @@ describe("Controlled reconciliation exception reviews", () => {
     expect(html).toContain("DC-101");
     expect(html).toContain("Synthetic report.csv");
     expect(html).toContain("DMS less app: $50.00");
-    expect(html).toContain("Not ready yet.");
+    expect(html).toContain("Evidence incomplete.");
     expect(html).toContain("Save review");
     expect(html).not.toContain("Save verified resolution");
     expect(html).toContain("Page 1 of 2 (51 accounts)");

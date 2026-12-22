@@ -37,7 +37,8 @@ export function MessagesPanel({ d, part }: { d: AccountDetail; part: "message" |
       {feedback}
       {part === "message" ? <>
       {preview?.sendingMode === "OFF" ? <p className={styles.muted}>Sending is off. Messages are not delivered.</p> : null}
-      {preview?.sendingMode === "DRY_RUN" || !preview ? <p className={styles.muted}>Test mode: messages are saved as &quot;dry run&quot; and nothing is actually sent until sending is turned on.</p> : null}
+      {preview?.sendingMode === "DRY_RUN" ? <p className={styles.muted}>Messages are saved without delivery.</p> : null}
+      {!preview && <p className={styles.muted}>Preview to confirm delivery availability.</p>}
       {optedOut ? <p className={styles.warning}>Consent for this recipient was withdrawn. A manager must record new customer consent on the Consent sheet before sending again.</p> : null}
       <p className={styles.muted}>Recipient: {channel === "SMS" ? d.account.primaryPhone || "No Collections phone on file" : d.account.primaryEmail || "No Collections email on file"}. {(!(channel === "SMS" ? d.account.primaryPhone : d.account.primaryEmail) && d.customer) ? "Confirm the linked CRM details in Flags and details before sending." : null}</p>
       <div className={styles.form}>
@@ -51,7 +52,7 @@ export function MessagesPanel({ d, part }: { d: AccountDetail; part: "message" |
         <div className={`${styles.actions} ${styles.wide}`}>
           <button type="button" onClick={() => void showPreview()} disabled={busy}>Preview</button>
           <button type="button" className={styles.primary} disabled={busy || !preview || !preview.allowed || preview.expectedRecipient !== recipient(channel)} onClick={() => void run("SEND_MESSAGE", { ...values, body: body || preview?.body, expectedRecipient: preview?.expectedRecipient, requestKey: preview?.requestKey }, () => { setPreview(null); setBody(""); })}>
-            {preview?.sendingMode === "LIVE" ? "Send" : preview?.sendingMode === "OFF" ? "Save blocked attempt" : "Save (dry run)"}
+            {!preview ? "Send message" : preview.sendingMode === "LIVE" ? "Send" : preview.sendingMode === "OFF" ? "Save blocked attempt" : "Save without delivery"}
           </button>
         </div>
       </div>

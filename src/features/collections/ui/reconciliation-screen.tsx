@@ -29,8 +29,8 @@ export function ReconciliationScreen({ data }: { data: Data }) {
   return (
     <>
       <section className={styles.panel} aria-labelledby="sor-h">
-        <h2 id="sor-h">Official record: {data.systemOfRecord === "DEALERCENTER" ? "Existing financial system" : "Collections ledger"} (locked in Release 1)</h2>
-        <p>This screen checks the app&apos;s own shadow ledger against the source report, account by account. It never updates the source system or what anyone owes.</p>
+        <h2 id="sor-h">Official record: {data.systemOfRecord === "DEALERCENTER" ? "Existing financial system" : "Collections ledger"}</h2>
+        <p>Compare the servicing ledger with the financial report. Reconciliation does not change balances.</p>
         <div className={styles.tiles}>
           <div className={styles.tile}><span>Latest report match rate</span><strong>{data.matchRatePercent === null ? "-" : `${data.matchRatePercent}%`}</strong></div>
           <div className={styles.tile}><span>Numerically matched</span><strong>{data.counts.matched}</strong></div>
@@ -39,7 +39,7 @@ export function ReconciliationScreen({ data }: { data: Data }) {
         </div>
         <p className={data.gate.met ? styles.notice : styles.muted}>
           <strong>Switch-over check:</strong> {data.gate.daysCovered} of {data.gate.daysNeeded} days with verified reconciliation; {data.gate.unexplainedAccounts} account(s) without a ready match in the latest report; {data.counts.noContract} missing contract or import; {data.gate.missingProvenance} missing transaction provenance.
-          {data.gate.met ? " Ready, but switching the official record stays locked in Release 1." : " Not ready yet."}
+          {data.gate.met ? " Evidence complete; financial authority unchanged." : " Evidence incomplete."}
         </p>
         {error ? <p className={styles.error} role="alert">{error}</p> : null}
         {message ? <p className={styles.notice} role="status">{message}</p> : null}
@@ -161,7 +161,7 @@ function HistoryImport({ onDone, post, busy }: { onDone: () => void; post: (b: R
 
   return (
     <section className={styles.panel} aria-labelledby="mig-h">
-      <h2 id="mig-h">Load source history into the shadow ledger</h2>
+      <h2 id="mig-h">Import transaction history</h2>
       <ol>
         <li><strong>Contracts file:</strong> payment amount, frequency, number of payments, first due date (plus APR and amount financed for simple interest).</li>
         <li><strong>Either</strong> the <strong>payment history</strong> file, <strong>or</strong> start every account from today&apos;s Imported balance (opening balances).</li>

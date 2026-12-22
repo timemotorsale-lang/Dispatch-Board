@@ -36,7 +36,7 @@ export function CommandHistoryScreen({ data }: { data: CommandHistoryData }) {
             <td className={styles.num}>{count(r.approved.count)}{r.approved.issues ? <><br/><span className={styles.badgeWarn}>{count(r.approved.issues)} review</span></> : null}</td><td className={styles.num}>{formatCents(r.approved.cents)}</td>
             <td className={styles.num}>{count(r.recovery.count)}{r.recovery.issues ? <><br/><span className={styles.badgeWarn}>{count(r.recovery.issues)} review</span></> : null}</td><td className={styles.num}>{formatCents(r.recovery.cents)}</td></tr>)}</tbody>
         </table></div>}
-        <p className={styles.muted}>Internal repo sale recording month, charge-off approval month and reported recovery receipt month. A dash indicates no usable record amount, not a confirmed zero. These groups may overlap: do not sum them as realized losses or settled cash. The existing financial system remains authoritative during parallel testing.</p>
+        <p className={styles.muted}>By sale recording, charge-off approval or reported recovery month. A dash means unavailable. Overlapping totals are not realized losses or settled cash.</p>
       </div>
     </section>}
     <section className={`${styles.card2} ${styles.span2}`} aria-labelledby="command-risk-coverage">

@@ -92,8 +92,8 @@ function Thread({ inbox }: { inbox: Inbox }) {
             {inbox.templateKeys.map(k => <option key={k} value={k}>{label(k)}</option>)}
           </select></label>
           <label className={styles.wide}>Reply<textarea rows={3} value={body} onChange={e => { requestRef.current = null; setBody(e.target.value); }} placeholder={templateKey ? "Leave empty to send the template" : "Type a reply"} /></label>
-          <p className={`${styles.muted} ${styles.wide}`}>{inbox.sendingMode === "LIVE" ? "Replies are sent for real." : "Test mode: replies are saved as dry runs and not actually sent."} Every reply is checked against the send rules first.</p>
-          <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy || (!body && !templateKey)}>{inbox.sendingMode === "LIVE" ? "Send reply" : "Save reply (dry run)"}</button></div>
+          <p className={`${styles.muted} ${styles.wide}`}>{inbox.sendingMode === "LIVE" ? "Replies are delivered." : inbox.sendingMode === "OFF" ? "Sending is disabled." : "Replies are saved without delivery."} Every reply is checked against the send rules first.</p>
+          <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy || (!body && !templateKey)}>{inbox.sendingMode === "LIVE" ? "Send reply" : inbox.sendingMode === "OFF" ? "Save blocked attempt" : "Save reply without delivery"}</button></div>
         </form>
       ) : selected.accountId ? <p className={`${styles.warning} ${styles.composer}`}>This conversation&apos;s number does not match the current account phone. Review the account contact details before starting a new message.</p> : <p className={`${styles.muted} ${styles.composer}`}>This number isn&apos;t linked to an account. Add it as the phone number on the right account to reply from there.</p>}
     </>

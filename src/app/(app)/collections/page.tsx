@@ -36,7 +36,7 @@ export default async function CollectionsHomePage({ searchParams }: { searchPara
         return <CommandOverview data={data} home={home} sheet={sheet} canReport={canReport} paymentSummary={paymentSummary} riskSummary={riskSummary} detail={value("detail")} page={value("page")} />;
       })();
   return (
-    <CollectionsFrame compact section="home" title="Collections Command Center" description="Collections operations · independent servicing in parallel" actions={<><Link href="/collections/queue?tab=WORK" className={`${styles.button} ${styles.primary}`}>Start working</Link>{hasCollectionsPermission(user, "IMPORT") && <Link href="/collections/import" className={styles.button}>Import</Link>}</>}>
+    <CollectionsFrame compact section="home" title="Collections Command Center" actions={<><Link href="/collections/queue?tab=WORK" className={`${styles.button} ${styles.primary}`}>Start working</Link>{hasCollectionsPermission(user, "IMPORT") && <Link href="/collections/import" className={styles.button}>Import</Link>}</>}>
       <CommandNavigation sheet={sheet} canReport={canReport} period={value("period")} from={value("from")} to={value("to")} />
       {canReport && (sheet === "overview" || sheet === "payments" || (sheet === "performance" && hasCollectionsPermission(user, "EDIT_SETTINGS"))) && <div className={styles.actions}>
         {sheet !== "performance" && <Link className={styles.button} href="/collections/forecast">Payment forecasts</Link>}

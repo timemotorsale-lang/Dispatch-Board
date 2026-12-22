@@ -39,7 +39,7 @@ export function CommandFinancialScreen({ data }: { data: Data }) {
 }
 function Payments({ data }: { data: Extract<Data, { sheet: "payments" }> }) {
   return <>
-    <p className={styles.muted} style={{ margin: "6px 0" }}>The existing financial system remains authoritative during parallel testing. These separate evidence registers may overlap; do not add them together. Imported transaction history is not proof of complete coverage or settlement.</p>
+    <p className={styles.muted} style={{ margin: "6px 0" }}>Registers may overlap; do not combine totals. Imported activity does not verify full coverage or settlement.</p>
     <section className={styles.card2} aria-labelledby="payment-evidence-h" style={{ marginBottom: 12 }}>
       <div className={styles.cardHead}><h2 id="payment-evidence-h">Payment activity by evidence</h2>{!data.range.error && <CommandExportActions sheet="payments" table="summary" filters={{ ...exportFilters(data), detail: "all" }} label="All evidence summary" />}</div>
       <div className={styles.tableWrap}><table className={styles.table}>
@@ -61,7 +61,7 @@ function Payments({ data }: { data: Extract<Data, { sheet: "payments" }> }) {
       <div className={styles.cardBody}><PageControls data={data} /></div>
     </section>
     <section className={styles.card2} style={{ marginTop: 12 }} aria-labelledby="payment-support-h"><div className={styles.cardHead}><h2 id="payment-support-h">Verification & supporting workspaces</h2></div><div className={styles.cardBody}>
-      <div className={styles.actions}><Link className={styles.button} href="/collections/reconciliation?sheet=postings">Posting verification</Link>{data.isAdmin && <><Link className={styles.button} href={`/collections/daily-close?date=${data.range.to}`}>Shadow daily close</Link><Link className={styles.button} href={`/collections/standalone-close?date=${data.range.to}`}>Standalone cash register</Link><Link className={styles.button} href="/collections/settlement">Deposit reconciliation</Link></>}</div>
+      <div className={styles.actions}><Link className={styles.button} href="/collections/reconciliation?sheet=postings">Posting verification</Link>{data.isAdmin && <><Link className={styles.button} href={`/collections/daily-close?date=${data.range.to}`}>Daily close review</Link><Link className={styles.button} href={`/collections/standalone-close?date=${data.range.to}`}>Standalone cash register</Link><Link className={styles.button} href="/collections/settlement">Deposit reconciliation</Link></>}</div>
       <small>Standalone cash is intentionally separate. Accurate allocation reporting and scheduled-versus-actual collection rates require validated original payment history and schedules; no totals are fabricated from balance snapshots.</small>
     </div></section>
   </>;
