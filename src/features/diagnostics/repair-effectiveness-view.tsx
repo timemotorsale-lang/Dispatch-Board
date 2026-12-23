@@ -12,7 +12,7 @@ function Bar({ count, total, name, tone="amber" }: {count:number;total:number;na
 export function RepairEffectivenessView({model}:{model:Model}) {
   const {filters, locations} = model;
   return <main className={styles.workspace}>
-    <header className={styles.header}><div><h1>Repair effectiveness</h1><p>Comeback monitoring &amp; quality control</p></div><nav><Link href="/diagnostics">Diagnostics</Link><Link href="/vehicles/comebacks">Comeback register</Link></nav></header>
+    <header className={styles.header}><div><h1>Repair effectiveness</h1><p>Comeback monitoring &amp; quality control</p></div><nav><Link href="/diagnostics">Diagnostics</Link><Link href="/vehicles/comebacks">Comeback register</Link><Link href="/diagnostics/repair-cost">Repair costs</Link></nav></header>
     <form className={styles.filters} action="/diagnostics/repair-effectiveness" method="get">
       <label>Period<select name="days" defaultValue={filters.days}><option value="90">90 days</option><option value="180">180 days</option><option value="365">365 days</option></select></label>
       <label>Repair type<select name="origin" defaultValue={filters.origin}><option value="CUSTOMER_REPAIR">Customer repairs</option><option value="INVENTORY_RECON">Inventory recon</option></select></label>

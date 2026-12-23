@@ -28,6 +28,7 @@ test("repair knowledge navigation, real empty history, mobile layout and authori
     await check(page.getByText("Possible repeat orders")).toBeVisible();
     await page.screenshot({ path: test.info().outputPath("repair-knowledge-mobile.png"), fullPage: true });
     await page.getByRole("link", { name: "Back to case" }).click();
+    await check(page).toHaveURL(/\/diagnostics\/cases\/syn-nhtsa-case$/);
     await check(page.getByRole("link", { name: "Repair knowledge", exact: true })).toBeVisible();
     await context.clearCookies();
     await context.addCookies([{ name: "dispatch-board-session", value: fixture.collectorToken, url: origin }]);
