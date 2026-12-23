@@ -1,5 +1,7 @@
 "use client";
 
+import { RepairResearchPanel } from "./repair-research-panel";
+
 import { compactPurchaseContact } from "@/lib/compact-purchase-contact";
 import { formatMoneyCents } from "@/lib/recon-budget";
 import { ReconBudgetCalculator } from "./recon-budget-calculator";
@@ -1357,6 +1359,8 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
     </header>}
 
     <Notice value={notice.includes("PARTS_MANAGE") && notice.includes("CAPABILITY_REQUIRED") ? "Ask someone with parts access at this store to review the saved records and finish this entry. You can enter a different part below." : partsRolloutDenied(notice) ? "A parts step is paused. Check Finish saving parts below for the next action." : notice} />
+
+    {!compactStage && <RepairResearchPanel repairOrderId={selectedOrder?.id} />}
 
     {taskLayout && <div className={compactStyles.taskNav} aria-label="Parts tasks" role="group">
       <button type="button" disabled={busy || quoteBusy} className="button button-secondary" aria-pressed={partsTask === "needed"} onClick={() => { setNeededOpened(true); setPartsTask("needed"); }}>Needed parts</button>

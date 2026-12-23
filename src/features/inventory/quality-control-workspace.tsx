@@ -1,5 +1,7 @@
 "use client";
 
+import { RepairResearchPanel } from "./repair-research-panel";
+
 import { FINAL_REPAIR_QC_RECOMMENDATION_LABEL, hasCurrentRepairQcPass, readFinalRepairQcRecommendation } from "@/lib/final-repair-qc";
 import { frontlineQcSections, frontlineQcItems, type FrontlineResult } from "@/lib/courtesy-vehicle-check";
 
@@ -273,7 +275,7 @@ function scorecardRows(jobs: Array<{ order: Order; job: Job }>) {
   return [...byTech.entries()].map(([name, row]) => ({ name, ...row }));
 }
 
-export function QualityControlWorkspace({ initial, initialRepairOrderId, returnLabel, returnTo, reviewOrderId }: { initial: Model; initialRepairOrderId?: string; returnLabel?: string; returnTo?: string; reviewOrderId?: string }) {
+export function QualityControlWorkspace({ initial, initialRepairOrderId, returnLabel, returnTo, reviewOrderId, showResearch = true }: { initial: Model; initialRepairOrderId?: string; returnLabel?: string; returnTo?: string; reviewOrderId?: string; showResearch?: boolean }) {
   const initialOrder = initial.repairOrders.find((order) => order.id === initialRepairOrderId) ?? initial.repairOrders[0];
   const [model, setModel] = useState(initial);
   const [orderId, setOrderId] = useState(initialOrder?.id ?? "");
@@ -782,6 +784,8 @@ export function QualityControlWorkspace({ initial, initialRepairOrderId, returnL
           <Link href="/my-tasks"><BadgeCheck /> My Work</Link>
         </nav>
       </header>}
+
+      {showResearch && <RepairResearchPanel repairOrderId={order?.id} />}
 
       {notice ? (
         <div className={feedback.error ? "notice notice-danger" : "notice notice-success"} role={feedback.error ? "alert" : "status"}>

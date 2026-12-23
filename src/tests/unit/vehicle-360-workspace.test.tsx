@@ -44,6 +44,51 @@ const view: Vehicle360View = {
 };
 
 describe("Vehicle 360 enterprise command center", () => {
+  it("keeps specifications compact while retaining field provenance and VIN lookup", () => {
+    navigationMock.search = "section=identity";
+    const html = renderToStaticMarkup(<Vehicle360Workspace initial={{
+      ...view,
+      tabs: {
+        ...view.tabs,
+        specifications: {
+          ...view.tabs.specifications,
+          fieldOrigins: {
+            trim: { source: "NHTSA_VPIC", retrievedAt: "2026-08-01T14:50:00.000Z" },
+            engineCylinders: { source: "NHTSA_VPIC" },
+            driveType: { source: "STAFF_CONFIRMED" },
+          },
+          canonicalOrigins: { vin: { source: "STAFF_CONFIRMED" } },
+          warnings: ["Live decode has not yet been reconciled."],
+        },
+      },
+    }} />);
+    const disclosure = html.match(/<details[^>]*><summary>Field sources &amp; history<\/summary>[\s\S]*?<\/details>/)?.[0];
+    expect(disclosure).toBeDefined();
+    expect(disclosure).not.toMatch(/<details[^>]*\bopen(?:=|\s|>)/);
+    expect(disclosure).toContain("Identity provenance");
+    expect(disclosure).toContain("NHTSA vPIC");
+    expect(disclosure).toContain("Staff confirmation");
+    const compact = html.replace(disclosure!, "");
+    expect(compact.match(/NHTSA vPIC/g)).toHaveLength(1);
+    expect(compact).toContain("Engine Cylinders");
+    expect(compact).toContain("Displacement (L)");
+    expect(compact).toContain("Staff confirmation");
+    expect(compact).toContain("Live decode has not yet been reconciled.");
+    expect(compact).toContain('href="https://vpic.nhtsa.dot.gov/decoder/VinDecoder?VIN=5XYRGDLC9MG022398"');
+    expect(compact).toContain('target="_blank"');
+    navigationMock.search = "returnTo=%2Fvehicles%2Fvehicle-1%2Finventory-planning";
+  });
+
+  it("does not offer a VIN-specific decode for a missing VIN", () => {
+    navigationMock.search = "section=identity";
+    const html = renderToStaticMarkup(<Vehicle360Workspace initial={{
+      ...view,
+      summary: { ...view.summary, vehicle: { ...view.summary.vehicle, vin: null } },
+    }} />);
+    expect(html).not.toContain("View NHTSA VIN decode");
+    navigationMock.search = "returnTo=%2Fvehicles%2Fvehicle-1%2Finventory-planning";
+  });
+
   it("retains document upload without offering a second photo uploader", () => {
     navigationMock.search = "section=evidence&category=PHOTO";
     const html = renderToStaticMarkup(<Vehicle360Workspace initial={view}/>);

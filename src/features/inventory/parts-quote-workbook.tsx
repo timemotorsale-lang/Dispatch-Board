@@ -1,5 +1,7 @@
 "use client";
 
+import { RepairResearchPanel } from "./repair-research-panel";
+
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState, type FormEvent } from "react";
@@ -85,6 +87,7 @@ export function PartsQuoteWorkbook({ repairOrderId, context, vin, quotes, canWri
         {canWrite && (!demand || demand.quantity > 0) && !adding && <button type="button" className="button button-primary" onClick={() => { setAdding(true); setSelected(null); setFeedback(null); }}>Add quote</button>}
       </div>
     </header>
+    {!demand && <RepairResearchPanel repairOrderId={repairOrderId} />}
     {!demand && <p className={styles.intro}>Save supplier quotes, compare prices, and record the part you actually order. Saving a quote does not create a purchase.</p>}
     {feedback && <p className={styles.feedback} role={feedback.error ? "alert" : "status"}>{feedback.message}{!feedback.error && !demand && <>{ " " }<Link href={partsHref}>View parts records</Link></>}</p>}
     {!canWrite && <p role="status">{closed ? "This repair order is closed. Saved quotes are still available." : "You can view quotes. Parts editing permission is required to add quotes or record purchases."}</p>}

@@ -118,10 +118,26 @@ function OperationalBadge({ children, tone = "neutral" }: { children: ReactNode;
   return <span className={`${styles.badge} ${styles[tone]}`}>{children}</span>;
 }
 
-function SpecificationFacts({ fields, view }: { fields: readonly string[]; view: SpecificationView }) {
-  const visible = fields.filter(field => present(view.specifications[field]));
-  if (!visible.length) return <AccessEmpty allowed labelText="Specification details" />;
-  return <dl className={styles.factList}>{visible.map(field => <div key={field}><dt>{sentence(field)}</dt><dd>{rawLabel(view.specifications[field])}</dd><small>{sourceLabel(view.fieldOrigins[field])}{nested({ origin: view.fieldOrigins[field] }, "origin").retrievedAt ? ` · ${dateTime(nested({ origin: view.fieldOrigins[field] }, "origin").retrievedAt)}` : ""}</small></div>)}</dl>;
+function specificationLabel(field: string) {
+  const labels: Record<string, string> = { vin: "VIN", gvwr: "GVWR", abs: "ABS", batteryKWh: "Battery (kWh)", displacementLiters: "Displacement (L)", wheelBaseShortIN: "Short wheelbase (in)", wheelBaseLongIN: "Long wheelbase (in)", curbWeightLB: "Curb weight (lb)" };
+  return labels[field] ?? sentence(field.replace(/([a-z0-9])([A-Z])/g, "$1 $2"));
+}
+
+function SpecificationFacts({ fields, values, origins, showExceptions = false }: { fields: readonly string[]; values: RecordItem; origins: RecordItem; showExceptions?: boolean }) {
+  const visible = fields.filter(field => present(values[field]));
+  if (!visible.length) return <p className={styles.specificationEmpty}>Not reported</p>;
+  return <dl className={`${styles.factList} ${styles.compactFacts}`}>{visible.map(field => {
+    const origin = nested(origins, field);
+    return <div key={field}><dt>{specificationLabel(field)}</dt><dd>{rawLabel(values[field])}{showExceptions && !!origin.source && origin.source !== "NHTSA_VPIC" ? <small>{sourceLabel(origin)}</small> : null}</dd></div>;
+  })}</dl>;
+}
+
+function SpecificationOrigins({ fields, values, origins }: { fields: readonly string[]; values: RecordItem; origins: RecordItem }) {
+  return <dl className={`${styles.factList} ${styles.compactFacts}`}>{fields.filter(field => present(values[field])).map(field => {
+    const origin = nested(origins, field);
+    const timestamp = origin.confirmedAt ?? origin.retrievedAt;
+    return <div key={field}><dt>{specificationLabel(field)}</dt><dd>{sourceLabel(origin)}{timestamp ? <small>{dateTime(timestamp)}</small> : null}</dd></div>;
+  })}</dl>;
 }
 
 function GenericCards({ items, kind }: { items: RecordItem[]; kind: string }) {
@@ -133,12 +149,31 @@ function SectionHeading({ eyebrow, title, detail, action }: { eyebrow: string; t
   return <header className={styles.sectionHeading}><div><small>{eyebrow}</small><h2>{title}</h2>{detail ? <p>{detail}</p> : null}</div>{action}</header>;
 }
 
-function VehicleSpecifications({ view }: { view: SpecificationView }) {
+function VehicleSpecifications({ view, vehicle }: { view: SpecificationView; vehicle: Vehicle360View["summary"]["vehicle"] }) {
   const canonicalFields = ["vin", "year", "make", "model", "color", "licensePlate", "licensePlateState"].filter(field => present(view.canonical[field]));
-  return <div className={styles.sectionStack}>
-    <section className={styles.panel}><SectionHeading eyebrow="Canonical vehicle data" title="Specifications and source history" detail="Canonical identity and decoded specifications remain attributable to their original source." action={<div className={styles.badgeRow}>{view.provider ? <OperationalBadge tone="good">{sourceLabel({ source: view.provider })}</OperationalBadge> : null}{view.decodedAt ? <OperationalBadge>Decoded {dateTime(view.decodedAt)}</OperationalBadge> : null}</div>} />{view.lastReconciliation?.retrievedAt ? <p>Last NHTSA reconciliation: {dateTime(view.lastReconciliation.retrievedAt)}</p> : null}{view.warnings.map(warning => <div className={styles.warning} key={warning}><AlertTriangle /><p>{warning}</p></div>)}<div className={styles.specificationGrid}>{specificationGroups.map(group => <article key={group.title}><h3>{group.title}</h3><SpecificationFacts fields={group.fields} view={view} /></article>)}</div></section>
-    <section className={styles.panel}><SectionHeading eyebrow="Canonical origins" title="Identity provenance" detail="Every identity value shows the authority and time used when it became canonical." /><dl className={styles.originGrid}>{canonicalFields.map(field => { const origin = nested({ origin: view.canonicalOrigins[field] }, "origin"); return <div key={field}><dt>{sentence(field)}</dt><dd>{rawLabel(view.canonical[field])}</dd><small>{sourceLabel(origin)}{origin.confirmedAt ? ` · ${dateTime(origin.confirmedAt)}` : ""}</small></div>; })}</dl>{!view.available ? <div className={styles.warning}><AlertTriangle /><p>This legacy vehicle does not yet have a detailed specification snapshot. Its canonical identity remains available.</p></div> : null}</section>
-  </div>;
+  const groups = specificationGroups.filter(group => group.fields.some(field => present(view.specifications[field])));
+  const vin = vehicle.vin?.trim();
+  const decoderHref = vin && /^[A-HJ-NPR-Z0-9]{17}$/i.test(vin) ? `https://vpic.nhtsa.dot.gov/decoder/VinDecoder?VIN=${encodeURIComponent(vin)}` : null;
+  return <section className={`${styles.panel} ${styles.specificationPanel}`} aria-label="Vehicle specifications">
+    <header className={`${styles.sectionHeading} ${styles.specificationHeading}`}>
+      <div><h2>Vehicle specifications</h2><div className={styles.specificationMeta}>{view.provider ? <span>{sourceLabel({ source: view.provider })}</span> : null}{view.decodedAt ? <span>Decoded {dateTime(view.decodedAt)}</span> : null}</div></div>
+      {decoderHref ? <a className={styles.secondaryButton} href={decoderHref} target="_blank" rel="noreferrer"><Link2 />View NHTSA VIN decode</a> : null}
+    </header>
+    {view.warnings.map(warning => <div className={styles.warning} key={warning}><AlertTriangle /><p>{warning}</p></div>)}
+    {!view.available ? <div className={styles.warning}><AlertTriangle /><p>Detailed specifications not yet available.</p></div> : null}
+    <details className={styles.specificationSources}>
+      <summary>Field sources &amp; history</summary>
+      {view.lastReconciliation?.retrievedAt ? <p>Last NHTSA reconciliation: {dateTime(view.lastReconciliation.retrievedAt)}</p> : null}
+      <div className={styles.specificationGrid}>
+        <article><h3>Identity provenance</h3><SpecificationOrigins fields={canonicalFields} values={view.canonical} origins={view.canonicalOrigins} /></article>
+        {groups.map(group => <article key={group.title}><h3>{group.title}</h3><SpecificationOrigins fields={group.fields} values={view.specifications} origins={view.fieldOrigins} /></article>)}
+      </div>
+    </details>
+    <div className={styles.specificationGrid}>
+      {groups.map(group => <article key={group.title}><h3>{group.title}</h3><SpecificationFacts fields={group.fields} values={view.specifications} origins={view.fieldOrigins} showExceptions /></article>)}
+      <article><h3>Recorded identity</h3><SpecificationFacts fields={canonicalFields} values={view.canonical} origins={view.canonicalOrigins} /></article>
+    </div>
+  </section>;
 }
 
 function SafetyIntelligence({ intelligence, loading, error, onRefresh, vehicle }: { intelligence: NhtsaSafetyIntelligence | null; loading: boolean; error: string; onRefresh: () => void; vehicle: Vehicle360View["summary"]["vehicle"] }) {
@@ -286,7 +321,7 @@ export function Vehicle360Workspace({ captureHref, initial, work, canReconcile =
         <p>{[vehicle.vin ? `VIN ${vehicle.vin}` : null, vehicle.licensePlate ? `Plate ${vehicle.licensePlate}` : null, relationship(view)].filter(Boolean).join(" · ")}</p>
       </section>
       {canReconcile && vehicle.vin && vehicle.vinState === "VALID" && <section className={styles.panel}><button className={styles.secondaryButton} disabled={busy} type="button" onClick={() => void reconcileSpecifications()}>{busy ? "Reconciling..." : "Refresh & save missing specifications"}</button><small>Existing values are retained.</small>{reconciliation && <><p>{reconciliation.addedCount} added · {reconciliation.preservedCount} preserved · {reconciliation.conflictCount} conflicts</p>{reconciliation.conflicts.length > 0 && <details><summary>Review conflicts</summary>{reconciliation.conflicts.map(item => <p key={item.field}>{item.field}: {rawLabel(item.stored)} (saved) · {rawLabel(item.decoded)} (NHTSA)</p>)}</details>}</>}</section>}
-      <VehicleSpecifications view={specificationView} />
+      <VehicleSpecifications view={specificationView} vehicle={vehicle} />
     </> : null}
     {active === "work" ? <WorkHistory view={view} /> : null}
     {active === "safety" ? <SafetyIntelligence intelligence={safety} loading={safetyLoading} error={safetyError} onRefresh={() => void loadSafety(true)} vehicle={vehicle} /> : null}

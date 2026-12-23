@@ -1,0 +1,17 @@
+.panel { min-width:0; border:1px solid var(--border,#cbd5e1); border-radius:7px; padding:8px 12px; margin:6px 0; background:var(--surface,transparent); overflow-wrap:anywhere; }
+.panel summary { cursor:pointer; font-size:.9rem; line-height:1.65; }
+.count { margin-inline-start:8px; font-size:.8rem; font-weight:650; color:inherit; opacity:.85; }
+.exception { color:#a45d12; font-size:.8rem; font-weight:700; }
+.panel summary .exception { margin-inline-start:9px; }
+.boundary,.unavailable { margin:5px 0; font-size:.8rem; color:inherit; opacity:.9; }
+.heading { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:4px 10px; }
+.heading a { text-decoration:underline; font-size:.8rem; }
+.lead { display:grid; gap:3px; padding:7px 0; border-top:1px solid var(--border,#cbd5e1); min-width:0; }
+.lead strong { font-size:.85rem; }
+.lead small { font-size:.75rem; opacity:.85; }
+.notes { margin:0; white-space:pre-wrap; font-size:.875rem; }
+.source { display:grid; gap:3px; min-width:0; border-left:2px solid var(--border,#cbd5e1); padding:3px 0 3px 9px; }
+.note { display:grid; gap:2px; padding:3px 0; }
+.earlier summary { font-size:.8rem; font-weight:650; }
+.earlier .note { border-top:1px solid var(--border,#cbd5e1); }
+@media(max-width:480px) { .panel { padding:7px 9px; } }

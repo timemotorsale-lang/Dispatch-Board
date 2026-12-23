@@ -10,6 +10,7 @@ import { repairLaborGuideHref } from "@/lib/repair-resume";
 import { findReconRepairPath, reconRepairPathOptions, type ReconRepairPath } from "@/lib/recon-repair-paths";
 import { VehicleWorkflowSwitch } from "./vehicle-workflow-switch";
 import { RepairTaskNavigationContext, type RepairTaskNavigation } from "./repair-task-navigation";
+import { RepairResearchPanel } from "@/features/inventory/repair-research-panel";
 import { customerInventoryLifecycleNotice, customerRepairShopNotice, inventoryLifecycleHref, shopReconLifecycleHref } from "@/lib/vehicle-lifecycle-links";
 import styles from "./repair-workflow.module.css";
 
@@ -315,6 +316,7 @@ export function RepairWorkflowFrame({
     </nav>
     </>}
 
+    <RepairResearchPanel repairOrderId={repairOrderId} />
     <div id="shop-stage-panel" hidden={!stageOpen}>
     {stageOpen && <><header className={styles.task} id="repair-workflow-action" tabIndex={-1}>
       <h2>{auxiliary ? activeToolLabel ?? "Repair order tools" : closed ? "Closeout / handoff" : taskLabel}</h2>
