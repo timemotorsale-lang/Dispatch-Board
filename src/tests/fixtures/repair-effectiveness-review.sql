@@ -1,0 +1,31 @@
+BEGIN;
+DO $$ BEGIN
+  IF current_database() <> 'dispatch_collections_nhtsa_fixture' OR NOT EXISTS (SELECT 1 FROM "RepairOrder" WHERE id = 'syn-nhtsa-ro') THEN
+    RAISE EXCEPTION 'This fixture requires the isolated synthetic NHTSA database.';
+  END IF;
+END $$;
+-- Synthetic isolated review only; copy the organization/location/vehicle from the known fixture.
+INSERT INTO "ServiceVisit"(id,"organizationId","locationId","vehicleId",origin,"intakeSource","arrivedAt","concernSummary","consentStatus","transportMode","createdByUserId","updatedAt")
+SELECT 'syn-effectiveness-visit', "organizationId","locationId","vehicleId",origin,"intakeSource",now()-interval '102 days','Synthetic battery concern',"consentStatus","transportMode","createdByUserId",now() FROM "ServiceVisit" WHERE id='syn-nhtsa-visit' ON CONFLICT(id) DO NOTHING;
+INSERT INTO "RepairOrder"(id,"organizationId","locationId","serviceVisitId","repairOrderNumber","vehicleId",origin,"intakeSource",stage,"operatingState","openedAt","stageStartedAt","ownerUserId","targetAt","nextAction","closedAt","updatedAt")
+SELECT 'syn-effectiveness-ro',"organizationId","locationId",'syn-effectiveness-visit','SYN-EFFECTIVENESS-RO',"vehicleId",origin,"intakeSource",'CLOSED','CLOSED',date_trunc('day',now())-interval '102 days',date_trunc('day',now())-interval '100 days',"ownerUserId",now()-interval '100 days','Closed',date_trunc('day',now())-interval '100 days',now() FROM "RepairOrder" WHERE id='syn-nhtsa-ro' ON CONFLICT(id) DO NOTHING;
+INSERT INTO "RepairEstimateVersion"(id,"organizationId","repairOrderId",version,status,"lineItems","laborSubtotalCents","partsSubtotalCents","feeSubtotalCents","taxCents","discountCents","totalCents","taxBoundary","expiresAt","presentedAt","presentationChannel","authorUserId")
+SELECT 'syn-eff-est',"organizationId",id,1,'PRESENTED','[]',10000,0,0,0,0,10000,'SYNTHETIC',now()-interval '99 days',now()-interval '102 days','IN_PERSON',"ownerUserId" FROM "RepairOrder" WHERE id='syn-effectiveness-ro' ON CONFLICT(id) DO NOTHING;
+INSERT INTO "RepairAuthorization"(id,"organizationId","repairOrderId","estimateVersionId",disposition,channel,"authorizedLineKeys","authorizedAmountCents","decisionActorType","decisionActorName","decidedByUserId",reason,"decidedAt")
+SELECT 'syn-eff-auth',"organizationId",id,'syn-eff-est','ACCEPTED','IN_PERSON','["synthetic"]',10000,'CUSTOMER','Synthetic',"ownerUserId",'Synthetic fixture',now()-interval '102 days' FROM "RepairOrder" WHERE id='syn-effectiveness-ro' ON CONFLICT(id) DO NOTHING;
+INSERT INTO "RepairJob"(id,"organizationId","repairOrderId","jobNumber","estimateVersionId","authorizationId","authorizedLineKey","workTypeCode",description,"plannedCorrection","laborGuideMinutes","requiredSkills","requiredCertifications","bayRequirements","toolRequirements",priority,"dependencyJobIds",status,"readinessReasonCodes","authorizedAmountCents","createdByUserId","updatedAt")
+SELECT 'syn-eff-job',"organizationId",id,'SYN-EFF-JOB','syn-eff-est','syn-eff-auth','synthetic','ELECTRICAL','Synthetic connector repair','Synthetic correction',60,'[]','[]','[]','[]','NORMAL','[]','QC_PASSED','[]',10000,"ownerUserId",now() FROM "RepairOrder" WHERE id='syn-effectiveness-ro' ON CONFLICT(id) DO NOTHING;
+INSERT INTO "RepairQualityInspection"(id,"organizationId","repairOrderId","repairJobId",version,disposition,"templateCode","templateVersion","templateSnapshot","checkResults","completionEvidence","safetyChecksPassed","peerVerificationRequired","peerVerificationPassed","roadTestRequired","roadTestOutcome","roadTestEvidence","failureReasonCodes","inspectorUserId","inspectedAt")
+SELECT 'syn-eff-qc',"organizationId",id,'syn-eff-job',1,'PASSED','SYN',1,'{}','[]','[]',true,false,false,false,'NOT_REQUIRED','[]','[]',"ownerUserId","closedAt"-interval '1 hour' FROM "RepairOrder" WHERE id='syn-effectiveness-ro' ON CONFLICT(id) DO NOTHING;
+INSERT INTO "RepairOrderReleaseAuthorization"(id,"organizationId","repairOrderId",destination,"qcInspectionIds","releaseEvidence","keysVerified","openExceptions","authorizedByUserId","authorizedAt",reason)
+SELECT 'syn-eff-release',"organizationId",id,'CUSTOMER_DELIVERY','["syn-eff-qc"]','["synthetic"]',true,'[]',"ownerUserId","closedAt"-interval '30 minutes','Synthetic fixture' FROM "RepairOrder" WHERE id='syn-effectiveness-ro' ON CONFLICT(id) DO NOTHING;
+INSERT INTO "ServiceInvoicePackage"(id,"organizationId","repairOrderId",version,status,"lineItems","authorizedTotalCents","installedPartsCostCents","clockedLaborMinutes","sourceSnapshot","mismatchCodes","createdByUserId",reason,"generatedAt")
+SELECT 'syn-eff-invoice',"organizationId",id,1,'ACCEPTED','[]',10000,0,60,'{}','[]',"ownerUserId",'Synthetic fixture',"closedAt"-interval '15 minutes' FROM "RepairOrder" WHERE id='syn-effectiveness-ro' ON CONFLICT(id) DO NOTHING;
+INSERT INTO "RepairOrderClosureEvent"(id,"organizationId","repairOrderId",version,type,"invoicePackageId","keysVerified","handoffEvidence","priorStage","resultingStage","actorUserId",reason,"correlationId","occurredAt")
+SELECT 'syn-eff-close',"organizationId",id,1,'CLOSED','syn-eff-invoice',true,'["synthetic delivery"]','HANDOFF','CLOSED',"ownerUserId",'Synthetic fixture','syn-eff-correlation',"closedAt" FROM "RepairOrder" WHERE id='syn-effectiveness-ro' ON CONFLICT(id) DO NOTHING;
+INSERT INTO "RepairComebackCase"(id,"organizationId","originalRepairOrderId","originalRepairJobId","caseNumber",status,"reportedConcern","reasonCategory",responsibility,"followUpDueAt","createdByUserId","reportedAt","resolvedAt","updatedAt")
+SELECT 'syn-eff-cb',"organizationId",id,'syn-eff-job','SYN-EFF-CB','CLOSED','Synthetic historic return','WORKMANSHIP_REVIEW','DEALERSHIP',"closedAt"+interval '10 days',"ownerUserId","closedAt"+interval '8 days',"closedAt"+interval '9 days',now() FROM "RepairOrder" WHERE id='syn-effectiveness-ro' ON CONFLICT(id) DO NOTHING;
+-- Enable mutation gates only inside this synthetic database.
+INSERT INTO "VehicleOperationsFeatureFlag"(id,"organizationId",code,mode,"rolloutPercent","allowedUserIds","updatedAt")
+SELECT 'syn-eff-flag-'||code,"organizationId",code,'GENERAL',100,'[]',now() FROM "RepairOrder" CROSS JOIN (VALUES ('VEHICLE_OPERATIONS_MASTER'),('SHOP_OPERATIONS')) AS flags(code) WHERE id='syn-effectiveness-ro' ON CONFLICT(id) DO NOTHING;
+COMMIT;
