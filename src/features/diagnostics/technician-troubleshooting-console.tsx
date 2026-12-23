@@ -314,6 +314,7 @@ export function TechnicianTroubleshootingConsole({ model }: { model: Model }) {
           <section className={styles.ttcMockCard}>
             <header><h2><FileText />Vehicle Intelligence Check</h2><button className={styles.ttcMockTextButton} onClick={() => openIntelligence("recalls")} type="button">Open details <ChevronRight /></button></header>
             <div className={styles.ttcMockIntelList}>
+              {!isTrial && <Link href={`/diagnostics/cases/${encodeURIComponent(context.id)}/repair-knowledge`}><BookOpen />Repeat repairs &amp; verified knowledge <ChevronRight /></Link>}
               {intelligenceRows.map(([key, name]) => <button key={key} onClick={() => openIntelligence(key)} type="button"><FileText /><span>{name}</span><b>{key === "recalls" && currentIntelligence ? sourceCount(currentIntelligence.coverage.recallCampaigns, currentIntelligence.sources.recalls.status) : key === "bulletins" && currentIntelligence ? sourceCount(currentIntelligence.catalog.manufacturerCommunications.totalMatches, currentIntelligence.catalog.manufacturerCommunications.status) : "Review"}</b><ChevronRight /></button>)}
             </div>
           </section>

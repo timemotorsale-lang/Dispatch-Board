@@ -272,6 +272,7 @@ export function DiagnosticCaseWorkspace({ model }: { model: DiagnosticCaseWorksp
           <a aria-disabled={!model.permissions.canRecordEvidence} href="#master-technician-evidence" onClick={(event) => { if (!model.permissions.canRecordEvidence) { event.preventDefault(); return; } openInitialInspectionForm(); }}>Inspection checklist</a>
           <Link href={repairWorkbenchHref}>Workbench</Link>
           <Link href={estimateWorkbenchHref}>Estimate</Link>
+          {model.permissions.canEvaluateReasoning && model.qualitySafetyGates.state !== "RESTRICTED" && <Link href={`/diagnostics/cases/${encodeURIComponent(item.id)}/repair-knowledge`}>Repair knowledge</Link>}
         </nav>
       </div>
       <dl><div><dt>Status</dt><dd>{label(item.status)}</dd></div><div><dt>Risk</dt><dd>{item.riskTier}</dd></div><div><dt>Owner</dt><dd>{item.assignedUser?.name ?? "Unassigned"}</dd></div><div><dt>Record</dt><dd>Version {item.version}</dd></div></dl>
