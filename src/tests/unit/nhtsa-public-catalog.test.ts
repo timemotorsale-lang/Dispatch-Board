@@ -52,6 +52,25 @@ describe("operator-imported public NHTSA catalog", () => {
     expect(reopened.investigations).toMatchObject({ status: "AVAILABLE", totalMatches: 1 });
     expect(reopened.manufacturerCommunications.coverage).toContain("not complete coverage");
   });
+  it("queries only the confirmed variant across both catalogs and preserves keyword matching", async () => {
+    const identity = { make: "Honda", model: "Clarity", year: 2018, now };
+    const variants = ["CLARITY PLUG-IN HYBRID", "CLARITY ELECTRIC", "CLARITY FUEL CELL"];
+    const { input, directory } = await fixture(variants.map((model, i) => communication({ 0: String(123456781 + i), 7: "HONDA", 8: model, 9: "2018", 13: i === 0 ? "Battery P0A7F" : "Unrelated variant" })));
+    await importNhtsaPublicCatalog({ kind: "communications", files: [input], directory, sourceAsOf: "2026-12-22", now });
+    await writeFile(input, variants.map((model, i) => investigation({ 0: `PE2600${i + 1}`, 1: "HONDA", 2: model, 3: "2018" })).join("\n"));
+    await importNhtsaPublicCatalog({ kind: "investigations", files: [input], directory, sourceAsOf: "2026-12-22", now });
+    const generic = await getNhtsaPublicCatalog({ ...identity, directory });
+    expect(generic.modelMatch.status).toBe("CONFIRM_VARIANT");
+    expect(generic.manufacturerCommunications.totalMatches).toBe(0);
+    const selected = await getNhtsaPublicCatalog({ ...identity, directory, verifiedConfiguration: "PHEV" });
+    expect(selected.manufacturerCommunications.items.map(item => item.id)).toEqual(["123456781"]);
+    expect(selected.investigations.items.map(item => item.id)).toEqual(["PE26001"]);
+    const searched = await getNhtsaPublicCatalog({ ...identity, directory, catalogVariant: "PHEV", search: "P0A7F" });
+    expect(searched.manufacturerCommunications.totalMatches).toBe(1);
+    expect(searched.investigations.totalMatches).toBe(0);
+    const electric = await getNhtsaPublicCatalog({ ...identity, directory, catalogVariant: "BEV" });
+    expect(electric.manufacturerCommunications.items.map(item => item.id)).toEqual(["123456782"]);
+  });
   it("distinguishes unimported, stale, and legitimately empty results", async () => {
     const { input, directory } = await fixture([communication()]);
     expect((await getNhtsaPublicCatalog({ ...vehicle, directory })).manufacturerCommunications).toMatchObject({ status: "NOT_IMPORTED", totalMatches: null });

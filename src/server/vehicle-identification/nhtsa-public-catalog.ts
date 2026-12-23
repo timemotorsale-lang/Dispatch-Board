@@ -1,3 +1,4 @@
+import { resolveCatalogModel } from "./nhtsa-model-alias";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { appendFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -311,10 +312,12 @@ async function query<T extends CatalogItem>(kind: NhtsaCatalogKind, directory: s
   } catch { return unavailable("UNAVAILABLE"); }
 }
 
-export async function getNhtsaPublicCatalog(input: { make: string; model: string; year: number; search?: string; directory?: string; now?: () => Date }) {
+export async function getNhtsaPublicCatalog(input: { make: string; model: string; year: number; search?: string; directory?: string; now?: () => Date; catalogVariant?: string; verifiedConfiguration?: string | null }) {
+  const modelMatch = resolveCatalogModel(input);
+  const lookup = { ...input, model: modelMatch.sourceModel };
   const directory = root(input.directory);
   const [manufacturerCommunications, investigations] = await Promise.all([
-    query<ManufacturerCommunication>("communications", directory, input), query<DefectInvestigation>("investigations", directory, input),
+    query<ManufacturerCommunication>("communications", directory, lookup), query<DefectInvestigation>("investigations", directory, lookup),
   ]);
-  return { manufacturerCommunications, investigations };
+  return { manufacturerCommunications, investigations, modelMatch };
 }

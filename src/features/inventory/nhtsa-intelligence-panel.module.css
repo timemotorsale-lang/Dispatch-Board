@@ -10,8 +10,12 @@
 .record span { font-size: .85rem; }
 .search { display: flex; align-items: end; gap: 6px; flex-wrap: wrap; }
 .search label { flex: 1 1 190px; display: grid; gap: 4px; font-size: .8rem; }
-.search input, .search button { border: 1px solid var(--border, #94a3b8); border-radius: 5px; padding: 7px; color: inherit; background: transparent; min-width: 0; }
+.search input, .search select, .search button, .variant button { border: 1px solid var(--border, #94a3b8); border-radius: 5px; padding: 7px; color: inherit; background: transparent; min-width: 0; }
 .search button { cursor: pointer; }
 .pattern summary { display: flex; justify-content: space-between; gap: 8px; font-size: .8rem; }
 .track { height: 6px; background: #94a3b840; border-radius: 3px; overflow: hidden; }
 .track span { display: block; height: 100%; background: #5179b4; }
+
+.variant { display:grid; gap:5px; border:1px solid var(--border, #cbd5e1); border-radius:5px; padding:8px; min-width:0; }
+.variant small { font-size:.8rem; opacity:.85; }
+.variant button { justify-self:start; cursor:pointer; }

@@ -123,7 +123,7 @@ async function request(endpoint: string, fetcher: Fetcher) {
   }
 }
 
-export async function getNhtsaSafetyIntelligence(input: { concern?: string; fetcher?: Fetcher; make: string; model: string; now?: () => Date; year: number; refresh?: boolean; search?: string; cache?: ReturnType<typeof createNhtsaSourceCache<Row>>; catalog?: typeof getNhtsaPublicCatalog }): Promise<NhtsaSafetyIntelligence> {
+export async function getNhtsaSafetyIntelligence(input: { concern?: string; fetcher?: Fetcher; make: string; model: string; now?: () => Date; year: number; refresh?: boolean; search?: string; catalogVariant?: string; verifiedConfiguration?: string | null; cache?: ReturnType<typeof createNhtsaSourceCache<Row>>; catalog?: typeof getNhtsaPublicCatalog }): Promise<NhtsaSafetyIntelligence> {
   const year = Number(input.year);
   const make = input.make.trim();
   const model = input.model.trim();
@@ -139,7 +139,7 @@ export async function getNhtsaSafetyIntelligence(input: { concern?: string; fetc
   const [recallResult, complaintResult, catalog] = await Promise.all([
     cache(recallUrl, () => request(recallUrl, fetcher), now, input.refresh),
     cache(complaintUrl, () => request(complaintUrl, fetcher), now, input.refresh),
-    (input.catalog ?? getNhtsaPublicCatalog)({ make, model, year, search: input.search?.trim().slice(0, 200) }),
+    (input.catalog ?? getNhtsaPublicCatalog)({ make, model, year, search: input.search?.trim().slice(0, 200), catalogVariant: input.catalogVariant, verifiedConfiguration: input.verifiedConfiguration, now }),
   ]);
   const warnings: string[] = [];
   const recallRows = recallResult.rows;

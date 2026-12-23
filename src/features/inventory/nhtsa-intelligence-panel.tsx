@@ -15,29 +15,39 @@ export function NhtsaSourceLabel({ source }: { source?: NhtsaSourceState }) {
   return <span className={source.status === "STALE" ? styles.warning : styles.muted}>{source.status === "STALE" ? "Last available" : "Checked"} {source.retrievedAt ? new Date(source.retrievedAt).toLocaleString() : "—"}</span>;
 }
 
-export function NhtsaPublicCatalogPanel({ intelligence }: { intelligence: NhtsaSafetyIntelligence }) {
+export function NhtsaPublicCatalogPanel({ intelligence, vehicleId }: { intelligence: NhtsaSafetyIntelligence; vehicleId?: string }) {
+  const [variant, setVariant] = useState("");
+  const [variantResult, setVariantResult] = useState<NhtsaSafetyIntelligence["catalog"] | null>(null);
   const [query, setQuery] = useState("");
   const [searchResult, setSearchResult] = useState<NhtsaSafetyIntelligence["catalog"] | null>(null);
   const [searched, setSearched] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const catalog = searchResult ?? intelligence.catalog;
+  const catalog = searchResult ?? variantResult ?? intelligence.catalog;
   if (!catalog) return null;
   const communications = catalog.manufacturerCommunications;
   const investigations = catalog.investigations;
   const canSearch = [communications.status, investigations.status].some(value => value === "AVAILABLE" || value === "STALE");
-  async function search(value: string) {
+  const match = catalog.modelMatch;
+  const appliedVariant = match?.status === "STAFF_CONFIRMED" ? match.variantId ?? undefined : undefined;
+  async function search(value: string, selected = appliedVariant, changeVariant = false) {
     setBusy(true); setError("");
     try {
-      const response = await fetch("/api/service-intake/safety-intelligence", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...intelligence.model, search: value }) });
+      const response = await fetch("/api/service-intake/safety-intelligence", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...intelligence.model, vehicleId, search: value, catalogVariant: selected, expectedVerifiedVariant: match?.status === "VIN_CONFIGURATION" ? match.variantId : undefined }) });
       const result = await response.json();
-      if (!response.ok || !result.safetyIntelligence?.catalog) throw new Error("Catalog search unavailable. Try again.");
-      setSearchResult(result.safetyIntelligence.catalog); setSearched(value);
+      if (!response.ok || !result.safetyIntelligence?.catalog) throw new Error(result.error ?? "Catalog search unavailable. Try again.");
+      if (changeVariant) { setVariantResult(result.safetyIntelligence.catalog); setSearchResult(null); setQuery(""); setSearched(""); }
+      else { setSearchResult(result.safetyIntelligence.catalog); setSearched(value); }
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Catalog search unavailable."); }
     finally { setBusy(false); }
   }
   return <section className={styles.panel} aria-label="Manufacturer communications and defect investigations">
     <div className={styles.heading}><strong>Manufacturer intelligence</strong><a href="https://www.nhtsa.gov/nhtsa-datasets-and-apis" rel="noreferrer" target="_blank">Official source</a></div>
+    {match?.status === "CONFIRM_VARIANT" && <div className={styles.variant}>
+      <strong>Confirm vehicle configuration</strong><small>Different vehicle variants have different records. Check the VIN decode or vehicle documentation before selecting.</small>
+      <div className={styles.search}><label><span>Vehicle variant</span><select value={variant} onChange={event => setVariant(event.target.value)} disabled={busy}><option value="">Select verified variant</option>{match.options.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}</select></label><button type="button" disabled={!variant || busy} onClick={() => void search("", variant, true)}>Confirm &amp; search</button></div>
+    </div>}
+    {match && (match.status === "VIN_CONFIGURATION" || match.status === "STAFF_CONFIRMED") && <div className={styles.variant}><strong>Catalog model: {match.sourceModel}</strong><small>{match.evidence} · catalog search only; VIN applicability still requires verification.</small>{match.status === "STAFF_CONFIRMED" && <button type="button" disabled={busy} onClick={() => { setVariant(""); setVariantResult(null); setSearchResult(null); setQuery(""); setSearched(""); setError(""); }}>Change variant</button>}</div>}
     {canSearch && <div className={styles.search}><label><span>Search bulletin, campaign, component or symptom</span><input maxLength={200} value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); if (!busy) void search(query.trim()); } }} placeholder="Bulletin #, symptom, DTC" /></label><button disabled={busy} type="button" onClick={() => void search(query.trim())}>{busy ? "Searching…" : "Search"}</button>{searched && <button disabled={busy} type="button" onClick={() => { setQuery(""); setSearchResult(null); setSearched(""); setError(""); }}>Clear</button>}</div>}
     {error && <p role="alert" className={styles.warning}>{error}</p>}
     {searched && <small>Results for “{searched}”</small>}
@@ -51,7 +61,7 @@ export function NhtsaPublicCatalogPanel({ intelligence }: { intelligence: NhtsaS
         <details><summary>View summary</summary><p>{item.summary}</p></details>
         <a href={item.sourceUrl} rel="noreferrer" target="_blank">Verify applicability at source</a>
       </article>)}
-      {!communications.items.length && <p>{communications.totalMatches === 0 ? "No matching records in the imported dataset." : "Manufacturer data is not available. Search official NHTSA records."}</p>}
+      {!communications.items.length && <p>{communications.totalMatches === 0 ? match?.status === "CONFIRM_VARIANT" ? "No exact model records. Confirm the configuration to search the appropriate variant." : "No matching records in the imported dataset." : "Manufacturer data is not available. Search official NHTSA records."}</p>}
     </details>
     <details>
       <summary>Defect investigations <b>{sourceCount(investigations.totalMatches, investigations.status)}</b></summary>
@@ -61,7 +71,7 @@ export function NhtsaPublicCatalogPanel({ intelligence }: { intelligence: NhtsaS
         <strong>{item.id} · {item.title || item.component}</strong><small>{item.openedDate ?? "Unknown opening date"}{item.closedDate ? ` · Closed ${item.closedDate}` : ""}</small>
         <details><summary>View summary</summary><p>{item.summary}</p></details><a href={item.sourceUrl} rel="noreferrer" target="_blank">Official investigation</a>
       </article>)}
-      {!investigations.items.length && <p>{investigations.totalMatches === 0 ? "No matching records in the imported dataset." : "Investigation data is unavailable."}</p>}
+      {!investigations.items.length && <p>{investigations.totalMatches === 0 ? match?.status === "CONFIRM_VARIANT" ? "No exact model records. Confirm the configuration to search the appropriate variant." : "No matching records in the imported dataset." : "Investigation data is unavailable."}</p>}
     </details>
     <small className={styles.muted}>Model-level records are research leads, not a diagnosis, VIN eligibility or warranty confirmation.</small>
   </section>;

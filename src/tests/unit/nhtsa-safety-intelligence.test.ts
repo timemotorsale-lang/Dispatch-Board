@@ -22,6 +22,17 @@ describe("NHTSA safety intelligence", () => {
     expect(result.manufacturerCommunications.label).toBe("Diagnostic guidance—not a recall");
   });
 
+  it("keeps live recall and complaint queries on the original model while applying the local catalog alias", async () => {
+    const fetcher = vi.fn(async (url: string) => { expect(new URL(url).hostname).toBe("api.nhtsa.gov"); return Response.json({ results: [] }); });
+    const result = await getNhtsaSafetyIntelligence({ year: 2018, make: "Honda", model: "Clarity", verifiedConfiguration: "PHEV", fetcher });
+    expect(result.model).toEqual({ make: "Honda", model: "Clarity", year: 2018 });
+    expect(result.catalog.modelMatch).toMatchObject({ status: "VIN_CONFIGURATION", sourceModel: "CLARITY PLUG-IN HYBRID" });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    for (const call of fetcher.mock.calls) {
+      expect(new URL(call[0]).searchParams.get("model")).toBe("CLARITY");
+      expect(new URL(call[0]).searchParams.has("vin")).toBe(false);
+    }
+  });
   it("returns partial intelligence with a warning when one official endpoint fails", async () => {
     const fetcher = vi.fn().mockImplementation(async (url: string) => {
       if (url.includes("recallsByVehicle")) return new Response("Unavailable", { status: 503 });

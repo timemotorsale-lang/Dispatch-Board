@@ -81,6 +81,13 @@ export async function getVehicleRegistryDetail(actor: AuthenticatedUser | null, 
   return vehicle;
 }
 
+/** Minimal authorized read for VIN-derived public catalog research matching. */
+export async function getRegistryVehicleCatalogEvidence(actor: AuthenticatedUser | null, vehicleId: string, input: Dependencies = {}) {
+  const context = deps(input);
+  await authorize(actor, "VEHICLE_OPERATIONS_VIEW", null, context);
+  return context.repository.getSpecificationVehicle(context.organizationId, required(vehicleId, "Vehicle ID", 100));
+}
+
 export async function createRegistryVehicle(actor: AuthenticatedUser | null, value: unknown, input: Dependencies = {}, trustedCreation: RegistryCreationDetails = {}) {
   const context = deps(input); const raw = record(value, "Vehicle create request"); const id = trustedCreation.vehicleId ?? randomUUID();
   const normalized = normalizeVehicleIdentity({ ...raw, vehicleNumber: typeof raw.vehicleNumber === "string" && raw.vehicleNumber.trim() ? raw.vehicleNumber : `VEH-${id.slice(0, 8).toUpperCase()}` });
