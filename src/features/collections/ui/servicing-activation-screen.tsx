@@ -23,6 +23,7 @@ export function ServicingActivationScreen({ data }: { data: ServicingActivationD
   const [results, setResults] = useState<ActivationResult[]>([]);
   const rows = data.rows;
   const selected = rows.filter(r => r.readiness.canVerify && draft[r.id]?.basis === r.readiness.basis);
+  const eligible = rows.filter(r => r.readiness.canVerify && r.readiness.basis);
   const canSubmit = selected.length > 0 && selected.every(r => { const e = draft[r.id]; return e.confirmed && e.contractReference.trim() && e.balanceReference.trim(); });
   const href = (page: number) => `/collections/activation?${new URLSearchParams({ filter: data.filter, q: data.search, page: String(page) })}`;
   const change = (id: string, patch: Partial<Entry>) => setDraft(old => ({ ...old, [id]: { ...old[id], ...patch } }));
@@ -53,6 +54,7 @@ export function ServicingActivationScreen({ data }: { data: ServicingActivationD
     </form>
     <section className={styles.card2}>
       <div className={local.summary}><strong>{data.filtered} matching accounts</strong><span>{rows.filter(r => r.readiness.ready).length} verified · {rows.filter(r => r.readiness.canVerify).length} ready to review on this page</span></div>
+      {data.isAdmin && eligible.length > 0 && <div className={styles.actions}><button type="button" disabled={busy || reviewing || selected.length === eligible.length} onClick={() => setDraft(old => Object.fromEntries(eligible.map(r => [r.id, old[r.id]?.basis === r.readiness.basis ? old[r.id] : { basis: r.readiness.basis!, contractReference: "", balanceReference: "", confirmed: false }])))}>Select all {eligible.length} ready on this page</button><button type="button" disabled={busy || reviewing || !selected.length} onClick={() => setDraft({})}>Clear selection</button></div>}
       <div className={styles.tableWrap}><table className={`${styles.table} ${local.table}`}>
         <thead><tr>{data.isAdmin && <th scope="col">Review</th>}<th scope="col">Account / identity</th><th scope="col">Imported balance</th><th scope="col">Payment activation</th><th scope="col">Open reports</th><th scope="col">Next step</th></tr></thead>
         <tbody>{rows.map(r => {

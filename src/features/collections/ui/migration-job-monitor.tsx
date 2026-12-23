@@ -67,7 +67,7 @@ export function MigrationJobMonitor({ initial }: { initial: Result }) {
       <h2>Stage source report</h2>
       <form className={styles.form} onSubmit={upload}>
         <label>Report profile<select name="profileKey" value={profile} onChange={e => setProfile(e.target.value as JobProfile)}>{data.profiles.map(p => <option key={p} value={p}>{labels[p]}</option>)}</select></label>
-        <label>Original report<input name="file" type="file" accept={profile === "CRM_DIRECTORY" ? ".xlsx" : ".csv,.xlsx"} required/></label>
+        <label>Original report<input name="file" type="file" accept=".csv,.xlsx" required/></label>
         {profile === "SUPPLEMENTARY" && <label>Report date (if missing from file name)<input name="asOfDate" type="date"/></label>}
         <label className={styles.check}><input type="checkbox" name="revalidate"/>Revalidate a previously completed validation</label>
         <div className={styles.actions}><button type="submit" className={styles.primary} disabled={busy}>Queue validation</button></div>

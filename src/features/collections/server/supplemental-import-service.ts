@@ -16,6 +16,56 @@ const accounts = (tx: Prisma.TransactionClient, org: string) => tx.collectionAcc
   where: { organizationId: org }, select: { id: true, dealNumber: true, contractDate: true, stockNumberRaw: true, buyerNameRaw: true, vin: true, vehicle: { select: { vin: true } }, archivedAt: true, closedStatus: true, missingFromImportAt: true }
 });
 const opts = { timeout: 120_000, maxWait: 10_000 };
+const approvalType = "SUPPLEMENTAL_MATCH_APPROVED";
+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+type StoredRun = { id: string; status: string; previewRows: Prisma.JsonValue | null; totalRows: number };
+
+/** Approval is of the source match only, never of the contract, balance or contact fields. */
+async function matchReview(tx: Prisma.TransactionClient, org: string, run: StoredRun) {
+  const rows = Array.isArray(run.previewRows) ? run.previewRows as unknown as SupplementalRow[] : [];
+  const latest = await tx.collectionsImportRun.findFirst({ where: { ...scope(org), status: "COMMITTED" }, orderBy: [{ asOfDate: "desc" }, { committedAt: "desc" }, { id: "desc" }], select: { id: true } });
+  const current = run.status === "COMMITTED" && latest?.id === run.id && rows.length === run.totalRows;
+  const eligible = new Map<number, { accountId: string; basis: string }>();
+  if (current) {
+    const live = await accounts(tx, org);
+    const byId = new Map(live.map(a => [a.id, a]));
+    for (const [index, match] of matchSupplemental(rows, live).entries()) {
+      const original = rows[index];
+      if (match.disposition === "MATCHED" && match.accountId && original.disposition === "MATCHED" && original.accountId === match.accountId) {
+        eligible.set(match.rowNumber, { accountId: match.accountId, basis: digest([run.id, original, byId.get(match.accountId)]) });
+      }
+    }
+  }
+  const events = run.status === "COMMITTED" ? await tx.collectionAccountEvent.findMany({ where: { organizationId: org, type: approvalType, after: { path: ["importRunId"], equals: run.id } }, select: { accountId: true, after: true } }) : [];
+  const approved = new Set<number>();
+  const previouslyApproved = new Set<number>();
+  for (const event of events) {
+    const info = event.after as { rowNumber?: number; basis?: string } | null;
+    if (typeof info?.rowNumber === "number") previouslyApproved.add(info.rowNumber);
+    const row = typeof info?.rowNumber === "number" ? eligible.get(info.rowNumber) : undefined;
+    if (row && row.accountId === event.accountId && row.basis === info?.basis) approved.add(info!.rowNumber!);
+  }
+  return { current, eligible, approved, previouslyApproved, fingerprint: digest([...eligible.entries()]) };
+}
+
+export async function approveSupplementalMatches(actor: AuthenticatedUser | null, id: string, input: Record<string, unknown>) {
+  const access = await collectionsAccess(actor, "IMPORT");
+  const { rowNumbers, fingerprint, confirmed } = input;
+  if (confirmed !== true || typeof fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(fingerprint) || !Array.isArray(rowNumbers) || rowNumbers.length < 1 || rowNumbers.length > 20_000 || rowNumbers.some(n => !Number.isSafeInteger(n) || n < 1) || new Set(rowNumbers).size !== rowNumbers.length) throw new CollectionsError("Select valid source rows and confirm the matching evidence.");
+  return prisma.$transaction(async tx => {
+    await lock(tx, access.organizationId);
+    const run = await tx.collectionsImportRun.findFirst({ where: { ...scope(access.organizationId), id } });
+    if (!run) throw new CollectionsError("Supplementary import not found.", 404);
+    const review = await matchReview(tx, access.organizationId, run);
+    if (!review.current || review.fingerprint !== fingerprint || rowNumbers.some(n => !review.eligible.has(n))) throw new CollectionsError("Source matches changed or are not eligible. Refresh the current report and review again.", 409);
+    const pending = rowNumbers.filter(n => !review.approved.has(n));
+    if (pending.length) await tx.collectionAccountEvent.createMany({ data: pending.map(rowNumber => {
+      const row = review.eligible.get(rowNumber)!;
+      return { organizationId: access.organizationId, accountId: row.accountId, userId: access.actor.id, type: approvalType, reason: "Manager approved corroborated supplementary account match only", after: json({ importRunId: id, rowNumber, basis: row.basis }) };
+    }) });
+    return { approved: pending.length, alreadyApproved: rowNumbers.length - pending.length };
+  }, { ...opts, isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+}
 async function assertNew(tx: Prisma.TransactionClient, org: string, fileHash: string, date: Date) {
   const prior = await tx.collectionsImportRun.findFirst({ where: { ...scope(org), status: "COMMITTED", OR: [{ fileHash }, { asOfDate: { gt: date } }] }, select: { fileHash: true } });
   if (prior) throw new CollectionsError(prior.fileHash === fileHash ? "This supplementary report was already saved." : "A newer supplementary report is already saved.", 409);
@@ -66,10 +116,13 @@ export async function getSupplementalImport(actor: AuthenticatedUser | null, id:
   const run = await prisma.collectionsImportRun.findFirst({ where: { ...scope(access.organizationId), id } });
   if (!run) throw new CollectionsError("Supplementary import not found.", 404);
   const rows = Array.isArray(run.previewRows) ? run.previewRows as unknown as SupplementalRow[] : [];
-  const filtered = rows.filter(r => filter === "ALL" || r.disposition === filter);
+  const review = await matchReview(prisma, access.organizationId, run);
+  const ready = [...review.eligible.keys()].filter(n => !review.approved.has(n));
+  const status = (r: SupplementalRow) => review.approved.has(r.rowNumber) ? "APPROVED" : review.eligible.has(r.rowNumber) ? "READY" : r.disposition === "MATCHED" ? "NOT_CURRENT" : r.disposition;
+  const filtered = rows.filter(r => filter === "ALL" || r.disposition === filter || status(r) === filter);
   const pages = Math.max(1, Math.ceil(filtered.length / 50));
   const current = Math.max(1, Math.min(pages, Number.isFinite(page) ? Math.floor(page) : 1));
-  return { id, fileName: run.fileName, status: run.status, asOfDate: toYmd(run.asOfDate), summary: run.summary, page: current, pages, rows: filtered.slice((current - 1) * 50, current * 50).map(r => ({ rowNumber: r.rowNumber, accountId: r.accountId, disposition: r.disposition, reason: r.reason, values: { "Deal Identifier": r.values["Deal Identifier"], "Signer First Name": r.values["Signer First Name"], "Signer Last Name": r.values["Signer Last Name"], "Vehicle Stock Number": r.values["Vehicle Stock Number"], "Account Status": r.values["Account Status"] } })) };
+  return { id, fileName: run.fileName, status: run.status, asOfDate: toYmd(run.asOfDate), summary: run.summary, approval: { current: review.current, ready, approvedCount: review.approved.size, fingerprint: review.fingerprint }, page: current, pages, rows: filtered.slice((current - 1) * 50, current * 50).map(r => ({ rowNumber: r.rowNumber, accountId: r.accountId, disposition: r.disposition, approvalStatus: status(r), previouslyApproved: review.previouslyApproved.has(r.rowNumber), reason: r.reason, values: { "Deal Identifier": r.values["Deal Identifier"], "Signer First Name": r.values["Signer First Name"], "Signer Last Name": r.values["Signer Last Name"], "Vehicle Stock Number": r.values["Vehicle Stock Number"], "Account Status": r.values["Account Status"] } })) };
 }
 export async function getSupplementalSourceRow(actor: AuthenticatedUser | null, id: string, rowNumber: number) {
   const access = await collectionsAccess(actor, "IMPORT");
@@ -77,7 +130,8 @@ export async function getSupplementalSourceRow(actor: AuthenticatedUser | null, 
   const rows = Array.isArray(run?.previewRows) ? run.previewRows as unknown as SupplementalRow[] : [];
   const row = rows.find(r => r.rowNumber === rowNumber);
   if (!row) throw new CollectionsError("Source row not found.", 404);
-  return { sourceRow: row };
+  const review = await matchReview(prisma, access.organizationId, run!);
+  return { sourceRow: row, matchApproved: review.approved.has(rowNumber), previouslyApproved: review.previouslyApproved.has(rowNumber) };
 }
 export async function finishSupplementalImport(actor: AuthenticatedUser | null, id: string, action: "commit" | "cancel") {
   const access = await collectionsAccess(actor, "IMPORT");

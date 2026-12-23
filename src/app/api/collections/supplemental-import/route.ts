@@ -1,7 +1,7 @@
 import { getCurrentUser } from "@/server/auth/current-user";
 import { CollectionsError } from "@/features/collections/config/permissions";
 import { assertModuleOn, collectionsErrorResponse, collectionsJson, requireSameOrigin, readJsonBody } from "@/features/collections/server/http";
-import { finishSupplementalImport, getSupplementalImport, getSupplementalSourceRow, listSupplementalImports, previewSupplementalImport } from "@/features/collections/server/supplemental-import-service";
+import { approveSupplementalMatches, finishSupplementalImport, getSupplementalImport, getSupplementalSourceRow, listSupplementalImports, previewSupplementalImport } from "@/features/collections/server/supplemental-import-service";
 
 export async function GET(request: Request) {
   try {
@@ -20,6 +20,7 @@ export async function POST(request: Request) {
     const actor = await getCurrentUser();
     if (request.headers.get("content-type")?.includes("application/json")) {
       const body = await readJsonBody(request);
+      if (typeof body.id === "string" && body.action === "approveMatches") return collectionsJson(await approveSupplementalMatches(actor, body.id, body));
       if (typeof body.id !== "string" || (body.action !== "commit" && body.action !== "cancel")) throw new CollectionsError("Invalid import action.");
       return collectionsJson(await finishSupplementalImport(actor, body.id, body.action));
     }

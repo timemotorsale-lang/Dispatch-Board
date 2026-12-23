@@ -1,4 +1,6 @@
 import ExcelJS from "exceljs";
+import { readTable, type RawTable } from "@/features/collections/import/parse";
+import { chicagoToday, parseBusinessDate } from "@/features/collections/domain/money-dates";
 
 export type DirectoryCustomer = { row: number; name: string; phone: string | null; homePhone: string | null; email: string | null };
 export type DirectoryDecision = DirectoryCustomer & { result: "NEW" | "EXISTING" | "REVIEW"; reason: string };
@@ -19,14 +21,45 @@ function emailKey(v: string | null) {
   return s.length <= 200 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s) ? s : null;
 }
 
+/** Deliberately allowlisted interchange format for other CRM exports. No financial or consent columns. */
+function parseTabularDirectory(table: RawTable) {
+  const aliases: Record<string, string> = { "customer name": "name", "full name": "name", name: "name", phone: "phone", "mobile phone": "phone", "cell phone": "phone", "home phone": "home", email: "email", "e-mail": "email", "report date": "date" };
+  const labels = table.headers.map(h => { const key = h.replace(/^\uFEFF/, "").trim().toLowerCase(); return Object.hasOwn(aliases, key) ? aliases[key] : undefined; });
+  if (table.fileErrors?.length || labels.some(h => !h) || new Set(labels).size !== labels.length || !labels.includes("name") || !labels.includes("date") || !labels.some(h => h !== undefined && ["phone", "home", "email"].includes(h))) throw new Error("Use a customer-only table with Customer Name, Report Date and Phone, Home Phone or Email. Remove unrelated columns and duplicate headers.");
+  if (!table.rows.length || table.rows.length > MAX_CUSTOMERS) throw new Error("Choose a customer directory with 1–10,000 records.");
+  const customers: DirectoryCustomer[] = [];
+  let reportDate = "";
+  for (const [i, cells] of table.rows.entries()) {
+    const row = table.rowNumbers?.[i] ?? i + 2;
+    if (cells.slice(labels.length).some(v => v != null && String(v).trim())) throw new Error(`Unexpected extra values at row ${row}.`);
+    const get = (key: string) => cells[labels.indexOf(key)];
+    const scalar = (key: string) => { const value = get(key); if (value == null) return ""; if (typeof value !== "string" && typeof value !== "number") throw new Error(`Use plain text contact fields at row ${row}.`); return String(value).trim(); };
+    const name = scalar("name").replace(/\s+/g, " ");
+    if (!name || name.length > 200 || !/\p{L}/u.test(name)) throw new Error(`Customer name missing or invalid at row ${row}.`);
+    const date = parseBusinessDate(get("date"));
+    if (!date || date > chicagoToday() || (reportDate && date !== reportDate)) throw new Error(`Specify the same valid, non-future Report Date for every customer (row ${row}).`);
+    reportDate = date;
+    const homePhone = phoneKey(scalar("home"));
+    customers.push({ row, name, phone: phoneKey(scalar("phone")) ?? homePhone, homePhone, email: emailKey(scalar("email")) });
+  }
+  return { reportDate, customers };
+}
+
 /** Printed All Customers report: six populated lines and one spacer per customer.
  * Keep only the name, home phone and email. Never retain finance/credit-app cells. */
 export async function parseCustomerDirectory(bytes: Uint8Array, fileName: string) {
-  if (!fileName.toLowerCase().endsWith(".xlsx") || !bytes.length || bytes.length > DIRECTORY_MAX_BYTES) throw new Error("Choose the All Customers Excel workbook (.xlsx), up to 10 MB.");
+  if (!/\.(xlsx|csv)$/i.test(fileName) || !bytes.length || bytes.length > DIRECTORY_MAX_BYTES) throw new Error("Choose an All Customers workbook or customer-only CSV/Excel table, up to 10 MB.");
+  if (/\.csv$/i.test(fileName)) return parseTabularDirectory(await readTable(bytes, fileName));
   const workbook = new ExcelJS.Workbook();
   try { await workbook.xlsx.load(Buffer.from(bytes) as unknown as ArrayBuffer); } catch { throw new Error("The Excel workbook could not be read. Export All Customers again."); }
   const sheet = workbook.worksheets[0];
   const cell = (row: number, col: number) => { const v = sheet?.getRow(row).getCell(col).value; return typeof v === "string" ? v.trim() : ""; };
+  if (sheet && workbook.worksheets.length === 1 && cell(1, 1).toLowerCase() !== "all customers") {
+    if (sheet.columnCount > 5 || sheet.rowCount > MAX_CUSTOMERS + 1) throw new Error("Use a single customer-only table with no more than five columns and 10,000 customers.");
+    const rows: unknown[][] = [], rowNumbers: number[] = [];
+    sheet.eachRow({ includeEmpty: false }, (row, number) => { if (number > 1) { rows.push(Array.from({ length: sheet.columnCount }, (_, i) => row.getCell(i + 1).value)); rowNumbers.push(number); } });
+    return parseTabularDirectory({ headers: Array.from({ length: sheet.columnCount }, (_, i) => cell(1, i + 1)), rows, rowNumbers });
+  }
   if (!sheet || workbook.worksheets.length !== 1 || cell(1, 1).toLowerCase() !== "all customers" || sheet.columnCount > 50 || sheet.rowCount > 7 * MAX_CUSTOMERS + 7) throw new Error("Select the printed All Customers Excel report, not an account or payment report.");
   if (!/^Run Date:\s*\d{1,2}\/\d{1,2}\/\d{4}/i.test(cell(6, 1))) throw new Error("The customer directory report date is missing.");
   const reportDate = cell(6, 1).match(/\d{1,2}\/\d{1,2}\/\d{4}/)![0];

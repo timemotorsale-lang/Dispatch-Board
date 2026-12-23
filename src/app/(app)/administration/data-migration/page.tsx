@@ -35,7 +35,17 @@ export default async function DataMigrationPage({ searchParams }: { searchParams
       <div><h1>Data migration & reconciliation</h1><p className={styles.pageDescription}>Import evidence, identity exceptions and financial readiness in one workspace.</p></div>
       <Link className={styles.button} href={path}>Refresh receipts</Link>
     </header>
-    <div className={styles.modeBanner}>Parallel operation · Import confirmation is not financial cutover. Existing authorization and evidence checks remain in force.</div>
+    <section className={styles.panel} aria-label="Start an import">
+      <h2>Start an import</h2>
+      <p>Choose the destination for your source data. Each import previews records, checks duplicates and retains its own receipt before any records are created or updated.</p>
+      <div className={styles.actions}>
+        {scope.crm ? <Link className={`${styles.button} ${styles.primary}`} href="/crm-next/customers/import">Import CRM customers (CSV / Excel)</Link> : <span>CRM customer import requires active CRM management and customer-creation access.</span>}
+        {scope.collections && <Link className={styles.button} href="/collections/import">Import Collections account reports</Link>}
+        {approveMoney && <Link className={styles.button} href="/collections/migration-readiness">Import contract / payment history</Link>}
+        {scope.collections && <Link className={styles.button} href="/collections/import#supplementary-import">Review supplementary account matches</Link>}
+      </div>
+    </section>
+    <div className={styles.modeBanner}>Import confirmation is not financial cutover. Existing authorization and evidence checks remain in force.</div>
     <section className={styles.kpis} aria-label="Recent import attempts">
       {[[totals.total, "Recent attempts", "ALL"], [totals.committed, "Committed", "COMMITTED"], [totals.recovered, "Recovered earlier failures", "RECOVERED"], [totals.failed, "Unresolved failures", "FAILED"], [totals.other, "Other states", "OTHER"]].map(([n, label, key]) =>
         <Link key={key} href={`${path}?status=${key}`} className={`${styles.kpi} ${key === "FAILED" ? styles.kpiDanger : key === "COMMITTED" || key === "RECOVERED" ? styles.kpiGood : styles.kpiAccent}`}><strong>{n}</strong><span>{label}</span></Link>)}
@@ -83,7 +93,7 @@ export default async function DataMigrationPage({ searchParams }: { searchParams
       <h2>Supported report profiles</h2>
       <div className={styles.tableWrap}><table className={styles.table}>
         <thead><tr><th>Report / format</th><th>Destination and authority</th><th>Validation / mapping</th><th>Action</th></tr></thead>
-        <tbody>{profiles.map(p => <tr key={p.key}><td><strong>{p.label}</strong><br/><small>{p.format}</small></td><td><strong>{p.destination}</strong><br/>{p.authority}</td><td>{p.fields ? <details><summary>{p.fields.filter(f => f.required).length} required fields · View mapping</summary><ul>{p.fields.map(f => <li key={f.field}>{f.columns.join(" / ")} → {f.field}{f.required ? " (required)" : ""}</li>)}</ul></details> : p.key === "crm" ? "Single printed workbook; report date, name and contact validation" : "Account ID, note date and reference"}</td><td><Link className={styles.button} href={p.href}>Open</Link></td></tr>)}</tbody>
+        <tbody>{profiles.map(p => <tr key={p.key}><td><strong>{p.label}</strong><br/><small>{p.format}</small></td><td><strong>{p.destination}</strong><br/>{p.authority}</td><td>{p.fields ? <details><summary>{p.fields.filter(f => f.required).length} required fields · View mapping</summary><ul>{p.fields.map(f => <li key={f.field}>{f.columns.join(" / ")} → {f.field}{f.required ? " (required)" : ""}</li>)}</ul></details> : p.key === "crm" ? "Printed directory or customer-only table; report date, name and contact validation" : "Account ID, note date and reference"}</td><td><Link className={styles.button} href={p.href}>Open</Link></td></tr>)}</tbody>
       </table></div>
     </section>
   </main>;

@@ -34,7 +34,7 @@ export function expandIdentityRows(rows: IdentityRow[]): SupplementalRow[] {
 export async function stageReport(input: JobInput): Promise<{ reportDate: string; payload: StagePayload }> {
   if (!input.bytes.length || input.bytes.length > MAX_IMPORT_BYTES || !/\.(csv|xlsx)$/i.test(input.fileName)) throw new MigrationJobError("Choose a nonempty CSV or Excel report up to 10 MB.");
   if (input.profileKey === "CRM_DIRECTORY") {
-    const parsed = await parseCustomerDirectory(input.bytes, input.fileName).catch(() => { throw new MigrationJobError("Customer directory layout could not be validated. Export the complete All Customers Excel report again."); });
+    const parsed = await parseCustomerDirectory(input.bytes, input.fileName).catch(() => { throw new MigrationJobError("Customer directory layout could not be validated. Use the complete All Customers report or the customer-only CSV/Excel template."); });
     const reportDate = parseBusinessDate(parsed.reportDate);
     if (!reportDate || reportDate > chicagoToday()) throw new MigrationJobError("The customer directory report date is invalid or in the future.");
     return { reportDate, payload: { profileKey: input.profileKey, customers: parsed.customers } };

@@ -131,7 +131,7 @@ export function ImportScreen({ initialRuns, initialReceipt = null, initialSupple
       <section className={styles.panel} aria-labelledby="upload-heading">
         <h2 id="upload-heading">1. Upload a source report</h2>
         <p className={styles.muted}>Upload either <strong>Active Accounts</strong> or <strong>Active Accounts with Customer Information</strong> in Excel or CSV. Collections identifies the report from its columns and opens the correct preview. Supplementary reports never change balances or aging.</p>
-        <p>Import the <strong>All Customers</strong> workbook in <Link href="/crm-next/customers/import">CRM Customer Directory Import</Link> instead.</p>
+        <p>Customer directories belong in <Link href="/crm-next/customers/import">CRM Customer Directory Import</Link> (DealerCenter All Customers, or customer-only CSV/Excel). For other reports, open the <Link href="/administration/data-migration">Data Migration Center</Link>.</p>
         <form className={styles.form} onSubmit={upload}>
           <label>
             Source report file
@@ -199,7 +199,7 @@ export function ImportScreen({ initialRuns, initialReceipt = null, initialSupple
                 {FILTERS.map(item => <button key={item.key} type="button" aria-pressed={filter === item.key} className={filter === item.key ? styles.primary : undefined} onClick={() => setFilter(item.key)}>{item.label}</button>)}
               </div>
               <div className={styles.tableWrap}>
-                <table className={styles.table}>
+                <table className={`${styles.table} ${styles.importReviewTable}`}>
                   <caption className={styles.srOnly}>Preview rows</caption>
                   <thead><tr><th>Row</th><th>Customer</th><th>Deal #</th><th className={styles.hideOnPhone}>Stock #</th><th className={styles.num}>Days late</th><th className={styles.num}>Amount due</th><th className={styles.num}>Balance</th><th>Change</th><th>Review</th></tr></thead>
                   <tbody>
@@ -239,7 +239,7 @@ export function ImportScreen({ initialRuns, initialReceipt = null, initialSupple
         {historyStale ? <p role="alert" className={styles.error}>Import receipt history could not refresh. Showing the last retrieved history. <button type="button" onClick={() => void loadRuns()}>Retry history</button></p> : null}
         {runs.length === 0 ? <p className={styles.empty}>No imports yet. Upload your first account file above.</p> : (
           <div className={styles.tableWrap}>
-            <table className={styles.table}>
+            <table className={`${styles.table} ${styles.importReviewTable}`}>
               <caption className={styles.srOnly}>Recent imports</caption>
               <thead><tr><th>Data as of</th><th>File</th><th>Status</th><th className={styles.num}>Rows</th><th className={styles.num}>Balance</th><th className={styles.num}>Needs review</th><th className={styles.num}>Not in file</th></tr></thead>
               <tbody>

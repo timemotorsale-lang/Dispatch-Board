@@ -37,8 +37,9 @@ export function CustomerDirectoryImportScreen({ receipts, selectedReceipt }: { r
       <Link href="/crm-next/customers">← Customer Records</Link>
       <h1>Import customer directory</h1>
       <div className={styles.actions}><Link href="/administration/data-migration">Migration Center</Link><Link href="/administration/data-migration/jobs">Background staging</Link><Link href="/administration/data-migration/exceptions">Import exceptions</Link><a href="#import-receipts">Saved import receipts</a></div>
-      <p>Upload the printed <strong>All Customers</strong> Excel report. Only basic identity, phone and email are imported. Existing and ambiguous records are skipped. No credit applications, loans, payments, marketing permission or contact consent are imported.</p>
-      <label>Customer workbook <input type="file" accept=".xlsx" disabled={busy} onChange={e => { setFile(e.target.files?.[0] ?? null); setResult(null); setError(""); }} /></label>
+      <p>Upload DealerCenter’s printed <strong>All Customers</strong> Excel report or a customer-only CSV/Excel export from another application. Existing and ambiguous identities are skipped; no loans, balances, marketing permissions or consent are imported.</p>
+      <details><summary>CSV / Excel customer template</summary><p>Use these columns: Customer Name, Phone, Home Phone, Email, Report Date. Include the same actual report date on every row (YYYY-MM-DD). Phone, Home Phone and Email columns are optional, but rows without a usable contact require review. Remove other columns.</p><a download="customer-directory-template.csv" href="data:text/csv;charset=utf-8,Customer%20Name%2CPhone%2CHome%20Phone%2CEmail%2CReport%20Date%0D%0A">Download CSV template</a></details>
+      <label>Customer directory file <input type="file" accept=".xlsx,.csv" disabled={busy} onChange={e => { setFile(e.target.files?.[0] ?? null); setResult(null); setError(""); }} /></label>
       <div className={styles.actions}><button type="button" className={styles.primary} disabled={!file || busy} onClick={() => void submit()}>{busy ? "Working…" : "Preview customers"}</button></div>
       {error && <p role="alert" className={styles.error}>{error}</p>}
     </section>

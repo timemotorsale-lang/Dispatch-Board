@@ -37,6 +37,23 @@ describe("printed CRM directory import", () => {
   it("rejects a malformed printed block rather than silently skipping records", async () => {
     await expect(parseCustomerDirectory(await workbook(1,true),"All Customers.xlsx")).rejects.toThrow(/layout at row 8/);
   });
+  it("accepts standardized customer-only CSV and Excel from other applications", async () => {
+    const csv = new TextEncoder().encode("Customer Name,Phone,Home Phone,Email,Report Date\nSynthetic Customer,6125550100,6515550100,synthetic@example.test,2020-12-21\nOther Customer,,,,2020-12-21");
+    const parsed = await parseCustomerDirectory(csv, "other-crm.csv");
+    expect(parsed).toMatchObject({ reportDate: "2020-12-21", customers: [{ row: 2, name: "Synthetic Customer", phone: "+16125550100", homePhone: "+16515550100", email: "synthetic@example.test" }, { row: 3, name: "Other Customer", phone: null, email: null }] });
+    expect(directorySummary(classifyDirectory(parsed.customers, []))).toEqual({ total: 2, new: 1, existing: 0, review: 1 });
+    const w = new ExcelJS.Workbook(); const s = w.addWorksheet("Contacts");
+    s.addRow(["Full Name", "Mobile Phone", "Report Date"]); s.addRow(["Excel Customer", 6125550101, new Date("2020-12-21")]);
+    expect(await parseCustomerDirectory(new Uint8Array(await w.xlsx.writeBuffer()), "contacts.xlsx")).toMatchObject({ reportDate: "2020-12-21", customers: [{ row: 2, name: "Excel Customer", phone: "+16125550101" }] });
+  });
+  it("rejects financial columns, duplicates, malformed dates and mixed report dates", async () => {
+    const parse = (csv: string) => parseCustomerDirectory(new TextEncoder().encode(csv), "contacts.csv");
+    await expect(parse("Customer Name,Phone,Report Date,Balance\nName,6125550100,2020-12-21,100")).rejects.toThrow(/unrelated columns/);
+    await expect(parse("Name,Phone,Report Date,constructor\nName,6125550100,2020-12-21,100")).rejects.toThrow(/unrelated columns/);
+    await expect(parse("Customer Name,Name,Phone,Report Date\nName,Name,6125550100,2020-12-21")).rejects.toThrow(/duplicate headers/);
+    await expect(parse("Name,Phone,Report Date\nName,6125550100,2020-02-31")).rejects.toThrow(/valid/);
+    await expect(parse("Name,Phone,Report Date\nName,6125550100,2020-12-21\nOther,6125550101,2020-12-22")).rejects.toThrow(/same valid/);
+  });
   it("skips existing identities including alternate contact points, repeated source contacts and missing contacts", () => {
     const rows = [
       {row:8,name:"Existing Name",phone:"+16125550010",homePhone:null,email:null},

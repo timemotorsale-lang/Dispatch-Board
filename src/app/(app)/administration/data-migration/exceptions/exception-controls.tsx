@@ -47,7 +47,7 @@ export function HistoricalExceptionRestore({ receiptId }: { receiptId: string })
     } catch (error) { setMessage(error instanceof Error ? error.message : "Unable to restore row evidence."); }
     finally { setBusy(false); }
   }
-  return <form onSubmit={restore}><label>Original workbook (.xlsx)<input type="file" name="file" accept=".xlsx" required disabled={busy}/></label><p className={styles.muted}>The original file digest and creation audit must match. No customer data is imported again.</p><button className={styles.primary} disabled={busy}>{busy ? "Checking original file..." : "Restore excluded row evidence"}</button>{message && <p role="status">{message}</p>}</form>;
+  return <form onSubmit={restore}><label>Original customer directory (.csv / .xlsx)<input type="file" name="file" accept=".csv,.xlsx" required disabled={busy}/></label><p className={styles.muted}>The original file digest and creation audit must match. No customer data is imported again.</p><button className={styles.primary} disabled={busy}>{busy ? "Checking original file..." : "Restore excluded row evidence"}</button>{message && <p role="status">{message}</p>}</form>;
 }
 
 export function ExceptionReview({ row }: { row: Row }) {

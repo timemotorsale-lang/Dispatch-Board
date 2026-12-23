@@ -16,7 +16,7 @@ export async function POST(request: Request) {
     if (Number(request.headers.get("content-length")) > DIRECTORY_MAX_BYTES + 1024 * 1024) throw new DirectoryImportError("Upload a file up to 10 MB.", 413);
     const form = await request.formData();
     const file = form.get("file");
-    if (!(file instanceof File) || file.size > DIRECTORY_MAX_BYTES || !file.size) throw new DirectoryImportError("Choose a nonempty All Customers Excel file, up to 10 MB.");
+    if (!(file instanceof File) || file.size > DIRECTORY_MAX_BYTES || !file.size) throw new DirectoryImportError("Choose a nonempty customer directory CSV or Excel file, up to 10 MB.");
     const token = form.get("confirmToken");
     if (token !== null && (typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token))) throw new DirectoryImportError("Preview the file before confirming.");
     const sessionKey = (await cookies()).get(SESSION_COOKIE_NAME)?.value;

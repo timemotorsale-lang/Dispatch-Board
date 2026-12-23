@@ -328,3 +328,6 @@ a.kpi:hover { background: #f8fafd; }
 @media (max-width: 1150px) { .accountMetrics { grid-template-columns: repeat(3, minmax(0, 1fr)); } .accountMetrics > div:nth-child(-n+3) { border-bottom: 1px solid var(--line, #d4deeb); } .accountOverviewGrid { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 780px) { .accountConsole .workspace { grid-template-columns: minmax(0, 1fr); } .accountConsole .aside dl { grid-template-columns: minmax(80px, 1fr) minmax(0, 2fr); align-items: baseline; } .accountConsole .aside dt { margin: 0; } .accountConsole .tabbar button, .accountConsole .actionBar > button, .accountConsole .actionBar > a, .accountConsole .menu > summary { min-height: 42px; } .accountConsole .menuList { position: static; max-width: min(260px, 80vw); } }
 @media (max-width: 520px) { .accountMetrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } .accountMetrics > div { border-bottom: 1px solid var(--line, #d4deeb); } .accountFacts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .accountMetrics > div { padding: 8px; } }
+
+/* Keep import review columns readable on narrow screens; scroll the table, not the page. */
+.importReviewTable { min-width: 860px; }
