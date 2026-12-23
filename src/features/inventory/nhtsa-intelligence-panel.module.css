@@ -1,0 +1,17 @@
+.panel { display: grid; gap: 8px; min-width: 0; padding: 10px; border: 1px solid var(--border, #cbd5e1); border-radius: 6px; }
+.heading { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.panel p { margin: 5px 0; font-size: .875rem; overflow-wrap: anywhere; }
+.panel summary { cursor: pointer; padding: 5px 0; overflow-wrap: anywhere; }
+.panel summary > b { margin-left: 6px; font-variant-numeric: tabular-nums; }
+.panel a { text-decoration: underline; font-size: .875rem; overflow-wrap: anywhere; }
+.muted { font-size: .8rem; opacity: .85; }
+.warning { color: #a45d12; font-weight: 600; font-size: .85rem; }
+.record { border-top: 1px solid var(--border, #cbd5e1); padding: 8px 0; display: grid; gap: 4px; overflow-wrap: anywhere; }
+.record span { font-size: .85rem; }
+.search { display: flex; align-items: end; gap: 6px; flex-wrap: wrap; }
+.search label { flex: 1 1 190px; display: grid; gap: 4px; font-size: .8rem; }
+.search input, .search button { border: 1px solid var(--border, #94a3b8); border-radius: 5px; padding: 7px; color: inherit; background: transparent; min-width: 0; }
+.search button { cursor: pointer; }
+.pattern summary { display: flex; justify-content: space-between; gap: 8px; font-size: .8rem; }
+.track { height: 6px; background: #94a3b840; border-radius: 3px; overflow: hidden; }
+.track span { display: block; height: 100%; background: #5179b4; }

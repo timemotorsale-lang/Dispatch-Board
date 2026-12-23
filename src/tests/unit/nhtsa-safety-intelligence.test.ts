@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { createNhtsaSourceCache } from "@/server/vehicle-identification/nhtsa-source-cache";
 import { getNhtsaSafetyIntelligence } from "@/server/vehicle-identification/nhtsa-safety";
 
 describe("NHTSA safety intelligence", () => {
@@ -31,5 +32,52 @@ describe("NHTSA safety intelligence", () => {
     expect(result.recalls).toEqual([]);
     expect(result.complaints).toHaveLength(1);
     expect(result.warnings).toContain("Model-level recall campaigns are temporarily unavailable from NHTSA.");
+  });
+});
+
+describe("NHTSA source reliability", () => {
+  it("reuses public model results without sending concerns; preserves source timestamps on outage", async () => {
+    let clock = Date.parse("2026-01-01T12:00:00Z");
+    let fail = false;
+    const now = () => new Date(clock);
+    const cache = createNhtsaSourceCache<Record<string, unknown>>();
+    const fetcher = vi.fn(async () => fail ? new Response("", { status: 503 }) : Response.json({ results: [] }));
+    const input = { year: 2024, make: "Example", model: "One", now, cache, fetcher };
+    const first = await getNhtsaSafetyIntelligence({ ...input, concern: "private first" });
+    await getNhtsaSafetyIntelligence({ ...input, concern: "private second" });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(fetcher.mock.calls)).not.toContain("private");
+    expect(first.coverage.recallCampaigns).toBe(0);
+    clock += 7 * 60 * 60_000;
+    fail = true;
+    const stale = await getNhtsaSafetyIntelligence(input);
+    expect(stale.sources.recalls.status).toBe("STALE");
+    expect(stale.sources.recalls.retrievedAt).toBe(first.sources.recalls.retrievedAt);
+    clock += 8 * 24 * 60 * 60_000;
+    const expired = await getNhtsaSafetyIntelligence(input);
+    expect(expired.sources.recalls.status).toBe("UNAVAILABLE");
+    expect(expired.coverage.recallCampaigns).toBeNull();
+  });
+
+  it("does not present malformed source payloads as zero findings", async () => {
+    const result = await getNhtsaSafetyIntelligence({ year: 2024, make: "Example", model: "One", fetcher: vi.fn(async () => Response.json({ message: "Unavailable" })) });
+    expect(result.coverage.recallCampaigns).toBeNull();
+    expect(result.coverage.complaintReports).toBeNull();
+  });
+
+  it("counts unique campaigns and complaint reports and keeps urgent parking advisories", async () => {
+    const fetcher = vi.fn(async (url: string) => Response.json({ results: url.includes("recallsByVehicle") ? [
+      { NHTSACampaignNumber: "26V001000", Component: "ENGINE", Summary: "Issue" },
+      { NHTSACampaignNumber: "26V001000", Component: "ENGINE", Summary: "Issue", parkIt: true },
+    ] : [
+      { odiNumber: 1, components: "ENGINE", summary: "Report" },
+      { odiNumber: 1, components: "ENGINE", summary: "Report" },
+      ...Array.from({ length: 13 }, (_, n) => ({ odiNumber: n + 2, components: "Group " + n, summary: "Report" })),
+    ] }));
+    const result = await getNhtsaSafetyIntelligence({ year: 2024, make: "Example", model: "One", fetcher });
+    expect(result.coverage.recallCampaigns).toBe(1);
+    expect(result.recalls[0].parkIt).toBe(true);
+    expect(result.coverage.complaintReports).toBe(14);
+    expect(result.coverage.omittedComplaintReports).toBe(2);
   });
 });

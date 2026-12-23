@@ -38,6 +38,8 @@ import { useState } from "react";
 import type { ReactNode } from "react";
 
 import type { buildTechnicianTroubleshootingConsole } from "@/server/diagnostics/technician-troubleshooting-console";
+import type { NhtsaSafetyIntelligence } from "@/server/vehicle-identification/nhtsa-safety";
+import { NhtsaComplaintPatterns, NhtsaPublicCatalogPanel, NhtsaSourceLabel, sourceCount } from "@/features/inventory/nhtsa-intelligence-panel";
 import styles from "./diagnostics.module.css";
 
 type Model = ReturnType<typeof buildTechnicianTroubleshootingConsole> & {
@@ -56,11 +58,11 @@ const checks = [
 ] as const;
 
 const intelligenceRows = [
-  ["recalls", "Open Recalls", "1", "red"],
-  ["bulletins", "TSB / Service Bulletins", "3", "yellow"],
-  ["known-issues", "Known Issue Library Matches", "2", "yellow"],
-  ["repair-history", "Prior RO History", "5", "blue"],
-  ["comebacks", "Comeback History (This Concern)", "0", "green"]
+  ["recalls", "Potential recall campaigns"],
+  ["bulletins", "TSB / Service Bulletins"],
+  ["known-issues", "Known Issue Library Matches"],
+  ["repair-history", "Prior RO History"],
+  ["comebacks", "Comeback History (This Concern)"]
 ] as const;
 
 const testRows = [
@@ -121,6 +123,9 @@ export function TechnicianTroubleshootingConsole({ model }: { model: Model }) {
   const [activeCause, setActiveCause] = useState("");
   const [quickObservation, setQuickObservation] = useState("");
   const [quickMeasurement, setQuickMeasurement] = useState("");
+  const [vehicleIntelligence, setVehicleIntelligence] = useState<NhtsaSafetyIntelligence | null>(null);
+  const [intelligenceLoading, setIntelligenceLoading] = useState(false);
+  const [intelligenceError, setIntelligenceError] = useState("");
   const links = model.workspaceLinks;
   const caseWorkspaceHref = links.caseWorkspace.href;
   const diagnosticsHref = links.diagnostics.href;
@@ -133,6 +138,8 @@ export function TechnicianTroubleshootingConsole({ model }: { model: Model }) {
   const messagesHref = links.messages.href;
   const settingsHref = links.settings.href;
   const isTrial = context.id.startsWith("trial-");
+  const modelIdentity = context.vehicle;
+  const currentIntelligence = vehicleIntelligence && vehicleIntelligence.concernEvaluated === context.concern.trim().slice(0, 2000) && vehicleIntelligence.model.year === modelIdentity.year && vehicleIntelligence.model.make.toUpperCase() === modelIdentity.make?.trim().toUpperCase() && vehicleIntelligence.model.model.toUpperCase() === modelIdentity.model?.trim().toUpperCase() ? vehicleIntelligence : null;
   const intelligenceDetail = activeIntelligence ? model.mvpActionDetails.intelligence.find((item) => item.key === activeIntelligence) : null;
   const testDetail = model.mvpActionDetails.tests.find((item) => item.key === activeTestKey) ?? model.mvpActionDetails.tests[0] ?? null;
   const handoffDetail = model.mvpActionDetails.handoff.find((item) => item.key === activeHandoffKey) ?? model.mvpActionDetails.handoff[0] ?? null;
@@ -161,6 +168,19 @@ export function TechnicianTroubleshootingConsole({ model }: { model: Model }) {
     setActivePane("INTELLIGENCE");
     const detail = model.mvpActionDetails.intelligence.find((item) => item.key === key);
     setNotice(`${detail?.title ?? "Vehicle intelligence detail"} opened in the troubleshooting workspace.`);
+    if ((key === "recalls" || key === "bulletins") && !currentIntelligence && !intelligenceLoading) void loadVehicleIntelligence();
+  }
+
+  async function loadVehicleIntelligence(refresh = false) {
+    if (isTrial || !modelIdentity.year || !modelIdentity.make || !modelIdentity.model) { setIntelligenceError("A live diagnostic case with year, make and model is required."); return; }
+    setIntelligenceLoading(true); setIntelligenceError("");
+    try {
+      const response = await fetch("/api/service-intake/safety-intelligence", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ year: modelIdentity.year, make: modelIdentity.make, model: modelIdentity.model, concern: context.concern, refresh }) });
+      const result = await response.json();
+      if (!response.ok || !result.safetyIntelligence) throw new Error("Public intelligence lookup unavailable.");
+      setVehicleIntelligence(result.safetyIntelligence);
+    } catch (error) { setIntelligenceError(error instanceof Error ? error.message : "Public intelligence lookup unavailable."); }
+    finally { setIntelligenceLoading(false); }
   }
 
   function openTest(key: string) {
@@ -270,7 +290,7 @@ export function TechnicianTroubleshootingConsole({ model }: { model: Model }) {
 
       <section className={styles.ttcMockWorkPane} aria-label="Active troubleshooting work pane">
         <header><strong>{activePane === "INTAKE" ? "Diagnostic intake" : activePane === "INTELLIGENCE" ? "Vehicle intelligence" : activePane === "TESTS" ? "Next best test" : activePane === "EVIDENCE" ? "Evidence capture" : activePane === "CAUSES" ? "Cause ranking" : activePane === "HANDOFF" ? "Advisor handoff" : "AI / feature gates"}</strong><span>{isTrial ? "Trial mode" : "Live case mode"}</span></header>
-        {activePane === "INTELLIGENCE" && intelligenceDetail ? <p><strong>{intelligenceDetail.title}:</strong> {intelligenceDetail.body} <em>{intelligenceDetail.sourceStatus.replaceAll("_", " ").toLocaleLowerCase()} · {intelligenceDetail.sourceBoundary}</em> Next: {intelligenceDetail.nextStaffAction}</p> : activePane === "TESTS" && testDetail ? <p><strong>{testDetail.title}:</strong> {testDetail.body} <em>{testDetail.sourceBoundary}</em> {testDetail.actionAvailable}. Next: {testDetail.nextStaffAction}</p> : activePane === "HANDOFF" && handoffDetail ? <p><strong>{handoffDetail.title}:</strong> {handoffDetail.body} <em>{handoffDetail.sourceBoundary}</em> Missing/next: {handoffDetail.nextStaffAction}</p> : activePane === "CAUSES" ? <p><strong>{activeCause || "Cause ranking"}:</strong> Cause ranking is evidence-gated. Treat ranking as internal triage support until sufficient independent evidence supports a suspected or confirmed cause.</p> : activePane === "EVIDENCE" ? <form onSubmit={(event) => { event.preventDefault(); void execute(`/api/diagnostics/cases/${encodeURIComponent(context.id)}/observations`, { factClass: "OBSERVED", independenceGroup: "TECHNICIAN_DIRECT", operatingConditions: {}, qualityReasonCode: "DATA_VALID", qualityStatus: "VALID", rawSource: { kind: "TROUBLESHOOTING_CONSOLE" }, reason: "Recorded direct technician observation from troubleshooting console.", reliability: "UNASSESSED", source: "TECHNICIAN", statement: quickObservation || quickMeasurement }, "Observation recorded. Returned to troubleshooting console."); }}>
+        {activePane === "INTELLIGENCE" && (activeIntelligence === "recalls" || activeIntelligence === "bulletins") ? <div><button type="button" disabled={intelligenceLoading || isTrial} onClick={() => void loadVehicleIntelligence(true)}>{intelligenceLoading ? "Checking NHTSA..." : "Refresh NHTSA"}</button>{intelligenceError && <p role="alert">{intelligenceError}</p>}{currentIntelligence && (activeIntelligence === "bulletins" ? <NhtsaPublicCatalogPanel key={`${modelIdentity.year}-${modelIdentity.make}-${modelIdentity.model}-${currentIntelligence.retrievedAt}`} intelligence={currentIntelligence} /> : <><NhtsaSourceLabel source={currentIntelligence.sources.recalls} />{currentIntelligence.warnings.map(warning => <p key={warning}>{warning}</p>)}<p>{sourceCount(currentIntelligence.coverage.recallCampaigns, currentIntelligence.sources.recalls.status)} potential campaigns. Verify by VIN.</p>{currentIntelligence.recalls.map(item => <details key={item.campaignNumber}><summary>{item.campaignNumber} · {item.component}{item.parkIt || item.parkOutside ? " · Urgent safety advisory" : ""}</summary><p>{item.summary}</p><p>{item.remedy}</p></details>)}<a href={currentIntelligence.sourcePolicy.vinVerificationUrl} target="_blank" rel="noreferrer">Verify VIN at NHTSA</a><NhtsaComplaintPatterns intelligence={currentIntelligence} /></>)}</div> : activePane === "INTELLIGENCE" && intelligenceDetail ? <p><strong>{intelligenceDetail.title}:</strong> {intelligenceDetail.body} <em>{intelligenceDetail.sourceStatus.replaceAll("_", " ").toLocaleLowerCase()} · {intelligenceDetail.sourceBoundary}</em> Next: {intelligenceDetail.nextStaffAction}</p> : activePane === "TESTS" && testDetail ? <p><strong>{testDetail.title}:</strong> {testDetail.body} <em>{testDetail.sourceBoundary}</em> {testDetail.actionAvailable}. Next: {testDetail.nextStaffAction}</p> : activePane === "HANDOFF" && handoffDetail ? <p><strong>{handoffDetail.title}:</strong> {handoffDetail.body} <em>{handoffDetail.sourceBoundary}</em> Missing/next: {handoffDetail.nextStaffAction}</p> : activePane === "CAUSES" ? <p><strong>{activeCause || "Cause ranking"}:</strong> Cause ranking is evidence-gated. Treat ranking as internal triage support until sufficient independent evidence supports a suspected or confirmed cause.</p> : activePane === "EVIDENCE" ? <form onSubmit={(event) => { event.preventDefault(); void execute(`/api/diagnostics/cases/${encodeURIComponent(context.id)}/observations`, { factClass: "OBSERVED", independenceGroup: "TECHNICIAN_DIRECT", operatingConditions: {}, qualityReasonCode: "DATA_VALID", qualityStatus: "VALID", rawSource: { kind: "TROUBLESHOOTING_CONSOLE" }, reason: "Recorded direct technician observation from troubleshooting console.", reliability: "UNASSESSED", source: "TECHNICIAN", statement: quickObservation || quickMeasurement }, "Observation recorded. Returned to troubleshooting console."); }}>
           <label><span>Quick observation</span><input onChange={(event) => setQuickObservation(event.target.value)} placeholder="Observed fact; no assumed cause." value={quickObservation} /></label>
           <label><span>Measurement note</span><input onChange={(event) => setQuickMeasurement(event.target.value)} placeholder="Example: battery loaded voltage 10.1V" value={quickMeasurement} /></label>
           <button disabled={busy || (!quickObservation.trim() && !quickMeasurement.trim())} type="submit">Record evidence</button>
@@ -294,7 +314,7 @@ export function TechnicianTroubleshootingConsole({ model }: { model: Model }) {
           <section className={styles.ttcMockCard}>
             <header><h2><FileText />Vehicle Intelligence Check</h2><button className={styles.ttcMockTextButton} onClick={() => openIntelligence("recalls")} type="button">Open details <ChevronRight /></button></header>
             <div className={styles.ttcMockIntelList}>
-              {intelligenceRows.map(([key, name, count, tone]) => <button key={key} onClick={() => openIntelligence(key)} type="button"><FileText /><span>{name}</span><b className={styles[`ttcMockCount_${tone}`]}>{count}</b><ChevronRight /></button>)}
+              {intelligenceRows.map(([key, name]) => <button key={key} onClick={() => openIntelligence(key)} type="button"><FileText /><span>{name}</span><b>{key === "recalls" && currentIntelligence ? sourceCount(currentIntelligence.coverage.recallCampaigns, currentIntelligence.sources.recalls.status) : key === "bulletins" && currentIntelligence ? sourceCount(currentIntelligence.catalog.manufacturerCommunications.totalMatches, currentIntelligence.catalog.manufacturerCommunications.status) : "Review"}</b><ChevronRight /></button>)}
             </div>
           </section>
         </div>

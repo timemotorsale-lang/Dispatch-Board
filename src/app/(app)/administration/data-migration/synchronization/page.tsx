@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireCurrentUser } from "@/server/auth/current-user";
+import { isGeneralManager } from "@/server/policies/access";
 import { CollectionsError } from "@/features/collections/config/permissions";
 import { MigrationJobError } from "@/server/migration/import-job-domain";
 import { getSynchronizationOverview } from "@/server/migration/synchronization-overview";
@@ -44,7 +45,7 @@ export default async function SynchronizationPage() {
   return <main className={`${styles.page} ${styles.commandFrame}`}>
     <header className={styles.pageHeader}>
       <div><h1>Data Synchronization Center</h1><p className={styles.pageDescription}>Compare source reports, investigate discrepancies and review parallel-operation evidence.</p></div>
-      <div className={styles.actions}><Link className={styles.button} href={hub}>Migration center</Link><Link className={styles.button} href={path}>Refresh evidence</Link></div>
+      <div className={styles.actions}><Link className={styles.button} href={hub}>Migration center</Link>{isGeneralManager(actor) && <Link className={styles.button} href={hub + "/nhtsa"}>NHTSA catalogs</Link>}<Link className={styles.button} href={path}>Refresh evidence</Link></div>
     </header>
     <div className={styles.modeBanner}>Cutover locked · No automatic financial posting, customer merging, or operational authority changes. Last checked {timestamp(overview.checkedAt)}.</div>
     <section className={styles.kpis} aria-label="Synchronization work requiring attention">

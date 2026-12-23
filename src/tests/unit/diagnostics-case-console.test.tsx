@@ -176,7 +176,7 @@ describe("diagnostics case console", () => {
     expect(html).toContain("Common Causes &amp; Ranking");
     expect(html).toContain("Advisor Handoff Readiness");
     expect(html).toContain("Ask Master Technician");
-    expect(html).toContain("Open Recalls");
+    expect(html).toContain("Potential recall campaigns");
     expect(html).toContain("TSB / Service Bulletins");
     expect(html).toContain("Known Issue Library Matches");
     expect(html).toContain("/vehicles/registry?query=VIN10");

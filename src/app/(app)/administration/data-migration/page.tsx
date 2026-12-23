@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireCurrentUser } from "@/server/auth/current-user";
+import { isGeneralManager } from "@/server/policies/access";
 import { hasCollectionsPermission } from "@/features/collections/config/permissions";
 import { listMigrationReceipts, resolveMigrationReceiptScope } from "@/server/migration/import-receipts";
 import { DESTINATION_LABEL, type ImportDestination } from "@/server/migration/receipt-domain";
@@ -55,6 +56,7 @@ export default async function DataMigrationPage({ searchParams }: { searchParams
       <div className={styles.tableWrap}><table className={styles.table}>
         <thead><tr><th>Workspace</th><th>Purpose</th><th>Action</th></tr></thead>
         <tbody>
+          {isGeneralManager(actor) && <tr><td><strong>NHTSA Data Synchronization</strong></td><td>Download and update official automotive research catalogs.</td><td><Link className={styles.button} href={`${path}/nhtsa`}>Open NHTSA</Link></td></tr>}
           <tr><td><strong>Data Synchronization Center</strong></td><td>Track source report changes, financial evidence, conflicts and controlled recovery across authorized domains.</td><td><Link className={`${styles.button} ${styles.primary}`} href={`${path}/synchronization`}>Open synchronization</Link></td></tr>
           <tr><td><strong>Exception Resolution Center</strong></td><td>Review conflicting identities, historical records and import failures; preserve original receipt evidence.</td><td><Link className={`${styles.button} ${styles.primary}`} href={`${path}/exceptions`}>Review exceptions</Link></td></tr>
           {scope.collections && <tr><td><strong>Identity reconciliation</strong></td><td>Review corroborated CRM matches before linking existing accounts.</td><td><Link className={styles.button} href="/collections/reconciliation/customers">Review matches</Link></td></tr>}

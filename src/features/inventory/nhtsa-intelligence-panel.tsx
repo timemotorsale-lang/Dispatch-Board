@@ -1,0 +1,85 @@
+"use client";
+
+import { useState } from "react";
+import type { NhtsaSafetyIntelligence } from "@/server/vehicle-identification/nhtsa-safety";
+import type { NhtsaSourceState } from "@/server/vehicle-identification/nhtsa-source-cache";
+import styles from "./nhtsa-intelligence-panel.module.css";
+
+export function sourceCount(count: number | null | undefined, status?: string) {
+  if (count == null || status === "UNAVAILABLE" || status === "NOT_IMPORTED") return "Unavailable";
+  return `${count}${status === "STALE" ? " (stale)" : ""}`;
+}
+
+export function NhtsaSourceLabel({ source }: { source?: NhtsaSourceState }) {
+  if (!source || source.status === "UNAVAILABLE") return <span className={styles.warning}>Source unavailable</span>;
+  return <span className={source.status === "STALE" ? styles.warning : styles.muted}>{source.status === "STALE" ? "Last available" : "Checked"} {source.retrievedAt ? new Date(source.retrievedAt).toLocaleString() : "—"}</span>;
+}
+
+export function NhtsaPublicCatalogPanel({ intelligence }: { intelligence: NhtsaSafetyIntelligence }) {
+  const [query, setQuery] = useState("");
+  const [searchResult, setSearchResult] = useState<NhtsaSafetyIntelligence["catalog"] | null>(null);
+  const [searched, setSearched] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const catalog = searchResult ?? intelligence.catalog;
+  if (!catalog) return null;
+  const communications = catalog.manufacturerCommunications;
+  const investigations = catalog.investigations;
+  const canSearch = [communications.status, investigations.status].some(value => value === "AVAILABLE" || value === "STALE");
+  async function search(value: string) {
+    setBusy(true); setError("");
+    try {
+      const response = await fetch("/api/service-intake/safety-intelligence", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...intelligence.model, search: value }) });
+      const result = await response.json();
+      if (!response.ok || !result.safetyIntelligence?.catalog) throw new Error("Catalog search unavailable. Try again.");
+      setSearchResult(result.safetyIntelligence.catalog); setSearched(value);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Catalog search unavailable."); }
+    finally { setBusy(false); }
+  }
+  return <section className={styles.panel} aria-label="Manufacturer communications and defect investigations">
+    <div className={styles.heading}><strong>Manufacturer intelligence</strong><a href="https://www.nhtsa.gov/nhtsa-datasets-and-apis" rel="noreferrer" target="_blank">Official source</a></div>
+    {canSearch && <div className={styles.search}><label><span>Search bulletin, campaign, component or symptom</span><input maxLength={200} value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); if (!busy) void search(query.trim()); } }} placeholder="Bulletin #, symptom, DTC" /></label><button disabled={busy} type="button" onClick={() => void search(query.trim())}>{busy ? "Searching…" : "Search"}</button>{searched && <button disabled={busy} type="button" onClick={() => { setQuery(""); setSearchResult(null); setSearched(""); setError(""); }}>Clear</button>}</div>}
+    {error && <p role="alert" className={styles.warning}>{error}</p>}
+    {searched && <small>Results for “{searched}”</small>}
+    <details open={communications.items.length > 0}>
+      <summary>Bulletins &amp; manufacturer notices <b>{sourceCount(communications.totalMatches, communications.status)}</b></summary>
+      <p className={styles.muted}>{communications.coverage}{communications.sourceAsOf ? ` · Source as of ${communications.sourceAsOf}` : ""}{communications.importedAt ? ` · Imported ${new Date(communications.importedAt).toLocaleDateString()}` : ""}</p>
+      {communications.truncated && <p className={styles.warning}>Showing {communications.items.length} matches. Search to narrow the result.</p>}
+      {communications.items.map(item => <article key={item.id} className={styles.record}>
+        <div className={styles.heading}><strong>{item.bulletinNumber || item.id}</strong><small>{item.publicationDate ?? "Date not supplied"}</small></div>
+        <span>{[item.type, item.component, item.system].filter(Boolean).join(" · ")}</span>
+        <details><summary>View summary</summary><p>{item.summary}</p></details>
+        <a href={item.sourceUrl} rel="noreferrer" target="_blank">Verify applicability at source</a>
+      </article>)}
+      {!communications.items.length && <p>{communications.totalMatches === 0 ? "No matching records in the imported dataset." : "Manufacturer data is not available. Search official NHTSA records."}</p>}
+    </details>
+    <details>
+      <summary>Defect investigations <b>{sourceCount(investigations.totalMatches, investigations.status)}</b></summary>
+      <p className={styles.muted}>{investigations.coverage}{investigations.sourceAsOf ? ` · Source as of ${investigations.sourceAsOf}` : ""}{investigations.importedAt ? ` · Imported ${new Date(investigations.importedAt).toLocaleDateString()}` : ""}</p>
+      {investigations.truncated && <p className={styles.warning}>Showing {investigations.items.length} matches. Search to narrow the result.</p>}
+      {investigations.items.map(item => <article key={item.id} className={styles.record}>
+        <strong>{item.id} · {item.title || item.component}</strong><small>{item.openedDate ?? "Unknown opening date"}{item.closedDate ? ` · Closed ${item.closedDate}` : ""}</small>
+        <details><summary>View summary</summary><p>{item.summary}</p></details><a href={item.sourceUrl} rel="noreferrer" target="_blank">Official investigation</a>
+      </article>)}
+      {!investigations.items.length && <p>{investigations.totalMatches === 0 ? "No matching records in the imported dataset." : "Investigation data is unavailable."}</p>}
+    </details>
+    <small className={styles.muted}>Model-level records are research leads, not a diagnosis, VIN eligibility or warranty confirmation.</small>
+  </section>;
+}
+
+export function NhtsaComplaintPatterns({ intelligence }: { intelligence: NhtsaSafetyIntelligence }) {
+  const total = intelligence.coverage?.complaintReports;
+  const omitted = intelligence.coverage?.omittedComplaintReports ?? 0;
+  return <section className={styles.panel} aria-label="Reported complaint patterns">
+    <div className={styles.heading}><strong>Reported complaints</strong><b>{sourceCount(total, intelligence.sources?.complaints.status)}</b></div>
+    <NhtsaSourceLabel source={intelligence.sources?.complaints} />
+    {total != null && total > 0 && intelligence.complaints.map(item => <details key={item.component} className={styles.pattern}>
+      <summary><span>{item.component}</span><b>{item.count}</b></summary>
+      <div className={styles.track} aria-hidden="true"><span style={{ width: `${item.count / total * 100}%` }} /></div>
+      {item.sampleSummaries.map((sample, index) => <p key={index}>{sample}</p>)}
+    </details>)}
+    {omitted > 0 && <small>Other groups: {omitted} reports</small>}
+    {total === 0 && <p>No reports returned by the source.</p>}
+    <small className={styles.muted}>Reported experiences, not verified diagnoses or failure rates.</small>
+  </section>;
+}
