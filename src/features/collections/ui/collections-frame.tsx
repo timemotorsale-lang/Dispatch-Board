@@ -17,7 +17,7 @@ export const COLLECTIONS_SECTIONS = [
   { key: "payments", href: "/collections/payments", label: "Payments", ready: true, permission: "VIEW" },
   { key: "servicing", href: "/collections/servicing", label: "Servicing", ready: true, permission: "VIEW" },
   { key: "documents", href: "/collections/documents", label: "Documents", ready: true, permission: "EDIT_SETTINGS" },
-  { key: "dashboard", href: "/collections/dashboard", label: "Dashboard", ready: true, permission: "VIEW_DASHBOARD" },
+  { key: "dashboard", href: "/collections/dashboard", label: "Performance", ready: true, permission: "VIEW_DASHBOARD" },
   { key: "reconciliation", href: "/collections/reconciliation", label: "Reconciliation", ready: true, permission: "VIEW_DASHBOARD" },
   { key: "import", href: "/collections/import", label: "Import", ready: true, permission: "IMPORT" },
   { key: "playbook", href: "/collections/playbook", label: "Playbook", ready: true, permission: "EDIT_SETTINGS" },

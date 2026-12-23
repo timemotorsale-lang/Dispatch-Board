@@ -1,7 +1,7 @@
 /** The account page tabs. Shared by the server page and the client shell (so it must not be a "use client" module). */
 export const ACCOUNT_VIEWS = [
   ["overview", "Overview"], ["contact", "Contact"], ["promises", "Payments & promises"], ["ledger", "Ledger"],
-  ["insurance", "Insurance"], ["recovery", "Recovery"], ["details", "Flags & details"], ["history", "Activity"], ["documents", "Documents"]
+  ["insurance", "Insurance"], ["recovery", "Recovery"], ["details", "Flags & details"], ["history", "Activity"], ["documents", "Documents"], ["performance", "Performance"]
 ] as const;
 export type AccountView = (typeof ACCOUNT_VIEWS)[number][0];
 
@@ -12,7 +12,8 @@ export const ACCOUNT_GROUPS = [
   { id: "payments", title: "Payments", views: ["promises", "ledger"] },
   { id: "protection", title: "Insurance & recovery", views: ["insurance", "recovery"] },
   { id: "documents", title: "Documents", views: ["documents"] },
-  { id: "activity", title: "Activity", views: ["history"] }
+  { id: "activity", title: "Activity", views: ["history"] },
+  { id: "performance", title: "Performance", views: ["performance"] }
 ] as const satisfies readonly { id: string; title: string; views: readonly AccountView[] }[];
 
 export function accountGroupFor(view: AccountView) {

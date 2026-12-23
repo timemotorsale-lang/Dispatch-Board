@@ -10,10 +10,17 @@ const SHEET_KEYS = {
 } as const;
 
 export function commandReportReturn(raw: unknown): string | null {
-  if (typeof raw !== "string" || raw.length > 2048 || !raw.startsWith("/collections?")) return null;
+  if (typeof raw !== "string" || raw.length > 2048 || !(raw.startsWith("/collections?")||raw.startsWith("/collections/dashboard?"))) return null;
   try {
     const url = new URL(raw, "https://collections.invalid");
-    if (url.origin !== "https://collections.invalid" || url.pathname !== "/collections") return null;
+    if (url.origin !== "https://collections.invalid") return null;
+    if(url.pathname==="/collections/dashboard"){
+      if(url.searchParams.get("view")!=="Portfolio")return null;
+      const safe=new URLSearchParams({view:"Portfolio"});
+      for(const key of ["period","from","to","collector","aging","page"]){const value=url.searchParams.get(key);if(value&&value.length<=120)safe.set(key,value);}
+      return "/collections/dashboard?"+safe.toString();
+    }
+    if(url.pathname!=="/collections")return null;
     const sheet = url.searchParams.get("sheet");
     if (!sheet || !Object.hasOwn(SHEET_KEYS, sheet)) return null;
     const safe = new URLSearchParams({ sheet });

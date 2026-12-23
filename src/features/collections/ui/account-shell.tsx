@@ -24,6 +24,7 @@ import { ChargeOffPanel, ExtensionsAndFeesPanel, SkipPanel } from "./upgrades-pa
 import { AccountSummary, ServicingLedgerSummary } from "./account-summary";
 import { AccountDocumentHub } from "./account-document-hub";
 import { AccountPaymentEvidence, AccountPaymentPerformance } from "./account-payment-evidence";
+import { AccountPerformancePanel } from "./performance-screen";
 import { CollectionsActivity } from "./account-activity";
 import type { AccountActivity } from "../domain/account-activity";
 import wb from "./account-workbench.module.css";
@@ -176,6 +177,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
       details: <DetailsPanel d={d} part="details" />, link: <DetailsPanel d={d} part="link" />, flags: <FlagsPanel d={d} />, account: <DetailsPanel d={d} part="account" />
     }),
     history: <Timeline d={d} />,
+    performance: <AccountPerformancePanel accountId={a.id} />,
     documents: <AccountDocumentHub d={d} financialHref={financialHref} libraryHref={libraryHref} hasSchedule={Boolean(l.contract)} onOpen={destination => {
       if (destination === "insurance-proof") goSheet("insurance", "proof");
       else if (destination === "insurance-policy") goSheet("insurance", "policy");
