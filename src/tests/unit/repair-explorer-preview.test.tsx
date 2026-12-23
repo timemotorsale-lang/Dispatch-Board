@@ -62,6 +62,7 @@ describe("Repair Explorer preview", () => {
     expect(html).toContain("Preliminary work · no repair order selected");
     expect(html).not.toContain("2019 Ford F-150");
     expect(html).not.toContain('aria-label="Repair order documents"');
+    expect(html).not.toContain('aria-label="Repair order tools"');
   });
 
   it("opens the exact simplified guide with authorized RO, inventory and vehicle identity", async () => {
@@ -78,6 +79,8 @@ describe("Repair Explorer preview", () => {
     expect(html).toContain("2017 FORD Fusion");
     expect(html).toContain("INV-017");
     expect(html).toContain("RO-017");
+    expect(html).toContain('href="/vehicles/repair-workbench?repairOrderId=ro%2F1&amp;tool=partsOperations&amp;workflow=shop"');
+    expect(html).toContain('href="/vehicles/repair-workbench?repairOrderId=ro%2F1&amp;workflow=shop"');
     const documentsHref = html.match(/href="(\/service-documents\?[^"]+)"/)?.[1].replaceAll("&amp;", "&");
     const documents = new URL(documentsHref!, "http://localhost");
     expect(documents.searchParams.get("repairOrderId")).toBe("ro/1");

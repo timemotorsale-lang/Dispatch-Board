@@ -2,6 +2,7 @@
 
 import { laborGuideInvoiceHref, repairBillingHref } from "@/lib/service-billing-workflow";
 import { GuideRepairHistory } from "@/features/diagnostics/guide-repair-history";
+import { RepairOrderToolLinks } from "@/features/diagnostics/repair-order-tool-links";
 
 import { repairExplorerHandoffHref, repairOrderDocumentsHref, type RepairExplorerContext } from "@/lib/repair-explorer-context";
 import { repairLaborGuideHref } from "@/lib/repair-resume";
@@ -228,6 +229,7 @@ export function RepairExplorer({ storageKey, initialSystemId, initialGroupId, co
           {detailsOpen && <LaborGuideDetailsForm value={quoteDetails} onApply={details => { setQuoteDetails(details); setDetailsOpen(false); setStatus("Customer and vehicle details added to this estimate. No check-in created."); }} onCancel={() => setDetailsOpen(false)} />}
         </section>}
         {context && <nav className={styles.draftActions} aria-label="Repair order documents"><a className={styles.secondary} href={repairOrderDocumentsHref(context.repairOrderId, repairLaborGuideHref(context.repairOrderId, context.returnTo))}>Estimates, invoices & receipts</a></nav>}
+        <RepairOrderToolLinks repairOrderId={context?.repairOrderId} />
         <GuideRepairHistory initialVehicleId={context?.vehicleId ?? quoteDetails.vehicleId} />
         <div className={styles.searchbar}>
           <Search size={21} aria-hidden="true" />

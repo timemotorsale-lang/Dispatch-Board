@@ -111,11 +111,63 @@ test.beforeAll(async () => {
   await resetDailyWorkflowState();
   fixture = await seedVisualQuotes();
   immutableBefore = await immutableSnapshot();
-  artifacts = resolve("..", "saved-visual-artifacts", database.searchParams.get("schema")!);
+  artifacts = resolve("tmp", "saved-visual-artifacts", database.searchParams.get("schema")!);
   mkdirSync(artifacts, { recursive: true });
 });
 test.afterEach(async () => { expect(await immutableSnapshot(), "Viewing/editing personal quotes must preserve archived originals and exact issued documents").toBe(immutableBefore); });
 test.afterAll(disconnectDailyWorkflowDatabase);
+
+test("linked RO tools keep a revision open while navigating the same repair order", async ({ page }) => {
+  const organizationId = fixture.order.organizationId;
+  for (const code of ["VEHICLE_OPERATIONS_MASTER", "SHOP_OPERATIONS", "PARTS_OPERATIONS"] as const) {
+    await prisma.vehicleOperationsFeatureFlag.deleteMany({ where: { organizationId, code } });
+    await prisma.vehicleOperationsFeatureFlag.create({ data: { organizationId, code, mode: "GENERAL", rolloutPercent: 100, allowedUserIds: [] } });
+  }
+  await login(page);
+  const document = await prisma.serviceDocument.findFirstOrThrow({ where: { repairOrderId: fixture.order.id, sourceId: fixture.estimate.id, kind: "ESTIMATE" } });
+  // Warm the dev server's separate route bundles before typing unsaved work.
+  // First-time webpack compilation can trigger a full Fast Refresh of other tabs.
+  const warmup = await page.context().newPage();
+  const workbench = `/vehicles/repair-workbench?repairOrderId=${fixture.order.id}`;
+  await warmup.goto(`${workbench}&workflow=shop`);
+  await warmup.goto(`${workbench}&tool=partsOperations&workflow=shop`);
+  await warmup.locator('[aria-label="Parts tasks"]').getByRole("link", { name: "Needed parts" }).click();
+  await expect(warmup.getByRole("region", { name: "Needed parts", exact: true })).toBeVisible();
+  await warmup.close();
+  await page.goto(`/prototype/repair-explorer?${new URLSearchParams({ repairOrderId: fixture.order.id, reviseDocument: document.id })}`);
+  const nav = page.getByRole("navigation", { name: "Repair order tools" });
+  const reason = page.getByLabel("Reason for revision", { exact: true });
+  await reason.fill("Synthetic unsaved revision; keep this editor open");
+  for (const width of [1440, 768, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(nav).toBeVisible();
+    expect(await nav.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.screenshot({ path: test.info().outputPath(`ro-tools-${width}.png`) });
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const originalUrl = page.url();
+  const summaryPromise = page.waitForEvent("popup");
+  await nav.getByRole("link", { name: /RO summary workbench/ }).click();
+  const summary = await summaryPromise;
+  await expect(summary).toHaveURL(url => url.pathname === "/vehicles/repair-workbench" && url.searchParams.get("repairOrderId") === fixture.order.id && !url.searchParams.has("resume"));
+  await expect(summary.getByText(fixture.order.repairOrderNumber, { exact: false }).first()).toBeVisible();
+  await summary.close();
+  const partsPromise = page.waitForEvent("popup");
+  await nav.getByRole("link", { name: /Parts Operations/ }).click();
+  const parts = await partsPromise;
+  await expect(parts).toHaveURL(url => url.pathname === "/vehicles/repair-workbench" && url.searchParams.get("repairOrderId") === fixture.order.id && url.searchParams.get("tool") === "partsOperations");
+  const tasks = parts.locator('[aria-label="Parts tasks"]');
+  await expect(tasks.getByRole("link")).toHaveText(["Needed parts", "Parts search workbook", "Buy & receive", "Use & return"]);
+  await tasks.getByRole("link", { name: "Needed parts" }).click();
+  await expect(parts).toHaveURL(url => url.pathname === "/vehicles/service-close-parts" && url.searchParams.get("repairOrderId") === fixture.order.id);
+  await expect(parts.getByRole("region", { name: "Needed parts", exact: true })).toBeVisible();
+  await parts.close();
+  await expect(page).toHaveURL(originalUrl);
+  await expect(reason).toHaveValue("Synthetic unsaved revision; keep this editor open");
+  await page.goto(`/prototype/repair-explorer?repairOrderId=${fixture.otherOrder.id}`);
+  await expect(page.getByRole("navigation", { name: "Repair order tools" }).getByRole("link", { name: /Parts Operations/ })).toHaveAttribute("href", `/vehicles/repair-workbench?repairOrderId=${fixture.otherOrder.id}&tool=partsOperations&workflow=shop`);
+});
 
 test("old saved-quote bookmark restores complete actual values in the visual explorer at desktop and mobile", async ({ page }) => {
   await login(page);
