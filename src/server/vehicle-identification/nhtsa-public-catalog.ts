@@ -321,3 +321,26 @@ export async function getNhtsaPublicCatalog(input: { make: string; model: string
   ]);
   return { manufacturerCommunications, investigations, modelMatch };
 }
+
+/** Fast coverage triage from immutable v2 manifest keys. This is index membership,
+ * not an assertion that a shard is readable, or that a VIN is covered. */
+export async function loadNhtsaCatalogCoverageIndex(directory?: string, now = new Date()) {
+  const location = root(directory);
+  async function load(kind: NhtsaCatalogKind) {
+    if (!location) return null;
+    try {
+      const value = await readBounded(join(location, `${kind}.json`), MAX_MANIFEST_BYTES);
+      if (!isManifest(value, kind) || value.version !== 2) return null;
+      return { keys: new Set(value.shards), stale: now.getTime() - Date.parse(`${value.sourceAsOf}T00:00:00Z`) > STALE_MS };
+    } catch { return null; }
+  }
+  const [communications, investigations] = await Promise.all([load("communications"), load("investigations")]);
+  return {
+    available: communications !== null && investigations !== null,
+    stale: Boolean(communications?.stale || investigations?.stale),
+    match(input: { make: string; model: string; year: number }) {
+      const key = shardKey(normalize(input.make), input.year, normalize(input.model));
+      return { communications: communications ? communications.keys.has(key) : null, investigations: investigations ? investigations.keys.has(key) : null };
+    },
+  };
+}

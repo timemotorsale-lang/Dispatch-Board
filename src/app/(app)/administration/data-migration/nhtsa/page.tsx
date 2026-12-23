@@ -14,7 +14,7 @@ export default async function NhtsaSynchronizationPage() {
   return <main className={`${styles.page} ${styles.commandFrame}`}>
     <header className={styles.pageHeader}>
       <div><h1>NHTSA Data Synchronization</h1><p className={styles.pageDescription}>Official automotive research catalogs</p></div>
-      <Link className={styles.button} href="/administration/data-migration">Back to migration center</Link>
+      <div style={{display:"flex",gap:8,flexWrap:"wrap"}}><Link className={styles.button} href="/administration/data-migration/nhtsa/catalog-coverage">Catalog coverage &amp; matching</Link><Link className={styles.button} href="/administration/data-migration">Back to migration center</Link></div>
     </header>
     {overview ? <NhtsaSyncCenter initial={overview} /> : <section className={styles.panel}><p role="alert" className={styles.error}>Synchronization state is unavailable. The catalog has not been changed. Ask the system operator to check the storage and worker locks before retrying.</p><Link className={styles.button} href={path}>Reload status</Link></section>}
   </main>;

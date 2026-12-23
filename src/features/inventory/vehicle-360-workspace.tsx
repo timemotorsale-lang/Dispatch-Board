@@ -32,6 +32,7 @@ import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef
 import type { VehicleDecode } from "@/server/vehicle-identification/nhtsa";
 import type { NhtsaSafetyIntelligence } from "@/server/vehicle-identification/nhtsa-safety";
 
+import { IntelligenceReviewPanel } from "./nhtsa-intelligence-review-panel";
 import { NhtsaComplaintPatterns, NhtsaPublicCatalogPanel, NhtsaSourceLabel, sourceCount } from "./nhtsa-intelligence-panel";
 import styles from "./vehicle-360-workspace.module.css";
 
@@ -144,6 +145,7 @@ function SafetyIntelligence({ intelligence, loading, error, onRefresh, vehicle }
   return <div className={styles.sectionStack}>
     <section className={styles.panel}><SectionHeading eyebrow="Safety intelligence" title="Recall campaigns and safety signals" detail="Model-level results guide review. They never become open VIN-specific recalls without verification." action={<button className={styles.secondaryButton} disabled={loading} onClick={onRefresh} type="button"><RefreshCw />{loading ? "Checking NHTSA…" : "Refresh source"}</button>} />
       <div className={styles.safetyBoundary}><ShieldCheck /><div><strong>VIN-specific verification remains required</strong><p>Campaigns below are potentially applicable model-level results—not confirmation of an unrepaired recall for this VIN.</p></div><a href={`https://www.nhtsa.gov/recalls${vehicle.vin ? `?vin=${encodeURIComponent(vehicle.vin)}` : ""}`} rel="noreferrer" target="_blank">Verify VIN with NHTSA</a></div>
+      <IntelligenceReviewPanel key={vehicle.id} vehicleId={vehicle.id} />
       {error ? <div className={styles.warning}><AlertTriangle /><p>{error}</p></div> : null}
       {!intelligence && !error ? <div className={styles.loading}><RefreshCw /><p>{loading ? "Retrieving NHTSA model-level campaigns and complaint background…" : "Safety intelligence is ready to be checked."}</p></div> : null}
       {intelligence ? <div className={styles.safetyGrid}>

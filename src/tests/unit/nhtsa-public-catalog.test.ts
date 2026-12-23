@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { getNhtsaCatalogManifestStatus, getNhtsaPublicCatalog, importNhtsaPublicCatalog, parseNhtsaCatalogRow } from "@/server/vehicle-identification/nhtsa-public-catalog";
+import { getNhtsaCatalogManifestStatus, getNhtsaPublicCatalog, loadNhtsaCatalogCoverageIndex, importNhtsaPublicCatalog, parseNhtsaCatalogRow } from "@/server/vehicle-identification/nhtsa-public-catalog";
 
 const dirs: string[] = [];
 const now = () => new Date("2026-12-23T15:00:00Z");
@@ -132,4 +132,15 @@ describe("operator-imported public NHTSA catalog", () => {
     expect(result).toMatchObject({ status: "AVAILABLE", totalMatches: 55, truncated: true });
     expect(result.items).toHaveLength(50);
   });
+});
+
+it("reports fast exact model index membership without treating unavailable sources as zero", async () => {
+  const { input, directory } = await fixture([communication()]);
+  await importNhtsaPublicCatalog({ kind:"communications", files:[input], sourceAsOf:"2026-12-20", directory, now });
+  const index=await loadNhtsaCatalogCoverageIndex(directory,now());
+  expect(index.available).toBe(false);
+  expect(index.match(vehicle)).toEqual({communications:true,investigations:null});
+  expect(index.match({...vehicle,model:"OTHER"})).toEqual({communications:false,investigations:null});
+  const stale=await loadNhtsaCatalogCoverageIndex(directory,new Date("2027-02-01"));
+  expect(stale.stale).toBe(true);
 });
