@@ -17,7 +17,7 @@ import type { AuthenticatedUser } from "@/server/auth/store";
 import { createSessionExpiry, createSessionToken, hashSessionToken } from "@/server/auth/session";
 import { afterImportCommitted } from "@/features/collections/server/after-import";
 import { commitCollectionsImport, previewCollectionsImport } from "@/features/collections/server/import-service";
-import { chicagoToday } from "@/features/collections/domain/money-dates";
+import { addDays, chicagoToday, dateOnly } from "@/features/collections/domain/money-dates";
 
 async function main() {
   const url = new URL(process.env.DATABASE_URL ?? "postgresql://missing/none");
@@ -49,9 +49,18 @@ async function main() {
   await afterImportCommitted(owner, await commitCollectionsImport(owner, preview.runId));
   const account = await prisma.collectionAccount.findFirstOrThrow({ where: { organizationId, externalAccountId: "FAKE-1017" } });
   await prisma.collectionAccount.update({ where: { id: account.id }, data: { primaryPhone: "+16125550123", assignedCollectorUserId: collector.id } });
+  // Optional native schedule for the positive individual-performance walkthrough.
+  let nativeAccountId: string | undefined;
+  if(process.env.COLLECTIONS_PERFORMANCE_NATIVE_FIXTURE==="1"){
+    const today=chicagoToday(),start=addDays(today,-70),due=Array.from({length:10},(_,i)=>addDays(start,(i+1)*7));
+    const native=await prisma.collectionAccount.create({data:{organizationId,externalAccountId:"NATIVE-"+suffix,buyerNameRaw:"Synthetic timing review",contractDate:dateOnly(start),assignedCollectorUserId:collector.id}});
+    const contract=await prisma.servicingContract.create({data:{organizationId,accountId:native.id,accountType:"LEASE_TO_OWN",source:"DEAL",calcMethod:"FIXED_PAYMENT",amountFinancedCents:100000,totalOfPaymentsCents:100000,paymentAmountCents:10000,frequency:"WEEKLY",numberOfPayments:10,contractDate:dateOnly(start),firstDueDate:dateOnly(due[0]),schedules:{create:{organizationId,version:1,reason:"Synthetic original",installments:{create:due.map((d,i)=>({number:i+1,dueDate:dateOnly(d),amountCents:10000}))}}}}});
+    for(const [i,offset] of [[0,0],[1,3],[2,9],[3,9],[4,16],[5,16],[6,16]])await prisma.ledgerTransaction.create({data:{organizationId,contractId:contract.id,accountId:native.id,type:"PAYMENT",source:"CASH_DRAWER",amountCents:10000,effectiveDate:dateOnly(addDays(due[i],offset)),referenceNumber:"SYN-"+suffix+"-"+i}});
+    nativeAccountId=native.id;
+  }
   const fixturePath = process.env.COLLECTIONS_BROWSER_FIXTURE_PATH ?? "tmp/collections/browser-fixture.json";
   mkdirSync(dirname(fixturePath), { recursive: true });
-  writeFileSync(fixturePath, JSON.stringify({ organizationId, adminToken: admin.token, collectorToken: collector.token, collectorId: collector.id, accountId: account.id }, null, 2));
+  writeFileSync(fixturePath, JSON.stringify({ organizationId, adminToken: admin.token, collectorToken: collector.token, collectorId: collector.id, accountId: account.id, nativeAccountId }, null, 2));
   console.log(`Collections browser fixture ready (${organizationId}).`);
 }
 

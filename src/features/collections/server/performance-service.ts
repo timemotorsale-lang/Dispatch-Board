@@ -3,7 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/client";
 import { CollectionsError } from "../config/permissions";
 import { addDays, chicagoDateTime, chicagoToday, dateOnly, toYmd } from "../domain/money-dates";
-import { AGING_BANDS, agingSummary, agingMovement, installmentPerformance, performanceRange, receiptPerformance, receiptWindows, targetPeriod, percentage, RIGHT_PARTY_OUTCOMES, type PerformanceRange } from "../domain/performance";
+import { AGING_BANDS, DETAILED_AGING_BANDS, agingSummary, agingMovement, installmentPerformance, performanceRange, receiptPerformance, receiptWindows, targetPeriod, percentage, RIGHT_PARTY_OUTCOMES, type PerformanceRange } from "../domain/performance";
 import { summarizePaymentPerformance } from "../domain/payment-performance";
 import { hasRecordedLedgerProvenance, normalizeEvidenceReference } from "../domain/ledger-provenance";
 import { collectionsAccess, recordAccountEvent } from "./access";
@@ -35,7 +35,7 @@ const sourceScope = (org:string,runId:string,account:Prisma.CollectionAccountWhe
 
 /** Report-date drill-down; never substitute a current queue for historical rows. */
 export async function getPerformanceAgingDetail(actor:AuthenticatedUser|null,raw:Record<string,unknown>){
-  const range=rangeFor(raw), band=AGING_BANDS.find(b=>b.key===raw.aging);
+  const range=rangeFor(raw), band=DETAILED_AGING_BANDS.find(b=>b.key===raw.aging)??AGING_BANDS.find(b=>b.key===raw.aging);
   if(!band)throw new CollectionsError("Choose a reporting aging band.");
   const page=Number(raw.page??1);
   if(!Number.isSafeInteger(page)||page<1||page>1000)throw new CollectionsError("Invalid report page.");
@@ -119,15 +119,19 @@ async function engagement(db: Db, org: string, visible: Prisma.CollectionAccount
 }
 
 export async function getAccountPerformance(actor: AuthenticatedUser | null, accountId: string, raw: Record<string, unknown>) {
-  const range = rangeFor(raw);
   return prisma.$transaction(async db => {
     const access = await collectionsAccess(actor, "VIEW", db);
     const a = await findAccount(db, access, accountId), org = access.organizationId;
-    const [snapshots, contract, activities, receipts] = await Promise.all([
+    const contract = await db.servicingContract.findFirst({ where: { organizationId: org, accountId }, select: { id: true, contractDate: true } });
+    const today=chicagoToday();
+    const lifetime=raw.period==="lifetime";
+    const start=[toYmd(a.contractDate),toYmd(contract?.contractDate),chicagoToday(a.createdAt)].filter((d):d is string=>Boolean(d)&&d!<=today).sort()[0]??today;
+    const range:PerformanceRange=lifetime?{period:"custom",from:start,to:today}:rangeFor(raw);
+    const [snapshots, activities, receipts, arrangements] = await Promise.all([
       db.collectionAccountSnapshot.findMany({ where: { ...historicalSource(org), accountId, asOfDate: { lte: dateOnly(range.to) } }, orderBy: [{ asOfDate: "desc" }, { createdAt: "desc" }, { id: "desc" }], take: 400, select: { asOfDate: true, totalBalanceCents: true, amountDueCents: true, daysPastDue: true, paymentDueDate: true, paymentAmountCents: true } }),
-      db.servicingContract.findFirst({ where: { organizationId: org, accountId }, select: { id: true, contractDate: true } }),
       engagement(db, org, { id: accountId }, range),
-      receiptTotals(db, org, range, { id: accountId })
+      loadReceiptRegisterRows(db,org,range.from,range.to,{id:accountId},true).then(receiptPerformance),
+      db.extensionRequest.groupBy({by:["type","status"],where:{organizationId:org,accountId,createdAt:eventWindow(range)},_count:{_all:true}})
     ]);
     const unique = [...new Map(snapshots.slice().reverse().map(s => [toYmd(s.asOfDate)!, s])).values()];
     const latest = unique.at(-1);
@@ -148,7 +152,7 @@ export async function getAccountPerformance(actor: AuthenticatedUser | null, acc
         reason = "Recorded local schedule replay (not independent settlement or lifetime source verification).";
       } else reason = "Complete traceable original schedule and transaction evidence unavailable; imported or amended records may need review.";
     }
-    return { range, generatedAt: new Date().toISOString(), source, timing, local, reason, receipts, engagement: activities.totals,
+    return { range, lifetime, generatedAt: new Date().toISOString(), source, timing, local, reason, receipts, arrangements:arrangements.map(r=>({type:r.type,status:r.status,count:r._count._all})), engagement: activities.totals,
       originationDate: toYmd(a.contractDate), history: unique.filter(s => toYmd(s.asOfDate)! >= range.from).map(s => ({ date: toYmd(s.asOfDate)!, balanceCents: s.totalBalanceCents, daysPastDue: s.daysPastDue })), historyLimited: snapshots.length === 400 };
   }, readOptions);
 }

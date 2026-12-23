@@ -14,7 +14,7 @@ export function AccountSummary({ d, ledger, onOpenLedger }: { d: AccountDetail; 
   const a = d.account, s = d.snapshot;
   const verifiedDate = ledger?.readiness?.ready && ledger.contract ? parseBusinessDate(ledger.contract.contractDate) : null;
   const originationDate = verifiedDate ?? parseBusinessDate(a.contractDate);
-  const dpd = s?.daysPastDue;
+  const dpd = typeof s?.daysPastDue === "number" && Number.isSafeInteger(s.daysPastDue) && s.daysPastDue >= 0 ? s.daysPastDue : null;
   const insurance = d.insurance?.effectiveStatus ?? d.insurance?.status ?? "NONE";
   const insuranceLabel = insurance === "NONE" ? "Not on file" : insurance === "UNKNOWN" ? "Not verified" : insurance === "NOT_STARTED" ? "Not yet effective" : label(insurance);
   const paymentState = typeof dpd === "number" ? dpd > 0 ? `${dpd} days late` : "Current" : "Not reported";

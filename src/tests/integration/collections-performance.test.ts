@@ -18,6 +18,9 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("performance workspace isolation",()=>{
     const individual=await getAccountPerformance(ctx.owner,a.id,q);
     expect(individual.timing).toMatchObject({due:annual.due,scheduledCents:annual.scheduledCents,satisfiedCents:annual.satisfiedCents,onTime:annual.onTime});
     expect(individual.receipts.receivedCents).toBe(0);
+    const lifetime=await getAccountPerformance(ctx.owner,a.id,{period:"lifetime"});
+    expect(lifetime.timing?.installments).toEqual(individual.timing?.installments);
+    expect(lifetime.lifetime).toBe(true);
     const outsider=await createCollectionsTestOrg();
     expect((await getPerformanceScheduleTotals(outsider.owner,q)).eligible).toBe(0);
   },30000);
@@ -28,7 +31,9 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("performance workspace isolation",()=>{
     const account=await prisma.collectionAccount.findFirstOrThrow({where:{organizationId:ctx.organizationId,externalAccountId:"FAKE-1003"}});
     const q={period:"custom",from:today,to:today};
     await promiseAction(ctx.owner,account.id,{action:"REPORT_PAYMENT",amount:"100",paymentMethod:"CASH",received:true,requestId:crypto.randomUUID(),paidDate:today});
+    await prisma.extensionRequest.create({data:{organizationId:ctx.organizationId,accountId:account.id,type:"DEFERRAL",requestedTerms:"Synthetic request",reason:"Synthetic test",eligible:true,eligibilityNotes:[],requestedByUserId:ctx.owner.id}});
     const a=await getAccountPerformance(ctx.owner,account.id,q);
+    expect(a.arrangements).toEqual([{type:"DEFERRAL",status:"REQUESTED",count:1}]);
     expect(a.timing).toBeNull();
     expect(a.source).not.toBeNull();
     expect(a.receipts).toMatchObject({receivedCents:10000,pendingCents:10000,appliedCents:0});
@@ -40,6 +45,12 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("performance workspace isolation",()=>{
     const detail=await getPerformanceAgingDetail(ctx.owner,{...q,aging:band.key,runId:p.source!.id});
     expect(detail.count).toBe(band.count);
     expect(detail.rows.length).toBe(Math.min(30,band.count));
+    expect(p.source?.aging.detailedBands.reduce((n,b)=>n+b.count,0)).toBe(p.source?.covered);
+    for(const fine of p.source!.aging.detailedBands.filter(b=>b.key!=="unknown")){
+      const rows=await getPerformanceAgingDetail(ctx.owner,{...q,aging:fine.key,runId:p.source!.id});
+      expect(rows.count).toBe(fine.count);
+    }
+    expect((await getAccountPerformance(ctx.owner,account.id,{period:"lifetime"})).receipts.receivedCents).toBe(10000);
     expect((await getPerformanceScheduleTotals(ctx.owner,q)).eligible).toBe(0);
     const values={...q,receivedCents:50000,promisePercent:80,contactPercent:75,previousId:null};
     const t=await savePerformanceTarget(ctx.owner,values);
@@ -48,6 +59,7 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("performance workspace isolation",()=>{
     expect((await getPortfolioPerformance(ctx.owner,q)).targets?.id).toBe(t.id);
     const outsider=await createCollectionsTestOrg();
     await expect(getAccountPerformance(outsider.owner,account.id,q)).rejects.toThrow();
+    await expect(getAccountPerformance(outsider.owner,account.id,{period:"lifetime"})).rejects.toThrow();
     await expect(getPerformanceAgingDetail(outsider.owner,{...q,aging:band.key,runId:p.source!.id})).rejects.toThrow();
     expect((await getPortfolioPerformance(outsider.owner,q,true)).receipts?.receivedCents).toBe(0);
     const collector={...ctx.owner,id:ctx.owner.id+"-c",name:"Test Collector",email:ctx.owner.id+"-c@example.test",roles:["Collections"]};

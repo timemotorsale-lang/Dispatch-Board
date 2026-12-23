@@ -23,9 +23,10 @@ import { consentForAddress } from "../domain/messaging";
 import { ChargeOffPanel, ExtensionsAndFeesPanel, SkipPanel } from "./upgrades-panels";
 import { AccountSummary, ServicingLedgerSummary } from "./account-summary";
 import { AccountDocumentHub } from "./account-document-hub";
-import { AccountPaymentEvidence, AccountPaymentPerformance } from "./account-payment-evidence";
+import { AccountPaymentEvidence } from "./account-payment-evidence";
 import { AccountPerformancePanel } from "./performance-screen";
 import { CollectionsActivity } from "./account-activity";
+import type { TimelineItem } from "../server/account-service";
 import type { AccountActivity } from "../domain/account-activity";
 import wb from "./account-workbench.module.css";
 
@@ -93,15 +94,16 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
   const workbook = (section: SectionView, title: string, pages: Record<string, ReactNode>, visibleSheets: readonly (readonly [string, string])[] = SECTION_SHEETS[section]) => (
     <AccountWorkbook id={section} title={title} sheets={visibleSheets} selected={sectionSheetFrom(section, sheets[section])} onSelect={key => { if (section === "contact") setFollowUpNote(null); selectSheet(section, key); }} pages={pages} />
   );
+  const recentNotes:TimelineItem[]=d.timeline.filter((t:TimelineItem)=>t.kind==="note"&&!t.important).slice(0,3);
   const panels: Record<AccountView, ReactNode> = {
     overview: (
       <>
         <div className={wb.overview}>
           <div>
             <MoneyPanel d={d} paymentFacts={<><div><dt>Last documented local payment</dt><dd>{formatDay(l.contract ? l.paymentPerformance?.recordedPayments?.lastDate : null)}</dd></div><div><dt>Referenced local payments (net of reversals)</dt><dd>{formatCents(l.contract ? l.paymentPerformance?.recordedPayments?.netCents : null)}</dd></div><div><dt>Lifetime total paid</dt><dd>Not verified</dd></div><div><dt>Payoff</dt><dd>Not verified</dd></div></>} paymentActions={<div className={styles.actions}><Link href={`${financialHref}${financialHref.includes("?") ? "&" : "?"}sheet=payments`}>Review payment evidence</Link><Link href={`${financialHref}${financialHref.includes("?") ? "&" : "?"}sheet=payoff`}>Payoff review</Link><button type="button" className={styles.linkButton} onClick={() => goSheet("ledger", l.contract ? "schedule" : "contract")}>Payment schedule</button></div>} />
-            <AccountPaymentPerformance ledger={l} onReview={() => goSheet("ledger", l.contract ? "schedule" : "contract")} />
-            <AccountPaymentEvidence ledger={l} reports={d.reportedPayments} financialHref={financialHref} libraryHref={libraryHref} onLedger={() => goSheet("ledger", l.contract ? "entries" : "contract")} onReports={() => goPayment("payment")} />
-            <section className={styles.panel} aria-labelledby="servicing-terms-h">
+            <section className={styles.panel}><div className={wb.panelHeader}><h2>Payment behavior</h2><button type="button" className={styles.linkButton} onClick={()=>go("performance")}>View performance</button></div><p className={styles.muted}>{l.contract && l.paymentPerformance?.timing ? "Recorded local schedule analytics, payment timing and history." : "Insufficient verified payment history."}</p></section>
+            <details className={wb.overviewDisclosure}><summary>Recent payment evidence</summary><AccountPaymentEvidence ledger={l} reports={d.reportedPayments} financialHref={financialHref} libraryHref={libraryHref} onLedger={() => goSheet("ledger", l.contract ? "entries" : "contract")} onReports={() => goPayment("payment")} /></details>
+            <details className={wb.overviewDisclosure}><summary>Local servicing contract</summary><section className={styles.panel} aria-labelledby="servicing-terms-h">
               <h2 id="servicing-terms-h">Local servicing contract</h2>
               {l.contract ? <>
                 <dl className={styles.accountFacts}>
@@ -117,9 +119,10 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
                 <p className={styles.muted}>Verify recorded terms against the signed agreement and reconcile historical entries before relying on the calculated balance.</p>
               </> : <p className={styles.muted}>No servicing contract recorded. {l.canPost ? "Record signed terms to unlock the payment schedule, ledger and contract-backed reports." : "Ask the Collections manager to record the signed terms."}</p>}
               <button type="button" className={l.contract ? styles.linkButton : styles.primary} onClick={() => goSheet("ledger", "contract")}>{l.contract ? "Review servicing contract" : l.canPost ? "Set up servicing contract" : "Review contract requirements"}</button>
-            </section>
+            </section></details>
           </div>
           <div>
+            {recentNotes.length>0&&<section className={styles.panel} aria-label="Recent notes"><div className={wb.panelHeader}><h2>Recent notes</h2><button type="button" className={styles.linkButton} onClick={()=>goSheet("contact","activity")}>All notes</button></div><ol className={wb.activityList}>{recentNotes.map(n=><li key={n.id}><small>{formatWhen(n.at)} · {n.by??"Staff"} · {n.title}</small><p className={wb.activityPreview}>{n.detail}</p></li>)}</ol></section>}
             {d.importantNotes?.length ? <section className={styles.panel} aria-label="Important notes"><h2>Important notes</h2><ol className={wb.activityList}>{d.importantNotes.map((n: { id: string; at: string; detail: string; by: string; corrected?: boolean }) => <li key={n.id}><small>{formatWhen(n.at)} · {n.by}{n.corrected ? " · Corrected; see newer note" : ""}</small><p>{n.detail}</p></li>)}</ol><button type="button" className={styles.linkButton} onClick={() => goSheet("contact", "activity")}>Review notes</button></section> : null}
             <section className={styles.panel} aria-labelledby="conditions-h">
               <h2 id="conditions-h">Account conditions</h2>

@@ -1,7 +1,7 @@
 import { addDays, dateOnly, daysBetween, parseBusinessDate, toYmd } from "./money-dates";
 import type { InstallmentState } from "./ledger";
 
-export const PERFORMANCE_PERIODS = ["today", "yesterday", "week", "previous-week", "month", "previous-month", "quarter", "year", "previous-year", "30", "60", "90", "custom"] as const;
+export const PERFORMANCE_PERIODS = ["today", "yesterday", "week", "previous-week", "month", "previous-month", "quarter", "year", "previous-year", "30", "60", "90", "180", "365", "custom"] as const;
 export type PerformancePeriod = typeof PERFORMANCE_PERIODS[number];
 export type PerformanceRange = { period: PerformancePeriod; from: string; to: string };
 export function performanceRange(input: Record<string, unknown>, today: string): PerformanceRange {
@@ -19,7 +19,7 @@ export function performanceRange(input: Record<string, unknown>, today: string):
     case "quarter": from = today.slice(0, 4) + "-" + String(Math.floor((Number(today.slice(5, 7)) - 1) / 3) * 3 + 1).padStart(2, "0") + "-01"; break;
     case "year": from = today.slice(0, 4) + "-01-01"; break;
     case "previous-year": from = String(Number(today.slice(0, 4)) - 1) + "-01-01"; to = addDays(today.slice(0, 4) + "-01-01", -1); break;
-    case "30": case "60": case "90": from = addDays(today, 1 - Number(period)); break;
+    case "30": case "60": case "90": case "180": case "365": from = addDays(today, 1 - Number(period)); break;
     case "custom": from = typeof input.from === "string" ? input.from : ""; to = typeof input.to === "string" ? input.to : ""; break;
   }
   if (parseBusinessDate(from) !== from || parseBusinessDate(to) !== to || from > to || to > today || daysBetween(from, to) > 365) throw new Error("Choose valid business dates through today, up to 366 days.");
@@ -51,6 +51,19 @@ export const AGING_BANDS = [
   { key: "121-180", label: "121–180 days", min: 121, max: 180 },
   { key: "181+", label: "181+ days", min: 181, max: Infinity },
 ] as const;
+/** Finer analytical bands. Retain existing API keys and report links. */
+export const DETAILED_AGING_BANDS = [
+  AGING_BANDS[0],
+  { key: "1-7", label: "1-7 days", min: 1, max: 7 },
+  { key: "8-15", label: "8-15 days", min: 8, max: 15 },
+  AGING_BANDS[2],
+  { key: "31-45", label: "31-45 days", min: 31, max: 45 },
+  { key: "46-60", label: "46-60 days", min: 46, max: 60 },
+  ...AGING_BANDS.slice(4),
+] as const;
+export function detailedAgingBand(days: number) {
+  return Number.isSafeInteger(days) && days >= 0 ? DETAILED_AGING_BANDS.find(b => days >= b.min && days <= b.max)?.key ?? "unknown" : "unknown";
+}
 export type AgingBand = typeof AGING_BANDS[number]["key"];
 export function agingBand(days: number): AgingBand | "unknown" {
   if (!Number.isSafeInteger(days) || days < 0) return "unknown";
@@ -64,10 +77,15 @@ export function agingSummary(rows: readonly AgingRow[]) {
     const b = bands.find(b => b.key === agingBand(row.daysPastDue))!;
     b.count++; b.balanceCents += row.totalBalanceCents; b.amountDueCents += row.amountDueCents;
   }
+  const detailedBands = [...DETAILED_AGING_BANDS.map(b => ({key:b.key,label:b.label})), {key:"unknown",label:"Unverified days"}].map(b=>({...b,count:0,balanceCents:0,amountDueCents:0}));
+  for (const row of rows) {
+    const b=detailedBands.find(b=>b.key===detailedAgingBand(row.daysPastDue))!;
+    b.count++; b.balanceCents+=row.totalBalanceCents; b.amountDueCents+=row.amountDueCents;
+  }
   const known = rows.filter(r => agingBand(r.daysPastDue) !== "unknown");
   const balance = known.reduce((n,r)=>n+r.totalBalanceCents,0);
   const delinquent = known.filter(r=>r.daysPastDue>0);
-  return { bands: bands.map(b=>({...b,percent:percentage(b.count,rows.length)})), count: rows.length,
+  return { detailedBands:detailedBands.map(b=>({...b,percent:percentage(b.count,rows.length)})), bands: bands.map(b=>({...b,percent:percentage(b.count,rows.length)})), count: rows.length,
     balanceCents: rows.reduce((n,r)=>n+r.totalBalanceCents,0),
     delinquentCount:delinquent.length, delinquencyRate:percentage(delinquent.length,known.length),
     over30: known.filter(r=>r.daysPastDue>30).length, over60:known.filter(r=>r.daysPastDue>60).length, over90:known.filter(r=>r.daysPastDue>90).length,
@@ -95,6 +113,8 @@ export function installmentPerformance(rows: readonly InstallmentState[], range:
   const due = rows.filter(r => r.dueDate >= range.from && r.dueDate <= range.to && r.amountCents > 0);
   let onTime = 0, early = 0, late = 0, unpaid = 0, partial = 0, daysLate = 0, scheduledCents = 0, satisfiedCents = 0;
   const distribution=Object.fromEntries(AGING_BANDS.map(b=>[b.key,0])) as Record<AgingBand,number>;
+  const detailedDistribution: Record<string,number> = Object.fromEntries(DETAILED_AGING_BANDS.map(b=>[b.key,0]));
+  const installments: {number:number;dueDate:string;paidOn:string|null;amountCents:number;paidCents:number;daysLate:number;status:"on-time"|"late"|"unpaid";band:string}[]=[];
   let longestDaysLate=0, overdueUnpaid=0, dueTodayUnpaid=0, consecutiveOnTime=0;
   for (const r of [...due].sort((a,b)=>a.dueDate.localeCompare(b.dueDate)||a.number-b.number)) {
     scheduledCents += r.amountCents;
@@ -103,13 +123,16 @@ export function installmentPerformance(rows: readonly InstallmentState[], range:
       const days=Math.max(0,daysBetween(r.dueDate,r.paidOn));
       const band=agingBand(days);
       if (band!=="unknown") distribution[band]++;
+      const detailBand=detailedAgingBand(days);
+      if(detailBand!=="unknown") detailedDistribution[detailBand]++;
+      installments.push({number:r.number,dueDate:r.dueDate,paidOn:r.paidOn,amountCents:r.amountCents,paidCents:r.paidCents,daysLate:days,status:days?"late":"on-time",band:detailBand});
       if (!days) { onTime++; consecutiveOnTime++; if (r.paidOn < r.dueDate) early++; }
       else { late++; daysLate += days; longestDaysLate=Math.max(longestDaysLate,days); consecutiveOnTime=0; }
-    } else { unpaid++; consecutiveOnTime=0; if (r.paidCents > 0) partial++; if(r.dueDate<range.to){overdueUnpaid++;longestDaysLate=Math.max(longestDaysLate,daysBetween(r.dueDate,range.to));}else dueTodayUnpaid++; }
+    } else { installments.push({number:r.number,dueDate:r.dueDate,paidOn:null,amountCents:r.amountCents,paidCents:r.paidCents,daysLate:Math.max(0,daysBetween(r.dueDate,range.to)),status:"unpaid",band:"unpaid"}); unpaid++; consecutiveOnTime=0; if (r.paidCents > 0) partial++; if(r.dueDate<range.to){overdueUnpaid++;longestDaysLate=Math.max(longestDaysLate,daysBetween(r.dueDate,range.to));}else dueTodayUnpaid++; }
   }
   return { due: due.length, scheduledCents, satisfiedCents, onTime, early, late, unpaid, partial,
     onTimePercent: percentage(onTime, due.length), satisfactionPercent: percentage(satisfiedCents, scheduledCents),
-    averageDaysLate: late ? Math.round(daysLate / late * 10) / 10 : null, distribution, longestDaysLate, overdueUnpaid,dueTodayUnpaid,consecutiveOnTime };
+    averageDaysLate: late ? Math.round(daysLate / late * 10) / 10 : null, distribution, detailedDistribution, installments, longestDaysLate, overdueUnpaid,dueTodayUnpaid,consecutiveOnTime };
 }
 type Receipt = { id: string; accountId: string; paidDate: string; amountCents: number; receiptStatus: string; applicationStatus: string; transactionId: string | null; tender: string };
 /** Mutually exclusive receipt cohorts; applied is a subset of receipts, not additional money. Current application evidence, not historical as-of. */

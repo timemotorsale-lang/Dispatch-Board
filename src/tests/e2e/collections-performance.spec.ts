@@ -8,7 +8,7 @@ if (process.env.RUN_COLLECTIONS_BROWSER==="1") {
 }
 test("manager navigates account and portfolio performance at operational screen widths",async({browser,baseURL})=>{
   test.setTimeout(240000);
-  const f=JSON.parse(readFileSync(process.env.COLLECTIONS_BROWSER_FIXTURE_PATH!,"utf8")) as {accountId:string;adminToken:string};
+  const f=JSON.parse(readFileSync(process.env.COLLECTIONS_BROWSER_FIXTURE_PATH!,"utf8")) as {accountId:string;adminToken:string;nativeAccountId?:string};
   const ctx=await browser.newContext({serviceWorkers:"block",acceptDownloads:true});
   const origin=new URL(baseURL!).origin;
   await ctx.route("**/*",route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
@@ -38,15 +38,40 @@ test("manager navigates account and portfolio performance at operational screen 
   const errors:string[]=[];page.on("pageerror",e=>errors.push(e.message));
   try {
     await page.goto("/collections/accounts/"+f.accountId,{waitUntil:"domcontentloaded",timeout:90000});
-    await page.getByRole("tab",{name:"Performance",exact:true}).click({timeout:60000});
+    const performanceTab=page.getByRole("tab",{name:"Performance",exact:true});
+    await expect(async()=>{await performanceTab.click({timeout:5000});await expect(performanceTab).toHaveAttribute("aria-selected","true",{timeout:2000});}).toPass({timeout:30000});
     await expect(page.getByText("Payment timing not verified.")).toBeVisible({timeout:60000});
+    await page.getByText("Other reporting dates",{exact:true}).click();
     await page.getByRole("combobox",{name:"Reporting period",exact:true}).selectOption("today");
     await page.getByRole("button",{name:"Apply",exact:true}).click();
     await expect(page.getByRole("heading",{name:"Reported account position"})).toBeVisible();
+    await page.getByRole("button",{name:"Recorded lifetime",exact:true}).click();
+    await expect(page.getByText("Payment timing not verified.")).toBeVisible({timeout:60000});
     for (const width of [1366,1024,390]) {
       await page.setViewportSize({width,height:900});
       await expect(page.getByRole("heading",{name:"Account performance"})).toBeVisible();
       await page.screenshot({path:test.info().outputPath("account-"+width+".png"),timeout:15000});
+    }
+    if(f.nativeAccountId){
+      await page.goto("/collections/accounts/"+f.nativeAccountId+"?view=performance",{waitUntil:"domcontentloaded",timeout:90000});
+      await expect(page.getByRole("img",{name:/On-time rate distribution:/})).toBeVisible({timeout:60000});
+      await expect(page.getByRole("heading",{name:"Payment behavior by due month"})).toBeVisible();
+      const band=page.getByRole("button",{name:/^1-7 days/});
+      await band.click();
+      await expect(page.getByText("Filter: 1-7 days")).toBeVisible();
+      const detail=page.getByText(/Installment details/);
+      await detail.click();
+      await page.getByRole("button",{name:/^8-15 days/}).click();
+      await expect(page.getByText("Filter: 8-15 days")).toBeVisible();
+      await expect(page.getByRole("columnheader",{name:"Completed"})).toBeVisible();
+      for(const width of [1366,1024,390]){
+        await page.setViewportSize({width,height:900});
+        await expect(page.getByRole("img",{name:/On-time rate distribution:/})).toBeVisible();
+        await page.getByRole("heading",{name:"Payment performance",exact:true}).scrollIntoViewIfNeeded();
+        await page.screenshot({path:test.info().outputPath("verified-account-"+width+".png"),timeout:15000});
+      }
+      await page.getByRole("button",{name:"Recorded lifetime",exact:true}).click();
+      await expect(page.getByRole("img",{name:/On-time rate distribution:/})).toBeVisible({timeout:60000});
     }
     await page.getByRole("link",{name:"Performance",exact:true}).click();
     await expect(page.getByRole("heading",{name:"Collections performance"})).toBeVisible({timeout:60000});

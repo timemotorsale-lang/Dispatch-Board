@@ -10,10 +10,10 @@ export const ACCOUNT_GROUPS = [
   { id: "overview", title: "Overview", views: ["overview"] },
   { id: "collections", title: "Collections", views: ["contact", "details"] },
   { id: "payments", title: "Payments", views: ["promises", "ledger"] },
+  { id: "performance", title: "Performance", views: ["performance"] },
   { id: "protection", title: "Insurance & recovery", views: ["insurance", "recovery"] },
   { id: "documents", title: "Documents", views: ["documents"] },
-  { id: "activity", title: "Activity", views: ["history"] },
-  { id: "performance", title: "Performance", views: ["performance"] }
+  { id: "activity", title: "Activity", views: ["history"] }
 ] as const satisfies readonly { id: string; title: string; views: readonly AccountView[] }[];
 
 export function accountGroupFor(view: AccountView) {

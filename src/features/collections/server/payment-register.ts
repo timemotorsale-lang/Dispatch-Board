@@ -59,8 +59,8 @@ export function parseRegisterQuery(raw: Record<string, unknown> = {}, today = ch
 }
 
 /** Caller must authorize organization and visibility before invoking this transaction-scoped loader. */
-export async function loadReceiptRegisterRows(db: Prisma.TransactionClient, org: string, from: string, to: string, visibility: Prisma.CollectionAccountWhereInput = {}) {
-    if (parseBusinessDate(from) !== from || parseBusinessDate(to) !== to || from > to || to > chicagoToday() || daysBetween(from, to) > 6) throw new CollectionsError("Invalid payment register period.", 400);
+export async function loadReceiptRegisterRows(db: Prisma.TransactionClient, org: string, from: string, to: string, visibility: Prisma.CollectionAccountWhereInput = {}, accountHistory = false) {
+    if (parseBusinessDate(from) !== from || parseBusinessDate(to) !== to || from > to || to > chicagoToday() || (accountHistory ? typeof visibility.id !== "string" : daysBetween(from, to) > 6)) throw new CollectionsError("Invalid payment register period.", 400);
     const reports = await db.customerReportedPayment.findMany({
       where: { organizationId: org, paidDate: { gte: dateOnly(from), lte: dateOnly(to) },
         account: { ...visibility, organizationId: org } },

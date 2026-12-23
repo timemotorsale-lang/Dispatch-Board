@@ -81,14 +81,16 @@ test.describe("Collections screens", () => {
     const path = `/collections/accounts/${f.accountId}`;
     await checkPage(page, path, /\w+/, "account-workbench");
     await expect(page.getByRole("heading", { name: "Account conditions" })).toBeVisible();
+    await page.locator("summary").filter({hasText:"Recent payment evidence"}).click();
     await expect(page.getByRole("heading", { name: "Recent payment evidence" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Payment performance" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Payment behavior" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "View performance" })).toBeVisible();
     const summary = page.getByRole("region", { name: "Account summary" });
     await expect(summary.getByText("Calculated past due", { exact: true })).toBeVisible();
     await expect(summary.getByText("AutoPay", { exact: true })).toBeVisible();
     await expect(page.getByRole("complementary", { name: "Customer and vehicle" }).getByRole("button", { name: "Manage contact" })).toBeVisible();
     const nav = page.getByRole("tablist", { name: "Account sections" });
-    await expect(nav.getByRole("tab")).toHaveCount(6);
+    await expect(nav.getByRole("tab")).toHaveCount(7);
     await nav.getByRole("tab", { name: "Overview" }).focus();
     await page.keyboard.press("ArrowRight");
     await expect(nav.getByRole("tab", { name: "Collections", exact: true })).toBeFocused();
@@ -102,6 +104,8 @@ test.describe("Collections screens", () => {
     await activity.getByRole("button", { name: "Save note" }).click();
     await expect(activity.getByText(noteText, { exact: true })).toBeVisible();
     await navigateReadOnly(page, `${path}?view=contact&sheet=activity`);
+    // Wait for the persisted activity to load after hydration, not merely the server-rendered form.
+    await expect(activity.getByText(noteText,{exact:true})).toBeVisible({timeout:30000});
     await activity.getByRole("button", { name: "Notes", exact: true }).click();
     await activity.getByLabel("Search activity comments").fill(noteText);
     await activity.getByRole("button", { name: "Search", exact: true }).click();
@@ -117,7 +121,12 @@ test.describe("Collections screens", () => {
     await expect(nav.getByRole("tab", { name: "Payments", exact: true })).toHaveAttribute("aria-selected", "true");
     await expect(page.getByRole("group", { name: "Payments views" }).getByRole("button", { name: "Ledger", exact: true })).toHaveAttribute("aria-pressed", "true");
     await page.setViewportSize({ width: 1024, height: 900 });
-    await nav.getByRole("tab", { name: "Overview" }).click();
+    // A read-only tab change is safe to retry while the freshly loaded client hydrates.
+    await expect(async () => {
+      const overview = nav.getByRole("tab", { name: "Overview" });
+      await overview.click();
+      await expect(overview).toHaveAttribute("aria-selected", "true", { timeout: 1000 });
+    }).toPass({ timeout: 30000 });
     expect(await page.locator("[data-collections-page]").evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
     await page.setViewportSize({ width: 390, height: 844 });
     const customerToggle = page.getByRole("button", { name: "Customer & vehicle details" });
