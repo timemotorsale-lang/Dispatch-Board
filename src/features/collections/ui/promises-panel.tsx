@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { chicagoToday, formatCents } from "../domain/money-dates";
 import { contactRequestId, formValues, useAccountAction, type AccountDetail } from "./account-workspace";
@@ -52,6 +52,8 @@ function ImportedPaymentContext({ d }: { d: AccountDetail }) {
 export function PromisesPanel({ d, sheet, onSheetChange, extensions, ledger, onSetup }: { d: AccountDetail; sheet: PaymentSheet; onSheetChange: (sheet: PaymentSheet) => void; extensions: ReactNode; ledger?: Awaited<ReturnType<typeof getAccountLedger>>; onSetup?: () => void }) {
   const { busy, run, feedback } = useAccountAction(d.account.id);
   const frozen = d.activeFlags.some((f: { type: string }) => f.type === "BANKRUPTCY");
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => setHydrated(true), []);
   const [received, setReceived] = useState(true);
   const [tender, setTender] = useState("");
   const [lastReceipt, setLastReceipt] = useState<{ id: string; number: string | null } | null>(null);
@@ -156,7 +158,7 @@ export function PromisesPanel({ d, sheet, onSheetChange, extensions, ledger, onS
       <div className={paymentStyles.entry}>
       <h3>Record payment</h3>
       <p className={paymentStyles.source}>Record funds received immediately. Apply credit separately to the verified servicing balance.</p>
-      <form className={`${styles.form} ${paymentStyles.form}`} onSubmit={async event => {
+      <form method="post" className={`${styles.form} ${paymentStyles.form}`} onSubmit={async event => {
         const form = event.currentTarget, values = formValues(event);
         if (receiptPending.current) return;
         receiptPending.current = true;
@@ -166,6 +168,7 @@ export function PromisesPanel({ d, sheet, onSheetChange, extensions, ledger, onS
           if (result) { if (received && result.reportedPaymentId) setLastReceipt({ id: result.reportedPaymentId, number: result.receiptNumber ?? null }); receiptRequest.current = null; form.reset(); setTender(""); }
         } finally { receiptPending.current = false; }
       }}>
+        <fieldset disabled={!hydrated} style={{ display: "contents" }}>
         <label>Amount ($)<input name="amount" inputMode="decimal" required /></label>
         <label>Payment method<select name="paymentMethod" required value={tender} onChange={event => setTender(event.target.value)}><option value="" disabled>Select method</option>{Object.entries(PAYMENT_TENDERS).map(([key,t]) => <option key={key} value={key}>{t.label}</option>)}</select></label>
         <label>Paid on<input type="date" name="paidDate" defaultValue={chicagoToday()} max={chicagoToday()} required /></label>
@@ -174,7 +177,8 @@ export function PromisesPanel({ d, sheet, onSheetChange, extensions, ledger, onS
         <small className={styles.wide}>Receipt number generated automatically. For payments received now, leave time blank. Do not enter card numbers.</small>
         <label className={styles.wide}>Notes (optional)<input name="notes" maxLength={500} /></label>
         <label className={styles.wide}><input type="checkbox" checked={received} onChange={event => setReceived(event.target.checked)} /> Funds received (uncheck for customer-reported payment only)</label>
-        <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy}>{received ? "Record received payment" : "Save reported payment"}</button></div>
+        <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy || !hydrated}>{received ? "Record received payment" : "Save reported payment"}</button></div>
+        </fieldset>
       </form>
       {lastReceipt && <p className={styles.notice} role="status">Payment received. {lastReceipt.number && <>Receipt {lastReceipt.number}. </>}<a href={`/api/collections/accounts/${encodeURIComponent(d.account.id)}/payment-acknowledgment?reportedPaymentId=${encodeURIComponent(lastReceipt.id)}`} target="_blank" rel="noopener">Print receipt</a></p>}
       <details open={ledger?.readiness?.ready ? true : undefined}>

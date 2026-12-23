@@ -286,3 +286,62 @@ test("payment register, activation and receipt-close navigation", async ({ brows
     expect(errors).toEqual([]);
   } finally { await context.close(); }
 });
+
+test("cashier issues a receipt and manager reconciles actual funds before account activation", async ({ browser, baseURL }) => {
+  test.setTimeout(180_000);
+  const f = fixture();
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  try {
+    await signedIn(context, f.adminToken, baseURL!);
+    const page = await context.newPage();
+    const errors = watchErrors(page);
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    const closePath = "/collections/daily-close?date=" + today + "&view=receipts";
+    await navigateReadOnly(page, closePath);
+    await expect(page.getByText("$0.00 received (0)", { exact: true })).toBeVisible({ timeout: 30_000 });
+    await navigateReadOnly(page, "/collections/accounts/" + f.accountId + "?view=promises&sheet=payment");
+    const payment = page.getByRole("tabpanel", { name: "Record payment" });
+    await expect(payment).toBeVisible({ timeout: 30_000 });
+    await payment.getByLabel("Amount ($)", { exact: true }).fill("37.50");
+    await payment.getByLabel("Payment method").selectOption("CASH");
+    await payment.getByLabel("Paid on").fill(today);
+    await payment.getByLabel(/Funds received/).check();
+    await payment.getByRole("button", { name: "Record received payment" }).click();
+    const acknowledgement = payment.getByRole("status").filter({ hasText: "Payment received." });
+    await expect(acknowledgement).toBeVisible();
+    const href = await acknowledgement.getByRole("link", { name: "Print receipt" }).getAttribute("href");
+    expect(href).toContain("payment-acknowledgment?reportedPaymentId=");
+    const pdf = await page.request.get(href!);
+    expect(pdf.status()).toBe(200);
+    expect(pdf.headers()["content-type"]).toContain("application/pdf");
+    expect((await pdf.body()).subarray(0, 5).toString()).toBe("%PDF-");
+    await navigateReadOnly(page, "/collections/payments?from=" + today + "&to=" + today);
+    const row = page.getByRole("row").filter({ hasText: "$37.50" });
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText("Received");
+    await expect(row).toContainText("Awaiting application");
+    await expect(row.getByRole("link", { name: "Receipt", exact: true })).toHaveAttribute("href", href!);
+    await navigateReadOnly(page, closePath);
+    await expect(page.getByText("$37.50 received (1)", { exact: true })).toBeVisible();
+    const submitReview = async (amount: string, acknowledge: boolean) => {
+      await page.getByLabel("Cash observed funds").fill(amount);
+      await page.getByLabel("Independent evidence reference").fill("Synthetic cashier drawer count");
+      await page.getByLabel("Exception and follow-up (if needed)").fill("Synthetic pending activation follow-up");
+      await page.getByLabel(/I checked blank methods/).check();
+      await page.getByLabel(/I checked independent receipt evidence/).check();
+      await page.getByLabel(/Carry forward pending applications/).setChecked(acknowledge);
+      await page.getByRole("button", { name: "Save receipt reconciliation" }).click();
+    };
+    await submitReview("36.50", true);
+    await expect(page.getByText("Open · differences", { exact: true })).toBeVisible();
+    await page.reload();
+    await submitReview("37.50", false);
+    await expect(page.getByText("Open · pending acknowledgment", { exact: true })).toBeVisible();
+    await page.reload();
+    await submitReview("37.50", true);
+    await expect(page.getByText("Reconciled", { exact: true })).toBeVisible();
+    await expect(page.getByText("$37.50 received (1)", { exact: true })).toBeVisible();
+    await expect(page.locator("span").filter({ hasText: /^Pending application: \$37\.50 \(1\)$/ })).toBeVisible();
+    expect(errors).toEqual([]);
+  } finally { await context.close(); }
+});
