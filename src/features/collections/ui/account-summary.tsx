@@ -10,7 +10,7 @@ import workbench from "./account-workbench.module.css";
 const INSURANCE_TONE: Record<string, string> = { VERIFIED: "chipGood", EXPIRING_SOON: "chipWarn", EXPIRED: "chipDanger", MISSING: "chipDanger", NOT_STARTED: "chipWarn" };
 
 /** Never substitute local defaults or shadow balances for missing imported financial evidence. */
-export function AccountSummary({ d, ledger, onOpenLedger }: { d: AccountDetail; ledger?: Awaited<ReturnType<typeof getAccountLedger>>; onOpenLedger?: () => void }) {
+export function AccountSummary({ d, ledger, onOpenLedger, onOpenPayment }: { d: AccountDetail; ledger?: Awaited<ReturnType<typeof getAccountLedger>>; onOpenLedger?: () => void; onOpenPayment?: (id: string) => void }) {
   const a = d.account, s = d.snapshot;
   const verifiedDate = ledger?.readiness?.ready && ledger.contract ? parseBusinessDate(ledger.contract.contractDate) : null;
   const originationDate = verifiedDate ?? parseBusinessDate(a.contractDate);
@@ -26,6 +26,12 @@ export function AccountSummary({ d, ledger, onOpenLedger }: { d: AccountDetail; 
       <div className={workbench.amountDue}><span>Amount due</span><strong>{formatCents(s?.amountDueCents)}</strong></div>
       <div><span>Remaining balance</span><strong>{formatCents(s?.totalBalanceCents)}</strong></div>
       <div><span>Due date</span><strong>{formatDay(s?.paymentDueDate)}</strong></div>
+      <div><span>Last payment</span>{ledger?.lastPayment ? <>
+        {ledger.lastPayment.kind === "receipt" ?
+          <a className={workbench.lastPaymentLink} href={`/api/collections/accounts/${encodeURIComponent(a.id)}/payment-acknowledgment?reportedPaymentId=${encodeURIComponent(ledger.lastPayment.id)}`} target="_blank" rel="noopener" aria-label={`Open last payment receipt, ${formatDay(ledger.lastPayment.date)}, ${formatCents(ledger.lastPayment.amountCents)}`}><strong>{formatDay(ledger.lastPayment.date)}</strong><strong>{formatCents(ledger.lastPayment.amountCents)}</strong></a> :
+          <button type="button" className={workbench.lastPaymentLink} onClick={() => onOpenPayment?.(ledger.lastPayment!.id)} aria-label={`Open last payment ledger entry, ${formatDay(ledger.lastPayment.date)}, ${formatCents(ledger.lastPayment.amountCents)}`}><strong>{formatDay(ledger.lastPayment.date)}</strong><strong>{formatCents(ledger.lastPayment.amountCents)}</strong></button>}
+        <small>{ledger.lastPayment.label}</small>
+      </> : <strong>Not available</strong>}</div>
       <div><span>Calculated past due</span><strong>{ledger?.contract ? formatCents(ledger.state.pastDueCents) : "Not verified"}</strong></div>
       <div><span>AutoPay</span><strong>{s?.dmsAutopayStatus ? label(s.dmsAutopayStatus) : "Not reported"}</strong></div>
       <div><span>Insurance</span><strong><span className={`${styles.chip} ${styles[INSURANCE_TONE[insurance]] ?? styles.chipNeutral}`}>{insuranceLabel}</span></strong>{d.insurance?.expirationDate && <small>Expires {formatDay(d.insurance.expirationDate)}</small>}</div>

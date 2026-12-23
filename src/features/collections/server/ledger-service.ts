@@ -25,6 +25,8 @@ import { loadCollectionsSettings } from "./settings-store";
 import { isPaymentEntry, isPaymentTender, PAYMENT_TENDERS, readPaymentPosting, readPaymentIntake, receiptNumberFor, type PaymentPosting } from "../domain/payment-posting";
 import { paymentReadiness, requirePaymentReadiness, PAYMENT_VERIFIED, PAYMENT_POSTED } from "./payment-readiness";
 import { batchActivationBlock } from "../domain/servicing-activation";
+import { latestLedgerPayment, latestReceivedPayment, selectLastPayment } from "../domain/last-payment";
+import { loadReceiptRegisterRows } from "./payment-register";
 
 type Db = Prisma.TransactionClient;
 
@@ -305,10 +307,25 @@ export async function getAccountLedger(actor: AuthenticatedUser | null, accountI
   await findAccount(prisma, access, accountId);
   const settings = await loadCollectionsSettings(access.organizationId);
   const contract = await prisma.servicingContract.findUnique({ where: { accountId }, select: { id: true } });
-  const { readiness, l } = await prisma.$transaction(async tx => { const l = contract ? await loadLedger(tx, contract.id, settings) : undefined; return { l, readiness: await paymentReadiness(tx, access.organizationId, accountId, settings, l) }; });
+  const { readiness, l, lastPayment, lastPaymentAsOf } = await prisma.$transaction(async tx => {
+    const today = chicagoToday();
+    const l = contract ? await loadLedger(tx, contract.id, settings, today) : undefined;
+    const ledgerPayment = l ? latestLedgerPayment(l.transactions, l.state.reversed, l.contract.id, today) : null;
+    let cursor: string | undefined;
+    // Search newest paid dates, not newest report-entry dates; go beyond the
+    // 50-row UI history if later reports were cancelled or only reported.
+    let receipt = null;
+    for (;;) {
+      const rows = await loadReceiptRegisterRows(tx, access.organizationId, "1000-01-01", today, { id: accountId }, true, { cursor });
+      receipt = latestReceivedPayment(rows, today);
+      if (receipt || rows.length < 100 || (ledgerPayment && rows.at(-1)!.paidDate < ledgerPayment.date)) break;
+      cursor = rows.at(-1)!.id;
+    }
+    return { l, readiness: await paymentReadiness(tx, access.organizationId, accountId, settings, l), lastPayment: selectLastPayment(receipt, ledgerPayment), lastPaymentAsOf: today };
+  }, { isolationLevel: "RepeatableRead", timeout: 30_000 });
   const postingEvents = await prisma.collectionAccountEvent.findMany({ where: { organizationId: access.organizationId, accountId, type: PAYMENT_POSTED }, orderBy: [{ occurredAt: "desc" }, { id: "desc" }], take: 50 });
   const postings = postingEvents.flatMap(e => { const p = readPaymentPosting(e.after); return p ? [p] : []; });
-  const base = { systemOfRecord: resolveSystemOfRecord(), canPost: access.role === "ADMIN", readiness, postings };
+  const base = { systemOfRecord: resolveSystemOfRecord(), canPost: access.role === "ADMIN", readiness, postings, lastPayment, lastPaymentAsOf };
   if (!l) return { ...base, contract: null };
   const allocs = await prisma.ledgerAllocation.findMany({ where: { transaction: { contractId: l.contract.id } } });
   const allocationsByTransaction = new Map<string, typeof allocs>();

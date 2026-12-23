@@ -118,7 +118,7 @@ export function LedgerPanel({ d, l, part }: { d: AccountDetail; l: Ledger; part:
           {l.transactions.length ? (
             <ul className={styles.timeline}>
               {l.transactions.map(t => (
-                <li key={t.id} style={{ opacity: t.reversed ? 0.55 : 1 }}>
+                <li key={t.id} id={`ledger-entry-${t.id}`} tabIndex={-1} style={{ opacity: t.reversed ? 0.55 : 1, scrollMarginBlockStart: 100 }}>
                   <strong>{label(t.type)}</strong> {t.type === "CHARGE_OFF" || REVERSAL.has(t.type) ? "" : formatCents(t.amountCents)} · {formatDay(t.effectiveDate)} · {label(t.source)}{t.reversed ? " · reversed" : ""}{t.referenceNumber ? ` · Ref ${t.referenceNumber}` : ""}{t.memo ? ` · ${t.memo}` : ""}
                   {t.split.length ? <><br /><small>Split: {(t.split as Allocation[]).map(a => `${allocationLabel(a)} ${formatCents(a.amountCents)}`).join(", ")}</small></> : null}
                 </li>

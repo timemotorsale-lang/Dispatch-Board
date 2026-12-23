@@ -180,7 +180,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
       details: <DetailsPanel d={d} part="details" />, link: <DetailsPanel d={d} part="link" />, flags: <FlagsPanel d={d} />, account: <DetailsPanel d={d} part="account" />
     }),
     history: <Timeline d={d} />,
-    performance: <AccountPerformancePanel accountId={a.id} />,
+    performance: <AccountPerformancePanel accountId={a.id} lastPayment={l.lastPayment} lastPaymentAsOf={l.lastPaymentAsOf} />,
     documents: <AccountDocumentHub d={d} financialHref={financialHref} libraryHref={libraryHref} hasSchedule={Boolean(l.contract)} onOpen={destination => {
       if (destination === "insurance-proof") goSheet("insurance", "proof");
       else if (destination === "insurance-policy") goSheet("insurance", "policy");
@@ -216,7 +216,7 @@ export function AccountShell({ d, u, l, initialView, initialLog, initialPaymentS
       </div> : null}
       {a.missingFromImportAt ? <p className={styles.warning}>This account wasn&apos;t in the latest account import. <button type="button" className={styles.linkButton} onClick={() => goSheet("details", "account")}>Confirm whether it was paid off, closed, or is still active</button>.</p> : null}
 
-      <AccountSummary d={d} ledger={l} onOpenLedger={() => goSheet("ledger", "contract")} />
+      <AccountSummary d={d} ledger={l} onOpenLedger={() => goSheet("ledger", "contract")} onOpenPayment={id => goSheet("ledger", "entries", `ledger-entry-${id}`)} />
       {claim.feedback}
       <div className={`${styles.actionBar} ${wb.actions}`} role="group" aria-label="Account actions">
         {d.permissions.canClaim ? <button type="button" disabled={claim.busy} onClick={() => { void claim.run("CLAIM_ACCOUNT", {}); }}>Claim account</button> : null}

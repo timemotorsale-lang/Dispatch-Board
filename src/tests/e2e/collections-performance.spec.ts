@@ -41,6 +41,8 @@ test("manager navigates account and portfolio performance at operational screen 
     const performanceTab=page.getByRole("tab",{name:"Performance",exact:true});
     await expect(async()=>{await performanceTab.click({timeout:5000});await expect(performanceTab).toHaveAttribute("aria-selected","true",{timeout:2000});}).toPass({timeout:30000});
     await expect(page.getByText("Payment timing not verified.")).toBeVisible({timeout:60000});
+    await expect(page.getByRole("region",{name:"Account summary"}).getByText("Last payment",{exact:true})).toBeVisible();
+    await expect(page.getByText("Days since last payment:",{exact:true})).toBeVisible();
     await page.getByText("Other reporting dates",{exact:true}).click();
     await page.getByRole("combobox",{name:"Reporting period",exact:true}).selectOption("today");
     await page.getByRole("button",{name:"Apply",exact:true}).click();
@@ -56,6 +58,12 @@ test("manager navigates account and portfolio performance at operational screen 
       await page.goto("/collections/accounts/"+f.nativeAccountId+"?view=performance",{waitUntil:"domcontentloaded",timeout:90000});
       await expect(page.getByRole("img",{name:/On-time rate distribution:/})).toBeVisible({timeout:60000});
       await expect(page.getByRole("heading",{name:"Payment behavior by due month"})).toBeVisible();
+      const lastPayment=page.getByRole("button",{name:/Open last payment ledger entry/});
+      await expect(lastPayment).toBeVisible();
+      await lastPayment.click();
+      await expect(page.locator('[id^="ledger-entry-"]:focus')).toContainText("$100.00");
+      await performanceTab.click();
+      await expect(page.getByRole("img",{name:/On-time rate distribution:/})).toBeVisible();
       const band=page.getByRole("button",{name:/^1-7 days/});
       await band.click();
       await expect(page.getByText("Filter: 1-7 days")).toBeVisible();
@@ -110,4 +118,36 @@ test("manager navigates account and portfolio performance at operational screen 
     }
     expect(errors).toEqual([]);
   }finally{await ctx.close().catch(()=>{});}
+});
+
+test("latest receipt updates the account summary and links to the saved PDF",async({browser,baseURL})=>{
+  test.setTimeout(120000);
+  const f=JSON.parse(readFileSync(process.env.COLLECTIONS_BROWSER_FIXTURE_PATH!,"utf8")) as {accountId:string;adminToken:string};
+  const ctx=await browser.newContext({serviceWorkers:"block"});
+  const origin=new URL(baseURL!).origin;
+  await ctx.route("**/*",route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+  await ctx.route("**/api/coo-workbook/rhythm*",route=>route.fulfill({status:503,json:{error:"Outside Collections test."}}));
+  await ctx.addCookies([{name:"dispatch-board-session",value:f.adminToken,url:baseURL!}]);
+  try {
+    const page=await ctx.newPage(),path="/collections/accounts/"+f.accountId+"?view=promises&sheet=payment";
+    await page.goto(path,{waitUntil:"domcontentloaded",timeout:90000});
+    const form=page.getByRole("tabpanel",{name:"Record payment"});
+    await expect(form.getByLabel("Amount ($)")).toBeEnabled({timeout:30000});
+    await form.getByLabel("Amount ($)").fill("123.45");
+    await form.getByLabel("Payment method").selectOption("CASH");
+    await form.getByRole("button",{name:"Record received payment",exact:true}).click();
+    const last=page.getByRole("region",{name:"Account summary"}).getByRole("link",{name:/Open last payment receipt.*\$123\.45/});
+    await expect(last).toBeVisible({timeout:30000});
+    const href=await last.getAttribute("href");
+    const pdf=await ctx.request.get(origin+href);
+    expect(pdf.ok()).toBe(true);
+    expect(pdf.headers()["content-type"]).toContain("application/pdf");
+    await page.reload({waitUntil:"domcontentloaded"});
+    await expect(last).toHaveAttribute("href",href!);
+    for(const width of [1366,1024,390]){
+      await page.setViewportSize({width,height:900});
+      expect(await page.locator("[data-collections-page]").evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+      await page.getByRole("region",{name:"Account summary"}).screenshot({path:test.info().outputPath("last-payment-"+width+".png")});
+    }
+  } finally {await ctx.close();}
 });

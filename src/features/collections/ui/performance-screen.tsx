@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { chicagoToday, formatCents } from "../domain/money-dates";
+import { chicagoToday, daysBetween, formatCents } from "../domain/money-dates";
+import type { LastPayment } from "../domain/last-payment";
 import { AGING_BANDS, DETAILED_AGING_BANDS, detailedAgingBand, PERFORMANCE_PERIODS, type PerformanceRange } from "../domain/performance";
 import { withCommandReturn } from "../domain/command-navigation";
 import type { getAccountPerformance, getPortfolioPerformance, getPerformanceAgingDetail, getPerformanceScheduleTotals } from "../server/performance-service";
@@ -124,11 +125,12 @@ function AccountTiming({timing:t}:{timing:NonNullable<Account["timing"]>}) {
     <details className={styles.disclosure}><summary>Schedule and exceptions</summary><Metrics items={[[ "Early",t.early],["Partial (within unpaid)",t.partial],["Overdue unpaid",t.overdueUnpaid],["Due at period end, unpaid",t.dueTodayUnpaid],["Scheduled",money(t.scheduledCents)],["Satisfied",money(t.satisfiedCents)],["Schedule satisfaction",pct(t.satisfactionPercent)]]}/></details>
   </Section>;
 }
-export function AccountPerformancePanel({accountId}:{accountId:string}) {
+export function AccountPerformancePanel({accountId,lastPayment,lastPaymentAsOf}:{accountId:string;lastPayment?:LastPayment|null;lastPaymentAsOf?:string}) {
   const s=usePerformance<Account>("/api/collections/accounts/"+encodeURIComponent(accountId)+"/performance",{period:"365"}),d=s.data;
   const [period,setPeriod]=useState("365");
   return <div className={styles.workspace}><div className={styles.heading}><h2>Account performance</h2><div className={styles.tabs} aria-label="Account performance period">{[["90","90 days"],["180","180 days"],["365","365 days"],["lifetime","Recorded lifetime"]].map(([key,title])=><button key={key} aria-pressed={period===key} onClick={()=>{setPeriod(key);s.setQuery("period="+key);}}>{title}</button>)}</div></div>
     <details className={styles.disclosure}><summary>Other reporting dates</summary><RangeFilter onApply={q=>{setPeriod("");s.setQuery(q);}}/></details>
+    <p className={styles.context}><strong>Days since last payment:</strong> {lastPayment && lastPaymentAsOf ? `${daysBetween(lastPayment.date,lastPaymentAsOf)} days · ${lastPayment.label} · as of ${lastPaymentAsOf}` : "Not available"}</p>
     <Status {...s}/>{d&&<>
     <Context {...d}/>{d.lifetime&&<p className={styles.context}>Recorded history starts at the earliest known origination or account creation date. Earlier or unverified history may be unavailable.</p>}
     {d.timing?<AccountTiming key={d.range.from+"/"+d.range.to} timing={d.timing}/>:<Section name="Payment performance"><p><strong>Payment timing not verified.</strong> Insufficient verified payment history.</p><p className={styles.context}>{d.reason}</p></Section>}

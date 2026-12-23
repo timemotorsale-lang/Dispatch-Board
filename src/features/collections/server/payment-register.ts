@@ -59,14 +59,15 @@ export function parseRegisterQuery(raw: Record<string, unknown> = {}, today = ch
 }
 
 /** Caller must authorize organization and visibility before invoking this transaction-scoped loader. */
-export async function loadReceiptRegisterRows(db: Prisma.TransactionClient, org: string, from: string, to: string, visibility: Prisma.CollectionAccountWhereInput = {}, accountHistory = false) {
+export async function loadReceiptRegisterRows(db: Prisma.TransactionClient, org: string, from: string, to: string, visibility: Prisma.CollectionAccountWhereInput = {}, accountHistory = false, latestPage?: { cursor?: string }) {
     if (parseBusinessDate(from) !== from || parseBusinessDate(to) !== to || from > to || to > chicagoToday() || (accountHistory ? typeof visibility.id !== "string" : daysBetween(from, to) > 6)) throw new CollectionsError("Invalid payment register period.", 400);
     const reports = await db.customerReportedPayment.findMany({
       where: { organizationId: org, paidDate: { gte: dateOnly(from), lte: dateOnly(to) },
         account: { ...visibility, organizationId: org } },
       select: { id: true, accountId: true, amountCents: true, paidDate: true, status: true, method: true, reportedAt: true,
         enteredByUserId: true, referenceNumber: true, account: { select: { buyerNameRaw: true, externalAccountId: true, dealNumber: true } } },
-      orderBy: [{ paidDate: "desc" }, { reportedAt: "desc" }, { id: "desc" }], take: MAX_RECEIPTS + 1,
+      orderBy: [{ paidDate: "desc" }, { reportedAt: "desc" }, { id: "desc" }], take: latestPage && accountHistory ? 100 : MAX_RECEIPTS + 1,
+      ...(latestPage?.cursor && accountHistory ? { cursor: { id: latestPage.cursor }, skip: 1 } : {}),
     });
     if (reports.length > MAX_RECEIPTS) throw new CollectionsError("More than 5,000 payment records in this period. Choose a shorter date range.", 400);
     const byId = new Map(reports.map(r => [r.id, r]));

@@ -9,6 +9,17 @@ import { addDays, chicagoToday, dateOnly } from "@/features/collections/domain/m
 import { createCollectionsTestOrg, fixtureBytes, RUN_COLLECTIONS_DB } from "./collections-helpers";
 
 describe.skipIf(!RUN_COLLECTIONS_DB)("payment register (isolated database)", () => {
+  it("finds the last received payment beyond newer unconfirmed reports and ignores voids", async () => {
+    const ctx = await createCollectionsTestOrg(), today = chicagoToday(), older = addDays(today, -2);
+    const preview = await previewCollectionsImport(ctx.owner, { fileName: "active.csv", bytes: fixtureBytes("active-accounts.sample.csv"), asOfDate: today });
+    await commitCollectionsImport(ctx.owner, preview.runId);
+    const account = await prisma.collectionAccount.findFirstOrThrow({ where: { organizationId: ctx.organizationId, externalAccountId: "FAKE-1003" } });
+    const old = await promiseAction(ctx.owner, account.id, { action: "REPORT_PAYMENT", amount: "123.45", paymentMethod: "CASH", received: true, requestId: crypto.randomUUID(), paidDate: older });
+    const recent = await promiseAction(ctx.owner, account.id, { action: "REPORT_PAYMENT", amount: "500", paymentMethod: "CASH", received: true, requestId: crypto.randomUUID(), paidDate: today });
+    await promiseAction(ctx.owner, account.id, { action: "CANCEL_REPORTED_PAYMENT", reportedPaymentId: recent.reportedPaymentId, reason: "Synthetic correction" });
+    await prisma.customerReportedPayment.createMany({ data: Array.from({ length: 105 }, () => ({ organizationId: ctx.organizationId, accountId: account.id, amountCents: 99999, method: "IN_PERSON" as const, paidDate: dateOnly(today) })) });
+    expect((await getAccountLedger(ctx.owner, account.id)).lastPayment).toMatchObject({ id: old.reportedPaymentId, date: older, amountCents: 12345, label: "Received" });
+  }, 30000);
   it("pages receipt/report records, searches, filters, and enforces organization and assigned collector scope", async () => {
     const ctx = await createCollectionsTestOrg(), today = chicagoToday();
     const preview = await previewCollectionsImport(ctx.owner, { fileName: "active.csv", bytes: fixtureBytes("active-accounts.sample.csv"), asOfDate: today });
@@ -19,6 +30,8 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("payment register (isolated database)", () 
     const reference = received.receiptNumber!;
     const receiptId = received.reportedPaymentId!;
     const old = addDays(today, -1);
+    expect((await getAccountLedger(ctx.owner, account.id)).lastPayment).toMatchObject({ id: receiptId, date: today, amountCents: 10000, label: "Received" });
+    expect((await getAccountLedger(ctx.owner, second.id)).lastPayment).toBeNull();
     await prisma.customerReportedPayment.createMany({ data: [...Array.from({ length: 41 }, (_, i) => ({ organizationId: ctx.organizationId, accountId: second.id, amountCents: 500 + i, method: "IN_PERSON" as const, paidDate: dateOnly(today) })),
       { organizationId: ctx.organizationId, accountId: second.id, amountCents: 99, method: "IN_PERSON", paidDate: dateOnly(old) }] });
     const query = (raw: Record<string, unknown> = {}) => parseRegisterQuery({ from: today, to: today, ...raw }, today);
@@ -45,10 +58,14 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("payment register (isolated database)", () 
     await act({ action: "VERIFY_PAYMENT_OPENING", basis: ledger.readiness.basis, confirmed: true, contractReference: "Signed synthetic contract", balanceReference: "Synthetic balance source" });
     const applied = await act({ action: "APPLY_REPORTED_PAYMENT", reportedPaymentId: receiptId, confirmed: true });
     const transactionId = applied.posting!.transactionId;
+    expect((await getAccountLedger(ctx.owner, account.id)).lastPayment).toMatchObject({ id: receiptId, label: "Applied" });
     expect(await getPaymentRegister(ctx.owner, query({ q: reference, status: "APPLIED" }))).toMatchObject({ total: 1, rows: [{ transactionId, applicationStatus: "APPLIED" }] });
     await act({ action: "POST_LEDGER_TRANSACTION", type: "PAYMENT_REVERSAL", reversesTransactionId: transactionId, memo: "Synthetic register reversal" });
     expect(await getPaymentRegister(ctx.owner, query({ q: reference, status: "REVERSED" }))).toMatchObject({ total: 1, rows: [{ transactionId, applicationStatus: "REVERSED" }] });
+    expect((await getAccountLedger(ctx.owner, account.id)).lastPayment).toBeNull();
     process.env.COLLECTIONS_MODULE = "LIVE";
     expect(await getPaymentRegister(collector, query())).toMatchObject({ mayReview: false, total: 1, rows: [{ accountId: account.id }] });
+    await expect(getAccountLedger(collector, second.id)).rejects.toThrow();
+    await expect(getAccountLedger(otherOrg.owner, account.id)).rejects.toThrow();
   }, 30000);
 });
