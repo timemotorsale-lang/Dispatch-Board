@@ -1,0 +1,19 @@
+.workspace { display:grid; gap:10px; min-width:0; }
+.panel { background:var(--surface, #fff); border:1px solid var(--border,#cbd5e1); border-radius:8px; padding:12px; min-width:0; }
+.panel h2 { font-size:1rem; margin:0 0 8px; }
+.panel p { margin:6px 0; }
+.panel fieldset { border:0; padding:0; margin:0; min-width:0; }
+.draft { display:grid; grid-template-columns:minmax(0,1fr) 90px auto; gap:8px; align-items:end; margin-bottom:8px; }
+.draft label { display:grid; gap:3px; font-size:.875rem; }
+.draft input { width:100%; min-width:0; padding:8px; min-height:38px; border:1px solid var(--border,#94a3b8); border-radius:5px; background:var(--surface,Canvas); color:inherit; font:inherit; }
+.actions,.row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.row { justify-content:space-between; }
+.row > div { min-width:0; overflow-wrap:anywhere; }
+.workspace button { border:1px solid #59789d; border-radius:5px; padding:7px 12px; background:var(--surface,Canvas); color:inherit; font:inherit; cursor:pointer; min-height:36px; }
+.workspace button.primary { background:#155bc5; color:white; border-color:#155bc5; font-weight:600; }
+.workspace button:disabled { opacity:.55; cursor:not-allowed; }
+.workspace button:focus-visible { outline:2px solid #2563eb; outline-offset:2px; }
+.need { border-top:1px solid var(--border,#cbd5e1); padding:8px 0; display:grid; gap:8px; }
+.row small { display:block; color:var(--muted,inherit); }
+.note { grid-column:1/-1; overflow-wrap:anywhere; }
+@media(max-width:520px){.draft{grid-template-columns:minmax(0,1fr) 72px auto}.workspace button{min-height:44px;padding:5px 8px}}

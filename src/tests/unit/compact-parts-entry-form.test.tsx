@@ -120,6 +120,13 @@ it("records usage against the exact receipt line without sending new purchase de
   expect(() => readCompactPartsEntry(fields({ usage: "NOT_YET" }), "ro-1", undefined, undefined, receipt)).toThrow("No change to save");
 });
 
+it("exposes a stable accessible repair job label and selects the sole job for a receipt outcome", () => {
+  const receipt = { receiptId: "receipt-7", lineIndex: 1, partId: "part-2", part: "Brake pads", label: "Receipt 7", quantity: 2 };
+  const html = renderToStaticMarkup(<CompactPartsEntry repairOrderId="ro-1" taskLayout outcomeOnly usageEnabled selection={{receiptId: receipt.receiptId, lineIndex: receipt.lineIndex, usage: "USED"}} receivedParts={[receipt]} jobs={[{id: "job-1", label: "Install brake pads"}]} onSave={vi.fn()} />);
+  expect(html).toMatch(/<select[^>]*aria-label="Repair job"[^>]*name="repairJobId"/);
+  expect(html).toContain('<option value="job-1" selected="">Install brake pads</option>');
+});
+
 it("requires a dated decision and a follow-up date for returns", () => {
   const receipt = { receiptId: "receipt-7", lineIndex: 0, partId: "part-2", part: "Brake pads", label: "Receipt 7", quantity: 2 };
   const data = fields({ usage: "RETURN", returnReason: "Wrong size for vehicle" });

@@ -222,3 +222,18 @@ it("shows the return task directly and keeps saved purchasing records available"
   expect(html).toContain("Awaiting approval or issue");
   expect(html).toContain("Parts Search Workbook");
 });
+
+describe("Needed parts task", () => {
+  it("shows the fourth task and the scoped needed parts list", () => {
+    const demand = { id: "need-1", repairOrderId: "ro-1", partId: "part-1", part: { partNumber: "TRANS-ASM", description: "Transmission assembly" }, status: "OPEN", quantityRequired: 2, quantityReserved: 0, requiredAt: "2026-12-23T12:00:00Z", repairOrder: { id: "ro-1", repairOrderNumber: "RO-DB21B235" } };
+    const html = renderToStaticMarkup(<ServiceClosePartsWorkspace initial={{...initial, demands: [demand]}} taskLayout parallelTask focusNeeded reviewOrderId="ro-1" initialRepairOrderId="ro-1" />);
+    expect(html).toContain('aria-pressed="true">Needed parts');
+    expect(html).toContain("Add needed parts");
+    expect(html).toContain("Source / quotes");
+    expect(html).toContain("Qty 2");
+    expect(html).toContain("2 remaining");
+    const navigation = html.slice(html.indexOf('aria-label="Parts tasks"'), html.indexOf("</div>", html.indexOf('aria-label="Parts tasks"')));
+    expect(navigation.match(/>Needed parts<|>Parts Search Workbook<|>Buy &amp; receive<|>Use &amp; return</g)).toEqual([">Needed parts<", ">Parts Search Workbook<", ">Buy &amp; receive<", ">Use &amp; return<"]);
+    expect(html).toContain("Parts Search Workbook");
+  });
+});

@@ -5,10 +5,10 @@
   display: grid;
   gap: .85rem;
 }
-.page :is(h1, h2, h3, p) { margin: 0; overflow-wrap: anywhere; }
-.page h1 { font-size: 1.5rem; }
-.page h2 { font-size: 1.125rem; }
-.page h3 { font-size: 1rem; }
+:is(.page, .embedded) :is(h1, h2, h3, p) { margin: 0; overflow-wrap: anywhere; }
+:is(.page, .embedded) h1 { font-size: 1.5rem; }
+:is(.page, .embedded) h2 { font-size: 1.125rem; }
+:is(.page, .embedded) h3 { font-size: 1rem; }
 .header, .filter { display: flex; flex-wrap: wrap; align-items: end; gap: .65rem; }
 .header { justify-content: space-between; }
 .header p, .intro, .row p, .note { color: var(--muted, inherit); }
@@ -23,8 +23,8 @@
 }
 .fields, .filter { border: 0; padding: 0; margin: 0; min-width: 0; }
 .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .7rem; }
-.page label { display: grid; gap: .3rem; font-size: .9rem; }
-.page input {
+:is(.page, .embedded) label { display: grid; gap: .3rem; font-size: .9rem; }
+:is(.page, .embedded) input {
   width: 100%;
   min-width: 0;
   min-height: 2.5rem;
@@ -43,7 +43,7 @@
 .row { display: grid; gap: .45rem 1rem; grid-template-columns: 1.25fr 1fr .8fr 1fr; }
 .row > div { min-width: 0; }
 .row button { margin-top: .25rem; }
-.page .note { margin-top: .4rem; }
+:is(.page, .embedded) .note { margin-top: .4rem; }
 .confirm { margin-top: .6rem; padding: .75rem; border: 1px solid var(--border, color-mix(in srgb, currentColor 18%, transparent)); border-radius: .4rem; }
 .confirm .filter { margin-top: .6rem; }
 @media (max-width: 750px) {
@@ -52,3 +52,5 @@
 @media (max-width: 410px) {
   .fields, .row { grid-template-columns: minmax(0, 1fr); }
 }
+
+.embedded { display: grid; gap: .6rem; min-width: 0; }
