@@ -28,6 +28,7 @@ export default async function PortfolioIntelligencePage({searchParams}:{searchPa
   return <main className={styles.workspace}>
     <header className={styles.header}><div><h1>Portfolio intelligence</h1><p>Vehicle identity, public catalog coverage and VIN verification</p></div>
       <nav aria-label="Related workspaces">
+        <Link href={`/vehicles/portfolio-intelligence/profitability?location=${encodeURIComponent(filters.location)}`} prefetch={false}>Acquisition profitability</Link>
         <Link href="/vehicles/acquisition-appraisal">Acquisition &amp; appraisal</Link>
         <Link href="/diagnostics/repair-effectiveness?origin=INVENTORY_RECON">Repair effectiveness</Link>
         <Link href="/diagnostics/repair-cost?origin=INVENTORY_RECON">Repair costs</Link>
@@ -86,7 +87,7 @@ export default async function PortfolioIntelligencePage({searchParams}:{searchPa
                 </td>
                 <td data-label="VIN check"><span className={row.recall === "OPEN_REPORTED" ? styles.alert : row.recall === "NOT_OPEN_REPORTED" ? styles.neutral : styles.warn}>{recallLabels[row.recall]}</span>{row.recallDate && <small>{date(row.recallDate)}</small>}</td>
                 <td data-label="Actions"><div className={styles.actions}><Link className={styles.primary} href={vehicleHref}>{row.coverage==="IDENTITY_REQUIRED"?"Review identity":"Review safety"}</Link>
-                  <Link href={inventory?`/vehicles/control-tower?inventoryUnitId=${encodeURIComponent(row.id)}&returnTo=${context}`:`/vehicles/acquisition-appraisal?caseId=${encodeURIComponent(row.id)}&vehicleId=${encodeURIComponent(row.vehicleId)}&returnTo=${context}`}>{inventory?"Open inventory unit":"Open acquisition case"}</Link></div></td>
+                  <Link href={inventory?`/vehicles/control-tower?inventoryUnitId=${encodeURIComponent(row.id)}&returnTo=${context}`:`/vehicles/acquisition-appraisal?caseId=${encodeURIComponent(row.id)}&vehicleId=${encodeURIComponent(row.vehicleId)}&returnTo=${context}`}>{inventory?"Open inventory unit":"Open acquisition case"}</Link><Link href={`/vehicles/portfolio-intelligence/profitability?location=${encodeURIComponent(row.locationId)}&vehicleId=${encodeURIComponent(row.vehicleId)}`} prefetch={false}>Compare history</Link></div></td>
               </tr>;
             })}
           </tbody></table></div>
