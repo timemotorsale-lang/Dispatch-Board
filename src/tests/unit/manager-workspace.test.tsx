@@ -22,6 +22,7 @@ describe("Manager Workspace", () => {
   it("renders one calm shell with CEO, COO, and My Work modes", () => {
     const html = renderToStaticMarkup(<ManagerWorkspace model={model} />);
     expect(html).toContain("Manager Workspace");
+    expect(html).toContain('action="/manager-workspace/search"');
     expect(html).toContain("CEO");
     expect(html).toContain("COO");
     expect(html).toContain("My Work");

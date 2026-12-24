@@ -52,7 +52,7 @@ async function seedHistory() {
   const visit = await prisma.serviceVisit.create({ data: {
     organizationId: organization.id, locationId: location.id, vehicleId: vehicle.id, customerId: customer.id,
     origin: "CUSTOMER_REPAIR", intakeSource: "WALK_IN", arrivedAt: old,
-    concernSummary: "Synthetic archived front brake inspection", consentStatus: "NOT_REQUIRED", transportMode: "DROP_OFF",
+    concernSummary: "Synthetic archived front brake inspection", keyTag: "KEY-" + tag, consentStatus: "NOT_REQUIRED", transportMode: "DROP_OFF",
     createdByUserId: manager.id, createdAt: old, updatedAt: old
   } });
   const order = await prisma.repairOrder.create({ data: {
@@ -255,6 +255,28 @@ test.afterEach(async () => {
 });
 test.afterAll(disconnectDailyWorkflowDatabase);
 
+test("manager Find anything searches vehicle name, closed RO and key tag through the normal entry point", async ({ page }) => {
+  await login(page.request);
+  await page.goto("/manager-workspace?mode=ceo");
+  await dismissReminder(page);
+  await page.getByRole("textbox", { name: "Find dealership record" }).fill("2016 Toyota Camry");
+  await page.locator("#manager-search").getByRole("button", { name: "Search" }).click();
+  await expect(page).toHaveURL(/\/manager-workspace\/search\?/);
+  const repairs = page.getByRole("region", { name: "Repair orders & saved estimates" });
+  await expect(repairs.getByText(fixture.order.repairOrderNumber + " · 2016 Toyota Camry", { exact: true })).toBeVisible();
+  await expect(repairs.getByText("closed", { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("region", { name: "Vehicles", exact: true }).getByText("2016 Toyota Camry", { exact: true }).first()).toBeVisible();
+  await page.getByRole("textbox", { name: "Search dealership records" }).fill("KEY-" + fixture.tag);
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(repairs.getByRole("link", { name: "Open " + fixture.order.repairOrderNumber + " · 2016 Toyota Camry" })).toBeVisible();
+  await expect(repairs.getByRole("link", { name: "Open " + fixture.order.repairOrderNumber + " · 2016 Toyota Camry" })).toHaveAttribute("href", new RegExp("repairOrderId=" + fixture.order.id));
+  await page.getByRole("textbox", { name: "Search dealership records" }).fill(fixture.order.repairOrderNumber);
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(repairs.getByText(fixture.order.repairOrderNumber + " · 2016 Toyota Camry", { exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole("heading", { name: "Find anything", exact: true })).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath("manager-search-mobile.png"), fullPage: true });
+});
 test("old closed repairs remain searchable by customer, VIN and frozen document references", async ({ request }) => {
   await login(request);
   for (const query of [fixture.order.repairOrderNumber, fixture.customer.displayName, `${fixture.tag} ${fixture.vehicle.vin}`, fixture.invoiceNumber, fixture.receiptReference]) {

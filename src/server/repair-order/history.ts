@@ -65,7 +65,7 @@ export async function searchRepairHistory(actor: AuthenticatedUser | null, raw: 
   // Parameters, not interpolated SQL. Escape LIKE metacharacters so VIN/reference searches are literal.
   const tokens = query.query.split(/\s+/).filter(Boolean).map(token => `%${token.replace(/[\\%_]/g, "\\$&")}%`);
   const search = tokens.map(token => Prisma.sql`AND (
-    concat_ws(' ', r."repairOrderNumber", r.id, v."vehicleNumber", v.vin, v."stockNumber", v.year, v.make, v.model, c."displayName", sv."concernSummary") ILIKE ${token}
+    concat_ws(' ', r."repairOrderNumber", r.id, v."vehicleNumber", v.vin, v."stockNumber", v.year, v.make, v.model, v."licensePlate", c."displayName", sv."keyTag", sv."concernSummary") ILIKE ${token}
     OR EXISTS (SELECT 1 FROM "ServiceDocument" sd WHERE sd."organizationId" = ${organizationId} AND sd."repairOrderId" = r.id AND ${visibleDocument} AND concat_ws(' ', sd.content->>'number', sd.content->'identity'->>'customer', sd.content->'identity'->>'vehicle', sd.content->'identity'->>'vin', sd.content->'identity'->>'stockNumber', sd.content->'receipt'->>'reference') ILIKE ${token})
     OR EXISTS (SELECT 1 FROM "AutobodyEstimateDraft" ad WHERE ad."organizationId" = ${organizationId} AND ad."repairOrderId" = r.id AND ${inLocations(Prisma.sql`ad."locationId"`, allowed)} AND ad.title ILIKE ${token})
     OR (${billingOrder} AND (

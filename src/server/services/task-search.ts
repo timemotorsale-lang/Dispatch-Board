@@ -100,12 +100,12 @@ function formatMatchedOn(input: {
   ].filter(Boolean).join(" · ");
 }
 
-export async function searchTasks(actor: AuthenticatedUser | null, input: { limit?: unknown; query?: unknown } = {}): Promise<TaskSearchResult[]> {
+export async function searchTasks(actor: AuthenticatedUser | null, input: { limit?: unknown; query?: unknown; literal?: boolean } = {}): Promise<TaskSearchResult[]> {
   const user = assertAuthenticatedUser(actor);
   const query = normalizeQuery(input.query);
   const limit = parseLimit(input.limit);
-  const statuses = statusMatches(query);
-  const tokens = textTokens(query, statuses);
+  const statuses = input.literal ? [] : statusMatches(query);
+  const tokens = input.literal ? query.split(/\s+/).filter(Boolean) : textTokens(query, statuses);
   const textFilters = tokens.map<Prisma.TaskWhereInput>((token) => ({
     OR: [
       { id: { contains: token, mode: "insensitive" } },

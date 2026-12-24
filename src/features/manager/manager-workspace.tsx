@@ -76,7 +76,7 @@ export function ManagerWorkspace({ initialMode = "CEO", model }: { initialMode?:
       <nav aria-label="Manager workspace modes">{modes.map(item => { const Icon = item.icon, disabled = item.id === "CEO" && !model.user.canUseCeo || item.id === "COO" && !model.user.canUseCoo; return <button aria-pressed={mode === item.id} disabled={disabled} key={item.id} onClick={() => selectMode(item.id)} type="button"><Icon /><span><strong>{item.label}</strong><small>{item.eyebrow}</small></span></button>; })}</nav>
     </header>
 
-    <form action="/vehicles/registry" className={styles.search} id="manager-search" role="search"><Search /><label><strong>Find anything</strong><span>Vehicle, VIN, stock number, customer, repair order, task, or key tag</span><input aria-label="Find dealership record" name="query" /></label><input name="workspaceContext" type="hidden" value="MANAGEMENT" /><input name="managerMode" type="hidden" value={mode} /><input name="returnTo" type="hidden" value={getManagerWorkspaceHref(mode)} /><button type="submit">Search</button></form>
+    <form action="/manager-workspace/search" className={styles.search} id="manager-search" role="search"><Search /><label><strong>Find anything</strong><input aria-label="Find dealership record" placeholder="Vehicle, VIN, stock #, customer, RO, task or key tag" name="query" minLength={2} maxLength={100} required /></label><input name="workspaceContext" type="hidden" value="MANAGEMENT" /><input name="managerMode" type="hidden" value={mode} /><input name="returnTo" type="hidden" value={getManagerWorkspaceHref(mode)} /><button type="submit">Search</button></form>
 
     <FastRouteTabs mode={mode} />
 
