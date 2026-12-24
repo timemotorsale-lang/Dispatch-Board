@@ -18,7 +18,17 @@ describe.skipIf(!enabled)("actual cost review (isolated synthetic database)",()=
   const store=createPrismaAuthStore(prisma),manager=await readAuthenticatedUser(store,fixture.adminToken),staff=await readAuthenticatedUser(store,fixture.collectorToken);
   if(!manager||!staff)throw Error("Synthetic sessions missing.");
   const before=await getActualCostReview(manager,id);
-  const fields={labor:"45",laborReference:"Synthetic payroll",parts:"65",partsReference:"Synthetic invoice",vendor:"20",vendorReference:"Synthetic vendor",other:"0",otherReference:"No other costs",warranty:"10",warrantyReference:"Synthetic warranty",partsBudget:"60",partsBudgetReference:"Synthetic budget",attested:"yes",requestId:randomUUID(),basisFingerprint:before.row.basisFingerprint!,expectedVersion:String(before.history[0]?.version??0)};
+  const assistance=before.assistance!;
+  expect(assistance).not.toBeNull();
+  expect(assistance.labor).toHaveLength(1);
+  expect(assistance.labor[0].minutes).toBe(90);
+  expect(assistance.parts).toMatchObject({status:"AVAILABLE",cents:6500});
+  expect(assistance.vendor).toMatchObject({status:"AVAILABLE",cents:2000});
+  const fields={labor:"45",laborReference:"Synthetic payroll",laborRates:JSON.stringify(assistance.labor.map(c=>({id:c.technicianId,rate:"30"}))),laborSourceToken:assistance.laborToken,parts:"65",partsReference:assistance.parts.reference,partsSourceToken:assistance.parts.token,vendor:"20",vendorReference:assistance.vendor.reference,vendorSourceToken:assistance.vendor.token,other:"0",otherReference:"No other costs",warranty:"10",warrantyReference:"Synthetic warranty",partsBudget:"60",partsBudgetReference:"Synthetic budget",attested:"yes",requestId:randomUUID(),basisFingerprint:before.row.basisFingerprint!,expectedVersion:String(before.history[0]?.version??0)};
+  await expect(saveActualCostReview(manager,id,{...fields,parts:"66"})).rejects.toThrow(/Cost source changed/);
+  await expect(saveActualCostReview(manager,id,{...fields,labor:"46"})).rejects.toThrow(/Labor allocation changed/);
+  await expect(saveActualCostReview(manager,id,{...fields,laborSourceToken:"0".repeat(64)})).rejects.toThrow(/Labor allocation changed/);
+  await expect(saveActualCostReview(manager,id,{...fields,vendorSourceToken:"0".repeat(64)})).rejects.toThrow(/Cost source changed/);
   const saved=await saveActualCostReview(manager,id,fields);
   expect(await saveActualCostReview(manager,id,fields)).toEqual(saved);
   await expect(saveActualCostReview(manager,id,{...fields,parts:"66"})).rejects.toThrow(/already been used/);
@@ -27,6 +37,7 @@ describe.skipIf(!enabled)("actual cost review (isolated synthetic database)",()=
   await expect(saveActualCostReview(staff,id,{...fields,requestId:randomUUID(),expectedVersion:String(saved.version)})).rejects.toThrow(/access required/);
   const after=await getActualCostReview(manager,id);
   expect(after.history[0]).toMatchObject({version:saved.version,totalCents:13000,authorUserId:manager.id});
+  expect(after.history[0].basis).toMatchObject({sourceEvidence:{labor:{totalCents:4500,lines:[{minutes:90,rateCents:3000,cents:4500}]},parts:{cents:6500,sources:[{kind:"SUPPLIER_RECEIPT_LINE"}]},vendor:{cents:2000,sources:[{kind:"VENDOR_INVOICE"}]}}});
   expect(after.row.actual.status).toBe("VERIFIED");
   expect(after.history[0].version).toBe(Number(fields.expectedVersion)+1);
  },30000);

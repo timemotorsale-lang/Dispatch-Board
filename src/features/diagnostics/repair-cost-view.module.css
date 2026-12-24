@@ -4,3 +4,19 @@
 .actualForm{display:grid;gap:10px;max-width:960px}.costInput{display:grid;grid-template-columns:minmax(170px,1fr) minmax(240px,2fr);gap:8px}.costInput label{display:grid;gap:4px;font-size:.85rem;font-weight:600}.costInput input{min-width:0;max-width:100%;padding:8px;border:1px solid #94a3b8;border-radius:5px;font:inherit;color:inherit;background:transparent}.confirm{display:flex;align-items:flex-start;gap:8px;font-size:.85rem}.save{justify-self:start;border:1px solid #4357ab;background:#4357ab;color:white;padding:8px 14px;border-radius:6px;font-weight:650;cursor:pointer}.save:disabled{opacity:.7}.actualLink{display:block;margin-top:5px;font-weight:650}.reviewHistory{font-size:.85rem}@media(max-width:640px){.costInput{grid-template-columns:1fr;gap:4px}}
 
 .actualCell{min-width:0;display:grid;gap:2px}.reviewHistory p{white-space:normal;overflow-wrap:anywhere}@media(max-width:720px){.register td:last-child{align-items:flex-start}.actualCell{text-align:right}}
+.sourcePanel{border:1px solid #94a3b866;border-radius:7px;padding:9px}
+.sourcePanel summary{font-weight:650;cursor:pointer}
+.sourcePanel p{font-size:.82rem;margin:7px 0}
+.sourceGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.sourceCard{display:flex;flex-direction:column;gap:6px;min-width:0;padding:8px;border:1px solid #94a3b866;border-radius:6px}
+.sourceCard small{line-height:1.35;overflow-wrap:anywhere}
+.rateList{display:grid;gap:5px}
+.rateList label{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:.83rem}
+.rateList small{display:block}
+.rateList input{width:82px;min-width:0;font:inherit;padding:5px;border:1px solid #94a3b8;border-radius:4px;background:transparent;color:inherit}
+.sourceAction{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}
+.sourceButton{font:inherit;font-size:.8rem;padding:5px 8px;color:inherit;border:1px solid #94a3b8;border-radius:5px;background:transparent;cursor:pointer}
+.sourceButton:disabled{opacity:.55;cursor:not-allowed}
+@media(max-width:760px){.sourceGrid{grid-template-columns:1fr}}
+.sourceCard small{font-weight:400}.sourceRecord{display:block;margin-top:4px}.sourceCard details summary{font-size:.84rem}.sourcePanel .sourceCard{align-self:start}.rateList label span{min-width:0}.sourceAction strong{font-size:1.15rem}
+@media(max-width:640px){.historyTable,.historyTable tbody,.historyTable tr{display:block;width:100%;min-width:0!important}.historyTable thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.historyTable tbody tr{border-bottom:1px solid #94a3b866;padding:4px 0}.historyTable td{display:grid;grid-template-columns:minmax(75px,1fr) minmax(0,2fr);gap:4px;padding:4px 6px;border:0;white-space:normal;overflow-wrap:anywhere}.historyTable td::before{content:attr(data-label);font-weight:600}.historyTable td>*{grid-column:2}}

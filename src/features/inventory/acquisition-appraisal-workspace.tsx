@@ -82,7 +82,7 @@ function nextStepCopy(item: CaseItem | null) {
   return copy[item.status] ?? { after: "Review history and choose the available governed action.", doNow: "Follow the available action for this case status.", goal: "Keep the acquisition record controlled and attributable.", title: `Next step: ${humanize(item.status)}` };
 }
 
-export function AcquisitionAppraisalWorkspace({ initial, initialCaseId, initialVehicleId, options, returnTo }: { initial: Model; initialCaseId?: string; initialVehicleId?: string; options: Options; returnTo?: string }) {
+export function AcquisitionAppraisalWorkspace({ initial, initialCaseId, initialVehicleId, options, returnTo, showPortfolioIntelligence }: { initial: Model; initialCaseId?: string; initialVehicleId?: string; options: Options; returnTo?: string; showPortfolioIntelligence?: boolean }) {
   const scopedModel = scopeVehicleCases(initial, initialVehicleId);
   const scopedItems = scopedModel.items;
   const initialCase = scopedItems.find((item) => item.id === initialCaseId) ?? scopedItems[0] ?? null;
@@ -112,6 +112,7 @@ export function AcquisitionAppraisalWorkspace({ initial, initialCaseId, initialV
         <p><strong>Decide before inventory begins.</strong> Qualify the vehicle, value the opportunity, enforce purchase authority, and create inventory only after accepted financial commitment.</p>
       </div>
       <div className={styles.heroActions}>
+        {showPortfolioIntelligence ? <Link className={styles.returnButton} href="/vehicles/portfolio-intelligence">Portfolio intelligence</Link> : null}
         <Link className={styles.returnButton} href={safeReturnTo}><ArrowLeft />Return to vehicle planning</Link>
         {contextVehicle ? <Link className={styles.primaryButton} href={`/vehicles/360/${encodeURIComponent(contextVehicle.id)}?returnTo=${encodeURIComponent(`/vehicles/acquisition-appraisal?vehicleId=${contextVehicle.id}&returnTo=${encodeURIComponent(safeReturnTo)}`)}`}>Open Vehicle 360</Link> : null}
       </div>

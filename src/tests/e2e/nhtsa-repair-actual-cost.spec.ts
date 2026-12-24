@@ -16,7 +16,20 @@ test("manager reconciles actual direct costs on synthetic RO and staff access is
   await ctx.addCookies([{name:"dispatch-board-session",value:fixture.adminToken,url:origin}]);
   const page=await ctx.newPage();page.setDefaultTimeout(45000);
   await page.goto(path);await expect(page.getByRole("heading",{name:"Actual repair cost",exact:true})).toBeVisible();
-  for(const [name,value,reference] of [["labor","45","Synthetic payroll allocation A"],["parts","65","Synthetic supplier evidence"],["vendor","20","Synthetic invoice A"],["other","0","No other costs"],["warranty","10","Synthetic warranty portion"]]){
+  const preparation=page.getByText("Prepare costs from repair records",{exact:true});
+  if(!(await page.getByRole("button",{name:"Use labor calculation"}).isVisible()))await preparation.click();
+  await page.getByLabel(/Cost rate for/).fill("30");
+  await page.getByRole("button",{name:"Use labor calculation"}).click();
+  await expect(page.locator('input[name="labor"]')).toHaveValue("45.00");
+  await page.locator('input[name="laborReference"]').fill("Synthetic payroll allocation A");
+  await page.getByRole("button",{name:"Use parts candidate"}).click();
+  await expect(page.locator('input[name="parts"]')).toHaveValue("65.00");
+  await page.getByRole("button",{name:"Use vendor candidate"}).click();
+  await expect(page.locator('input[name="vendor"]')).toHaveValue("20.00");
+  await page.screenshot({path:test.info().outputPath("source-preparation-desktop.png"),fullPage:true,caret:"initial"});
+  await page.setViewportSize({width:390,height:844});await page.screenshot({path:test.info().outputPath("source-preparation-mobile.png"),fullPage:true,caret:"initial"});
+  await page.setViewportSize({width:1366,height:900});
+  for(const [name,value,reference] of [["other","0","No other costs"],["warranty","10","Synthetic warranty portion"]]){
    await page.locator('input[name="'+name+'"]').fill(value);await page.locator('input[name="'+name+'Reference"]').fill(reference);
   }
   const budget=page.getByText("Parts budget (optional)",{exact:true});if(!(await page.locator('input[name="partsBudget"]').isVisible()))await budget.click();
@@ -25,6 +38,8 @@ test("manager reconciles actual direct costs on synthetic RO and staff access is
   await expect(page.getByRole("status").filter({hasText:"Cost review saved"})).toBeVisible();
   await expect(page.getByText("$130.00",{exact:true}).first()).toBeVisible();await expect(page.getByText("$150.00",{exact:true})).toBeVisible();
   await page.reload();await expect(page.getByText("$150.00",{exact:true})).toBeVisible();
+  await page.getByText("Evidence",{exact:true}).first().click();
+  await expect(page.getByText("Prepared from repair records",{exact:true}).first()).toBeVisible();
   await page.screenshot({path:test.info().outputPath("actual-cost-desktop.png"),fullPage:true,caret:"initial"});
   await page.setViewportSize({width:390,height:844});await page.screenshot({path:test.info().outputPath("actual-cost-mobile.png"),fullPage:true,caret:"initial"});
   await page.goto("/diagnostics/repair-cost");

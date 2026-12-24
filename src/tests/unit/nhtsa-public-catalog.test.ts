@@ -139,6 +139,8 @@ it("reports fast exact model index membership without treating unavailable sourc
   await importNhtsaPublicCatalog({ kind:"communications", files:[input], sourceAsOf:"2026-12-20", directory, now });
   const index=await loadNhtsaCatalogCoverageIndex(directory,now());
   expect(index.available).toBe(false);
+  expect(index.sources.communications).toMatchObject({status:"AVAILABLE",sourceAsOf:"2026-12-20"});
+  expect(index.sources.investigations).toEqual({status:"UNAVAILABLE",sourceAsOf:null,importedAt:null,generation:null});
   expect(index.match(vehicle)).toEqual({communications:true,investigations:null});
   expect(index.match({...vehicle,model:"OTHER"})).toEqual({communications:false,investigations:null});
   const stale=await loadNhtsaCatalogCoverageIndex(directory,new Date("2027-02-01"));

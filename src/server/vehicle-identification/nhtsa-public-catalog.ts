@@ -331,13 +331,18 @@ export async function loadNhtsaCatalogCoverageIndex(directory?: string, now = ne
     try {
       const value = await readBounded(join(location, `${kind}.json`), MAX_MANIFEST_BYTES);
       if (!isManifest(value, kind) || value.version !== 2) return null;
-      return { keys: new Set(value.shards), stale: now.getTime() - Date.parse(`${value.sourceAsOf}T00:00:00Z`) > STALE_MS };
+      return { keys: new Set(value.shards), stale: now.getTime() - Date.parse(`${value.sourceAsOf}T00:00:00Z`) > STALE_MS, sourceAsOf: value.sourceAsOf, importedAt: value.importedAt, generation: value.generation };
     } catch { return null; }
   }
   const [communications, investigations] = await Promise.all([load("communications"), load("investigations")]);
+  // Present the dates from the same immutable index generation being queried.
+  const source = (value: Awaited<ReturnType<typeof load>>) => value
+    ? { status: value.stale ? "STALE" as const : "AVAILABLE" as const, sourceAsOf: value.sourceAsOf, importedAt: value.importedAt, generation: value.generation }
+    : { status: "UNAVAILABLE" as const, sourceAsOf: null, importedAt: null, generation: null };
   return {
     available: communications !== null && investigations !== null,
     stale: Boolean(communications?.stale || investigations?.stale),
+    sources: { communications: source(communications), investigations: source(investigations) },
     match(input: { make: string; model: string; year: number }) {
       const key = shardKey(normalize(input.make), input.year, normalize(input.model));
       return { communications: communications ? communications.keys.has(key) : null, investigations: investigations ? investigations.keys.has(key) : null };
