@@ -9,6 +9,7 @@ import wb from "./account-workbench.module.css";
 
 const titles: Record<ActivityFilter, string> = { all: "All", note: "Notes", phone: "Phone", sms: "SMS", email: "Email", task: "Follow-ups", promise: "Promises", other: "Other" };
 type Page = { items: AccountActivity[]; nextCursor: string | null };
+type PageResult = { key: string; page: Page | null; error: string };
 
 export function CollectionsActivity({ accountId, canWrite, active, noteRequest, onFollowUp }: { accountId: string; canWrite: boolean; active: boolean; noteRequest: number; onFollowUp: (note: AccountActivity) => void }) {
   const [filter, setFilter] = useState<ActivityFilter>("all");
@@ -16,9 +17,13 @@ export function CollectionsActivity({ accountId, canWrite, active, noteRequest, 
   const [q, setQ] = useState("");
   const [cursor, setCursor] = useState<string | null>(null);
   const [previous, setPrevious] = useState<(string | null)[]>([]);
-  const [page, setPage] = useState<Page | null>(null);
-  const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
+  const requestKey = JSON.stringify([accountId, active, filter, q, cursor, refresh]);
+  const [result, setResult] = useState<PageResult>({ key: requestKey, page: null, error: "" });
+  // Reset the displayed result when its identity changes, before React commits a stale page.
+  const currentResult = result.key === requestKey ? result : { key: requestKey, page: null, error: "" };
+  if (result.key !== requestKey) setResult(currentResult);
+  const { page, error } = currentResult;
   const [open, setOpen] = useState(false);
   const [correction, setCorrection] = useState<AccountActivity | null>(null);
   const [note, setNote] = useState("");
@@ -26,20 +31,21 @@ export function CollectionsActivity({ accountId, canWrite, active, noteRequest, 
   const request = useRef<string | null>(null);
   const submitting = useRef(false);
   const composer = useRef<HTMLTextAreaElement>(null);
-  const lastRequest = useRef(0);
+  const [lastRequest, setLastRequest] = useState(0);
   const { busy, run, feedback } = useAccountAction(accountId);
+
+  if (active && canWrite && noteRequest > lastRequest) {
+    setLastRequest(noteRequest);
+    setOpen(true);
+  }
 
   useEffect(() => {
     if (!active) return;
     const abort = new AbortController();
-    setPage(null); setError("");
     const params = new URLSearchParams({ filter, q, ...(cursor ? { cursor } : {}) });
-    void callCollections<Page>(`/api/collections/accounts/${encodeURIComponent(accountId)}/activity?${params}`, undefined, { signal: abort.signal }).then(value => { if (!abort.signal.aborted) setPage(value); }).catch(e => { if (!abort.signal.aborted) setError(e instanceof Error ? e.message : "Activity unavailable."); });
+    void callCollections<Page>(`/api/collections/accounts/${encodeURIComponent(accountId)}/activity?${params}`, undefined, { signal: abort.signal }).then(value => { if (!abort.signal.aborted) setResult({ key: requestKey, page: value, error: "" }); }).catch(e => { if (!abort.signal.aborted) setResult({ key: requestKey, page: null, error: e instanceof Error ? e.message : "Activity unavailable." }); });
     return () => abort.abort();
-  }, [accountId, active, filter, q, cursor, refresh]);
-  useEffect(() => {
-    if (active && canWrite && noteRequest > lastRequest.current) { lastRequest.current = noteRequest; setOpen(true); }
-  }, [active, canWrite, noteRequest]);
+  }, [accountId, active, filter, q, cursor, requestKey]);
   useEffect(() => { if (active && open) composer.current?.focus(); }, [active, open, correction]);
   function resetPage() { setCursor(null); setPrevious([]); }
   function startNote(target?: AccountActivity) {

@@ -11,15 +11,16 @@ export default async function PaymentRegisterPage({ searchParams }: { searchPara
   const actor = await requireCollectionsPage("VIEW");
   const today = chicagoToday();
   const query = parseRegisterQuery(await searchParams, today);
+  let data: Awaited<ReturnType<typeof getPaymentRegister>>;
   try {
-    const data = await getPaymentRegister(actor, query);
-    return <CollectionsFrame section="payments" title="Payments" compact actions={<Link className={styles.button} href="/collections/accounts">Find account</Link>}>
-      <PaymentRegisterScreen data={data} today={today} />
-    </CollectionsFrame>;
+    data = await getPaymentRegister(actor, query);
   } catch (error) {
     if (!(error instanceof CollectionsError) || error.status !== 400) throw error;
     return <CollectionsFrame section="payments" title="Payments" compact>
       <p role="alert" className={styles.modeBanner}>{error.message} <Link href="/collections/payments">Return to today</Link></p>
     </CollectionsFrame>;
   }
+  return <CollectionsFrame section="payments" title="Payments" compact actions={<Link className={styles.button} href="/collections/accounts">Find account</Link>}>
+    <PaymentRegisterScreen data={data} today={today} />
+  </CollectionsFrame>;
 }

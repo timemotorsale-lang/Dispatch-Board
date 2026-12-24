@@ -159,8 +159,12 @@ export async function getPaymentRegister(actor: AuthenticatedUser | null, query:
         claim || settlementUnavailable || r.applicationStatus === "REVIEW" || r.applicationStatus === "REVERSED" || (r.applicationStatus === "APPLIED" && !claims.has(r.transactionId!)) ? "SETTLEMENT_REVIEW" : "SETTLEMENT_PENDING";
       else settlementStatus = "MANAGER_REVIEW";
     }
-    const { evidence: _evidence, ...row } = r;
-    return { ...row, settlementStatus, settlementRange: claim ? { from: claim.from, to: claim.to } : null };
+    // Exclude the internal audit evidence from the client-facing projection.
+    return { id: r.id, accountId: r.accountId, customer: r.customer, deal: r.deal, externalAccountId: r.externalAccountId,
+      paidDate: r.paidDate, receivedTime: r.receivedTime, recordedAt: r.recordedAt, cashier: r.cashier,
+      amountCents: r.amountCents, reportStatus: r.reportStatus, receiptStatus: r.receiptStatus, applicationStatus: r.applicationStatus,
+      tender: r.tender, legacyMethod: r.legacyMethod, receiptNumber: r.receiptNumber, reference: r.reference, transactionId: r.transactionId,
+      settlementStatus, settlementRange: claim ? { from: claim.from, to: claim.to } : null };
   });
   const searched = rows.filter(r => !safe.q || [r.customer, r.deal, r.externalAccountId, r.accountId, r.cashier, r.receiptNumber, r.reference, r.id].some(v => v?.toLowerCase().includes(safe.q.toLowerCase())));
   const filtered = searched.filter(r => (safe.tender === "ALL" || r.tender === safe.tender) && (safe.status === "ALL" ||

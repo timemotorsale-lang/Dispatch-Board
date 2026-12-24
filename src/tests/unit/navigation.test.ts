@@ -227,9 +227,13 @@ describe("enterprise shell navigation", () => {
     expect(managerAdministration?.subtitle).toBe("Administration Console");
     expect(managerAdministration?.items.map((item) => item.title)).toEqual([
       "Administration",
+      "Data Migration",
       "Integrations",
       "Settings"
     ]);
+    expect(managerAdministration?.items.find((item) => item.title === "Data Migration")?.href).toBe("/administration/data-migration");
+    expect(getConsoleNavigation("/administration/data-migration", manager)?.subtitle).toBe("Administration Console");
+    expect(getConsoleNavigation("/administration/data-migration", user())).toBeNull();
     expect(inventoryConsole?.title).toBe("Inventory Console");
     expect(inventoryConsole?.items.find((item) => item.title === "Reports")?.href).toBe("/vehicles/reports");
     expect(inventoryConsole?.items.map((item) => item.title)).toEqual([

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { PaymentPostingPanel, PostedPaymentSummary } from "@/features/collections/ui/payment-posting-panel";
-import { PAYMENT_TENDERS, postingAmounts, readPaymentPosting, type PaymentPosting } from "@/features/collections/domain/payment-posting";
+import { postingAmounts, readPaymentPosting, type PaymentPosting } from "@/features/collections/domain/payment-posting";
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 const posting: PaymentPosting = { transactionId: "txn1", tender: "CREDIT_CARD", amountCents: 50000, date: "2026-12-22", asOf: "2026-12-22", reference: "TEST-1", beforeCents: 40000, afterCents: 0, beforeDueCents: 40000, afterDueCents: 0, split: [{ bucket: "PRINCIPAL", amountCents: 40000 }, { bucket: "UNAPPLIED", amountCents: 10000 }] };
 describe("Payment posting acknowledgment", () => {

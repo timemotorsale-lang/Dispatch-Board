@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { PAYMENT_TENDERS } from "../domain/payment-posting";
 import { formatCents } from "../domain/money-dates";
 import type { getReceiptClose } from "../server/receipt-close-service";
@@ -9,11 +9,11 @@ import { callCollections, formatWhen } from "./client-api";
 import styles from "./collections.module.css";
 
 type Data = Awaited<ReturnType<typeof getReceiptClose>>;
+const subscribeToHydration = () => () => {};
 const statusLabel = { RECONCILED: "Reconciled", DIFFERENCES: "Open · differences", EVIDENCE_REVIEW: "Open · evidence review", PENDING_ACKNOWLEDGMENT: "Open · pending acknowledgment" };
 export function ReceiptCloseScreen({ data }: { data: Data }) {
   const router = useRouter();
-  const [hydrated, setHydrated] = useState(false);
-  useEffect(() => setHydrated(true), []);
+  const hydrated = useSyncExternalStore(subscribeToHydration, () => true, () => false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(null);
   const latest = data.latest;

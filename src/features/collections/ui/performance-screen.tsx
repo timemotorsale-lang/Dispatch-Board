@@ -29,17 +29,34 @@ const detailedColors=["#268158","#83a843","#b49b32","#d59a35","#cf7d35","#bd553e
 function AgingPie({title,values,center,labels=DETAILED_AGING_BANDS.map(b=>b.label),palette=detailedColors}:{title:string;values:number[];center:string;labels?:readonly string[];palette?:readonly string[]}){
   const total=values.reduce((sum,v)=>sum+v,0);
   if(total<=0||values.some(v=>!Number.isFinite(v)||v<0))return null;
-  let cursor=0;
-  const segments=values.map((v,i)=>{const start=cursor;cursor+=v/total*100;return (palette[i]??"#8e939d")+" "+start+"% "+cursor+"%";});
+  const segments=values.map((v,i)=>{const start=values.slice(0,i).reduce((sum,n)=>sum+n,0)/total*100;const end=start+v/total*100;return (palette[i]??"#8e939d")+" "+start+"% "+end+"%";});
   const description=values.map((v,i)=>(labels[i]??"Unverified days")+": "+(Math.round(v/total*1000)/10)+"%").join(", ");
   return <div className={styles.pieCard}><div className={styles.pie} role="img" aria-label={title+" distribution: "+description} style={{background:"conic-gradient("+segments.join(",")+")"}}><span className={styles.pieCenter}><strong>{center}</strong><small>{title}</small></span></div></div>;
 }
+type ReportResult<T> = { key: string; data: T | null; error: string; loading: boolean };
+function useReport<T>(url: string | null, refresh: number, fallbackError: string) {
+  const key = JSON.stringify([url, refresh]);
+  const [result, setResult] = useState<ReportResult<T>>({ key, data: null, error: "", loading: Boolean(url) });
+  // Clear a stale report before commit, including after a filter change or retry.
+  const current = result.key === key ? result : { key, data: null, error: "", loading: Boolean(url) };
+  if (result.key !== key) setResult(current);
+  useEffect(() => {
+    if (!url) return;
+    const controller = new AbortController();
+    void fetch(url, { signal: controller.signal, cache: "no-store" })
+      .then(async response => {
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error || fallbackError);
+        return body as T;
+      })
+      .then(data => { if (!controller.signal.aborted) setResult({ key, data, error: "", loading: false }); })
+      .catch(error => { if (!controller.signal.aborted) setResult({ key, data: null, error: error instanceof Error ? error.message : fallbackError, loading: false }); });
+    return () => controller.abort();
+  }, [url, key, fallbackError]);
+  return current;
+}
 function useDetail<T>(query:string|null){
-  const [data,setData]=useState<T|null>(null),[error,setError]=useState(""),[loading,setLoading]=useState(false);
-  useEffect(()=>{setData(null);setError("");if(!query){setLoading(false);return;}const controller=new AbortController();setLoading(true);
-    fetch("/api/collections/performance?"+query,{signal:controller.signal,cache:"no-store"}).then(async r=>{const b=await r.json();if(!r.ok)throw Error(b.error||"Unable to load report.");return b;}).then(b=>{if(!controller.signal.aborted)setData(b);}).catch(e=>{if(!controller.signal.aborted)setError(e.message);}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});return()=>controller.abort();
-  },[query]);
-  return {data,error,loading};
+  return useReport<T>(query ? "/api/collections/performance?" + query : null, 0, "Unable to load report.");
 }
 function detailQuery(d:Portfolio,extra:Record<string,string>){return new URLSearchParams({period:d.range.period,from:d.range.from,to:d.range.to,...(d.collector?{collector:d.collector}:{}),...extra}).toString();}
 function PortfolioAging({d,expanded,initial}:{d:Portfolio;expanded:boolean;initial:Record<string,string>}){
@@ -51,7 +68,7 @@ function PortfolioAging({d,expanded,initial}:{d:Portfolio;expanded:boolean;initi
     <p className={styles.context}>{d.source?<>Reported {d.source.date} · {d.source.covered} routine accounts.</>:"No committed source snapshot for this period."} {d.uncovered>0&&<>{d.uncovered} currently in-scope accounts absent from this report.</>} Reported due is not verified past due or payoff.</p>
     {a&&<><Metrics items={[["Reported balance",money(a.balanceCents)],["Delinquent accounts",a.delinquentCount],["Delinquency rate",pct(a.delinquencyRate)],["Delinquent balance share",pct(a.delinquentBalanceRate)],["31+ days",a.over30],["61+ days",a.over60],["91+ days",a.over90]]}/>
     <div className={styles.agingVisual}><div className={styles.pies}><AgingPie title="Accounts" values={a.detailedBands.map(b=>b.count)} center={String(a.count)}/>{expanded&&<AgingPie title="Balance" values={a.detailedBands.map(b=>b.balanceCents)} center={new Intl.NumberFormat("en-US",{style:"currency",currency:"USD",notation:"compact",maximumFractionDigits:0}).format(a.balanceCents/100)}/>}</div><div className={styles.agingGrid}>{a.detailedBands.filter(b=>b.key!=="unknown").map((b,i)=><button key={b.key} className={styles.agingTile} style={{borderTopColor:detailedColors[i]}} aria-pressed={band===b.key} onClick={()=>{setBand(band===b.key?null:b.key);setPage(1);}}><span>{b.label}</span><strong>{b.count}</strong><small>{pct(b.percent)}</small><small>{money(b.balanceCents)}</small></button>)}</div></div>
-    {band&&<div className={styles.detail}><div className={styles.heading}><h3>{detail.data?.band??"Aging accounts"}</h3><button className={styles.reset} onClick={()=>setBand(null)}>Close list</button></div>{detail.loading&&<p role="status">Loading accounts.</p>}{detail.error&&<p role="alert">{detail.error}</p>}{detail.data&&<><p>{detail.data.count} matching accounts · report {detail.data.date}</p>{detail.data.count!==(a.detailedBands.find(b=>b.key===band)??a.bands.find(b=>b.key===band))?.count&&<p role="status">Current account ownership or status changed since the summary loaded. Refresh the report for updated counts.</p>}<Table headers={["Customer / deal","Stock","Days late","Reported balance","Reported due"]} rows={detail.data.rows.map(r=>[<Link href={withCommandReturn("/collections/accounts/"+encodeURIComponent(r.accountId)+"?view=performance",reportHref)}>{r.account.buyerNameRaw} · {r.account.dealNumber??"—"}</Link>,r.account.stockNumberRaw??"—",r.daysPastDue,money(r.totalBalanceCents),money(r.amountDueCents)])}/><div className={styles.toolbar}><button disabled={page<=1} onClick={()=>setPage(p=>p-1)}>Previous</button><span>Page {page} of {Math.max(1,Math.ceil(detail.data.count/30))}</span><button disabled={page*30>=detail.data.count} onClick={()=>setPage(p=>p+1)}>Next</button></div></>}</div>}
+    {band&&<div className={styles.detail}><div className={styles.heading}><h3>{detail.data?.band??"Aging accounts"}</h3><button className={styles.reset} onClick={()=>setBand(null)}>Close list</button></div>{detail.loading&&<p role="status">Loading accounts.</p>}{detail.error&&<p role="alert">{detail.error}</p>}{detail.data&&<><p>{detail.data.count} matching accounts · report {detail.data.date}</p>{detail.data.count!==(a.detailedBands.find(b=>b.key===band)??a.bands.find(b=>b.key===band))?.count&&<p role="status">Current account ownership or status changed since the summary loaded. Refresh the report for updated counts.</p>}<Table headers={["Customer / deal","Stock","Days late","Reported balance","Reported due"]} rows={detail.data.rows.map(r=>[<Link key={r.accountId} href={withCommandReturn("/collections/accounts/"+encodeURIComponent(r.accountId)+"?view=performance",reportHref)}>{r.account.buyerNameRaw} · {r.account.dealNumber??"—"}</Link>,r.account.stockNumberRaw??"—",r.daysPastDue,money(r.totalBalanceCents),money(r.amountDueCents)])}/><div className={styles.toolbar}><button disabled={page<=1} onClick={()=>setPage(p=>p-1)}>Previous</button><span>Page {page} of {Math.max(1,Math.ceil(detail.data.count/30))}</span><button disabled={page*30>=detail.data.count} onClick={()=>setPage(p=>p+1)}>Next</button></div></>}</div>}
     <details className={styles.disclosure}><summary>Balance and reported due details</summary><Table headers={["Aging","Accounts","Reported balance","Reported due"]} rows={a.detailedBands.map(b=>[b.label,b.count,money(b.balanceCents),money(b.amountDueCents)])}/></details></>}
     {expanded&&<><h3>Portfolio movement</h3><p>First and last distinct reports; original reporting bands for comparable roll rates. Current assignment and operational scope apply to both reports.</p><Metrics items={[["Comparable accounts",d.cure.comparable],["Initially delinquent",d.cure.delinquent],["Returned to current",d.cure.cured],["Cure rate",pct(d.cure.rate)],["Moved to worse band",d.cure.rolled],["Roll rate",pct(d.cure.rollRate)],["Improved band",d.cure.improved],["New delinquency",d.cure.newlyLate],["New delinquency rate",pct(d.cure.newDelinquencyRate)]]}/>
       {d.trend.length>1&&<div className={styles.trend} aria-label="Reported delinquency trend">{d.trend.slice(-12).map(t=><div key={t.date}><span>{t.date}</span><span className={styles.track}><span style={{width:(t.accounts?t.over30/t.accounts*100:0)+"%",background:colors[3]}}/></span><strong>{t.accounts?Math.round(t.over30/t.accounts*1000)/10+"%":"—"}</strong></div>)}<small>31+ days share · last 12 available source dates</small></div>}<Table headers={["Report date","Accounts","Current","31+ days","61+ days","91+ days","Reported balance"]} rows={d.trend.map(t=>[t.date,t.accounts,t.current,t.over30,t.over60,t.over90,money(t.balanceCents)])}/>{d.trendLimited&&<p>Report exceeds trend limit. Select a shorter period.</p>}
@@ -74,10 +91,8 @@ function RangeFilter({onApply,initial={}}:{onApply:(query:string)=>void;initial?
   return <form className={styles.toolbar} onSubmit={submit}><label>Period<select aria-label="Reporting period" value={period} onChange={e=>setPeriod(e.target.value)}>{PERFORMANCE_PERIODS.map((p,i)=><option value={p} key={p}>{names[i]}</option>)}</select></label>{period==="custom"&&<><label>From<input type="date" required value={from} max={to} onChange={e=>setFrom(e.target.value)}/></label><label>Through<input type="date" required value={to} min={from} max={chicagoToday()} onChange={e=>setTo(e.target.value)}/></label></>}<button type="submit">Apply</button></form>;
 }
 function usePerformance<T>(url:string,initial:Record<string,string>={}) {
-  const [query,setQuery]=useState(new URLSearchParams({period:initial.period??"month",...(initial.from?{from:initial.from}:{}),...(initial.to?{to:initial.to}:{})}).toString()), [collector,setCollector]=useState(initial.collector??""), [data,setData]=useState<T|null>(null), [error,setError]=useState(""), [loading,setLoading]=useState(true), [refresh,setRefresh]=useState(0);
-  useEffect(()=>{const controller=new AbortController();setLoading(true);setError("");setData(null);
-    fetch(url+"?"+query+(collector?"&collector="+encodeURIComponent(collector):""),{signal:controller.signal,cache:"no-store"}).then(async r=>{const body=await r.json();if(!r.ok)throw new Error(body.error||"Unable to load performance.");return body;}).then(body=>{if(!controller.signal.aborted)setData(body);}).catch(e=>{if(!controller.signal.aborted)setError(e.message);}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});return ()=>controller.abort();
-  },[url,query,refresh,collector]);
+  const [query,setQuery]=useState(new URLSearchParams({period:initial.period??"month",...(initial.from?{from:initial.from}:{}),...(initial.to?{to:initial.to}:{})}).toString()), [collector,setCollector]=useState(initial.collector??""), [refresh,setRefresh]=useState(0);
+  const {data,error,loading} = useReport<T>(url+"?"+query+(collector?"&collector="+encodeURIComponent(collector):""), refresh, "Unable to load performance.");
   return {data,error,loading,setQuery,collector,setCollector,reload:()=>setRefresh(n=>n+1)};
 }
 function Status({loading,error,reload}:{loading:boolean;error:string;reload:()=>void}) {

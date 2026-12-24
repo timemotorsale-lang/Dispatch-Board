@@ -81,7 +81,13 @@ jobs:
         run: npm ci
 
       - name: Typecheck
-        run: npm run typecheck
+        # The expanded TypeScript program exceeded the previous 4 GiB heap.
+        # Standard public Ubuntu runners have 16 GiB RAM; leave capacity for the OS.
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: |
+          free -h
+          /usr/bin/time -v npm run typecheck
 
   test:
     name: Test
@@ -261,4 +267,10 @@ jobs:
         run: npm ci
 
       - name: Build
-        run: npm run build
+        # Next runs the full TypeScript checker during the production build, too.
+        # Keep that check enabled; allocate enough heap for it on the CI runner.
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: |
+          free -h
+          /usr/bin/time -v npm run build

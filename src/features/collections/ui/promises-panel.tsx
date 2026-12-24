@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import { chicagoToday, formatCents } from "../domain/money-dates";
 import { contactRequestId, formValues, useAccountAction, type AccountDetail } from "./account-workspace";
@@ -13,6 +13,8 @@ import { PaymentPostingPanel, printHref, type ReceivablePayment } from "./paymen
 import type { getAccountLedger } from "../server/ledger-service";
 
 import { PAYMENT_TENDERS, isPaymentTender } from "../domain/payment-posting";
+
+const subscribeToHydration = () => () => {};
 
 function importedMoney(cents: number | null | undefined) {
   return cents == null ? "Not available" : formatCents(cents);
@@ -52,8 +54,7 @@ function ImportedPaymentContext({ d }: { d: AccountDetail }) {
 export function PromisesPanel({ d, sheet, onSheetChange, extensions, ledger, onSetup }: { d: AccountDetail; sheet: PaymentSheet; onSheetChange: (sheet: PaymentSheet) => void; extensions: ReactNode; ledger?: Awaited<ReturnType<typeof getAccountLedger>>; onSetup?: () => void }) {
   const { busy, run, feedback } = useAccountAction(d.account.id);
   const frozen = d.activeFlags.some((f: { type: string }) => f.type === "BANKRUPTCY");
-  const [hydrated, setHydrated] = useState(false);
-  useEffect(() => setHydrated(true), []);
+  const hydrated = useSyncExternalStore(subscribeToHydration, () => true, () => false);
   const [received, setReceived] = useState(true);
   const [tender, setTender] = useState("");
   const [lastReceipt, setLastReceipt] = useState<{ id: string; number: string | null } | null>(null);

@@ -47,7 +47,7 @@ export function PaymentPostingPanel({ accountId, ledger, onSetup, receipts = [] 
         <button className={styles.primary} disabled={busy}>Verify payment setup</button>
       </form> : <div className={styles.actions}>{onSetup && <button type="button" onClick={onSetup}>Review contract</button>}<Link href="/collections/reconciliation">Reconcile opening balance</Link></div>}
     </div> : !ledger?.canPost ? <p className={styles.muted}>Payment posting requires a Collections manager.</p> : <>
-      <p className={paymentStyles.source}>Apply a received payment using the contract's allocation rules. Principal, interest, fees and any unapplied amount are shown after posting.</p>
+      <p className={paymentStyles.source}>Apply a received payment using the contract&apos;s allocation rules. Principal, interest, fees and any unapplied amount are shown after posting.</p>
       {available.length ? <form className={styles.form} onSubmit={async event => {
         const v = formValues(event);
         const result = await run("APPLY_REPORTED_PAYMENT", { ...v, confirmed: v.confirmed === "on" });
