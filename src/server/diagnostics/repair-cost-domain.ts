@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import { serviceInvoiceBalance, validateBillingEntry, type BillingEntry } from "@/lib/service-billing";
 import { validateCreditComponents, type CreditComponents } from "@/lib/service-credit";
 
 export type CostPackage = { id:string; repairOrderId:string; organizationId:string; status:string; generatedAt:Date; mismatchCodes:unknown; sourceSnapshot:unknown; authorizedTotalCents:number; installedPartsCostCents:number; clockedLaborMinutes:number };
 export type CostInvoice = { id:string; packageId:string; repairOrderId:string; organizationId:string; invoiceNumber:string; status:string; issuedAt:Date; currency:string; subtotalCents:number; discountCents:number; taxCents:number; totalCents:number; sourceFingerprint:string; ledger:unknown; entries:(BillingEntry & {evidence:unknown; occurredAt:Date})[] };
-export type CostOrder = { id:string; organizationId:string; number:string; vehicle:string; origin:string; closedAt:Date; closure:{type:string; resultingStage:string; occurredAt:Date; invoicePackageId:string|null; keysVerified:boolean; handoffEvidence:unknown; package:CostPackage|null}|null; invoices:CostInvoice[]; jobs:{authorizationId:string; estimateVersionId:string; authorizedLineKey:string; status:string; installations:{id:string; quantity:number; unitCostCents:number; partNumber:string; occurredAt:Date}[]; clocks:{state:string; accumulatedMinutes:number; finishedAt:Date|null}[]}[]; comebacks:{status:string; responsibility:string; actualCostCents:number|null; reportedAt:Date; resolvedAt:Date|null}[] };
+export type CostOrder = { id:string; organizationId:string; number:string; vehicle:string; origin:string; locationId?:string; vehicleId?:string; closedAt:Date; closure:{id?:string; version?:number; type:string; resultingStage:string; occurredAt:Date; invoicePackageId:string|null; keysVerified:boolean; handoffEvidence:unknown; package:CostPackage|null}|null; invoices:CostInvoice[]; jobs:{authorizationId:string; estimateVersionId:string; authorizedLineKey:string; status:string; installations:{id:string; quantity:number; unitCostCents:number; partNumber:string; occurredAt:Date}[]; clocks:{state:string; accumulatedMinutes:number; finishedAt:Date|null}[]}[]; comebacks:{status:string; responsibility:string; actualCostCents:number|null; reportedAt:Date; resolvedAt:Date|null}[] };
 const object=(v:unknown):Record<string,unknown>|null=>v&&typeof v==="object"&&!Array.isArray(v)?v as Record<string,unknown>:null;
 const whole=(v:unknown):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0;
 const text=(v:unknown):v is string=>typeof v==="string"&&v.trim().length>0;
@@ -50,9 +51,21 @@ export function buildRepairCostReport(orders:CostOrder[],asOf:Date,rateCents:num
     const parts=valid&&p?p.installedPartsCostCents:null, minutes=valid&&p?p.clockedLaborMinutes:null;
     const partial=billed&&parts!==null&&partsComplete?billed.net-parts:null;
     const laborScenario=rateCents!==null&&clockComplete&&minutes!==null?Math.round(minutes*rateCents/60):null;
-    return {id:o.id,number:o.number,vehicle:o.vehicle,closedAt:o.closedAt.toISOString(),packageId:valid?p!.id:null,invoice:billed?.number??null,net:billed?.net??null,parts,partsComplete,minutes,proposed:clockComplete?c!.proposedMinutes:null,partial,scenario:partial!==null&&laborScenario!==null?partial-laborScenario:null,laborScenario,comebackCost:realized.length?realized.reduce((sum,x)=>sum+x.actualCostCents!,0):null,comebackCount:realized.length,comebackDealershipCost:realized.filter(x=>x.responsibility==="DEALERSHIP").reduce((sum,x)=>sum+x.actualCostCents!,0),issue:!valid?"Closure cost evidence missing":o.origin==="CUSTOMER_REPAIR"&&!billed?"Invoice evidence missing or unreconciled":!partsComplete?"Parts evidence incomplete":!clockComplete?"Incomplete labor timing":null};
+    return {id:o.id,number:o.number,vehicle:o.vehicle,vehicleId:o.vehicleId??null,locationId:o.locationId??null,origin:o.origin,closureEventId:valid?closure!.id??null:null,closureVersion:valid?closure!.version??null:null,basisFingerprint:valid?costBasisHash({orderId:o.id,locationId:o.locationId,vehicleId:o.vehicleId,origin:o.origin,closedAt:o.closedAt,closure:o.closure,jobs:o.jobs,invoices:o.invoices}):null,closedAt:o.closedAt.toISOString(),packageId:valid?p!.id:null,invoice:billed?.number??null,net:billed?.net??null,parts,partsComplete,minutes,proposed:clockComplete?c!.proposedMinutes:null,partial,scenario:partial!==null&&laborScenario!==null?partial-laborScenario:null,laborScenario,comebackCost:realized.length?realized.reduce((sum,x)=>sum+x.actualCostCents!,0):null,comebackCount:realized.length,comebackDealershipCost:realized.filter(x=>x.responsibility==="DEALERSHIP").reduce((sum,x)=>sum+x.actualCostCents!,0),issue:!valid?"Closure cost evidence missing":o.origin==="CUSTOMER_REPAIR"&&!billed?"Invoice evidence missing or unreconciled":!partsComplete?"Parts evidence incomplete":!clockComplete?"Incomplete labor timing":null};
   });
   const sum=(key:"net"|"parts"|"minutes"|"proposed"|"partial"|"scenario"|"laborScenario"|"comebackCost")=>{const measured=rows.filter(r=>r[key]!==null);return {count:measured.length,total:measured.length?measured.reduce((n,r)=>n+r[key]!,0):null};};
   const paired=rows.filter(r=>r.proposed!==null&&r.minutes!==null);
   return {rows,orders:rows.length,net:sum("net"),parts:sum("parts"),partial:sum("partial"),scenario:sum("scenario"),laborScenario:sum("laborScenario"),minutes:sum("minutes"),comebackCost:sum("comebackCost"),comebackCases:rows.reduce((n,r)=>n+r.comebackCount,0),comebackDealershipCost:rows.reduce((n,r)=>n+r.comebackDealershipCost,0),paired:{count:paired.length,planned:paired.reduce((n,r)=>n+r.proposed!,0),actual:paired.reduce((n,r)=>n+r.minutes!,0)},exceptions:rows.filter(r=>r.issue).length};
+}
+
+
+// Stable across database row ordering; all source evidence is still included.
+export function costBasisHash(value:unknown):string {
+  function canonical(v:unknown):unknown {
+    if(v instanceof Date)return v.toISOString();
+    if(Array.isArray(v))return v.map(canonical).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    if(v&&typeof v==="object")return Object.fromEntries(Object.entries(v).filter(([,x])=>x!==undefined).sort(([a],[b])=>a.localeCompare(b)).map(([k,x])=>[k,canonical(x)]));
+    return v;
+  }
+  return createHash("sha256").update(JSON.stringify(canonical(value))).digest("hex");
 }

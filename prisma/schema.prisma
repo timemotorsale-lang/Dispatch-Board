@@ -2126,6 +2126,7 @@ model DispatchTaskRepeatBatch {
 }
 
 model User {
+  actualRepairCostReviews RepairActualCostReview[]
   intelligenceReviews VehicleIntelligenceReview[]
   dealerCenterReportImports DealerCenterReportImport[]
   dealsRestricted Boolean @default(false)
@@ -5288,6 +5289,7 @@ model RepairOrder {
   originalComebackCases        RepairComebackCase[]                @relation("ComebackOriginalOrder")
   followUpComebackCases        RepairComebackCase[]                @relation("ComebackFollowUpOrder")
   invoicePackages              ServiceInvoicePackage[]
+  actualCostReviews            RepairActualCostReview[]
   closureEvents                RepairOrderClosureEvent[]
   inventoryFrontlineWorkflows  InventoryFrontlineWorkflow[]
   diagnosticCases              DiagnosticCase[]
@@ -13092,4 +13094,24 @@ model VehicleIntelligenceReview {
   author           User @relation(fields: [authorUserId], references: [id], onDelete: Restrict)
   @@index([organizationId, vehicleId, createdAt], map: "VehicleIntelligenceReview_org_vehicle_created_idx")
   @@index([organizationId, diagnosticCaseId, createdAt], map: "VehicleIntelligenceReview_org_case_created_idx")
+}
+model RepairActualCostReview {
+  id               String @id @default(cuid())
+  organizationId   String
+  repairOrderId    String
+  version          Int
+  basisFingerprint String
+  basis            Json
+  costs            Json
+  totalCents       Int
+  requestId        String
+  requestHash      String
+  authorUserId     String
+  createdAt        DateTime @default(now())
+  repairOrder      RepairOrder @relation(fields: [repairOrderId, organizationId], references: [id, organizationId], onDelete: Restrict)
+  author           User @relation(fields: [authorUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([repairOrderId, version])
+  @@unique([organizationId, requestId])
+  @@index([organizationId, repairOrderId, createdAt], map: "RepairActualCostReview_org_order_created_idx")
 }

@@ -1,3 +1,4 @@
+import {parseActualCosts,directTotal,summarizeActualCosts} from "@/server/diagnostics/repair-actual-cost-domain";
 import {describe,expect,it} from "vitest";
 import {buildRepairCostReport,type CostOrder} from "@/server/diagnostics/repair-cost-domain";
 const closed=new Date("2026-12-01T12:00:00Z"),generated=new Date("2026-12-01T10:00:00Z"),issued=new Date("2026-12-01T11:00:00Z"),asOf=new Date("2026-12-23T12:00:00Z");
@@ -15,4 +16,33 @@ describe("repair cost intelligence",()=>{
  it("does not fabricate customer income for internal recon",()=>{const o=fixture();o.origin="INVENTORY_RECON";(o.closure!.package!.sourceSnapshot as Record<string,unknown>).billingMode="INTERNAL_COST";o.invoices=[];const r=buildRepairCostReport([o],asOf,3000);expect(r.net.total).toBeNull();expect(r.parts.total).toBe(6000);expect(r.laborScenario.total).toBe(4500);});
  it("rejects balanced but invalid financial entry sequencing",()=>{const o=fixture();o.invoices[0].entries.unshift({id:"refund",kind:"REFUND",amountCents:100,relatedEntryId:"missing",evidence:{},occurredAt:issued});o.invoices[0].entries[2].amountCents+=100;expect(buildRepairCostReport([o],asOf,null).net.total).toBeNull();});
  it("ignores unresolved/future return expenses and prevents mismatched source links",()=>{const o=fixture();o.closure!.invoicePackageId="other";o.comebacks[0].resolvedAt=new Date("2027-01-01");const r=buildRepairCostReport([o],asOf,null);expect(r.partial.total).toBeNull();expect(r.comebackCost.total).toBeNull();});
+});
+
+
+describe("actual direct cost reconciliation",()=>{
+ const fields={labor:"45",laborReference:"Payroll allocation A",parts:"65",partsReference:"Supplier invoice A",vendor:"20",vendorReference:"Vendor invoice A",other:"0",otherReference:"No other costs",warranty:"10",warrantyReference:"Covered part allocation",partsBudget:"60",partsBudgetReference:"Approved purchase requisition",attested:"yes"};
+ it("captures actual costs without adding warranty twice and flags budget variance",()=>{
+  const report=buildRepairCostReport([fixture()],asOf,null),row=report.rows[0],costs=parseActualCosts(fields);
+  const review={id:"review",repairOrderId:row.id,version:1,basisFingerprint:row.basisFingerprint!,totalCents:directTotal(costs),costs,authorUserId:"manager",createdAt:asOf};
+  const actual=summarizeActualCosts(report,[review]);expect(actual.actual).toMatchObject({verified:1,total:13000,contribution:15000,partsOverruns:1,warranty:1000});expect(actual.actual.margin).toBeCloseTo(150/280);
+ });
+ it("rejects missing evidence, implicit zero, negative numbers, excessive warranty and absent attestation",()=>{
+  for(const change of [{otherReference:""},{other:""},{vendor:"-1"},{warranty:"999"},{attested:"no"},{laborReference:"4111 1111 1111 1111"}])expect(()=>parseActualCosts({...fields,...change})).toThrow();
+ });
+ it("excludes a stale review after source changes",()=>{
+  const order=fixture(),report=buildRepairCostReport([order],asOf,null),row=report.rows[0],costs=parseActualCosts(fields),review={id:"review",repairOrderId:row.id,version:1,basisFingerprint:row.basisFingerprint!,totalCents:directTotal(costs),costs,authorUserId:"manager",createdAt:asOf};
+  order.closure!.version=2;const result=summarizeActualCosts(buildRepairCostReport([order],asOf,null),[review]);expect(result.rows[0].actual.status).toBe("STALE");expect(result.actual.total).toBeNull();
+ });
+ it("groups only verified recon costs by canonical vehicle and reports coverage",()=>{
+  const a=fixture(),b=fixture();for(const o of [a,b]){o.origin="INVENTORY_RECON";o.vehicleId="v1";o.invoices=[];(o.closure!.package!.sourceSnapshot as Record<string,unknown>).billingMode="INTERNAL_COST";}
+  b.id="r2";b.closure!.package!.repairOrderId=b.id;
+  const report=buildRepairCostReport([a,b],asOf,null),row=report.rows[0],costs=parseActualCosts(fields),review={id:"review",repairOrderId:row.id,version:1,basisFingerprint:row.basisFingerprint!,totalCents:directTotal(costs),costs,authorUserId:"manager",createdAt:asOf};
+  const result=summarizeActualCosts(report,[review]);expect(result.actual.reconVehicles).toEqual([{id:"v1",vehicle:"2019 Ford",orders:2,reviewed:1,total:13000}]);expect(result.actual.costBreakdown.map(c=>c.total)).toEqual([4500,6500,2000,0]);
+ });
+ it("never fabricates profit for recon or unreconciled customer sales",()=>{
+  const order=fixture();order.invoices=[];const report=buildRepairCostReport([order],asOf,null),row=report.rows[0],costs=parseActualCosts(fields),review={id:"review",repairOrderId:row.id,version:1,basisFingerprint:row.basisFingerprint!,totalCents:directTotal(costs),costs,authorUserId:"manager",createdAt:asOf};
+  expect(summarizeActualCosts(report,[review]).actual).toMatchObject({total:13000,contribution:null,margin:null});
+  order.origin="INVENTORY_RECON";(order.closure!.package!.sourceSnapshot as Record<string,unknown>).billingMode="INTERNAL_COST";
+  const recon=buildRepairCostReport([order],asOf,null);expect(summarizeActualCosts(recon,[{...review,basisFingerprint:recon.rows[0].basisFingerprint!}]).actual.contribution).toBeNull();
+ });
 });
