@@ -25,6 +25,20 @@ describe("general production deployment safeguards", () => {
     expect(workflow.indexOf("insufficient available host RAM")).toBeLessThan(workflow.indexOf("compose build app"));
     expect(workflow.indexOf("compose build app")).toBeLessThan(workflow.indexOf("compose run --rm -T migrate"));
   });
+  it("requires explicit Collections activation and preserves verified modes on later deployments", () => {
+    expect(workflow).toContain("collections_mode:");
+    expect(workflow).toContain('default: "PRESERVE"');
+    for (const mode of ["LIVE", "REVIEW", "PILOT", "OFF"]) expect(workflow).toContain(`- "${mode}"`);
+    expect(workflow).toContain('collections_env_args=(--env-file "$collections_config")');
+    expect(workflow).toContain('e.COLLECTIONS_SMS_SENDING!=="OFF" || e.COLLECTIONS_EMAIL_SENDING!=="OFF"');
+    expect(workflow).toContain("trap rollback_collections EXIT");
+    expect(workflow).toContain('collections_env_args=("${previous_collections_env_args[@]}")');
+    expect(workflow.indexOf("compose run --rm -T migrate")).toBeLessThan(workflow.indexOf('collections_env_args=(--env-file "$collections_candidate")'));
+    expect(workflow.indexOf('if verify_collections "$COLLECTIONS_ACTIVATION_MODE"')).toBeLessThan(workflow.indexOf('write "$collections_config" "$COLLECTIONS_ACTIVATION_MODE"'));
+    expect(workflow).toContain("Collections host defaults preserved.");
+    expect(workflow).toContain("BEGIN READ ONLY;");
+    expect(workflow.indexOf("pendingImportAutomation")).toBeLessThan(workflow.indexOf('collections_env_args=(--env-file "$collections_candidate")'));
+  });
   it("does not require the removed Labor Pilot manifest, reviewer or twelve-gate checker", () => {
     for (const removed of ["labor_evidence_run_id", "LABOR_EVIDENCE_RUN_ID", "labor-release-evidence", "check:labor-pilot-release", "verify-labor-evidence-run"]) expect(workflow).not.toContain(removed);
     expect(JSON.parse(readFileSync("package.json", "utf8")).scripts).not.toHaveProperty("check:labor-pilot-release");

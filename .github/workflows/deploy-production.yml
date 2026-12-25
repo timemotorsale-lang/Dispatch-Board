@@ -8,6 +8,17 @@ on:
         required: true
         default: false
         type: boolean
+      collections_mode:
+        description: "Collections access (PRESERVE retains the current setting; any explicit mode disables external messaging)"
+        required: true
+        default: "PRESERVE"
+        type: choice
+        options:
+          - "PRESERVE"
+          - "LIVE"
+          - "REVIEW"
+          - "PILOT"
+          - "OFF"
 
 concurrency:
   group: production-deployment
@@ -86,10 +97,12 @@ jobs:
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           RELEASE_REF: ${{ github.ref_name }}
           RELEASE_SHA: ${{ github.sha }}
+          COLLECTIONS_ACTIVATION_MODE: ${{ inputs.collections_mode }}
           RETAIL_DMS_PILOT_CONFIG: ${{ secrets.RETAIL_DMS_PILOT_CONFIG }}
           PRODUCTION_HEALTH_URL: https://dispatch-board.tail0d2437.ts.net/api/health
         run: |
           set -euo pipefail
+          case "$COLLECTIONS_ACTIVATION_MODE" in PRESERVE|LIVE|REVIEW|PILOT|OFF) ;; *) echo "Invalid Collections activation mode." >&2; exit 1 ;; esac
           retail_pilot_config_b64="$(printf '%s' "$RETAIL_DMS_PILOT_CONFIG" | base64 -w0)"
           if [ -n "$retail_pilot_config_b64" ]; then
             printf '::add-mask::%s\n' "$retail_pilot_config_b64"
@@ -99,7 +112,7 @@ jobs:
             -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes \
             "${DEPLOY_USER}@${DEPLOY_HOST}" \
-            "DEPLOY_PATH='${DEPLOY_PATH}' RELEASE_REF='${RELEASE_REF}' RELEASE_SHA='${RELEASE_SHA}' RETAIL_PILOT_CONFIG_B64='${retail_pilot_config_b64}' bash -s" <<'REMOTE'
+            "DEPLOY_PATH='${DEPLOY_PATH}' RELEASE_REF='${RELEASE_REF}' RELEASE_SHA='${RELEASE_SHA}' RETAIL_PILOT_CONFIG_B64='${retail_pilot_config_b64}' COLLECTIONS_ACTIVATION_MODE='${COLLECTIONS_ACTIVATION_MODE}' bash -s" <<'REMOTE'
           set -euo pipefail
 
           fail_preflight() {
@@ -172,17 +185,31 @@ jobs:
           fi
           echo "Deployment preflight passed."
           export APP_VERSION="$RELEASE_SHA"
+          # Persist only the three non-secret Collections switches outside the checkout.
+          collections_config="$HOME/.config/dispatch-board/collections-activation.env"
+          collections_env_args=()
 
           compose() {
             if docker info >/dev/null 2>&1; then
-              docker compose --profile website-review --env-file deploy/docker/.env -f deploy/docker/compose.yaml -f deploy/docker/compose.tailscale.yaml "$@"
+              docker compose --profile website-review --env-file deploy/docker/.env "${collections_env_args[@]}" -f deploy/docker/compose.yaml -f deploy/docker/compose.tailscale.yaml "$@"
             else
-              sudo -n docker compose --profile website-review --env-file deploy/docker/.env -f deploy/docker/compose.yaml -f deploy/docker/compose.tailscale.yaml "$@"
+              sudo -n docker compose --profile website-review --env-file deploy/docker/.env "${collections_env_args[@]}" -f deploy/docker/compose.yaml -f deploy/docker/compose.tailscale.yaml "$@"
             fi
           }
 
           git fetch --prune origin "$RELEASE_REF"
           git checkout --detach "$RELEASE_SHA"
+
+          collections_helper=deploy/docker/scripts/collections-activation.py
+          prior_collections_mode="$(python3 "$collections_helper" read "$collections_config")"
+          if [ "$prior_collections_mode" != PRESERVE ]; then
+            collections_env_args=(--env-file "$collections_config")
+          fi
+          # Compose env files are authoritative, including on the sudo fallback.
+          unset COLLECTIONS_MODULE COLLECTIONS_SMS_SENDING COLLECTIONS_EMAIL_SENDING
+          if [ "$COLLECTIONS_ACTIVATION_MODE" != PRESERVE ]; then
+            python3 "$collections_helper" prepare "$collections_config" "$COLLECTIONS_ACTIVATION_MODE"
+          fi
 
           python3 deploy/docker/scripts/storage-guard.py check
 
@@ -252,6 +279,82 @@ jobs:
             sleep 3
           done
           python3 deploy/docker/scripts/storage-guard.py maintain --revision "$RELEASE_SHA" --previous-revision "$previous_revision" --minimum-free-gib 10 --max-used-percent 90
+
+          verify_collections() {
+            compose exec -T app node -e 'const e=process.env; if(e.COLLECTIONS_MODULE!==process.argv[1] || e.COLLECTIONS_SMS_SENDING!=="OFF" || e.COLLECTIONS_EMAIL_SENDING!=="OFF") process.exit(1)' "$1" </dev/null
+          }
+          if [ "$prior_collections_mode" != PRESERVE ]; then
+            verify_collections "$prior_collections_mode"
+          fi
+          if [ "$COLLECTIONS_ACTIVATION_MODE" != PRESERVE ]; then
+            # The normal release is healthy first. Activate only on this explicit request.
+            # A private candidate env file works with privileged and unprivileged Compose.
+            # Until verification succeeds, the prior persisted configuration stays intact.
+            if [ "$COLLECTIONS_ACTIVATION_MODE" != OFF ]; then
+              echo "Collections activation preflight (aggregate counts, read-only):"
+              compose exec -T db sh -c 'exec psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At' <<'COLLECTIONS_COUNTS'
+          BEGIN READ ONLY;
+          WITH latest AS (
+            SELECT DISTINCT ON ("organizationId") id, "organizationId"
+            FROM "CollectionsImportRun"
+            WHERE status = 'COMMITTED' AND "profileKey" = 'DEALERCENTER_ACTIVE_ACCOUNTS'
+            ORDER BY "organizationId", "asOfDate" DESC, "committedAt" DESC, id DESC
+          )
+          SELECT json_build_object(
+            'accounts', (SELECT count(*) FROM "CollectionAccount"),
+            'configuredOrganizations', (SELECT count(*) FROM "CollectionsSetting"),
+            'pendingImportAutomation', (SELECT count(*) FROM latest l
+              WHERE EXISTS (SELECT 1 FROM "CollectionAccountEvent" e WHERE e."organizationId" = l."organizationId" AND e.reason = l.id AND e.type = 'IMPORT_AUTOMATION_PENDING')
+              AND NOT EXISTS (SELECT 1 FROM "CollectionAccountEvent" e WHERE e."organizationId" = l."organizationId" AND e.reason = l.id AND e.type = 'IMPORT_AUTOMATION_RUN')),
+            'dueQueuedMessages', (SELECT count(*) FROM "OutboundMessage" WHERE status = 'QUEUED' AND "scheduledFor" <= now())
+          );
+          COMMIT;
+          COLLECTIONS_COUNTS
+            fi
+            previous_collections_env_args=("${collections_env_args[@]}")
+            read_collections_values() {
+              compose exec -T app node -e 'const e=process.env; console.log(JSON.stringify([e.COLLECTIONS_MODULE,e.COLLECTIONS_SMS_SENDING,e.COLLECTIONS_EMAIL_SENDING]))' </dev/null
+            }
+            previous_collections_values="$(read_collections_values)"
+            collections_candidate="$(python3 "$collections_helper" candidate "$collections_config" "$COLLECTIONS_ACTIVATION_MODE")"
+            rollback_collections() {
+              status=$?
+              trap - EXIT
+              if [ "$status" -ne 0 ]; then
+                echo "Collections activation failed; restoring previous configuration." >&2
+                collections_env_args=("${previous_collections_env_args[@]}")
+                if ! compose up -d --no-deps app --wait --wait-timeout 120 </dev/null; then
+                  echo "Collections rollback requires operator attention." >&2
+                elif ! restored_collections_values="$(read_collections_values)" || [ "$restored_collections_values" != "$previous_collections_values" ]; then
+                  echo "Collections rollback mode verification failed; operator attention required." >&2
+                else
+                  echo "Previous Collections configuration restored and verified; app healthy."
+                fi
+              fi
+              rm -f -- "$collections_candidate" || true
+              exit "$status"
+            }
+            trap rollback_collections EXIT
+            collections_env_args=(--env-file "$collections_candidate")
+            compose up -d --no-deps app --wait --wait-timeout 120 </dev/null
+            for attempt in {1..30}; do
+              if verify_collections "$COLLECTIONS_ACTIVATION_MODE" &&
+                curl -fsS --max-time 10 https://dispatch-board.tail0d2437.ts.net/api/health |
+                  jq -e --arg revision "$RELEASE_SHA" '.status == "ok" and .revision == $revision' >/dev/null; then
+                break
+              fi
+              [ "$attempt" -lt 30 ] || fail_preflight "Collections activation was not healthy on the selected release."
+              sleep 3
+            done
+            python3 "$collections_helper" write "$collections_config" "$COLLECTIONS_ACTIVATION_MODE"
+            trap - EXIT
+            rm -f -- "$collections_candidate" || true
+            echo "Collections mode $COLLECTIONS_ACTIVATION_MODE verified and persisted; SMS and email OFF."
+          elif [ "$prior_collections_mode" != PRESERVE ]; then
+            echo "Collections mode $prior_collections_mode preserved and verified; SMS and email OFF."
+          else
+            echo "Collections host defaults preserved."
+          fi
           REMOTE
 
           for attempt in {1..10}; do
