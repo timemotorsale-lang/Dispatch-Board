@@ -142,6 +142,7 @@ dialog.dialog::backdrop { background: rgba(10, 20, 40, .45); }
 .moduleNav a { display: inline-flex; align-items: center; gap: 7px; min-height: 48px; padding: 0 14px; color: var(--muted); font-weight: 600; font-size: 14px; text-decoration: none; border-bottom: 3px solid transparent; white-space: nowrap; }
 .moduleNav a:hover { color: #1d3a7a; background: #f4f7fd; }
 .moduleNav a[aria-current="page"] { color: #1d3a7a; border-bottom-color: #315bcb; background: #f0f4fc; }
+.modeLive.modePill { background: #e6f4ea; color: #205c32; border-color: #b8dac1; }
 .modePill { flex: none; padding: 4px 10px; border-radius: 999px; background: #fff3dc; color: #6b4a00; border: 1px solid #f0d58a; font-size: 12px; font-weight: 700; white-space: nowrap; }
 .pageHeader { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
 .pageHeader h1 { margin: 2px 0 4px; font-size: 26px; letter-spacing: -0.01em; }

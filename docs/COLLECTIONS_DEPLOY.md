@@ -9,7 +9,33 @@ configure credentials, expose webhooks, or deliver real messages. Require explic
 approval, tenant-routing and provider acceptance tests, and the review in
 `docs/COLLECTIONS_OPEN_QUESTIONS.md` first.
 
-## 0. Turning the module on (REVIEW)
+## 0. Production activation through GitHub Actions
+
+After the desired revision has passed main-branch CI, run **Deploy Production** on main
+with `confirm_deployment` checked and select the requested `collections_mode`:
+
+- `LIVE`: full internal workspace for existing authorized Collections roles.
+- `REVIEW`: manager-only review.
+- `PILOT`: managers and existing configured pilot user IDs.
+- `OFF`: controlled deactivation; limited queue remains available.
+- `PRESERVE` (default): retain the last successfully applied deployment mode, or the
+  original server environment when no managed configuration exists.
+
+Explicit mode changes always set SMS and email to OFF. The deployment verifies the normal
+release first, recreates the app with the chosen mode, checks the effective container values
+and release health, and then atomically saves only the three non-secret switches to
+`$HOME/.config/dispatch-board/collections-activation.env` on the production host. Subsequent
+deployments read that file; they do not overwrite `deploy/docker/.env` or store credentials.
+A failed activation attempts to recreate the application with the prior configuration and
+does not persist the new mode. Internal scheduled Collections work resumes when enabled;
+the activation preflight reports aggregate account counts, configured organizations, pending import automations, and due queued messages without exposing customer data. Review those counts in the deployment log before staff use. Do not enable vendor delivery,
+change financial authority, or import any records as part of activation.
+
+For operator-initiated Compose commands after managed activation, supply the managed
+file as the second `--env-file` (after `deploy/docker/.env`) and avoid exporting conflicting
+Collections variables. To deactivate, use the same approved workflow with `OFF`; this runs the normal release checks and is not an immediate emergency stop. If the final runner-side network health check fails after the server already persisted the mode, verify live state before retrying.
+
+### Legacy/manual server configuration (no managed activation file)
 
 On the live server, add this line to `deploy/docker/.env`, then run the Deploy Production
 workflow again:

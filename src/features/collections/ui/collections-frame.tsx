@@ -6,7 +6,7 @@ import { BarChart3, ReceiptText, Wallet, House, Inbox, Library, ListChecks, Phon
 import { getCurrentUser } from "@/server/auth/current-user";
 
 import { resolveCollectionsMode } from "../config/flags";
-import { hasCollectionsPermission, type CollectionsPermission } from "../config/permissions";
+import { hasCollectionsPermission, resolveCollectionsRole, type CollectionsPermission } from "../config/permissions";
 import styles from "./collections.module.css";
 
 export const COLLECTIONS_SECTIONS = [
@@ -31,7 +31,7 @@ const SECTION_ICONS: Record<CollectionsSectionKey, LucideIcon> = {
   home: House, queue: PhoneCall, inbox: Inbox, accounts: Users, payments: ReceiptText, servicing: Wallet, documents: Library, dashboard: BarChart3, reconciliation: Scale, import: Upload, playbook: ListChecks, integrations: Plug, settings: Settings
 };
 
-/** Shared page frame: title, Collections menu, and a REVIEW-mode reminder. */
+/** Shared page frame: title, Collections menu, and current access mode. */
 export async function CollectionsFrame({ section, title, description, actions, children, compact = false, embeddedHeader = false }: {
   section: CollectionsSectionKey;
   title: string;
@@ -60,7 +60,7 @@ export async function CollectionsFrame({ section, title, description, actions, c
             })}
           </ul>
         </nav>
-        {mode === "REVIEW" && hasCollectionsPermission(user, "VIEW") ? <span className={styles.modePill} role="note">Manager review</span> : null}
+        {resolveCollectionsRole(user) ? <span className={`${styles.modePill}${mode === "LIVE" ? ` ${styles.modeLive}` : ""}`} role="note">{mode === "LIVE" ? "Collections live" : mode === "REVIEW" ? "Manager review" : mode === "PILOT" ? "Collections pilot" : "Collections off"}</span> : null}
       </div>
       {!embeddedHeader && <header className={styles.pageHeader}>
         <div>
