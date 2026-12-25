@@ -24,7 +24,8 @@ COPY . .
 # build must not depend on a reachable production database.
 ARG BUILD_DATABASE_URL=postgresql://build:build@127.0.0.1:5432/build?schema=public
 ENV DATABASE_URL=${BUILD_DATABASE_URL}
-ENV NODE_OPTIONS=--max-old-space-size=4096
+# Match the verified CI build heap; Next's production typecheck stays enabled.
+ENV NODE_OPTIONS=--max-old-space-size=8192
 
 RUN node -e "const fs=require('fs');const p='next-env.d.ts';if(fs.existsSync(p)){const s=fs.readFileSync(p,'utf8');fs.writeFileSync(p,s.split(/\\r?\\n/).filter((line)=>!line.includes('routes.d.ts')).join('\\n'));}"
 RUN npm run build && rm -rf .next/cache

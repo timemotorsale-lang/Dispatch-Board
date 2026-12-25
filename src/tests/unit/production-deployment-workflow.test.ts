@@ -16,6 +16,15 @@ describe("general production deployment safeguards", () => {
     for (const check of ["Validate deployment secrets", "fail_preflight", "Retained rollback image", "verify-postgres-restore.sh", "compose run --rm -T migrate", "verify-tailscale-serve.sh", '.status == "ok" and .revision == $revision']) expect(workflow).toContain(check);
     expect(workflow).toContain("check:purchase-import-release");
   });
+  it("uses the CI-proven build heap and checks host memory before building or migrating", () => {
+    const dockerfile = readFileSync("deploy/docker/Dockerfile", "utf8");
+    expect(dockerfile).toContain("ENV NODE_OPTIONS=--max-old-space-size=8192");
+    expect(dockerfile).toContain("RUN npm run build && rm -rf .next/cache");
+    expect(workflow).toContain("MemAvailable:");
+    expect(workflow).toContain('"$available_kib" -ge 10485760');
+    expect(workflow.indexOf("insufficient available host RAM")).toBeLessThan(workflow.indexOf("compose build app"));
+    expect(workflow.indexOf("compose build app")).toBeLessThan(workflow.indexOf("compose run --rm -T migrate"));
+  });
   it("does not require the removed Labor Pilot manifest, reviewer or twelve-gate checker", () => {
     for (const removed of ["labor_evidence_run_id", "LABOR_EVIDENCE_RUN_ID", "labor-release-evidence", "check:labor-pilot-release", "verify-labor-evidence-run"]) expect(workflow).not.toContain(removed);
     expect(JSON.parse(readFileSync("package.json", "utf8")).scripts).not.toHaveProperty("check:labor-pilot-release");

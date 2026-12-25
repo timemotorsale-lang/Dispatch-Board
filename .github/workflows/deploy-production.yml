@@ -198,6 +198,14 @@ jobs:
             sudo -n docker tag "$previous_image" "dispatch-board-app:$previous_revision"
           fi
           echo "Retained rollback image: dispatch-board-app:$previous_revision"
+          # Protect the running production service before the larger Node build.
+          # An 8 GiB heap needs additional headroom for native memory and other processes.
+          available_kib="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
+          [[ "$available_kib" =~ ^[0-9]+$ ]] || fail_preflight "could not determine available host RAM."
+          echo "Production build available RAM: $((available_kib / 1024)) MiB (minimum 10240 MiB)."
+          [ "$available_kib" -ge 10485760 ] || fail_preflight "insufficient available host RAM for the 8 GiB application build; require 10 GiB before building."
+          # Build the memory-intensive app separately; subsequent builds reuse its cache.
+          compose build app
           compose build
           python3 deploy/docker/scripts/storage-guard.py check --minimum-free-gib 10 --max-used-percent 90
           # Retain and verify a recoverable database snapshot before migrations.
