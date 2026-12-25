@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { checkSendRules, classifyInbound, firstNameFrom, isWithinSendWindow, nextSendWindow, renderTemplate, type SendRuleInput } from "@/features/collections/domain/messaging";
+import { checkSendRules, classifyInbound, consentForAddress, firstNameFrom, isWithinSendWindow, nextSendWindow, renderTemplate, type SendRuleInput } from "@/features/collections/domain/messaging";
 import { DEFAULT_COLLECTIONS_SETTINGS } from "@/features/collections/domain/settings";
 import { sendResendEmail, sendTwilioSms, twilioSignatureFor, verifyTwilioSignature, webhookRateLimited } from "@/features/collections/server/providers";
 
@@ -29,6 +29,20 @@ describe("STOP, START and HELP keywords", () => {
   });
 });
 
+describe("recipient-specific consent history", () => {
+  const revoked = { channel: "SMS", address: "(612) 555-0123", status: "REVOKED", recordedAt: "2026-11-20T12:00:00Z" };
+  const granted = { ...revoked, status: "GRANTED" };
+  it("normalizes recipient addresses without reusing consent for changed numbers or channels", () => {
+    const consents = [revoked, { ...granted, address: "+16125550124", recordedAt: "2026-11-21T12:00:00Z" }, { ...granted, channel: "EMAIL", address: "CUSTOMER@EXAMPLE.TEST" }];
+    expect(consentForAddress(consents, "SMS", "+16125550123")).toBe(revoked);
+    expect(consentForAddress(consents, "SMS", "6125550125")).toBeNull();
+    expect(consentForAddress(consents, "EMAIL", "customer@example.test")?.status).toBe("GRANTED");
+  });
+  it("prefers withdrawal over a grant at the same timestamp", () => {
+    expect(consentForAddress([granted, revoked], "SMS", "+16125550123")).toBe(revoked);
+  });
+});
+
 describe("templates", () => {
   it("fills merge fields and lists missing ones", () => {
     expect(renderTemplate("Hi {firstName}, call {dealershipPhone}.", { firstName: "Ana", dealershipPhone: "612-555-0100" })).toEqual({ text: "Hi Ana, call 612-555-0100.", missing: [] });
@@ -53,7 +67,9 @@ describe("send rules", () => {
     const attorney = [{ type: "ATTORNEY_REPRESENTED", scope: null }];
     expect(rule({ activeFlags: attorney }).allowed).toBe(false);
     expect(rule({ activeFlags: attorney, automatic: false }).allowed).toBe(false);
-    expect(rule({ activeFlags: attorney, automatic: false, overrideReason: "Customer asked us to call them directly" }).allowed).toBe(true);
+    expect(rule({ activeFlags: attorney, automatic: false, overrideReason: "Customer asked us to call them directly" }).allowed).toBe(false);
+    expect(rule({ activeFlags: attorney, automatic: false, overrideAuthorized: true }).allowed).toBe(false);
+    expect(rule({ activeFlags: attorney, automatic: false, overrideAuthorized: true, overrideReason: "Customer asked us to call them directly" }).allowed).toBe(true);
   });
   it("respects STOP until new consent is recorded", () => {
     const stop = { status: "REVOKED" as const, recordedAt: new Date("2026-11-10T12:00:00Z") };
@@ -66,6 +82,16 @@ describe("send rules", () => {
     const manual = rule({ automaticSentLast7Days: 3, automatic: false });
     expect(manual.allowed).toBe(true);
     expect(manual.warnings[0]).toMatch(/3 automatic messages/);
+  });
+  it("requires recipient-specific recorded consent for live texts", () => {
+    expect(rule({ requireRecordedConsent: true }).allowed).toBe(false);
+    expect(rule({ requireRecordedConsent: true, consents: [{ status: "GRANTED", recordedAt: new Date() }] }).allowed).toBe(true);
+  });
+  it("allows a direct opt-out acknowledgement without bypassing account restrictions", () => {
+    const consents = [{ status: "REVOKED" as const, recordedAt: new Date() }];
+    expect(rule({ consents, administrativeReply: true, automaticSentLast7Days: 3 }).allowed).toBe(true);
+    expect(rule({ consents, administrativeReply: true, activeFlags: [{ type: "BANKRUPTCY", scope: null }] }).allowed).toBe(false);
+    expect(rule({ consents, administrativeReply: true, activeFlags: [{ type: "CONTACT_RESTRICTED", scope: "NO_TEXT" }] }).allowed).toBe(false);
   });
   it("blocks long texts, missing details, no phone and unapproved automatic templates", () => {
     expect(rule({ bodyLength: 321 }).allowed).toBe(false);
@@ -105,14 +131,13 @@ describe("Twilio and Resend clients (no network)", () => {
     expect(verifyTwilioSignature({ authToken: undefined, url, params, signature })).toBe(false);
     expect(verifyTwilioSignature({ authToken: "test-token", url, params, signature: null })).toBe(false);
   });
-  it("sends through Twilio's REST API with the messaging service", async () => {
+  it("locks provider transport even with configured credentials and a supplied fetcher", async () => {
     const fetcher = vi.fn(async () => new Response(JSON.stringify({ sid: "SMabc" }), { status: 201 }));
     const result = await sendTwilioSms({ to: "+16125550123", body: "Hi" }, { TWILIO_ACCOUNT_SID: "ACtest", TWILIO_AUTH_TOKEN: "t", TWILIO_MESSAGING_SERVICE_SID: "MGtest", COLLECTIONS_PUBLIC_WEBHOOK_BASE_URL: "https://hooks.example.test/" } as never, fetcher as never);
-    expect(result).toEqual({ ok: true, providerMessageId: "SMabc" });
-    const [url, init] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe("https://api.twilio.com/2010-04-01/Accounts/ACtest/Messages.json");
-    expect(String(init.body)).toContain("MessagingServiceSid=MGtest");
-    expect(String(init.body)).toContain(encodeURIComponent("https://hooks.example.test/api/collections/sms/status"));
+    expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/locked/) });
+    const email = await sendResendEmail({ to: "test@example.test", subject: "test", text: "test" }, { RESEND_API_KEY: "test-key", COLLECTIONS_EMAIL_FROM: "test@example.test" } as never, fetcher as never);
+    expect(email).toMatchObject({ ok: false, error: expect.stringMatching(/locked/) });
+    expect(fetcher).not.toHaveBeenCalled();
   });
   it("reports missing setup instead of sending", async () => {
     const fetcher = vi.fn();

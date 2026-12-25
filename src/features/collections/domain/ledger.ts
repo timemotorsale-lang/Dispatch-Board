@@ -20,7 +20,7 @@
  *   history is replayed, so later payments are re-split correctly.
  * - After a charge-off, money received is recovery and isn't applied to installments.
  */
-import { addDays, daysBetween } from "./money-dates";
+import { addDays, chicagoToday, daysBetween } from "./money-dates";
 
 export type Frequency = "WEEKLY" | "BIWEEKLY" | "SEMIMONTHLY" | "MONTHLY";
 export type CalcMethod = "FIXED_PAYMENT" | "SIMPLE_INTEREST";
@@ -42,6 +42,8 @@ export type ContractTerms = {
 };
 
 export type Installment = { number: number; dueDate: string; amountCents: number; principalCents?: number; interestCents?: number };
+/** A dated schedule revision can move due dates, but never rewrite agreed amounts or paid allocations. */
+export type ScheduleRevision = { version: number; effectiveDate: string; recordedAt: string; installments: Installment[] };
 
 // ---------------- Due dates ----------------
 
@@ -161,15 +163,17 @@ export type LedgerState = {
 
 const PERIOD_DAYS: Record<Frequency, number> = { WEEKLY: 7, BIWEEKLY: 14, SEMIMONTHLY: 16, MONTHLY: 31 };
 
-export function replayLedger(terms: ContractTerms, schedule: Installment[], transactions: LedgerTx[], asOf: string, order: AllocationStep[] = DEFAULT_ALLOCATION_ORDER): LedgerState {
+export function replayLedger(terms: ContractTerms, schedule: Installment[], transactions: LedgerTx[], asOf: string, order: AllocationStep[] = DEFAULT_ALLOCATION_ORDER, revisions: ScheduleRevision[] = []): LedgerState {
   const warnings: string[] = [];
   const reversedIds = new Set<string>();
   for (const t of transactions) {
+    // A future reversal must not change the balance on a historical statement.
+    if (t.effectiveDate > asOf) continue;
     if ((t.type === "PAYMENT_REVERSAL" || t.type === "RETURNED_PAYMENT") && t.reversesTransactionId) {
       const target = transactions.find(x => x.id === t.reversesTransactionId);
       if (!target) warnings.push(`Reversal ${t.id} points at a transaction that isn't on this contract.`);
       else if (!REVERSIBLE_TYPES.includes(target.type)) warnings.push(`Reversal ${t.id} points at a ${target.type}, which can't be reversed.`);
-      else if (target.effectiveDate > asOf) continue;
+      else if (target.effectiveDate > t.effectiveDate) warnings.push(`Reversal ${t.id} predates the transaction it reverses.`);
       else reversedIds.add(target.id);
     }
   }
@@ -178,6 +182,25 @@ export function replayLedger(terms: ContractTerms, schedule: Installment[], tran
     .sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate) || (a.postedAt ?? "").localeCompare(b.postedAt ?? "") || a.id.localeCompare(b.id));
 
   const inst: InstallmentState[] = schedule.map(i => ({ ...i, paidCents: 0, paidOn: null }));
+  // Apply schedule changes as dated events, not as a replacement for the original schedule.
+  // On the effective day, existing postings precede the recording instant; a future-dated
+  // change is recorded before that day's transactions. Replaying reversals preserves this order.
+  const dated = revisions.filter(r => r.effectiveDate <= asOf).sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate) || a.version - b.version);
+  let revisionIndex = 0;
+  const applyRevisions = (date: string, postedAt?: string) => {
+    while (revisionIndex < dated.length) {
+      const revision = dated[revisionIndex];
+      const futureDated = chicagoToday(new Date(revision.recordedAt)) < revision.effectiveDate;
+      if (revision.effectiveDate > date || (!futureDated && revision.effectiveDate === date && postedAt && revision.recordedAt > postedAt)) break;
+      revisionIndex += 1;
+      const next = [...revision.installments].sort((a, b) => a.number - b.number);
+      if (next.length !== inst.length || next.some((n, i) => n.number !== inst[i].number || n.amountCents !== inst[i].amountCents || (n.interestCents ?? null) !== (inst[i].interestCents ?? null) || (n.principalCents ?? null) !== (inst[i].principalCents ?? null) || (i > 0 && n.dueDate < next[i - 1].dueDate))) {
+        warnings.push(`Schedule version ${revision.version} has unsupported changes to payment amounts, numbering or date order; review the source agreement.`);
+        continue;
+      }
+      for (const [i, n] of next.entries()) inst[i].dueDate = n.dueDate;
+    }
+  };
   const si = terms.calcMethod === "SIMPLE_INTEREST";
   const apr = terms.aprBasisPoints ?? 0;
   let fees = 0, lateFees = 0, sideNote = terms.sideNoteCents, unapplied = 0, chargedOff = 0, recovered = 0;
@@ -207,6 +230,7 @@ export function replayLedger(terms: ContractTerms, schedule: Installment[], tran
   };
 
   for (const t of active) {
+    applyRevisions(t.effectiveDate, t.postedAt);
     accrueTo(t.effectiveDate);
     const out: Allocation[] = [];
     allocations[t.id] = out;
@@ -292,6 +316,7 @@ export function replayLedger(terms: ContractTerms, schedule: Installment[], tran
     return { contract, total: contract + fees + lateFees + sideNote, interest: accrued + extraInterest };
   }
 
+  applyRevisions(asOf);
   const t = isChargedOff ? { contract: 0, total: 0, interest: 0 } : totals(asOf);
   const due = isChargedOff ? [] : inst.filter(i => i.dueDate < asOf && unpaid(i) > 0);
   const oldest = due[0];

@@ -8,6 +8,7 @@ import { dateFromFileName, parseBusinessDate, parseMoneyToCents, parseWholeNumbe
 import { bucketFor, deriveAccountStatus } from "@/features/collections/domain/status";
 import { parseTable, readTable } from "@/features/collections/import/parse";
 import { buildPreview, nameKey, toImportRecord, type ExistingAccount } from "@/features/collections/import/preview";
+import { resolveActiveAccountsDate } from "@/features/collections/import/report-date";
 import { DEALERCENTER_ACTIVE_ACCOUNTS } from "@/features/collections/import/profiles";
 
 const FIXTURES = join(process.cwd(), "src", "features", "collections", "tests", "fixtures");
@@ -46,6 +47,20 @@ describe("money and dates", () => {
   });
 });
 
+describe("Active Accounts report date", () => {
+  const today = "2026-12-20";
+  it("accepts a named date or an explicit date for an undated export", () => {
+    expect(resolveActiveAccountsDate("Active Accounts December 19, 2026.csv", null, today)).toEqual({ date: "2026-12-19", error: null });
+    expect(resolveActiveAccountsDate("Active Accounts (8).csv", today, today)).toEqual({ date: today, error: null });
+  });
+  it("blocks undated, future, invalid and conflicting dates", () => {
+    expect(resolveActiveAccountsDate("Active Accounts (8).csv", null, today).error).toMatch(/no valid report date/);
+    expect(resolveActiveAccountsDate("Active Accounts 12-21-2026.csv", null, today).error).toMatch(/future/);
+    expect(resolveActiveAccountsDate("Active Accounts.csv", "2026-02-30", today).error).toMatch(/valid/);
+    expect(resolveActiveAccountsDate("Active Accounts 12-19-2026.csv", today, today).error).toMatch(/does not match/);
+  });
+});
+
 describe("buckets and status precedence", () => {
   it("puts days past due into the right bucket", () => {
     expect([0, 1, 5, 6, 14, 15, 30, 31, 60, 61].map(d => bucketFor(d, 5))).toEqual([
@@ -74,6 +89,37 @@ describe("buckets and status precedence", () => {
 });
 
 describe("DealerCenter file parsing", () => {
+  it.each(["\n", "\r\n", "\r"])("reads a DealerCenter CRLF header with %j data line endings", async ending => {
+    const header = "AccountId, BuyerName, TotalBalanceAmount, DaysPastDue, TotalPaymentDueAmount, RemainingPayment";
+    const text = [header + "\r\n", [
+      'FAKE-1,"Synthetic, One",123.45,4,20.00,39',
+      'FAKE-2,"Synthetic ""Two""",50.00,0,0.00,30',
+      'FAKE-3,"Multiline' + ending + 'name",12.00,0,0.00,1'
+    ].join(ending)].join("");
+    const parsed = parseTable(await readTable(new TextEncoder().encode(text), "Active Accounts.csv", DEALERCENTER_ACTIVE_ACCOUNTS), DEALERCENTER_ACTIVE_ACCOUNTS);
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.rows.map(r => r.rowNumber)).toEqual([2, 3, 4]);
+    expect(parsed.rows.map(r => r.values.paymentsRemaining)).toEqual([39, 30, 1]);
+    expect(parsed.rows.map(r => r.values.totalBalanceCents)).toEqual([12345, 5000, 1200]);
+    expect(parsed.rows[0].values.buyerName).toBe("Synthetic, One");
+    expect(parsed.rows[1].values.buyerName).toBe('Synthetic "Two"');
+    expect(parsed.rows[2].values.buyerName).toBe("Multiline\nname");
+  });
+
+  it("never accepts a genuine invalid remaining payment as a whole number", async () => {
+    const text = "AccountId,BuyerName,TotalBalanceAmount,DaysPastDue,TotalPaymentDueAmount,RemainingPayment\r\nFAKE-1,Synthetic,10.00,0,0.00,3.5\n";
+    const parsed = parseTable(await readTable(new TextEncoder().encode(text), "Active Accounts.csv"), DEALERCENTER_ACTIVE_ACCOUNTS);
+    expect(parsed.rows).toEqual([]);
+    expect(parsed.errors[0]).toMatchObject({ rowNumber: 2, column: "RemainingPayment" });
+  });
+
+  it("blocks the entire file when malformed quotes make account boundaries unreliable", async () => {
+    const text = 'AccountId,BuyerName,TotalBalanceAmount,DaysPastDue,TotalPaymentDueAmount,RemainingPayment\r\nFAKE-1,Synthetic,10.00,0,0.00,3\nFAKE-2,"Unclosed,10,0,0,4';
+    const parsed = parseTable(await readTable(new TextEncoder().encode(text), "Active Accounts.csv"), DEALERCENTER_ACTIVE_ACCOUNTS);
+    expect(parsed.rows).toEqual([]);
+    expect(parsed.errors[0].message).toMatch(/invalid quoting/);
+  });
+
   it("reads the CSV and XLSX fixtures the same way, with leading-space headers", async () => {
     const csv = parseTable(await readTable(bytes("active-accounts.sample.csv"), "a.csv"), DEALERCENTER_ACTIVE_ACCOUNTS);
     const xlsx = parseTable(await readTable(bytes("active-accounts.sample.xlsx"), "a.xlsx"), DEALERCENTER_ACTIVE_ACCOUNTS);

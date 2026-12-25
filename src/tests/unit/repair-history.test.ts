@@ -18,9 +18,11 @@ const deny = (capability: string, locationId: string | null): VehicleCapabilityG
 describe("repair history", () => {
   it("defaults to all history without a date or open-only cutoff", async () => {
     const f = fixture();
-    expect(await searchRepairHistory(actor, {}, f.input)).toEqual({ items: [], page: 1, hasMore: false });
+    expect(await searchRepairHistory(actor, { query: "Honda Pilot" }, f.input)).toEqual({ items: [], page: 1, hasMore: false });
     const sql = f.query.mock.calls[0][0] as Prisma.Sql;
     expect(sql.text).not.toContain('AND r."closedAt" IS NULL');
+    expect(sql.text).toContain('sv."keyTag"');
+    expect(sql.text).toContain('v."licensePlate"');
     expect(sql.values).toContain("org");
     expect(sql.text).toContain('ld."userId" =');
     expect(sql.values).toContain(actor.id);

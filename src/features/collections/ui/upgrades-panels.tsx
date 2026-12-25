@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { formatCents } from "../domain/money-dates";
 import { SKIP_STEP_LABELS, SKIP_STEPS } from "../domain/upgrades";
@@ -9,6 +9,7 @@ import { formValues, Panel, useAccountAction, type AccountDetail } from "./accou
 import { formatWhen, label } from "./client-api";
 import styles from "./collections.module.css";
 import { formatDay } from "../domain/account-ref";
+import { PostingEvidenceControl } from "./posting-verification";
 
 type Upgrades = Awaited<ReturnType<typeof getAccountUpgrades>>;
 
@@ -54,7 +55,7 @@ export function ExtensionsAndFeesPanel({ d, u }: { d: AccountDetail; u: Upgrades
     <Panel id="extensions" title="Extensions, fees and credits">
       {feedback}
       <h3>Extension, deferral or due-date change</h3>
-      <p className={styles.muted}>Anyone working Collections can request one. The owner approves, then it&apos;s entered in DealerCenter (a board task reminds you) and marked applied here.</p>
+      <p className={styles.muted}>Owner approval required. Apply approved changes in the financial system and record verification.</p>
       {u.extensions.length ? (
         <ul className={styles.timeline}>
           {u.extensions.map(e => (
@@ -66,11 +67,11 @@ export function ExtensionsAndFeesPanel({ d, u }: { d: AccountDetail; u: Upgrades
                 <form className={styles.form} onSubmit={event => void run("DECIDE_EXTENSION", { requestId: e.id, ...formValues(event) })}>
                   <label>Decision<select name="decision"><option value="APPROVE">Approve</option><option value="DECLINE">Decline</option></select></label>
                   <label>Reason<input name="reason" required minLength={3} /></label>
-                  {!e.eligible ? <label className={styles.wide}>Why approve anyway (if approving)<input name="overrideReason" /></label> : null}
+                  <label className={styles.wide}>Override reason (required if current rules are not met)<input name="overrideReason" /></label>
                   <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy}>Save decision</button></div>
                 </form>
               ) : null}
-              {u.canApproveMoney && e.status === "APPROVED" ? <div className={styles.actions}><button disabled={busy} onClick={() => void run("MARK_EXTENSION_APPLIED", { requestId: e.id })}>Entered in DealerCenter: mark applied</button></div> : null}
+              {["APPROVED", "APPLIED"].includes(e.status) ? <PostingEvidenceControl accountId={d.account.id} kind="extension" recordId={e.id} status={e.status} canVerify={u.canApproveMoney} evidence={u.postingEvidence["extension:" + e.id]} /> : null}
             </li>
           ))}
         </ul>
@@ -79,12 +80,12 @@ export function ExtensionsAndFeesPanel({ d, u }: { d: AccountDetail; u: Upgrades
         <label>Type<select name="type"><option value="EXTENSION">Extension</option><option value="DEFERRAL">Deferral</option><option value="DUE_DATE_CHANGE">Due-date change</option></select></label>
         <label>New due date (if any)<input type="date" name="newDueDate" /></label>
         <label className={styles.wide}>Requested terms<input name="requestedTerms" required minLength={5} placeholder="Move one payment to the end of the contract" /></label>
-        <label className={styles.wide}>Reason<input name="reason" required minLength={5} placeholder="Customer was in the hospital" /></label>
-        <div className={`${styles.actions} ${styles.wide}`}><button disabled={busy}>Request</button></div>
+        <label className={styles.wide}>Reason<input name="reason" required minLength={5} placeholder="Reason for the request" /></label>
+        <div className={`${styles.actions} ${styles.wide}`}><button disabled={busy}>Submit request</button></div>
       </form>
 
       <h3>Fees and credits</h3>
-      <p className={styles.muted}>{u.adjustmentApprovalThresholdCents > 0 ? `Amounts over ${formatCents(u.adjustmentApprovalThresholdCents)} need the owner's approval.` : "Every fee and credit needs the owner's approval."} DealerCenter is still the official record: after approval, post it there and mark it posted; the next imports confirm it. Minnesota fee limits: ask your attorney.</p>
+      <p className={styles.muted}>{u.adjustmentApprovalThresholdCents > 0 ? `Owner approval required over ${formatCents(u.adjustmentApprovalThresholdCents)}.` : "Owner approval required."} Post authorized entries in the financial system and record verification. Apply only permitted fees.</p>
       {u.adjustments.length ? (
         <ul className={styles.timeline}>
           {u.adjustments.map(a => (
@@ -98,7 +99,8 @@ export function ExtensionsAndFeesPanel({ d, u }: { d: AccountDetail; u: Upgrades
                   <button className={styles.primary} disabled={busy}>Save</button>
                 </form>
               ) : null}
-              {u.canApproveMoney && a.status === "APPROVED" ? <div className={styles.actions}><button disabled={busy} onClick={() => void run("MARK_ADJUSTMENT_POSTED", { adjustmentId: a.id })}>Posted in DealerCenter</button></div> : null}
+              {(["APPROVED", "POSTED_IN_DMS", "CONFIRMED_BY_IMPORT"].includes(a.status) || (a.status === "NOT_FOUND_IN_IMPORT" && u.postingEvidence["adjustment:" + a.id])) ? <PostingEvidenceControl accountId={d.account.id} kind="adjustment" recordId={a.id} status={a.status} canVerify={u.canApproveMoney} evidence={u.postingEvidence["adjustment:" + a.id]} /> : null}
+              {a.status === "NOT_FOUND_IN_IMPORT" ? <PostingEvidenceControl accountId={d.account.id} kind="adjustment-review" recordId={a.id} status={a.status} canVerify={u.canApproveMoney} evidence={u.postingEvidence["adjustment-review:" + a.id]} /> : null}
             </li>
           ))}
         </ul>
@@ -107,7 +109,7 @@ export function ExtensionsAndFeesPanel({ d, u }: { d: AccountDetail; u: Upgrades
         <label>Kind<select name="type" value={adjType} onChange={e => setAdjType(e.target.value)}>{ADJ_TYPES.map(t => <option key={t} value={t}>{label(t)}</option>)}</select></label>
         <label>Amount ($)<input name="amount" inputMode="decimal" required key={adjType} defaultValue={defaultFee ? (defaultFee / 100).toFixed(2) : ""} /></label>
         <label className={styles.wide}>Reason<input name="reason" required minLength={5} /></label>
-        <div className={`${styles.actions} ${styles.wide}`}><button disabled={busy}>Add {adjType.endsWith("CREDIT") || adjType === "LATE_FEE_WAIVER" ? "credit" : "fee"}</button></div>
+        <div className={`${styles.actions} ${styles.wide}`}><button disabled={busy}>Submit {adjType.endsWith("CREDIT") || adjType === "LATE_FEE_WAIVER" ? "credit" : "fee"}</button></div>
       </form>
     </Panel>
   );
@@ -122,11 +124,11 @@ export function SkipPanel({ d, u }: { d: AccountDetail; u: Upgrades }) {
       {open ? (
         <div className={styles.card}>
           <p className={styles.warning}><strong>Possible skip:</strong> {open.reasons.join("; ")} (raised {formatWhen(open.raisedAt)})</p>
-          <form className={styles.form} onSubmit={event => { event.preventDefault(); const v = new FormData(event.currentTarget); void run(String(v.get("decision")), { note: v.get("note") }); }}>
+          {u.canApproveMoney ? <form className={styles.form} onSubmit={event => { event.preventDefault(); const v = new FormData(event.currentTarget); void run(String(v.get("decision")), { note: v.get("note") }); }}>
             <label>Decision<select name="decision"><option value="CONFIRM_SKIP">Confirm: it&apos;s a skip (sets the Skip flag)</option><option value="DISMISS_SKIP">Dismiss: not a skip</option></select></label>
             <label>Note<input name="note" required minLength={3} /></label>
             <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy}>Save</button></div>
-          </form>
+          </form> : <p className={styles.muted}>Waiting for a Collections manager to review this alert.</p>}
         </div>
       ) : <p className={styles.muted}>No open possible-skip alert. Alerts are raised automatically (no conversation with the customer for a while, disconnected or wrong number, returned mail, GPS no signal); a person always decides.</p>}
       <h3>Checklist</h3>
@@ -142,8 +144,10 @@ export function SkipPanel({ d, u }: { d: AccountDetail; u: Upgrades }) {
 }
 
 export function ChargeOffPanel({ d, u }: { d: AccountDetail; u: Upgrades }) {
+  const paymentRequests = useRef(new Map<string, string>());
   const { busy, run, feedback } = useAccountAction(d.account.id);
-  const soldOrReturned = (d.repoCases as Array<{ status: string }>).some(c => ["SENT_TO_AUCTION", "RETURNED_TO_INVENTORY"].includes(c.status));
+  const latestSaleCase = (d.repoCases as Array<{ id: string; status: string; outcomeAt: string | null }>).filter(c => ["SENT_TO_AUCTION", "RETURNED_TO_INVENTORY"].includes(c.status)).sort((a, b) => (b.outcomeAt ?? "").localeCompare(a.outcomeAt ?? ""))[0];
+  const soldOrReturned = Boolean(latestSaleCase);
   const relevant = soldOrReturned || u.chargeOffs.length > 0 || u.recoveryOutcomes.length > 0 || d.account.daysPastDue >= u.chargeOffMinDaysPastDue;
   if (!relevant) return null;
   const openChargeOff = u.chargeOffs.find(c => c.status === "REQUESTED" || c.status === "APPROVED");
@@ -152,9 +156,9 @@ export function ChargeOffPanel({ d, u }: { d: AccountDetail; u: Upgrades }) {
       {feedback}
       <p className={styles.muted}>Deficiency and surplus notices follow Minnesota rules: confirm with your attorney before contacting the customer about money owed after a repossession.</p>
       {u.recoveryOutcomes.map(o => (
-        <p key={o.id}>Repo sale {formatCents(o.salePriceCents)} · costs {formatCents(o.costsCents)} · balance then {formatCents(o.balanceAtRepoCents)} → <strong>{o.deficiencyCents >= 0 ? `deficiency ${formatCents(o.deficiencyCents)}` : `surplus ${formatCents(-o.deficiencyCents)}`}</strong> ({formatWhen(o.createdAt)})</p>
+        <div key={o.id}><p>Repo sale {formatCents(o.salePriceCents)} · costs {formatCents(o.costsCents)} · balance then {formatCents(o.balanceAtRepoCents)} → <strong>{o.deficiencyCents >= 0 ? `deficiency ${formatCents(o.deficiencyCents)}` : `surplus ${formatCents(-o.deficiencyCents)}`}</strong> ({formatWhen(o.createdAt)})</p><PostingEvidenceControl accountId={d.account.id} kind="recovery" recordId={o.id} status="RECORDED" canVerify={u.canApproveMoney} evidence={u.postingEvidence["recovery:" + o.id]} /></div>
       ))}
-      {u.canApproveMoney && soldOrReturned ? (
+      {u.canApproveMoney && latestSaleCase && !u.recoveryOutcomes.some(o => o.repoCaseId === latestSaleCase.id) ? (
         <details><summary>Record the sale and costs</summary>
           <form className={styles.form} onSubmit={event => void run("RECORD_RECOVERY_OUTCOME", formValues(event))}>
             <label>Sale price ($)<input name="salePrice" inputMode="decimal" required /></label>
@@ -180,9 +184,10 @@ export function ChargeOffPanel({ d, u }: { d: AccountDetail; u: Upgrades }) {
           ) : null}
           {c.status === "APPROVED" ? (
             <>
-              {c.payments.length ? <ul>{c.payments.map(p => <li key={p.id}>{formatCents(p.amountCents)} on {formatDay(p.receivedDate)} ({label(p.method)})</li>)}</ul> : null}
+              <PostingEvidenceControl accountId={d.account.id} kind="chargeoff" recordId={c.id} status={c.status} canVerify={u.canApproveMoney} evidence={u.postingEvidence["chargeoff:" + c.id]} />
+              {c.payments.length ? <ul>{c.payments.map(p => <li key={p.id}>{formatCents(p.amountCents)} on {formatDay(p.receivedDate)} ({label(p.method)}) <PostingEvidenceControl accountId={d.account.id} kind="recovery-payment" recordId={p.id} status="RECORDED" canVerify={u.canApproveMoney} evidence={u.postingEvidence["recovery-payment:" + p.id]} /></li>)}</ul> : null}
               {u.canApproveMoney ? (
-                <form className={styles.actions} onSubmit={event => { const f = event.currentTarget; void run("RECORD_RECOVERY_PAYMENT", { chargeOffId: c.id, ...formValues(event) }, () => f.reset()); }}>
+                <form className={styles.actions} onSubmit={event => { const f = event.currentTarget; const requestId = paymentRequests.current.get(c.id) ?? crypto.randomUUID(); paymentRequests.current.set(c.id, requestId); void run("RECORD_RECOVERY_PAYMENT", { chargeOffId: c.id, ...formValues(event), requestId }, () => { paymentRequests.current.delete(c.id); f.reset(); }); }}>
                   <label>Recovery payment ($)<input name="amount" inputMode="decimal" required /></label>
                   <label>Received<input type="date" name="receivedDate" /></label>
                   <label>How<input name="method" placeholder="Cash, check, Zelle" /></label>

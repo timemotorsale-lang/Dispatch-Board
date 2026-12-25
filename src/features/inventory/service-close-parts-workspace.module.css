@@ -125,3 +125,8 @@
 .budgetInputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: .6rem; }
 .budgetCalculator label { display: grid; gap: .25rem; align-content: start; }
 .budgetCalculator input { width: 100%; min-width: 0; }
+
+.taskNav > :is(button,a) {display:inline-flex;align-items:center;justify-content:center;min-height:38px;padding:8px 13px;border:1px solid #547297;border-radius:6px;background:var(--surface,Canvas);color:inherit;font:inherit;font-weight:600;text-decoration:none;cursor:pointer;}
+.taskNav > :is(button,a):focus-visible {outline:2px solid #155bc5;outline-offset:2px;}
+.taskNav > button:disabled {opacity:.55;cursor:not-allowed;}
+@media(max-width:600px){.taskNav > :is(button,a){flex:1 1 145px;min-height:44px;}}

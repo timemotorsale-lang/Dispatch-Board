@@ -1,5 +1,7 @@
 "use client";
 
+import { RepairResearchPanel } from "./repair-research-panel";
+
 import { compactPurchaseContact } from "@/lib/compact-purchase-contact";
 import { formatMoneyCents } from "@/lib/recon-budget";
 import { ReconBudgetCalculator } from "./recon-budget-calculator";
@@ -14,6 +16,7 @@ import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from 
 import { CompactPartsEntry, type CompactPartsEntryInput as FormEntry, type CompactPartsEntryResult as FormResult, type CompactPartsPurchaseOrder, type CompactPartsSelection, type CompactPartsReceivedPart, type CompactPartsUsage } from "./compact-parts-entry";
 import { runCompactPartsEntry, compactReceiptRemaining, canReplaceBlockedReceivingBin, partsRolloutDenied, partsRolloutRecovery, recoveryReceivingBins, replaceBlockedReceivingBin, type CompactPartsEntryInput, type CompactPartsEntryModel, type CompactPartsEntryProgress } from "@/lib/compact-parts-entry";
 import { repairCloseGuidance } from "@/lib/repair-close-guidance";
+import { NeededPartsWorkspace } from "./needed-parts-workspace";
 import compactStyles from "./service-close-parts-workspace.module.css";
 
 type Named = { id: string; isActive?: boolean; name?: string; code?: string; part?: { partNumber: string }; partNumber?: string; description?: string; status?: string; type?: string; locationId?: string; standardCostCents?: number; orderedTotalCents?: number; quantity?: number; unitCostCents?: number };
@@ -143,7 +146,7 @@ export function partsEntryRecoveryGuidance(saved: SavedCompactEntry, purchaseOrd
   return saved.nextAction ?? "Review the saved parts records. Resume any unfinished request unchanged.";
 }
 
-type Props = { initial: Model; compactStage?: boolean; initialRepairOrderId?: string; parallelTask?: boolean; focusReturns?: boolean; taskLayout?: boolean; returnLabel?: string; returnTo?: string; reviewOrderId?: string };
+type Props = { initial: Model; compactStage?: boolean; initialRepairOrderId?: string; parallelTask?: boolean; focusReturns?: boolean; focusNeeded?: boolean; taskLayout?: boolean; returnLabel?: string; returnTo?: string; reviewOrderId?: string };
 type DeskMode = "need" | "source" | "order" | "budget" | "receive" | "vendor" | "progress" | "use" | "return";
 type BudgetRequestStatus = "DRAFT" | "REQUESTED" | "APPROVED" | "DENIED";
 
@@ -335,7 +338,7 @@ function Notice({ value }: { value: string }) {
   return <div className={`scp-notice ${danger ? "danger" : "success"}`} role="status">{value}</div>;
 }
 
-export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, parallelTask = false, focusReturns = false, taskLayout = false, returnLabel, returnTo, reviewOrderId, compactStage = false }: Props) {
+export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, parallelTask = false, focusReturns = false, focusNeeded = false, taskLayout = false, returnLabel, returnTo, reviewOrderId, compactStage = false }: Props) {
   const router = useRouter();
   const initialOrderId = initialRepairOrderId ?? first(initial.repairOrders);
   const noteRef = useRef<HTMLTextAreaElement | null>(null);
@@ -364,7 +367,9 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
   const [demand, setDemand] = useState(() => ({ partId: first(initial.parts), quantityRequired: "1", requiredAt: local(new Date(Date.now() + 24 * 60 * 60 * 1000)), substitutionAllowed: true, notes: "" }));
   const [notes, setNotes] = useState<Record<DeskMode, string>>({ budget: "", need: "", order: "", progress: "", receive: "", return: "", source: "", use: "", vendor: "" });
 
-  const [partsTask, setPartsTask] = useState<"purchase" | "outcome">(focusReturns ? "outcome" : "purchase");
+  const [quoteBusy, setQuoteBusy] = useState(false);
+  const [neededOpened, setNeededOpened] = useState(focusNeeded);
+  const [partsTask, setPartsTask] = useState<"purchase" | "outcome" | "needed">(focusNeeded ? "needed" : focusReturns ? "outcome" : "purchase");
   const [receiptSelection, setReceiptSelection] = useState<Extract<CompactPartsSelection, { receiptId: string }>>();
   const outcomeArea = useRef<HTMLDivElement>(null);
   const [entrySelection, setEntrySelection] = useState<CompactPartsSelection | undefined>();
@@ -457,7 +462,7 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
     return () => { current = false; };
   }, [orderId, initial]);
 
-  async function saveCompact(entry: FormEntry, restored?: SavedCompactEntry, recoveryBinId?: string): Promise<FormResult> {
+  async function saveCompact(entry: FormEntry, restored?: SavedCompactEntry, recoveryBinId?: string, fresh = false): Promise<FormResult> {
     if (compactSending.current) return { status: "error", message: "A parts entry is already being saved.", retryable: true };
     if (!restored && unfinished.some(item => item.entry.requestId !== entry.requestId && (item.entry.part.trim().toLowerCase() === entry.part.trim().toLowerCase() || Boolean(entry.purchaseOrderId && item.entry.purchaseOrderId === entry.purchaseOrderId)))) {
       return { status: "error", message: "This part or purchase order already has a saved unfinished entry. Resume that entry above to avoid recording it twice." };
@@ -471,7 +476,7 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
     let saved: SavedCompactEntry | undefined;
     const recoveryBase = recoveryBinId ? restored : undefined;
     try {
-      if (restored) {
+      if (restored || fresh) {
         workingModel = scopedRepairOrders(await request(), reviewOrderId);
         setModel(workingModel);
         order = workingModel.repairOrders.find(item => item.id === entry.repairOrderId);
@@ -1271,7 +1276,7 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
   const partsPage = selectedOrder ? `/vehicles/service-close-parts?${new URLSearchParams({
     repairOrderId: selectedOrder.id,
     ...(parallelTask ? { view: "recon-task" } : {}),
-    ...(partsTask === "outcome" ? { action: "return" } : {}),
+    ...(partsTask === "outcome" ? { action: "return" } : partsTask === "needed" ? { action: "need" } : {}),
     ...(returnTo ? { returnTo } : {}),
     ...(returnLabel ? { returnLabel } : {}),
   })}` : undefined;
@@ -1355,13 +1360,16 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
 
     <Notice value={notice.includes("PARTS_MANAGE") && notice.includes("CAPABILITY_REQUIRED") ? "Ask someone with parts access at this store to review the saved records and finish this entry. You can enter a different part below." : partsRolloutDenied(notice) ? "A parts step is paused. Check Finish saving parts below for the next action." : notice} />
 
+    {!compactStage && <RepairResearchPanel repairOrderId={selectedOrder?.id} />}
+
     {taskLayout && <div className={compactStyles.taskNav} aria-label="Parts tasks" role="group">
-      <button type="button" className="button button-secondary" aria-pressed={partsTask === "purchase"} onClick={() => setPartsTask("purchase")}>Buy &amp; receive</button>
-      <button type="button" className="button button-secondary" aria-pressed={partsTask === "outcome"} onClick={() => setPartsTask("outcome")}>Use &amp; return</button>
-      {selectedOrder && partsPage && <Link className="button button-secondary" href={`/vehicles/parts/workbook?${new URLSearchParams({ repairOrderId: selectedOrder.id, returnTo: partsPage })}`}>Parts Search Workbook</Link>}
+      <button type="button" disabled={busy || quoteBusy} className="button button-secondary" aria-pressed={partsTask === "needed"} onClick={() => { setNeededOpened(true); setPartsTask("needed"); }}>Needed parts</button>
+      {selectedOrder && partsPage && !quoteBusy && <Link className="button button-secondary" href={`/vehicles/parts/workbook?${new URLSearchParams({ repairOrderId: selectedOrder.id, returnTo: partsPage })}`}>Parts Search Workbook</Link>}
+      <button type="button" disabled={busy || quoteBusy} className="button button-secondary" aria-pressed={partsTask === "purchase"} onClick={() => setPartsTask("purchase")}>Buy &amp; receive</button>
+      <button type="button" disabled={busy || quoteBusy} className="button button-secondary" aria-pressed={partsTask === "outcome"} onClick={() => setPartsTask("outcome")}>Use &amp; return</button>
     </div>}
     {!compactStage && <section className={compactStyles.context} aria-label="Parts entry repair order">
-      {(!taskLayout || !reviewOrderId) && <Field label="Repair order"><select disabled={busy || Boolean(reviewOrderId)} value={orderId} onChange={event => changeRepairOrder(event.target.value)}>{model.repairOrders.map(order => <option key={order.id} value={order.id}>{order.repairOrderNumber} · {vehicleLabelFor(order)}</option>)}</select></Field>}
+      {(!taskLayout || !reviewOrderId) && <Field label="Repair order"><select disabled={busy || quoteBusy || Boolean(reviewOrderId)} value={orderId} onChange={event => changeRepairOrder(event.target.value)}>{model.repairOrders.map(order => <option key={order.id} value={order.id}>{order.repairOrderNumber} · {vehicleLabelFor(order)}</option>)}</select></Field>}
       <p><strong>{selectedVehicleLabel}</strong><br />{selectedOrder?.customer?.displayName ?? "Internal repair"} · {selectedNumber}</p>
     </section>}
     {taskLayout && isInternalRecon && <section className={compactStyles.budgetStrip} aria-label="Recon budget">
@@ -1447,6 +1455,7 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
     })}</section>}
     {blockedPurchase && <section className={compactStyles.recovery}><p>An existing order already covers this part. Select its exact remaining line to receive it.</p>{compactPurchaseOptions(model, orderId).filter(option => blockedPurchase.purchaseOrderIds.includes(option.id) && (!blockedPurchase.partId || option.partId === blockedPurchase.partId)).map(option => <button type="button" key={option.selectionKey} disabled={busy} onClick={() => void selectExistingOrder(option.id, option.partId)}>Use existing order · {option.label} · {option.part}</button>)}<button type="button" onClick={() => { setDetailsOpen(true); setMode("order"); }}>Review saved orders and receipts</button></section>}
     {resolvedEntries.length > 0 && <details className={compactStyles.history}><summary>Resolved entry history</summary><ul>{resolvedEntries.map(item => <li key={item.entry.requestId}>{item.entry.part} · {item.resolution}</li>)}</ul></details>}
+    {taskLayout && neededOpened && selectedOrder && <div hidden={partsTask !== "needed"}><NeededPartsWorkspace key={orderId} active={partsTask === "needed"} repairOrderId={orderId} needs={scopedDemands.filter(item => (item.repairOrderId ?? item.repairOrder.id) === orderId && !["CANCELLED", "RELEASED"].includes(item.status ?? "")).map(item => ({ id: item.id, part: item.part.description ?? item.part.partNumber, partNumber: item.part.partNumber, quantity: item.quantityRequired, remaining: Math.max(0, item.quantityRequired - item.quantityReserved), status: format(item.status), note: item.notes }))} disabled={busy || resumingParts || !storageReady || refreshNeeded || unfinished.length > 0} closed={Boolean(selectedOrder.closedAt)} onSave={entry => saveCompact(entry, undefined, undefined, true)} onRefresh={refresh} onQuoteBusy={setQuoteBusy} /></div>}
     <div id="parts-entry" tabIndex={-1} hidden={taskLayout && (partsTask !== "purchase" || Boolean(selectedOrder?.closedAt))} ref={entryArea}>
     {selectedOrder?.closedAt ? <p role="status">This repair order is closed. Choose an open repair order to record parts.</p>
       : !storageReady ? <p role="status">Checking for unfinished parts entries. If this message persists, reload the page with browser storage enabled.</p>
@@ -1490,7 +1499,7 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
     </div>}
     {!taskLayout && stageAndInvoiceTools}
     {!taskLayout && receivedPanel}
-    {taskLayout ? <section id="saved-parts-records" className={compactStyles.received} aria-label="Recent parts records">
+    {taskLayout && partsTask === "needed" ? null : taskLayout ? <section id="saved-parts-records" className={compactStyles.received} aria-label="Recent parts records">
       <h2>Recent parts records</h2>
       {scopedPurchaseOrders.length === 0 && openNeededParts.length === 0 && <p>No parts recorded yet.</p>}
       {scopedPurchaseOrders.slice(0, 5).map(po => <article key={po.id}><div>
@@ -1551,7 +1560,7 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
 
     {!taskLayout && <section className="scp-context">
       <Field label="Repair order">
-        <select disabled={busy || Boolean(reviewOrderId)} value={orderId} onChange={(event) => changeRepairOrder(event.target.value)}>
+        <select disabled={busy || quoteBusy || Boolean(reviewOrderId)} value={orderId} onChange={(event) => changeRepairOrder(event.target.value)}>
           {(["CUSTOMER_REPAIR", "INVENTORY_RECON"] as const).map((type) => <optgroup key={type} label={type === "CUSTOMER_REPAIR" ? "Customer vehicles" : "Internal recon inventory"}>
             {model.repairOrders.filter((item) => partsProcurementType(item) === type).map((item) => <option key={item.id} value={item.id}>{item.repairOrderNumber} - {vehicleLabelFor(item)} - {item.vehicle.stockNumber ?? item.vehicle.vehicleNumber} - {format(item.stage)}</option>)}
           </optgroup>)}

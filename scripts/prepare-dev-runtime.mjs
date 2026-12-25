@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { generatedSchemaMatches } from "./prisma-schema-freshness.mjs";
 
 const root = process.cwd();
 const prismaClientDir = path.join(root, "node_modules", ".prisma", "client");
@@ -70,7 +71,11 @@ async function wait(ms) {
 
 const attempts = 2;
 if (process.platform === "win32" && process.env.FORCE_PRISMA_GENERATE !== "1" && await hasUsableGeneratedClient()) {
-  console.warn("Using the existing generated Prisma client for this Windows dev session. Set FORCE_PRISMA_GENERATE=1 to regenerate it explicitly.");
+  if (await generatedSchemaMatches(root, prismaClientDir)) {
+    console.warn("Using the existing generated Prisma client for this Windows dev session. Set FORCE_PRISMA_GENERATE=1 to regenerate it explicitly.");
+  } else {
+    console.warn("WARNING: the generated Prisma schema differs from the current source. Existing local workflows may still run, but new or changed database features are NOT ready for review. Stop local dev servers and run npm run db:generate before reviewing changed database workflows.");
+  }
   process.exit(0);
 }
 
@@ -92,10 +97,7 @@ for (let attempt = 1; attempt <= attempts; attempt += 1) {
     continue;
   }
 
-  if (await hasUsableGeneratedClient()) {
-    console.warn("Prisma generate hit a Windows file lock, but an existing generated client is already usable. Continuing with the current client for this dev session.");
-    process.exit(0);
-  }
-
+  // An explicit generation request must report failure, not a false success.
+  console.error("Prisma generation failed with a Windows file lock. Stop local dev servers that hold the engine and retry npm run db:generate.");
   process.exit(result.code);
 }

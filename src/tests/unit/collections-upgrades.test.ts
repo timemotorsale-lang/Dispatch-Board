@@ -66,6 +66,8 @@ describe("risk score and Do this next (22.2)", () => {
     expect(nextBestAction({ ...facts, frozen: true, unreadTexts: 2 }).urgency).toBe("NONE");
     expect(nextBestAction({ ...facts, starterDisabled: true, arrangementSinceDisable: true }).action).toBe("Re-enable the starter");
     expect(nextBestAction(facts).action).toBe("Nothing needed today");
+    expect(nextBestAction({ ...facts, followUpDue: true }).action).toBe("Review scheduled follow-up");
+    expect(nextBestAction({ ...facts, daysPastDue: 1, daysSinceContact: 0 }).action).toBe("Review the next follow-up");
   });
 });
 

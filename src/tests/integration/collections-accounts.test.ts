@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { prisma } from "@/server/db/client";
 import { accountAction, bulkAccountAction, getAccountDetail, getQueue, listAccounts } from "@/features/collections/server/account-service";
 import { commitCollectionsImport, previewCollectionsImport } from "@/features/collections/server/import-service";
+import { queueAccountNavigation, queueContextFromAccount } from "@/features/collections/domain/queue-navigation";
 
 import { createCollectionsTestOrg, fixtureBytes, RUN_COLLECTIONS_DB } from "./collections-helpers";
 
@@ -16,6 +17,8 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections accounts and queue (database)"
     collector = { ...ctx.owner, id: `${ctx.owner.id}-collector`, name: "Test Collector", email: `${ctx.owner.id}-c@example.test`, roles: ["Collections"] };
     await prisma.user.create({ data: { id: collector.id, name: collector.name, email: collector.email, passwordHash: "isolated-test-only" } });
     await prisma.userLocationAccess.create({ data: { userId: collector.id, locationId: ctx.locationId, validFrom: new Date("2020-01-01") } });
+    const role = await prisma.role.upsert({ where: { name: "Collections" }, update: {}, create: { name: "Collections" } });
+    await prisma.userRole.create({ data: { userId: collector.id, roleId: role.id } });
     const preview = await previewCollectionsImport(ctx.owner, { fileName: "Active Accounts 11-15-2026.csv", bytes: fixtureBytes("active-accounts.sample.csv") });
     await commitCollectionsImport(ctx.owner, preview.runId);
     // LIVE so the collector role is visible; REVIEW mode would (correctly) hide it from non-admins.
@@ -37,6 +40,40 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections accounts and queue (database)"
     const detail = await getAccountDetail(ctx.owner, accountId);
     expect(detail.account.lastContactAt).not.toBeNull();
     expect(detail.timeline.some(t => t.kind === "contact")).toBe(true);
+  });
+
+  it("records historical contact once without reversing recency, preserving a safe fresh queue continuation", async () => {
+    const accountId = await id("FAKE-1013");
+    const latest = (await getAccountDetail(ctx.owner, accountId)).account.lastContactAt;
+    const request = {
+      action: "LOG_CONTACT", channel: "CALL_OUT", outcome: "LEFT_MESSAGE", notes: "Historical contact",
+      occurredAt: "2026-01-01T00:00:00.000Z", requestId: "fa44e789-20c5-4fd4-8b47-f8269e3068b5",
+      continueQueue: "tab=ALL&collector=unassigned", nextAccountId: "foreign-account"
+    };
+    const first = await accountAction(ctx.owner, accountId, request);
+    const retry = await accountAction(ctx.owner, accountId, request);
+    expect(first.contactId).toBe(retry.contactId);
+    expect(first.nextHref).toBe("/collections/queue?tab=ALL&collector=unassigned");
+    expect(await prisma.collectionContactAttempt.count({ where: { accountId, notes: request.notes } })).toBe(1);
+    expect((await getAccountDetail(ctx.owner, accountId)).account.lastContactAt).toBe(latest);
+    await expect(accountAction(ctx.owner, accountId, { ...request, notes: "changed" })).rejects.toThrow(/already saved/);
+  });
+
+  it("allows visible unassigned accounts to be claimed once; competing staff cannot steal them", async () => {
+    const accountId = await id("FAKE-1002");
+    await prisma.collectionAccount.update({ where: { id: accountId }, data: { assignedCollectorUserId: null } });
+    const results = await Promise.allSettled([
+      accountAction(ctx.owner, accountId, { action: "CLAIM_ACCOUNT", userId: "not-the-requester" }),
+      accountAction(collector, accountId, { action: "CLAIM_ACCOUNT" })
+    ]);
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    const saved = await prisma.collectionAccount.findUniqueOrThrow({ where: { id: accountId } });
+    const winner = saved.assignedCollectorUserId === ctx.owner.id ? ctx.owner : collector;
+    expect(saved.assignedCollectorUserId).toBe(winner.id);
+    await accountAction(winner, accountId, { action: "CLAIM_ACCOUNT" });
+    expect(await prisma.collectionAccountEvent.count({ where: { accountId, type: "ASSIGNMENT" } })).toBe(1);
+    // Leave the later assigned-only visibility test's baseline unchanged.
+    if (winner.id === collector.id) await accountAction(ctx.owner, accountId, { action: "ASSIGN_COLLECTOR", userId: ctx.owner.id });
   });
 
   it("bankruptcy freezes the account and needs a document to clear", async () => {
@@ -89,7 +126,34 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections accounts and queue (database)"
     await prisma.collectionsSetting.upsert({ where: { organizationId: ctx.organizationId }, update: { values: { collectorVisibility: "ASSIGNED_ONLY" } }, create: { organizationId: ctx.organizationId, values: { collectorVisibility: "ASSIGNED_ONLY" } } });
     const list = await listAccounts(collector, {});
     expect(list.total).toBe(0);
-    await bulkAccountAction(ctx.owner, { action: "ASSIGN_COLLECTOR", accountIds: [await id("FAKE-1007")], userId: collector.id });
+    const assignedId = await id("FAKE-1007");
+    await bulkAccountAction(ctx.owner, { action: "ASSIGN_COLLECTOR", accountIds: [assignedId], userId: collector.id });
     expect((await listAccounts(collector, {})).total).toBe(1);
+    const context = queueContextFromAccount({ queue: new URLSearchParams({ tab: "ALL", collector: collector.id, sort: "RISK" }).toString() });
+    const assignedQueue = await getQueue(collector, context);
+    expect(assignedQueue.orderIds).toEqual([assignedId]);
+    expect(queueAccountNavigation(context, assignedQueue.orderIds, assignedId, assignedQueue.pageSize, assignedQueue.page)).toMatchObject({ position: 1, total: 1, prevHref: null, nextHref: null });
+    const tamperedContext = queueContextFromAccount({ queue: new URLSearchParams({ tab: "ALL", collector: ctx.owner.id }).toString() });
+    expect((await getQueue(collector, tamperedContext)).orderIds).toEqual([]);
+    await expect(getAccountDetail(collector, await id("FAKE-1001"))).rejects.toThrow(/isn't available/);
+  });
+
+  it("rejects assignment to unrelated staff and transfers unfinished linked work only once", async () => {
+    const accountId = await id("FAKE-1008");
+    const unrelatedId = `${ctx.owner.id}-unrelated`;
+    await prisma.user.create({ data: { id: unrelatedId, name: "Other Staff", email: `${unrelatedId}@example.test`, passwordHash: "isolated-test-only" } });
+    await prisma.userLocationAccess.create({ data: { userId: unrelatedId, locationId: ctx.locationId, validFrom: new Date("2020-01-01") } });
+    await expect(accountAction(ctx.owner, accountId, { action: "ASSIGN_COLLECTOR", userId: unrelatedId })).rejects.toThrow(/Collections staff/);
+    await expect(bulkAccountAction(ctx.owner, { action: "ASSIGN_COLLECTOR", userId: unrelatedId, accountIds: [accountId] })).rejects.toThrow(/Collections staff/);
+    const date = new Date("2026-12-19");
+    const boardDay = await prisma.boardDay.upsert({ where: { date }, update: {}, create: { date } });
+    const task = await prisma.task.create({ data: { boardDayId: boardDay.id, title: "Test account task", dueAt: date, sourceType: "COLLECTIONS", workflowArea: "COLLECTIONS", assignedUserId: ctx.owner.id } });
+    // Use a closed link reason if the import has already created an occurrence; this is a direct test of the transfer contract.
+    await prisma.collectionTaskLink.create({ data: { organizationId: ctx.organizationId, accountId, taskId: task.id, reason: "TWO_WEEK_FOLLOW_UP", openKey: `${ctx.organizationId}:${accountId}:test-transfer` } });
+    await accountAction(ctx.owner, accountId, { action: "ASSIGN_COLLECTOR", userId: collector.id });
+    await accountAction(ctx.owner, accountId, { action: "ASSIGN_COLLECTOR", userId: collector.id });
+    expect(await prisma.task.findUnique({ where: { id: task.id } })).toMatchObject({ assignedUserId: collector.id, status: "NOT_STARTED" });
+    expect(await prisma.activityEvent.count({ where: { taskId: task.id, eventType: "ASSIGNMENT_CHANGED" } })).toBe(1);
+    expect(await prisma.collectionAccountEvent.count({ where: { accountId, type: "ASSIGNMENT" } })).toBe(1);
   });
 });

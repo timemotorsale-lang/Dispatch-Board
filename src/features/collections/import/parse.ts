@@ -14,6 +14,7 @@ export type RawTable = {
   headers: string[];
   rows: unknown[][];
   rowNumbers?: number[];
+  fileErrors?: ParseIssue[];
   sourceReport?: "ALL_CUSTOMERS";
 };
 export type ParsedRow = { rowNumber: number; values: Record<string, string | number | null> };
@@ -68,9 +69,20 @@ export async function readTable(bytes: Uint8Array, fileName: string, profile?: I
   const lower = fileName.toLowerCase();
   if (lower.endsWith(".csv")) {
     const text = new TextDecoder("utf-8").decode(bytes);
-    const parsed = Papa.parse<string[]>(text);
+    // DealerCenter can export a CRLF header followed by LF-only account rows.
+    // Papa detects just one record separator; normalize all newline sequences
+    // before parsing so mixed endings cannot merge accounts into a single row.
+    // Quoted multiline fields remain quoted and retain their logical line breaks.
+    const parsed = Papa.parse<string[]>(text.replace(/\r\n?/g, "\n"), { newline: "\n" });
     const lines = parsed.data.flatMap((cells, index) => cells.some(cell => cell.trim()) ? [{ number: index + 1, cells }] : []);
-    return selectTable(lines, fileName, profile);
+    const table = selectTable(lines, fileName, profile);
+    // Unlike an invalid value in one account, invalid CSV quoting means we cannot
+    // trust where records start and end. Do not preview a partial financial file.
+    const fileErrors = parsed.errors.filter(error => error.type === "Quotes").map(error => ({
+      rowNumber: typeof error.row === "number" ? error.row + 1 : null,
+      message: "The CSV contains invalid quoting. Export the report again from the source system and retry."
+    }));
+    return fileErrors.length ? { ...table, fileErrors } : table;
   }
   if (lower.endsWith(".xlsx")) {
     const workbook = new ExcelJS.Workbook();
@@ -85,10 +97,11 @@ export async function readTable(bytes: Uint8Array, fileName: string, profile?: I
     });
     return selectTable(all, fileName, profile);
   }
-  throw new Error("Upload a .xlsx or .csv file exported from DealerCenter.");
+  throw new Error("Upload a .xlsx or .csv file exported from the source system.");
 }
 
 export function parseTable(table: RawTable, profile: ImportProfile): ParseResult {
+  if (table.fileErrors?.length) return { rows: [], errors: table.fileErrors, unknownColumns: [], missingColumns: [] };
   const errors: ParseIssue[] = [];
   const index = new Map<string, number>();
   table.headers.forEach((header, position) => {
@@ -108,11 +121,11 @@ export function parseTable(table: RawTable, profile: ImportProfile): ParseResult
     positions.set(field.field, position);
   }
   if (missingColumns.length && table.sourceReport === "ALL_CUSTOMERS") {
-    errors.push({ rowNumber: null, message: "This is DealerCenter’s All Customers CRM report. It doesn’t contain the account IDs and balance fields required by Collections. Export Active Accounts from DealerCenter and upload that Excel or CSV file instead." });
+    errors.push({ rowNumber: null, message: "This is an All Customers CRM report. It doesn’t contain the account IDs and balance fields required by Collections. Export Active Accounts from the source system and upload that Excel or CSV file instead." });
     return { rows: [], errors, unknownColumns: [], missingColumns };
   }
   if (missingColumns.length) {
-    errors.push({ rowNumber: null, message: `The file is missing required column(s): ${missingColumns.join(", ")}. Check that this is the ${profile.label.startsWith("DealerCenter") ? profile.label : `DealerCenter "${profile.label}"`} export.` });
+    errors.push({ rowNumber: null, message: `The file is missing required column(s): ${missingColumns.join(", ")}. Check that this is the ${profile.label} export.` });
     return { rows: [], errors, unknownColumns, missingColumns };
   }
   if (table.rows.length > MAX_IMPORT_ROWS) {

@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { prisma } from "@/server/db/client";
-import { cancelCollectionsImport, commitCollectionsImport, previewCollectionsImport } from "@/features/collections/server/import-service";
+import { cancelCollectionsImport, commitCollectionsImport, getImportPreview, previewCollectionsImport } from "@/features/collections/server/import-service";
 
 import { createCollectionsTestOrg, csvWith, fixtureBytes, RUN_COLLECTIONS_DB } from "./collections-helpers";
 
@@ -109,10 +109,42 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections import (database)", () => {
     });
     await commitCollectionsImport(separate.owner, newer.runId);
     await expect(previewCollectionsImport(separate.owner, { fileName: "Active Accounts Nov 14, 2026.csv", bytes })).rejects.toThrow(/newer Active Accounts report/);
-    const preview = await previewCollectionsImport(separate.owner, { fileName: "Active Accounts Nov 14, 2026.csv", bytes, asOfDate: newerDate });
+    await expect(previewCollectionsImport(separate.owner, { fileName: "Active Accounts Nov 14, 2026.csv", bytes, asOfDate: newerDate })).rejects.toThrow(/does not match/);
+    await expect(previewCollectionsImport(separate.owner, { fileName: "Active Accounts.csv", bytes })).rejects.toThrow(/no valid report date/);
+    const preview = await previewCollectionsImport(separate.owner, { fileName: "Active Accounts.csv", bytes, asOfDate: newerDate });
     expect(preview.asOfDate).toBe(newerDate);
     await prisma.collectionsImportRun.update({ where: { id: preview.runId }, data: { asOfDate: new Date(oldDate) } });
     await expect(commitCollectionsImport(separate.owner, preview.runId)).rejects.toThrow(/newer Active Accounts report/);
+  });
+
+  it("quarantines the entire incomplete report and retains prior valid preview", async () => {
+    const separate = await createCollectionsTestOrg();
+    const clock = new Date("2026-12-20T18:00:00Z");
+    const fileName = "Active Accounts December 20, 2026.csv";
+    const source = csvWith(rows => rows.slice(0, 2));
+    const initial = await previewCollectionsImport(separate.owner, { fileName, bytes: source }, clock);
+    await commitCollectionsImport(separate.owner, initial.runId, clock);
+    const prior = await previewCollectionsImport(separate.owner, { fileName, bytes: csvWith(rows => rows.slice(0, 3)) }, clock);
+    const malformed = csvWith(rows => [rows[0], rows[0], rows[1].map((cell, i) => i === 20 ? "bad money" : cell)]);
+    const result = await previewCollectionsImport(separate.owner, { fileName, bytes: malformed }, clock);
+    expect(result.status).toBe("FAILED");
+    expect(result.errors.map(e => e.message).join(" ")).toMatch(/also appears.*valid dollar amount/);
+    expect(await getImportPreview(separate.owner, result.runId)).toMatchObject({ rows: [], missing: [], status: "FAILED" });
+    await expect(commitCollectionsImport(separate.owner, result.runId, clock)).rejects.toThrow(/already failed/);
+    expect(await prisma.collectionAccountSnapshot.count({ where: { organizationId: separate.organizationId } })).toBe(2);
+    expect(await prisma.collectionAccount.count({ where: { organizationId: separate.organizationId, missingFromImportAt: { not: null } } })).toBe(0);
+    expect(await prisma.collectionsImportRun.findUnique({ where: { id: prior.runId }, select: { status: true } })).toEqual({ status: "PREVIEW" });
+    // Older software let a pending preview with parse errors reach commit; it must now fail too.
+    await prisma.collectionsImportRun.update({ where: { id: prior.runId }, data: { errorCount: 1 } });
+    await expect(commitCollectionsImport(separate.owner, prior.runId, clock)).rejects.toThrow(/row issues/);
+    const stored = await prisma.collectionsImportRun.findUniqueOrThrow({ where: { id: prior.runId }, select: { previewRows: true } });
+    const legacy = { ...(stored.previewRows as Record<string, unknown>) };
+    delete legacy.validatedReportDate;
+    await prisma.collectionsImportRun.update({ where: { id: prior.runId }, data: { errorCount: 0, fileName: "Active Accounts.csv", previewRows: legacy as never } });
+    await expect(commitCollectionsImport(separate.owner, prior.runId, clock)).rejects.toThrow(/verified report date/);
+    await prisma.collectionsImportRun.update({ where: { id: prior.runId }, data: { fileName, totalRows: 4 } });
+    await expect(commitCollectionsImport(separate.owner, prior.runId, clock)).rejects.toThrow(/incomplete/);
+    await expect(previewCollectionsImport(separate.owner, { fileName: "Active Accounts December 21, 2026.csv", bytes: csvWith(rows => rows.slice(0, 4)) }, clock)).rejects.toThrow(/future/);
   });
 
   it("blocks people without import permission", async () => {

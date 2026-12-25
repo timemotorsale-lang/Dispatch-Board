@@ -6,8 +6,11 @@ const windowsEdgePaths = [
   "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
 ];
-const browserChannel =
-  process.env.PLAYWRIGHT_BROWSER_CHANNEL ??
+// Select the official Playwright-managed browser explicitly when a locally
+// installed Edge cannot launch in a managed Windows runtime.
+const requestedChannel = process.env.PLAYWRIGHT_BROWSER_CHANNEL;
+const browserChannel = requestedChannel === "bundled" ? undefined :
+  requestedChannel ??
   (process.platform === "win32" && windowsEdgePaths.some((browserPath) => existsSync(browserPath))
     ? "msedge"
     : undefined);

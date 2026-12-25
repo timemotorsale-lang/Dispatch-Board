@@ -5,14 +5,15 @@ import path from "node:path";
 const root = process.cwd();
 const prismaClientDir = path.join(root, "node_modules", ".prisma", "client");
 const prismaEngineName = "query_engine-windows.dll.node";
-const prismaCommand = process.platform === "win32" ? "npx.cmd" : "npx";
+const prismaCli = path.join(root, "node_modules", "prisma", "build", "index.js");
 
 function run(command, args) {
   return new Promise((resolve) => {
     const child = spawn(command, args, {
       cwd: root,
       stdio: ["ignore", "pipe", "pipe"],
-      shell: process.platform === "win32"
+      shell: false,
+      env: { ...process.env, CHECKPOINT_DISABLE: "1", PRISMA_HIDE_UPDATE_MESSAGE: "1", POWERSHELL_TELEMETRY_OPTOUT: "1" }
     });
     let stdout = "";
     let stderr = "";
@@ -37,19 +38,6 @@ function isWindowsPrismaRenameLock(output) {
     && output.includes(prismaEngineName);
 }
 
-async function hasUsableGeneratedClient() {
-  try {
-    const [engine, indexJs, schema] = await Promise.all([
-      fs.stat(path.join(prismaClientDir, prismaEngineName)),
-      fs.stat(path.join(prismaClientDir, "index.js")),
-      fs.stat(path.join(prismaClientDir, "schema.prisma"))
-    ]);
-    return engine.isFile() && indexJs.isFile() && schema.isFile();
-  } catch {
-    return false;
-  }
-}
-
 async function removeStaleEngineTemps() {
   try {
     const entries = await fs.readdir(prismaClientDir);
@@ -67,14 +55,14 @@ async function wait(ms) {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-const validation = await run(prismaCommand, ["prisma", "validate"]);
+const validation = await run(process.execPath, [prismaCli, "validate"]);
 if (validation.code !== 0) {
   process.exit(validation.code);
 }
 
 const attempts = 2;
 for (let attempt = 1; attempt <= attempts; attempt += 1) {
-  const result = await run(prismaCommand, ["prisma", "generate"]);
+  const result = await run(process.execPath, [prismaCli, "generate"]);
   if (result.code === 0) {
     process.exit(0);
   }
@@ -91,10 +79,8 @@ for (let attempt = 1; attempt <= attempts; attempt += 1) {
     continue;
   }
 
-  if (await hasUsableGeneratedClient()) {
-    console.warn("Prisma generate hit a Windows file lock, but prisma validate passed and an existing generated client is usable. Continuing so the local build can verify the application package. Stop the dev server and run npm run db:generate before production release signoff.");
-    process.exit(0);
-  }
-
+  // Generation can partially overwrite the existing output before failing.
+  // File presence (or even a matching schema) cannot prove a complete client.
+  console.error("Prisma generation did not complete. Stop local dev servers holding the engine, then rerun the build or typecheck. This check cannot certify the existing client.");
   process.exit(result.code);
 }

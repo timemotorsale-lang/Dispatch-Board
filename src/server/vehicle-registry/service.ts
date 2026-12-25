@@ -2,11 +2,13 @@ import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
-import { normalizeEnterpriseCommand } from "@/server/enterprise-command/domain";
+import { EnterpriseCommandConflictError, normalizeEnterpriseCommand } from "@/server/enterprise-command/domain";
 import { createEnterpriseCommandRepository, type EnterpriseCommandRepository } from "@/server/enterprise-command/repository";
 import { evaluateVehicleOperationsFeature, type VehicleOperationsFeatureCode } from "@/server/enterprise-command/service";
 import { assertVehicleCapability, evaluateVehicleCapability, type VehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
 import { assertAuthenticatedUser } from "@/server/policies/access";
+import { decodeVinWithNhtsa } from "@/server/vehicle-identification/nhtsa";
+import { reconcileNhtsaSpecifications, validateSpecificationVehicle } from "@/server/vehicle-identification/nhtsa-specification-reconciliation";
 import { normalizeLicensePlate, normalizeVehicleIdentity, odometerDisposition, previewVehicleImportRows } from "./domain";
 import { createVehicleRegistryRepository, type RegistryCreationDetails, type VehicleRegistryRepository } from "./repository";
 
@@ -79,6 +81,13 @@ export async function getVehicleRegistryDetail(actor: AuthenticatedUser | null, 
   return vehicle;
 }
 
+/** Minimal authorized read for VIN-derived public catalog research matching. */
+export async function getRegistryVehicleCatalogEvidence(actor: AuthenticatedUser | null, vehicleId: string, input: Dependencies = {}) {
+  const context = deps(input);
+  await authorize(actor, "VEHICLE_OPERATIONS_VIEW", null, context);
+  return context.repository.getSpecificationVehicle(context.organizationId, required(vehicleId, "Vehicle ID", 100));
+}
+
 export async function createRegistryVehicle(actor: AuthenticatedUser | null, value: unknown, input: Dependencies = {}, trustedCreation: RegistryCreationDetails = {}) {
   const context = deps(input); const raw = record(value, "Vehicle create request"); const id = trustedCreation.vehicleId ?? randomUUID();
   const normalized = normalizeVehicleIdentity({ ...raw, vehicleNumber: typeof raw.vehicleNumber === "string" && raw.vehicleNumber.trim() ? raw.vehicleNumber : `VEH-${id.slice(0, 8).toUpperCase()}` });
@@ -110,6 +119,23 @@ export async function correctRegistryVehicleColor(actor: AuthenticatedUser | nul
   const reason = typeof raw.reason === "string" && raw.reason.trim() ? raw.reason.trim() : "Record vehicle color from staff observation.";
   const user = await authorize(actor, "VEHICLE_COMMAND_EXECUTE", locationId, context, true);
   return context.repository.correctColor(command({ actorUserId: user.id, commandType: "CORRECT_VEHICLE_COLOR", expectedVersion: expected(raw.expectedVersion), idempotencyKey: required(raw.idempotencyKey, "Idempotency key"), locationId, organizationId: context.organizationId, payload: { color }, reason, subjectId: required(vehicleId, "Vehicle ID") }), color);
+}
+
+export async function reconcileRegistryVehicleSpecifications(actor: AuthenticatedUser | null, vehicleId: string, value: unknown, input: Dependencies & { decode?: typeof decodeVinWithNhtsa } = {}) {
+  const context = deps(input); const raw = record(value, "Specification reconciliation request");
+  const user = await authorize(actor, "VEHICLE_COMMAND_EXECUTE", null, context, true);
+  if (typeof raw.expectedVersion !== "number") throw new Error("Expected vehicle version must be a non-negative whole number.");
+  const cmd = command({ actorUserId: user.id, commandType: "RECONCILE_NHTSA_SPECIFICATIONS", expectedVersion: expected(raw.expectedVersion), idempotencyKey: required(raw.idempotencyKey, "Idempotency key"), locationId: null, organizationId: context.organizationId, payload: { provider: "NHTSA_VPIC" }, reason: required(raw.reason, "Business reason"), subjectId: required(vehicleId, "Vehicle ID", 100) });
+  const replay = await context.repository.getSpecificationReconciliationReplay(cmd);
+  if (replay) return replay;
+  const vehicle = await context.repository.getSpecificationVehicle(context.organizationId, cmd.subjectId);
+  if (!vehicle) throw new Error("Vehicle was not found.");
+  if (vehicle.version !== cmd.expectedVersion) throw new EnterpriseCommandConflictError("The vehicle changed; reload before reconciling specifications.", "VERSION_CONFLICT");
+  const identity = validateSpecificationVehicle(vehicle);
+  const decode = await (input.decode ?? decodeVinWithNhtsa)(identity.vin, { modelYear: identity.year, now: context.now });
+  // Validate before entering the write transaction, then repeat against current stored data in the repository.
+  reconcileNhtsaSpecifications(vehicle, vehicle.specificationSnapshot, decode);
+  return context.repository.reconcileSpecifications(cmd, decode);
 }
 
 export async function addVehicleRelationship(actor: AuthenticatedUser | null, vehicleId: string, value: unknown, input: Dependencies & { validateRelationship?: (tx: Prisma.TransactionClient) => Promise<void> } = {}) {

@@ -27,6 +27,7 @@ export function projectVehicleSpecifications(vehicle: { canonicalOrigins?: unkno
     canonicalOrigins,
     decodedAt: typeof snapshot.decodedAt === "string" ? snapshot.decodedAt : null,
     fieldOrigins,
+    lastReconciliation: record(snapshot.lastReconciliation),
     mappingVersion: typeof snapshot.mappingVersion === "number" ? snapshot.mappingVersion : null,
     provider: typeof snapshot.provider === "string" ? snapshot.provider : null,
     specifications,

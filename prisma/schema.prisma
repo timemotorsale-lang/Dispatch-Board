@@ -2126,6 +2126,8 @@ model DispatchTaskRepeatBatch {
 }
 
 model User {
+  actualRepairCostReviews RepairActualCostReview[]
+  intelligenceReviews VehicleIntelligenceReview[]
   dealerCenterReportImports DealerCenterReportImport[]
   dealsRestricted Boolean @default(false)
   dealStatusRestricted Boolean @default(false)
@@ -2673,6 +2675,10 @@ model MoneyDailyClose {
 }
 
 model Organization {
+  migrationExceptions MigrationException[]
+  migrationMappingVersions MigrationMappingVersion[]
+  migrationImportJobs MigrationImportJob[]
+  collectionContractOpenings CollectionContractOpening[]
   accountingConsolePilot AccountingConsolePilot?
   shadowJournals AccountingShadowJournal[]
   shadowCloses AccountingShadowClose[]
@@ -3231,6 +3237,8 @@ model UserLocationAccess {
 }
 
 model Customer {
+  collectionsPortalInvitations CollectionsPortalInvitation[]
+  collectionContractOpenings CollectionContractOpening[]
   collectionAccounts CollectionAccount[]
   dealWorkflowContexts DealWorkflowContext[]
   id                              String                           @id @default(cuid())
@@ -4501,6 +4509,8 @@ model UnifiedCrmForecastSnapshot {
 }
 
 model Vehicle {
+  intelligenceReviews VehicleIntelligenceReview[]
+  collectionContractOpenings CollectionContractOpening[]
   salesDeposits CustomerSalesDeposit[]
   collectionAccounts CollectionAccount[]
   autobodyDrafts AutobodyEstimateDraft[]
@@ -5279,6 +5289,7 @@ model RepairOrder {
   originalComebackCases        RepairComebackCase[]                @relation("ComebackOriginalOrder")
   followUpComebackCases        RepairComebackCase[]                @relation("ComebackFollowUpOrder")
   invoicePackages              ServiceInvoicePackage[]
+  actualCostReviews            RepairActualCostReview[]
   closureEvents                RepairOrderClosureEvent[]
   inventoryFrontlineWorkflows  InventoryFrontlineWorkflow[]
   diagnosticCases              DiagnosticCase[]
@@ -5472,6 +5483,7 @@ model ShopReconScopeChange {
 }
 
 model DiagnosticCase {
+  intelligenceReviews VehicleIntelligenceReview[]
   id                      String                             @id
   organizationId          String
   locationId              String
@@ -11771,6 +11783,8 @@ enum CollectionTaskLinkStatus {
 
 /// One per DealerCenter contract.
 model CollectionAccount {
+  portalInvitations CollectionsPortalInvitation[]
+  standaloneOpening CollectionContractOpening?
   id                      String                      @id @default(cuid())
   organizationId          String
   externalAccountId       String
@@ -11848,6 +11862,7 @@ model CollectionAccount {
   taskLinks               CollectionTaskLink[]
 
   @@unique([organizationId, externalAccountId])
+  @@unique([id, organizationId])
   @@index([organizationId, status])
   @@index([organizationId, daysPastDue])
   @@index([organizationId, nextActionAt])
@@ -12681,10 +12696,15 @@ model PaymentSchedule {
   approvedByUserId String?
   createdByUserId  String?
   createdAt        DateTime               @default(now())
+  /// Business date when this approved revision starts affecting the shadow schedule.
+  effectiveDate    DateTime?              @db.Date
+  /// Stable request identity for manual revisions; legacy revisions may not have one.
+  requestKey       String?
   contract         ServicingContract      @relation(fields: [contractId], references: [id], onDelete: Restrict)
   installments     ScheduledInstallment[]
 
   @@unique([contractId, version])
+  @@unique([contractId, requestKey])
   @@index([contractId, isCurrent])
 }
 
@@ -12875,4 +12895,223 @@ model AccountingShadowLine {
   cents          Int
   journal        AccountingShadowJournal @relation(fields: [organizationId, journalId], references: [organizationId, id], onDelete: Restrict, map: "AccountingShadowLine_journal_fkey")
   @@id([organizationId, journalId, position])
+}
+
+/// A separately confirmed signed agreement, deliberately excluded from the imported account portfolio.
+/// The signed terms, identity snapshot and original schedule are immutable; status/attachment are audited.
+enum CollectionContractOpeningStatus {
+  OPEN
+  ATTACHED
+  VOIDED
+}
+
+model CollectionContractOpening {
+  id                    String                          @id @default(cuid())
+  organizationId        String
+  customerId            String
+  vehicleId             String
+  reference             String
+  referenceKey          String
+  signedEvidence        String
+  accountType           CollectionAccountType
+  contractDate          DateTime                        @db.Date
+  identity              Json
+  terms                 Json
+  schedule              Json
+  schedulePolicy        Json
+  confirmationHash      String
+  status                CollectionContractOpeningStatus @default(OPEN)
+  createdByUserId       String
+  createdAt             DateTime                        @default(now())
+  attachedAccountId     String?                         @unique
+  attachedAt            DateTime?
+  attachedByUserId      String?
+  voidedAt              DateTime?
+  voidedByUserId        String?
+  voidReason            String?
+  organization          Organization                    @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  customer              Customer                        @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  vehicle               Vehicle                         @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
+  attachedAccount       CollectionAccount?              @relation(fields: [attachedAccountId], references: [id], onDelete: Restrict)
+
+  @@unique([organizationId, referenceKey])
+  @@index([organizationId, status, createdAt])
+  @@index([organizationId, vehicleId, status])
+  @@index([customerId])
+  @@index([vehicleId])
+}
+
+// Dedicated customer credentials; never stored in staff sessions or account-event JSON.
+enum CollectionsPortalInvitationState {
+  PENDING
+  CONSUMED
+  LOCKED
+  REVOKED
+  EXPIRED
+}
+
+model CollectionsPortalInvitation {
+  id                 String @id
+  organizationId     String
+  customerId         String
+  accountId          String
+  preparationId      String
+  contactFingerprint String
+  channel            String
+  tokenDigest        String? @unique
+  status             CollectionsPortalInvitationState @default(PENDING)
+  createdAt          DateTime
+  expiresAt          DateTime
+  consumedAt         DateTime?
+  revokedAt          DateTime?
+  issuedByUserId     String
+  customer           Customer @relation(fields: [customerId, organizationId], references: [id, organizationId], onDelete: Restrict)
+  account            CollectionAccount @relation(fields: [accountId, organizationId], references: [id, organizationId], onDelete: Restrict)
+  challenge          CollectionsPortalChallenge?
+  grant              CollectionsPortalGrant?
+
+  @@index([organizationId, accountId, customerId, createdAt], map: "CollectionsPortalInvitation_org_account_customer_created_idx")
+  @@index([status, expiresAt])
+}
+
+model CollectionsPortalChallenge {
+  invitationId String @id
+  keyId        String
+  codeDigest   String?
+  attempts     Int @default(0)
+  expiresAt    DateTime
+  consumedAt   DateTime?
+  invitation   CollectionsPortalInvitation @relation(fields: [invitationId], references: [id], onDelete: Cascade)
+}
+
+model CollectionsPortalGrant {
+  id           String @id
+  invitationId String @unique
+  createdAt    DateTime
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  invitation   CollectionsPortalInvitation @relation(fields: [invitationId], references: [id], onDelete: Cascade)
+  sessions     CollectionsPortalSession[]
+
+  @@index([expiresAt])
+}
+
+model CollectionsPortalSession {
+  id           String @id
+  grantId      String
+  tokenDigest  String? @unique
+  createdAt    DateTime
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  grant        CollectionsPortalGrant @relation(fields: [grantId], references: [id], onDelete: Cascade)
+
+  @@index([grantId])
+  @@index([expiresAt])
+}
+
+/// Organization-scoped migration review; never an authority to modify a ledger.
+model MigrationException {
+  id               String @id @default(cuid())
+  organizationId   String
+  sourceType       String
+  sourceId         String
+  sourceRow        Int @default(0)
+  kind             String
+  message          String
+  evidence         Json
+  status           String @default("OPEN")
+  version          Int @default(1)
+  resolution       String?
+  resolutionReason String?
+  resolvedByUserId String?
+  resolvedAt       DateTime?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  @@unique([organizationId, sourceType, sourceId, sourceRow, kind])
+  @@index([organizationId, status, createdAt])
+}
+
+/// Immutable version of a source-history review column mapping.
+model MigrationMappingVersion {
+  id             String @id @default(cuid())
+  organizationId String
+  profile        String
+  version        Int
+  columnMap      Json
+  reason         String
+  createdById    String
+  createdAt      DateTime @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  @@unique([organizationId, profile, version])
+  @@index([organizationId, profile, createdAt])
+}
+
+/// Durable staging jobs only; commit authority remains in each existing import service.
+model MigrationImportJob {
+  id              String @id @default(cuid())
+  organizationId  String
+  createdByUserId String
+  profileKey      String
+  fileName        String
+  fileHash        String
+  reportDate      String
+  status          String @default("QUEUED")
+  payload         Json?
+  summary         Json?
+  failureCode     String?
+  attempts        Int @default(0)
+  leaseToken      String?
+  leaseUntil      DateTime?
+  createdAt       DateTime @default(now())
+  stagedAt        DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  finishedAt      DateTime?
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  @@unique([organizationId, profileKey, fileHash, reportDate])
+  @@index([organizationId, status, createdAt])
+  @@index([status, leaseUntil, createdAt])
+}
+
+model VehicleIntelligenceReview {
+  id               String @id
+  organizationId   String
+  vehicleId        String
+  diagnosticCaseId String?
+  authorUserId     String
+  kind             String
+  status           String
+  reference        String
+  notes            String
+  source           String
+  snapshot         Json
+  createdAt        DateTime @default(now())
+  vehicle          Vehicle @relation(fields: [vehicleId, organizationId], references: [id, organizationId], onDelete: Restrict)
+  diagnosticCase   DiagnosticCase? @relation(fields: [diagnosticCaseId, organizationId], references: [id, organizationId], onDelete: Restrict)
+  author           User @relation(fields: [authorUserId], references: [id], onDelete: Restrict)
+  @@index([organizationId, vehicleId, createdAt], map: "VehicleIntelligenceReview_org_vehicle_created_idx")
+  @@index([organizationId, diagnosticCaseId, createdAt], map: "VehicleIntelligenceReview_org_case_created_idx")
+}
+model RepairActualCostReview {
+  id               String @id @default(cuid())
+  organizationId   String
+  repairOrderId    String
+  version          Int
+  basisFingerprint String
+  basis            Json
+  costs            Json
+  totalCents       Int
+  requestId        String
+  requestHash      String
+  authorUserId     String
+  createdAt        DateTime @default(now())
+  repairOrder      RepairOrder @relation(fields: [repairOrderId, organizationId], references: [id, organizationId], onDelete: Restrict)
+  author           User @relation(fields: [authorUserId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([repairOrderId, version])
+  @@unique([organizationId, requestId])
+  @@index([organizationId, repairOrderId, createdAt], map: "RepairActualCostReview_org_order_created_idx")
 }

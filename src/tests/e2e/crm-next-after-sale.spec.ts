@@ -117,7 +117,7 @@ test("Customer 360 routes a returning sale and labels only visible active financ
     await ready(card.getByText("Active BHPH account", { exact: true })).toHaveCount(0);
     expect(await db.dealDeskDraft.findUniqueOrThrow({ where: { id: saleId }, select: { status: true, revision: true, snapshot: true } })).toEqual(before);
     const defaultLease = await db.collectionAccount.findUniqueOrThrow({ where: { organizationId_externalAccountId: { organizationId, externalAccountId: "UNVERIFIED-" + customerId } } });
-    await page.goto("/collections/accounts/" + defaultLease.id + "?view=details");
+    await page.goto("/collections/accounts/" + defaultLease.id + "?view=details&sheet=account");
     const typeForm = page.locator("form").filter({ has: page.getByRole("button", { name: "Confirm or change type" }) });
     await ready(typeForm.locator('select[name="accountType"]')).toHaveValue("LEASE_TO_OWN");
     await typeForm.locator('input[name="reason"]').fill("Verified against the synthetic signed lease.");

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 
-import { BarChart3, House, Inbox, ListChecks, PhoneCall, Plug, Scale, Settings, Upload, Users, type LucideIcon } from "lucide-react";
+import { BarChart3, ReceiptText, Wallet, House, Inbox, Library, ListChecks, PhoneCall, Plug, Scale, Settings, Upload, Users, type LucideIcon } from "lucide-react";
 
 import { getCurrentUser } from "@/server/auth/current-user";
 
@@ -14,7 +14,10 @@ export const COLLECTIONS_SECTIONS = [
   { key: "queue", href: "/collections/queue", label: "Queue", ready: true, permission: "VIEW" },
   { key: "inbox", href: "/collections/inbox", label: "Inbox", ready: true, permission: "VIEW" },
   { key: "accounts", href: "/collections/accounts", label: "Accounts", ready: true, permission: "VIEW" },
-  { key: "dashboard", href: "/collections/dashboard", label: "Dashboard", ready: true, permission: "VIEW_DASHBOARD" },
+  { key: "payments", href: "/collections/payments", label: "Payments", ready: true, permission: "VIEW" },
+  { key: "servicing", href: "/collections/servicing", label: "Servicing", ready: true, permission: "VIEW" },
+  { key: "documents", href: "/collections/documents", label: "Documents", ready: true, permission: "EDIT_SETTINGS" },
+  { key: "dashboard", href: "/collections/dashboard", label: "Performance", ready: true, permission: "VIEW_DASHBOARD" },
   { key: "reconciliation", href: "/collections/reconciliation", label: "Reconciliation", ready: true, permission: "VIEW_DASHBOARD" },
   { key: "import", href: "/collections/import", label: "Import", ready: true, permission: "IMPORT" },
   { key: "playbook", href: "/collections/playbook", label: "Playbook", ready: true, permission: "EDIT_SETTINGS" },
@@ -25,23 +28,25 @@ export const COLLECTIONS_SECTIONS = [
 export type CollectionsSectionKey = (typeof COLLECTIONS_SECTIONS)[number]["key"];
 
 const SECTION_ICONS: Record<CollectionsSectionKey, LucideIcon> = {
-  home: House, queue: PhoneCall, inbox: Inbox, accounts: Users, dashboard: BarChart3, reconciliation: Scale, import: Upload, playbook: ListChecks, integrations: Plug, settings: Settings
+  home: House, queue: PhoneCall, inbox: Inbox, accounts: Users, payments: ReceiptText, servicing: Wallet, documents: Library, dashboard: BarChart3, reconciliation: Scale, import: Upload, playbook: ListChecks, integrations: Plug, settings: Settings
 };
 
 /** Shared page frame: title, Collections menu, and a REVIEW-mode reminder. */
-export async function CollectionsFrame({ section, title, description, actions, children }: {
+export async function CollectionsFrame({ section, title, description, actions, children, compact = false, embeddedHeader = false }: {
   section: CollectionsSectionKey;
   title: string;
   description?: string;
   actions?: ReactNode;
   children: ReactNode;
+  compact?: boolean;
+  embeddedHeader?: boolean;
 }) {
   const mode = resolveCollectionsMode();
   // Only show menu links this person can open.
   const user = await getCurrentUser();
   const sections = COLLECTIONS_SECTIONS.filter(item => item.key === "queue" ? user?.isActive : hasCollectionsPermission(user, item.permission));
   return (
-    <div className={styles.page} data-collections-page="">
+    <div className={`${styles.page}${compact ? ` ${styles.commandFrame}` : ""}`} data-collections-page="">
       <div className={styles.moduleBar}>
         <nav aria-label="Collections" className={styles.moduleNav}>
           <ul>
@@ -55,16 +60,16 @@ export async function CollectionsFrame({ section, title, description, actions, c
             })}
           </ul>
         </nav>
-        {mode === "REVIEW" && hasCollectionsPermission(user, "VIEW") ? <span className={styles.modePill} role="note" title="Only admins can open the full Collections workspace in Review mode. Customer messages are never sent in this mode.">Review mode · dry run</span> : null}
+        {mode === "REVIEW" && hasCollectionsPermission(user, "VIEW") ? <span className={styles.modePill} role="note">Manager review</span> : null}
       </div>
-      <header className={styles.pageHeader}>
+      {!embeddedHeader && <header className={styles.pageHeader}>
         <div>
-          <p className={styles.eyebrow}>Collections</p>
+          {!compact && <p className={styles.eyebrow}>Collections</p>}
           <h1>{title}</h1>
           {description ? <p className={styles.pageDescription}>{description}</p> : null}
         </div>
         {actions ? <div className={styles.actions}>{actions}</div> : null}
-      </header>
+      </header>}
       {children}
     </div>
   );

@@ -1,0 +1,76 @@
+import { describe,it,expect } from "vitest";
+import { prisma } from "@/server/db/client";
+import { getAccountPerformance,getPortfolioPerformance,getPerformanceAgingDetail,getPerformanceScheduleTotals,savePerformanceTarget } from "@/features/collections/server/performance-service";
+import { previewCollectionsImport,commitCollectionsImport } from "@/features/collections/server/import-service";
+import { promiseAction } from "@/features/collections/server/promise-service";
+import { addDays,chicagoToday,dateOnly } from "@/features/collections/domain/money-dates";
+import { createCollectionsTestOrg,fixtureBytes,RUN_COLLECTIONS_DB } from "./collections-helpers";
+
+describe.skipIf(!RUN_COLLECTIONS_DB)("performance workspace isolation",()=>{
+  it("aggregates a native original schedule without counting gross cash or inaccessible accounts",async()=>{
+    const ctx=await createCollectionsTestOrg(),today=chicagoToday(),first=addDays(today,-7),start=addDays(today,-14);
+    const a=await prisma.collectionAccount.create({data:{organizationId:ctx.organizationId,externalAccountId:"NATIVE-TEST",buyerNameRaw:"Synthetic native",contractDate:dateOnly(start)}});
+    const c=await prisma.servicingContract.create({data:{organizationId:ctx.organizationId,accountId:a.id,accountType:"LEASE_TO_OWN",source:"DEAL",calcMethod:"FIXED_PAYMENT",amountFinancedCents:30000,totalOfPaymentsCents:30000,paymentAmountCents:10000,frequency:"WEEKLY",numberOfPayments:3,contractDate:dateOnly(start),firstDueDate:dateOnly(first),schedules:{create:{organizationId:ctx.organizationId,version:1,reason:"Synthetic original",installments:{create:[{number:1,dueDate:dateOnly(first),amountCents:10000},{number:2,dueDate:dateOnly(today),amountCents:10000},{number:3,dueDate:dateOnly(addDays(today,7)),amountCents:10000}]}}}}});
+    await prisma.ledgerTransaction.create({data:{organizationId:ctx.organizationId,contractId:c.id,accountId:a.id,type:"PAYMENT",source:"CASH_DRAWER",amountCents:10000,effectiveDate:dateOnly(first),referenceNumber:"SYN-"+ctx.suffix}});
+    const q={period:"custom",from:first,to:today};
+    const annual=await getPerformanceScheduleTotals(ctx.owner,q);
+    expect(annual).toMatchObject({eligible:1,scheduledCents:20000,satisfiedCents:10000,due:2,onTime:1,satisfactionRate:50});
+    const individual=await getAccountPerformance(ctx.owner,a.id,q);
+    expect(individual.timing).toMatchObject({due:annual.due,scheduledCents:annual.scheduledCents,satisfiedCents:annual.satisfiedCents,onTime:annual.onTime});
+    expect(individual.receipts.receivedCents).toBe(0);
+    const lifetime=await getAccountPerformance(ctx.owner,a.id,{period:"lifetime"});
+    expect(lifetime.timing?.installments).toEqual(individual.timing?.installments);
+    expect(lifetime.lifetime).toBe(true);
+    const outsider=await createCollectionsTestOrg();
+    expect((await getPerformanceScheduleTotals(outsider.owner,q)).eligible).toBe(0);
+  },30000);
+  it("separates receipts from imported balances and restricts access and targets",async()=>{
+    const ctx=await createCollectionsTestOrg(),today=chicagoToday();
+    const preview=await previewCollectionsImport(ctx.owner,{fileName:"active.csv",bytes:fixtureBytes("active-accounts.sample.csv"),asOfDate:today});
+    await commitCollectionsImport(ctx.owner,preview.runId);
+    const account=await prisma.collectionAccount.findFirstOrThrow({where:{organizationId:ctx.organizationId,externalAccountId:"FAKE-1003"}});
+    const q={period:"custom",from:today,to:today};
+    await promiseAction(ctx.owner,account.id,{action:"REPORT_PAYMENT",amount:"100",paymentMethod:"CASH",received:true,requestId:crypto.randomUUID(),paidDate:today});
+    await prisma.extensionRequest.create({data:{organizationId:ctx.organizationId,accountId:account.id,type:"DEFERRAL",requestedTerms:"Synthetic request",reason:"Synthetic test",eligible:true,eligibilityNotes:[],requestedByUserId:ctx.owner.id}});
+    const a=await getAccountPerformance(ctx.owner,account.id,q);
+    expect(a.arrangements).toEqual([{type:"DEFERRAL",status:"REQUESTED",count:1}]);
+    expect(a.timing).toBeNull();
+    expect(a.source).not.toBeNull();
+    expect(a.receipts).toMatchObject({receivedCents:10000,pendingCents:10000,appliedCents:0});
+    const p=await getPortfolioPerformance(ctx.owner,q,true);
+    expect(p.receipts).toMatchObject({receivedCents:10000});
+    expect(p.source?.covered).toBeGreaterThan(0);
+    expect(p.source?.aging.bands.reduce((n,b)=>n+b.count,0)).toBe(p.source?.covered);
+    const band=p.source!.aging.bands.find(b=>b.count>0)!;
+    const detail=await getPerformanceAgingDetail(ctx.owner,{...q,aging:band.key,runId:p.source!.id});
+    expect(detail.count).toBe(band.count);
+    expect(detail.rows.length).toBe(Math.min(30,band.count));
+    expect(p.source?.aging.detailedBands.reduce((n,b)=>n+b.count,0)).toBe(p.source?.covered);
+    for(const fine of p.source!.aging.detailedBands.filter(b=>b.key!=="unknown")){
+      const rows=await getPerformanceAgingDetail(ctx.owner,{...q,aging:fine.key,runId:p.source!.id});
+      expect(rows.count).toBe(fine.count);
+    }
+    expect((await getAccountPerformance(ctx.owner,account.id,{period:"lifetime"})).receipts.receivedCents).toBe(10000);
+    expect((await getPerformanceScheduleTotals(ctx.owner,q)).eligible).toBe(0);
+    const values={...q,receivedCents:50000,promisePercent:80,contactPercent:75,previousId:null};
+    const t=await savePerformanceTarget(ctx.owner,values);
+    expect(await savePerformanceTarget(ctx.owner,values)).toEqual(t);
+    await expect(savePerformanceTarget(ctx.owner,{...values,receivedCents:60000})).rejects.toThrow(/Targets changed/);
+    expect((await getPortfolioPerformance(ctx.owner,q)).targets?.id).toBe(t.id);
+    const outsider=await createCollectionsTestOrg();
+    await expect(getAccountPerformance(outsider.owner,account.id,q)).rejects.toThrow();
+    await expect(getAccountPerformance(outsider.owner,account.id,{period:"lifetime"})).rejects.toThrow();
+    await expect(getPerformanceAgingDetail(outsider.owner,{...q,aging:band.key,runId:p.source!.id})).rejects.toThrow();
+    expect((await getPortfolioPerformance(outsider.owner,q,true)).receipts?.receivedCents).toBe(0);
+    const collector={...ctx.owner,id:ctx.owner.id+"-c",name:"Test Collector",email:ctx.owner.id+"-c@example.test",roles:["Collections"]};
+    await prisma.user.create({data:{id:collector.id,name:collector.name,email:collector.email,passwordHash:"isolated-test-only"}});
+    await prisma.userLocationAccess.create({data:{userId:collector.id,locationId:ctx.locationId,validFrom:new Date("2020-01-01")}});
+    await prisma.collectionsSetting.upsert({where:{organizationId:ctx.organizationId},update:{values:{collectorVisibility:"ASSIGNED_ONLY"}},create:{organizationId:ctx.organizationId,values:{collectorVisibility:"ASSIGNED_ONLY"}}});
+    process.env.COLLECTIONS_MODULE="LIVE";
+    await expect(getAccountPerformance(collector,account.id,q)).rejects.toThrow();
+    await expect(savePerformanceTarget(collector,values)).rejects.toThrow();
+    expect((await getPortfolioPerformance(collector,q,true)).receipts?.receivedCents).toBe(0);
+    await prisma.collectionAccount.update({where:{id:account.id},data:{assignedCollectorUserId:collector.id}});
+    expect((await getAccountPerformance(collector,account.id,q)).receipts.receivedCents).toBe(10000);
+  },60000);
+});

@@ -1,14 +1,14 @@
-import { formatDay } from "@/features/collections/domain/account-ref";
 import { notFound } from "next/navigation";
 
 import { CollectionsError } from "@/features/collections/config/permissions";
-import { QUEUE_TABS, type QueueTab } from "@/features/collections/domain/queue";
+import { queueAccountNavigation, queueContextFromAccount } from "@/features/collections/domain/queue-navigation";
+import { commandReportReturn } from "@/features/collections/domain/command-navigation";
 import { getAccountDetail, getQueue } from "@/features/collections/server/account-service";
 import { getAccountLedger } from "@/features/collections/server/ledger-service";
 import { requireCollectionsPage } from "@/features/collections/server/page-gate";
 import { getAccountUpgrades } from "@/features/collections/server/upgrades-service";
 import { AccountShell } from "@/features/collections/ui/account-shell";
-import { ACCOUNT_VIEWS, type AccountView } from "@/features/collections/ui/account-views";
+import { ACCOUNT_VIEWS, paymentSheetFrom, type AccountView } from "@/features/collections/ui/account-views";
 import { CollectionsFrame } from "@/features/collections/ui/collections-frame";
 
 type Props = { params: Promise<{ accountId: string }>; searchParams?: Promise<Record<string, string | string[] | undefined>> };
@@ -25,24 +25,26 @@ export default async function CollectionsAccountPage({ params, searchParams }: P
   const user = await requireCollectionsPage("VIEW");
   const { accountId } = await params;
   const query = (await searchParams) ?? {};
-  const fromRaw = typeof query.from === "string" ? query.from : "PAST_DUE";
-  const from: QueueTab = QUEUE_TABS.some(t => t.key === fromRaw) ? (fromRaw as QueueTab) : "PAST_DUE";
+  const context = queueContextFromAccount(query);
+  const reportReturn = commandReportReturn(query.reportReturn);
   let detail, upgrades, ledger, queue;
   try {
-    [detail, upgrades, ledger, queue] = await Promise.all([getAccountDetail(user, accountId), getAccountUpgrades(user, accountId), getAccountLedger(user, accountId), getQueue(user, { tab: from })]);
+    [detail, upgrades, ledger, queue] = await Promise.all([getAccountDetail(user, accountId), getAccountUpgrades(user, accountId), getAccountLedger(user, accountId), reportReturn ? Promise.resolve(null) : getQueue(user, context)]);
   } catch (error) {
     if (error instanceof CollectionsError && error.status === 404) notFound();
     throw error;
   }
-  const index = queue.orderIds.indexOf(accountId);
-  const nav = {
-    from, total: queue.orderIds.length, position: index >= 0 ? index + 1 : null,
-    prevId: index > 0 ? queue.orderIds[index - 1] : null, nextId: index >= 0 && index < queue.orderIds.length - 1 ? queue.orderIds[index + 1] : null
-  };
+  const nav = reportReturn || !queue
+    ? { position: null, total: 0, backHref: reportReturn ?? "/collections", backLabel: "Back to report", prevHref: null, nextHref: null, scoped: false }
+    : (() => {
+      const links = queueAccountNavigation(context, queue.orderIds, accountId, queue.pageSize, queue.page);
+      const scoped = typeof query.queue === "string";
+      return { ...links, scoped, continuation: scoped ? { queue: links.backHref.split("?")[1], candidateId: links.position ? queue.orderIds[links.position] ?? null : null } : undefined };
+    })();
   const log = typeof query.log === "string" ? (query.log === "1" ? "CALL_OUT" : query.log) : "";
   return (
-    <CollectionsFrame section="accounts" title={detail.customer?.displayName ?? detail.account.buyerNameRaw} description={`${detail.account.vehicleDescriptionRaw ?? "Vehicle not listed"}${detail.snapshot?.asOfDate ? ` · DealerCenter data as of ${formatDay(detail.snapshot.asOfDate)}` : ""}`}>
-      <AccountShell d={detail} u={upgrades} l={ledger} initialView={viewFrom(query)} initialLog={log} nav={nav} />
+    <CollectionsFrame compact embeddedHeader section="accounts" title={detail.customer?.displayName ?? detail.account.buyerNameRaw}>
+      <AccountShell key={accountId} d={detail} u={upgrades} l={ledger} initialView={viewFrom(query)} initialLog={log} initialPaymentSheet={paymentSheetFrom(query.sheet)} initialSectionSheet={typeof query.sheet === "string" ? query.sheet : undefined} nav={nav} />
     </CollectionsFrame>
   );
 }

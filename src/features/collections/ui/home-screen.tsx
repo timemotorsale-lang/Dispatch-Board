@@ -17,9 +17,11 @@ function time(value: string) {
 
 export function HomeScreen({ h }: { h: Home }) {
   const maxBucket = Math.max(1, ...h.buckets.map(b => b.count));
+  const noData = !h.dataAsOf;
+  const importedCount = (n: number) => noData && n === 0 ? "—" : n;
   return (
     <>
-
+      {noData && <p role="status" className={styles.muted}>No committed account import. Portfolio balances and past-due counts are not yet verified.</p>}
       <ul className={styles.checklist} aria-label="Today's checklist">
         {h.checklist.map(c => {
           const Icon = c.state === "done" ? CircleCheck : c.state === "problem" ? CircleAlert : Clock;
@@ -29,12 +31,16 @@ export function HomeScreen({ h }: { h: Home }) {
       </ul>
 
       <div className={styles.kpis}>
-        <Link className={`${styles.kpi} ${styles.kpiDanger}`} href="/collections/queue"><strong>{h.toCall}</strong><span>To call today</span></Link>
+        <Link className={`${styles.kpi} ${styles.kpiDanger}`} href="/collections/queue"><strong>{importedCount(h.toCall)}</strong><span>To call today</span></Link>
         <Link className={`${styles.kpi} ${styles.kpiWarn}`} href="/collections/queue?tab=PROMISES_TODAY"><strong>{h.summary.promisesDueToday}</strong><span>Promises due today</span></Link>
-        <Link className={`${styles.kpi} ${styles.kpiAccent}`} href="/collections/queue?tab=PAST_DUE"><strong>{formatCents(h.summary.pastDueCents)}</strong><span>Past due · {h.summary.pastDueAccounts} accounts</span></Link>
+        <Link className={`${styles.kpi} ${styles.kpiAccent}`} href="/collections/queue?tab=PAST_DUE"><strong>{noData && !h.summary.pastDueAccounts ? "—" : formatCents(h.summary.pastDueCents)}</strong><span>Past due · {importedCount(h.summary.pastDueAccounts)} accounts</span></Link>
         <div className={`${styles.kpi} ${styles.kpiGood}`}><strong>{h.keepRatePercent === null ? "—" : `${h.keepRatePercent}%`}</strong><span>Promises kept · last 30 days</span></div>
       </div>
 
+      <div className={styles.actions} style={{ marginBottom: 12 }}>
+        <Link className={styles.button} href="/collections/queue?tab=ALL&dateField=followup&when=today">Follow-ups today ({h.followUpsToday})</Link>
+        <Link className={styles.button} href="/collections/queue?tab=ALL&dateField=followup&when=before_today">Overdue follow-ups ({h.followUpsOverdue})</Link>
+      </div>
       <div className={styles.homeGrid}>
         <section className={styles.card2} aria-labelledby="callfirst-h">
           <div className={styles.cardHead}><h2 id="callfirst-h"><PhoneCall size={17} aria-hidden="true" />Call first</h2><Link href="/collections/queue">Open call list</Link></div>
@@ -45,7 +51,7 @@ export function HomeScreen({ h }: { h: Home }) {
                 <span className={`${styles.chip} ${r.daysPastDue >= 30 ? styles.chipDanger : styles.chipWarn}`}>{r.daysPastDue} days</span>
                 <span style={{ fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{formatCents(r.amountDueCents)}</span>
               </Link>
-            )) : <p className={styles.empty}>No one is past due. Nice work.</p>}
+            )) : <p className={styles.empty}>{noData ? "Import and confirm the account report to populate this list." : "No past-due accounts in your call queue."}</p>}
           </div>
         </section>
 
@@ -85,7 +91,7 @@ export function HomeScreen({ h }: { h: Home }) {
               <div key={b.bucket} className={styles.bucketRow}>
                 <span>{b.label}</span>
                 <div className={styles.bucketTrack} aria-hidden="true"><div className={styles.bucketFill} style={{ width: `${(b.count / maxBucket) * 100}%`, background: BUCKET_COLORS[b.bucket] }} /></div>
-                <span style={{ textAlign: "right", fontWeight: 700 }}>{b.count}</span>
+                <span style={{ textAlign: "right", fontWeight: 700 }}>{importedCount(b.count)}</span>
               </div>
             ))}
           </div>
@@ -104,8 +110,8 @@ export function HomeActions({ h }: { h: Home }): ReactNode {
   const startHref = h.firstAccountId ? `/collections/accounts/${h.firstAccountId}?from=PAST_DUE` : "/collections/queue";
   return (
     <>
-      <Link className={`${styles.button} ${styles.primary}`} href={startHref}><Play size={16} aria-hidden="true" />Start calling ({h.toCall})</Link>
-      <Link className={styles.button} href="/collections/import"><Upload size={16} aria-hidden="true" />Import</Link>
+      <Link className={`${styles.button} ${styles.primary}`} href={startHref}><Play size={16} aria-hidden="true" />Start calling ({!h.dataAsOf && !h.toCall ? "—" : h.toCall})</Link>
+      {h.links.some(l => l.href === "/collections/import") && <Link className={styles.button} href="/collections/import"><Upload size={16} aria-hidden="true" />Import</Link>}
     </>
   );
 }

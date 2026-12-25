@@ -1,5 +1,5 @@
 import { Prisma } from "@prisma/client";
-import { runCompactPartsEntry, type CompactPartsEntryInput, type CompactPartsEntryModel, type CompactPartsEntryProgress } from "@/lib/compact-parts-entry";
+import { runCompactPartsEntry, type CompactPartsEntryInput, type CompactPartsEntryModel } from "@/lib/compact-parts-entry";
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { prisma } from "@/server/db/client";
@@ -7,7 +7,7 @@ import { createEnterpriseCommandRepository } from "@/server/enterprise-command/r
 import { evaluateVehicleCapability, type VehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
 import { createPart, createRepairPartDemand } from "@/server/parts-ledger/service";
 import { executeServiceClosePartsCommand } from "@/server/service-close-parts/service";
-import { PartsQuoteError, quotePurchaseNumber, quotePurchaseState, readPartsQuote, readQuotePurchaseDate } from "./domain";
+import { PartsQuoteError, quotePurchaseNumber, quotePurchaseState, readPartsQuote, readQuotePurchaseDate, readQuoteCheckoutMetadata, readQuoteDemandId, validateQuoteNeed, writeQuoteCheckoutMetadata } from "./domain";
 
 const organizationId = INITIAL_ORGANIZATION.id;
 
@@ -32,31 +32,50 @@ const purchaseWhere = (repairOrderId: string): Prisma.PartPurchaseOrderWhereInpu
 
 export async function getRepairPartsQuotes(actor: AuthenticatedUser | null, repairOrderId: string) {
   const { order, canWrite } = await access(actor, repairOrderId);
-  const quotes = await prisma.repairPartQuote.findMany({ where: { repairOrderId }, orderBy: [{ createdAt: "desc" }, { id: "desc" }] });
+  const [quotes, needs] = await Promise.all([
+    prisma.repairPartQuote.findMany({ where: { repairOrderId }, orderBy: [{ createdAt: "desc" }, { id: "desc" }] }),
+    prisma.repairPartDemand.findMany({ where: { organizationId, repairOrderId, status: { in: ["OPEN", "PARTIALLY_RESERVED"] } },
+      select: { id: true, status: true, quantityRequired: true, quantityReserved: true, notes: true, part: { select: { description: true, partNumber: true } } },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }] }),
+  ]);
   const orders = quotes.length ? await prisma.partPurchaseOrder.findMany({
     where: { ...purchaseWhere(repairOrderId), purchaseOrderNumber: { in: quotes.map(quote => quotePurchaseNumber(quote.id)) } },
     select: { purchaseOrderNumber: true, status: true },
   }) : [];
   const purchases = new Map(orders.map(purchase => [purchase.purchaseOrderNumber, purchase.status]));
   return {
-    order, canWrite, quotes: quotes.map(quote => ({
-      id: quote.id, part: quote.part, partNumber: quote.partNumber, supplier: quote.supplier, supplierPhone: quote.supplierPhone,
-      supplierContact: quote.supplierContact, supplierLink: quote.supplierLink, quantity: quote.quantity,
-      unitPriceCents: quote.unitPriceCents, reference: quote.reference, createdAt: quote.createdAt.toISOString(),
-      state: quotePurchaseState(purchases.get(quotePurchaseNumber(quote.id)), Boolean(quote.checkoutProgress)),
-    })),
+    order, canWrite, needs: needs.map(need => ({ id: need.id, part: need.part.description, partNumber: need.part.partNumber,
+      quantity: need.quantityRequired, remaining: Math.max(0, need.quantityRequired - need.quantityReserved), status: need.status, note: need.notes })), quotes: quotes.map(quote => {
+      const metadata = readQuoteCheckoutMetadata(quote.checkoutProgress);
+      return {
+        id: quote.id, part: quote.part, partNumber: quote.partNumber, supplier: quote.supplier, supplierPhone: quote.supplierPhone,
+        supplierContact: quote.supplierContact, supplierLink: quote.supplierLink, quantity: quote.quantity,
+        unitPriceCents: quote.unitPriceCents, reference: quote.reference, createdAt: quote.createdAt.toISOString(),
+        demandId: metadata.demandId, state: quotePurchaseState(purchases.get(quotePurchaseNumber(quote.id)), Boolean(metadata.progress)),
+      };
+    }),
   };
 }
 
 export async function saveRepairPartsQuote(actor: AuthenticatedUser | null, repairOrderId: string, raw: Record<string, unknown>) {
   const context = await access(actor, repairOrderId, true);
   const data = readPartsQuote(raw);
-  const { count } = await prisma.repairPartQuote.createMany({ data: { ...data, repairOrderId, createdByUserId: context.actor.id }, skipDuplicates: true });
-  if (!count) {
-    const existing = await prisma.repairPartQuote.findFirst({ where: { id: data.id, repairOrderId, createdByUserId: context.actor.id } });
-    if (!existing || Object.entries(data).some(([key, value]) => existing[key as keyof typeof data] !== value)) {
+  const demandId = readQuoteDemandId(raw.demandId);
+  const existingWhere = { id: data.id, repairOrderId, createdByUserId: context.actor.id };
+  const assertSame = (existing: Awaited<ReturnType<typeof prisma.repairPartQuote.findFirst>>) => {
+    if (!existing || Object.entries(data).some(([key, value]) => existing[key as keyof typeof data] !== value) || readQuoteCheckoutMetadata(existing.checkoutProgress).demandId !== demandId) {
       throw new PartsQuoteError("This quote request was already used. Reload the workbook and review the saved quotes.", 409);
     }
+  };
+  if (demandId) {
+    const existing = await prisma.repairPartQuote.findFirst({ where: existingWhere });
+    if (existing) { assertSame(existing); return; }
+    const need = await prisma.repairPartDemand.findFirst({ where: { id: demandId, repairOrderId, organizationId }, select: { status: true, quantityReserved: true, quantityRequired: true, part: { select: { description: true, status: true } } } });
+    validateQuoteNeed(need && { status: need.status, quantityRemaining: need.quantityRequired - need.quantityReserved, part: need.part.description, partStatus: need.part.status }, data);
+  }
+  const { count } = await prisma.repairPartQuote.createMany({ data: { ...data, repairOrderId, createdByUserId: context.actor.id, ...(demandId ? { checkoutProgress: writeQuoteCheckoutMetadata(demandId, null) as Prisma.InputJsonValue } : {}) }, skipDuplicates: true });
+  if (!count) {
+    assertSame(await prisma.repairPartQuote.findFirst({ where: existingWhere }));
   }
 }
 
@@ -105,14 +124,19 @@ export async function checkoutRepairPartsQuote(actor: AuthenticatedUser | null, 
     if (recorded) return { message: quotePurchaseState(recorded.status, false) + ". View the existing order in Parts Operations." };
 
     const model = await checkoutModel(order);
-    const progress = quote.checkoutProgress as CompactPartsEntryProgress | null;
+    const { demandId, progress } = readQuoteCheckoutMetadata(quote.checkoutProgress);
+    const need = demandId ? model.demands?.find(item => item.id === demandId) : undefined;
+    if (demandId && !progress) {
+      const part = model.catalog.find(item => item.id === need?.partId);
+      validateQuoteNeed(need && part ? { status: need.status, quantityRemaining: need.quantityRequired - need.quantityReserved, part: part.description ?? "", partStatus: part.status ?? "" } : null, quote);
+    }
     // Match the regular Parts Operations entry. Resuming never changes the
     // supplier, price, part, or purchase date from the original submission.
     const input: CompactPartsEntryInput = progress?.input ?? {
       mode: "PURCHASED", repairOrderId, locationId: order.locationId, description: quote.part,
       quantity: quote.quantity, partNumber: quote.partNumber ?? undefined, vendorName: quote.supplier,
       unitPriceCents: quote.unitPriceCents, purchasedAt: readQuotePurchaseDate(purchasedOn),
-      repairJobId: model.repairJobs?.length === 1 ? model.repairJobs[0].id : undefined,
+      ...(demandId && need ? { partId: need.partId, demandId, repairJobId: need.repairJobId ?? undefined } : { repairJobId: model.repairJobs?.length === 1 ? model.repairJobs[0].id : undefined }),
       note: `Record a staff-confirmed purchase from quote ${quote.id}.`,
     };
 
@@ -120,7 +144,7 @@ export async function checkoutRepairPartsQuote(actor: AuthenticatedUser | null, 
       progress: progress ?? { input, submissionId: quote.id, startedAt: new Date().toISOString(), steps: {} },
       onProgress: async checkpoint => {
         if (progress || Object.keys(checkpoint.steps).length) {
-          await prisma.repairPartQuote.update({ where: { id: quote.id }, data: { checkoutProgress: checkpoint as unknown as Prisma.InputJsonValue } });
+          await prisma.repairPartQuote.update({ where: { id: quote.id }, data: { checkoutProgress: writeQuoteCheckoutMetadata(demandId, checkpoint) as unknown as Prisma.InputJsonValue } });
         }
       },
       request: async (path, body) => {

@@ -27,11 +27,13 @@ import { VehicleWorkToolkit } from "./vehicle-work-actions";
 import type { VehicleWorkActions } from "@/lib/repair-resume";
 import { repairResumeHref } from "@/lib/repair-resume";
 import { useRouter, useSearchParams } from "next/navigation";
-import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { VehicleDecode } from "@/server/vehicle-identification/nhtsa";
 import type { NhtsaSafetyIntelligence } from "@/server/vehicle-identification/nhtsa-safety";
 
+import { IntelligenceReviewPanel } from "./nhtsa-intelligence-review-panel";
+import { NhtsaComplaintPatterns, NhtsaPublicCatalogPanel, NhtsaSourceLabel, sourceCount } from "./nhtsa-intelligence-panel";
 import styles from "./vehicle-360-workspace.module.css";
 
 type RecordItem = Record<string, unknown>;
@@ -39,7 +41,7 @@ type TimelineItem = { id: string; occurredAt: string; source: string; type: stri
 type GraphNode = { id: string; type: string; label: string; href: string | null; status: string | null };
 type GraphEdge = { id: string; from: string; to: string; type: string; label: string };
 type EvidenceItem = { id: string; category: string; relationship: string; subjectType: string; subjectId: string; createdAt: string; evidenceObjectId: string; downloadUrl: string | null; evidenceObject: { id: string; fileName: string; contentType: string; byteSize: number; checksumSha256: string; malwareStatus: string; accessLevel: string; retentionUntil: string; legalHold: boolean; status: string; version: number; createdAt: string; uploadedByUser: { id: string; name: string } } };
-type SpecificationView = { available: boolean; addMode: string | null; canonical: RecordItem; canonicalOrigins: RecordItem; decodedAt: string | null; fieldOrigins: RecordItem; mappingVersion: number | null; provider: string | null; specifications: RecordItem; warnings: string[] };
+type SpecificationView = { available: boolean; addMode: string | null; canonical: RecordItem; canonicalOrigins: RecordItem; decodedAt: string | null; fieldOrigins: RecordItem; lastReconciliation?: RecordItem; mappingVersion: number | null; provider: string | null; specifications: RecordItem; warnings: string[] };
 export type Vehicle360View = {
   summary: { vehicle: { id: string; vehicleNumber: string; vin: string | null; vinState: string; stockNumber: string | null; year: number | null; make: string | null; model: string | null; color: string | null; licensePlate: string | null; licensePlateState: string | null; status: string; version: number }; owner: RecordItem | null; location: { id: string; name: string } | null; stage: string; operatingState: string; nextAction: string | null; targetAt: string | null; latestOdometer: RecordItem | null; risks: string[] };
   timeline: TimelineItem[];
@@ -69,8 +71,9 @@ const requiredWalkaroundAngles = walkaroundAngles.filter(angle => angle.code !==
 
 const specificationGroups = [
   { title: "Identity and configuration", fields: ["trim", "series", "bodyClass", "vehicleType", "doors", "cabType"] },
-  { title: "Powertrain and energy", fields: ["engineConfiguration", "engineCylinders", "displacementLiters", "transmissionStyle", "driveType", "fuelTypePrimary", "fuelTypeSecondary"] },
-  { title: "Capacity and manufacturing", fields: ["gvwr", "manufacturer", "plantCountry"] },
+  { title: "Powertrain and energy", fields: ["engineConfiguration", "engineCylinders", "displacementLiters", "engineModel", "horsepower", "transmissionStyle", "transmissionSpeeds", "driveType", "fuelTypePrimary", "fuelTypeSecondary", "electrificationLevel", "batteryKWh", "batteryType", "batteryVoltage"] },
+  { title: "Capacity and manufacturing", fields: ["gvwr", "manufacturer", "plantCountry", "plantCity", "plantState", "wheelBaseShortIN", "wheelBaseLongIN", "curbWeightLB", "seats", "seatRows"] },
+  { title: "Safety equipment (manufacturer-reported)", fields: ["abs", "electronicStabilityControl", "brakeSystemType", "airbagsFront", "airbagsSide", "airbagsCurtain", "adaptiveCruiseControl", "blindSpotMonitoring", "forwardCollisionWarning", "laneDepartureWarning", "laneKeepSystem", "pedestrianAutomaticEmergencyBraking", "parkAssist", "rearVisibilitySystem"] },
   { title: "Intake observations", fields: ["runningStatus", "drivableStatus", "arrivalMethod", "keyCount", "warningLights", "existingDamage", "detailedNotes"] },
 ] as const;
 
@@ -115,10 +118,26 @@ function OperationalBadge({ children, tone = "neutral" }: { children: ReactNode;
   return <span className={`${styles.badge} ${styles[tone]}`}>{children}</span>;
 }
 
-function SpecificationFacts({ fields, view }: { fields: readonly string[]; view: SpecificationView }) {
-  const visible = fields.filter(field => present(view.specifications[field]));
-  if (!visible.length) return <AccessEmpty allowed labelText="Specification details" />;
-  return <dl className={styles.factList}>{visible.map(field => <div key={field}><dt>{sentence(field)}</dt><dd>{rawLabel(view.specifications[field])}</dd><small>{sourceLabel(view.fieldOrigins[field])}</small></div>)}</dl>;
+function specificationLabel(field: string) {
+  const labels: Record<string, string> = { vin: "VIN", gvwr: "GVWR", abs: "ABS", batteryKWh: "Battery (kWh)", displacementLiters: "Displacement (L)", wheelBaseShortIN: "Short wheelbase (in)", wheelBaseLongIN: "Long wheelbase (in)", curbWeightLB: "Curb weight (lb)" };
+  return labels[field] ?? sentence(field.replace(/([a-z0-9])([A-Z])/g, "$1 $2"));
+}
+
+function SpecificationFacts({ fields, values, origins, showExceptions = false }: { fields: readonly string[]; values: RecordItem; origins: RecordItem; showExceptions?: boolean }) {
+  const visible = fields.filter(field => present(values[field]));
+  if (!visible.length) return <p className={styles.specificationEmpty}>Not reported</p>;
+  return <dl className={`${styles.factList} ${styles.compactFacts}`}>{visible.map(field => {
+    const origin = nested(origins, field);
+    return <div key={field}><dt>{specificationLabel(field)}</dt><dd>{rawLabel(values[field])}{showExceptions && !!origin.source && origin.source !== "NHTSA_VPIC" ? <small>{sourceLabel(origin)}</small> : null}</dd></div>;
+  })}</dl>;
+}
+
+function SpecificationOrigins({ fields, values, origins }: { fields: readonly string[]; values: RecordItem; origins: RecordItem }) {
+  return <dl className={`${styles.factList} ${styles.compactFacts}`}>{fields.filter(field => present(values[field])).map(field => {
+    const origin = nested(origins, field);
+    const timestamp = origin.confirmedAt ?? origin.retrievedAt;
+    return <div key={field}><dt>{specificationLabel(field)}</dt><dd>{sourceLabel(origin)}{timestamp ? <small>{dateTime(timestamp)}</small> : null}</dd></div>;
+  })}</dl>;
 }
 
 function GenericCards({ items, kind }: { items: RecordItem[]; kind: string }) {
@@ -130,30 +149,49 @@ function SectionHeading({ eyebrow, title, detail, action }: { eyebrow: string; t
   return <header className={styles.sectionHeading}><div><small>{eyebrow}</small><h2>{title}</h2>{detail ? <p>{detail}</p> : null}</div>{action}</header>;
 }
 
-function VehicleSpecifications({ view }: { view: SpecificationView }) {
+function VehicleSpecifications({ view, vehicle }: { view: SpecificationView; vehicle: Vehicle360View["summary"]["vehicle"] }) {
   const canonicalFields = ["vin", "year", "make", "model", "color", "licensePlate", "licensePlateState"].filter(field => present(view.canonical[field]));
-  return <div className={styles.sectionStack}>
-    <section className={styles.panel}><SectionHeading eyebrow="Canonical vehicle data" title="Specifications and source history" detail="Canonical identity and decoded specifications remain attributable to their original source." action={<div className={styles.badgeRow}>{view.provider ? <OperationalBadge tone="good">{sourceLabel({ source: view.provider })}</OperationalBadge> : null}{view.decodedAt ? <OperationalBadge>Decoded {dateTime(view.decodedAt)}</OperationalBadge> : null}</div>} />{view.warnings.map(warning => <div className={styles.warning} key={warning}><AlertTriangle /><p>{warning}</p></div>)}<div className={styles.specificationGrid}>{specificationGroups.map(group => <article key={group.title}><h3>{group.title}</h3><SpecificationFacts fields={group.fields} view={view} /></article>)}</div></section>
-    <section className={styles.panel}><SectionHeading eyebrow="Canonical origins" title="Identity provenance" detail="Every identity value shows the authority and time used when it became canonical." /><dl className={styles.originGrid}>{canonicalFields.map(field => { const origin = nested({ origin: view.canonicalOrigins[field] }, "origin"); return <div key={field}><dt>{sentence(field)}</dt><dd>{rawLabel(view.canonical[field])}</dd><small>{sourceLabel(origin)}{origin.confirmedAt ? ` · ${dateTime(origin.confirmedAt)}` : ""}</small></div>; })}</dl>{!view.available ? <div className={styles.warning}><AlertTriangle /><p>This legacy vehicle does not yet have a detailed specification snapshot. Its canonical identity remains available.</p></div> : null}</section>
-  </div>;
+  const groups = specificationGroups.filter(group => group.fields.some(field => present(view.specifications[field])));
+  const vin = vehicle.vin?.trim();
+  const decoderHref = vin && /^[A-HJ-NPR-Z0-9]{17}$/i.test(vin) ? `https://vpic.nhtsa.dot.gov/decoder/VinDecoder?VIN=${encodeURIComponent(vin)}` : null;
+  return <section className={`${styles.panel} ${styles.specificationPanel}`} aria-label="Vehicle specifications">
+    <header className={`${styles.sectionHeading} ${styles.specificationHeading}`}>
+      <div><h2>Vehicle specifications</h2><div className={styles.specificationMeta}>{view.provider ? <span>{sourceLabel({ source: view.provider })}</span> : null}{view.decodedAt ? <span>Decoded {dateTime(view.decodedAt)}</span> : null}</div></div>
+      {decoderHref ? <a className={styles.secondaryButton} href={decoderHref} target="_blank" rel="noreferrer"><Link2 />View NHTSA VIN decode</a> : null}
+    </header>
+    {view.warnings.map(warning => <div className={styles.warning} key={warning}><AlertTriangle /><p>{warning}</p></div>)}
+    {!view.available ? <div className={styles.warning}><AlertTriangle /><p>Detailed specifications not yet available.</p></div> : null}
+    <details className={styles.specificationSources}>
+      <summary>Field sources &amp; history</summary>
+      {view.lastReconciliation?.retrievedAt ? <p>Last NHTSA reconciliation: {dateTime(view.lastReconciliation.retrievedAt)}</p> : null}
+      <div className={styles.specificationGrid}>
+        <article><h3>Identity provenance</h3><SpecificationOrigins fields={canonicalFields} values={view.canonical} origins={view.canonicalOrigins} /></article>
+        {groups.map(group => <article key={group.title}><h3>{group.title}</h3><SpecificationOrigins fields={group.fields} values={view.specifications} origins={view.fieldOrigins} /></article>)}
+      </div>
+    </details>
+    <div className={styles.specificationGrid}>
+      {groups.map(group => <article key={group.title}><h3>{group.title}</h3><SpecificationFacts fields={group.fields} values={view.specifications} origins={view.fieldOrigins} showExceptions /></article>)}
+      <article><h3>Recorded identity</h3><SpecificationFacts fields={canonicalFields} values={view.canonical} origins={view.canonicalOrigins} /></article>
+    </div>
+  </section>;
 }
 
 function SafetyIntelligence({ intelligence, loading, error, onRefresh, vehicle }: { intelligence: NhtsaSafetyIntelligence | null; loading: boolean; error: string; onRefresh: () => void; vehicle: Vehicle360View["summary"]["vehicle"] }) {
-  const discovery = (intent: string) => `/vehicles/discovery?intent=${intent}&vehicleId=${encodeURIComponent(vehicle.id)}`;
   return <div className={styles.sectionStack}>
     <section className={styles.panel}><SectionHeading eyebrow="Safety intelligence" title="Recall campaigns and safety signals" detail="Model-level results guide review. They never become open VIN-specific recalls without verification." action={<button className={styles.secondaryButton} disabled={loading} onClick={onRefresh} type="button"><RefreshCw />{loading ? "Checking NHTSA…" : "Refresh source"}</button>} />
-      <div className={styles.safetyBoundary}><ShieldCheck /><div><strong>VIN-specific verification remains required</strong><p>Campaigns below are potentially applicable model-level results—not confirmation of an unrepaired recall for this VIN.</p></div><a href="https://www.nhtsa.gov/recalls" rel="noreferrer" target="_blank">Verify VIN with NHTSA</a></div>
+      <div className={styles.safetyBoundary}><ShieldCheck /><div><strong>VIN-specific verification remains required</strong><p>Campaigns below are potentially applicable model-level results—not confirmation of an unrepaired recall for this VIN.</p></div><a href={`https://www.nhtsa.gov/recalls${vehicle.vin ? `?vin=${encodeURIComponent(vehicle.vin)}` : ""}`} rel="noreferrer" target="_blank">Verify VIN with NHTSA</a></div>
+      <IntelligenceReviewPanel key={vehicle.id} vehicleId={vehicle.id} />
       {error ? <div className={styles.warning}><AlertTriangle /><p>{error}</p></div> : null}
       {!intelligence && !error ? <div className={styles.loading}><RefreshCw /><p>{loading ? "Retrieving NHTSA model-level campaigns and complaint background…" : "Safety intelligence is ready to be checked."}</p></div> : null}
       {intelligence ? <div className={styles.safetyGrid}>
-        <div><h3>Model-level recall campaigns</h3>{intelligence.recalls.length ? intelligence.recalls.map(recall => <article className={styles.recallCard} key={recall.campaignNumber}><header><OperationalBadge tone="attention">{recall.verificationLabel}</OperationalBadge><small>Campaign {recall.campaignNumber}</small></header><h4>{recall.component}</h4><p>{recall.summary}</p>{recall.parkIt || recall.parkOutside ? <strong className={styles.parkWarning}>{recall.parkIt ? "Park-it guidance reported" : "Park-outside guidance reported"}</strong> : null}<details><summary>Consequence and remedy</summary><p>{recall.consequence ?? "Consequence not reported."}</p><p>{recall.remedy ?? "Remedy not reported."}</p></details></article>) : <AccessEmpty allowed labelText="Model-level campaigns" />}</div>
-        <aside><h3>Diagnostic context</h3><div className={styles.intelligenceNote}><FileSearch /><div><strong>{intelligence.manufacturerCommunications.label}</strong><p>{intelligence.manufacturerCommunications.message}</p><Link href={discovery("service-bulletins")}>Open bulletin review</Link></div></div><div className={styles.intelligenceNote}><History /><div><strong>Complaint patterns</strong><p>{intelligence.sourcePolicy.complaints}</p><span>{intelligence.complaints.length} background pattern{intelligence.complaints.length === 1 ? "" : "s"}</span></div></div>{intelligence.warnings.map(warning => <div className={styles.warning} key={warning}><AlertTriangle /><p>{warning}</p></div>)}</aside>
+        <div><h3>Model-level recall campaigns · {sourceCount(intelligence.coverage?.recallCampaigns, intelligence.sources?.recalls.status)}</h3><NhtsaSourceLabel source={intelligence.sources?.recalls} />{intelligence.recalls.length ? intelligence.recalls.map(recall => <article className={styles.recallCard} key={recall.campaignNumber}><header><OperationalBadge tone="attention">{recall.verificationLabel}</OperationalBadge><small>Campaign {recall.campaignNumber}</small></header><h4>{recall.component}</h4><p>{recall.summary}</p>{recall.parkIt || recall.parkOutside ? <strong className={styles.parkWarning}>{recall.parkIt ? "Park-it guidance reported" : "Park-outside guidance reported"}</strong> : null}<details><summary>Consequence and remedy</summary><p>{recall.consequence ?? "Consequence not reported."}</p><p>{recall.remedy ?? "Remedy not reported."}</p></details></article>) : <p>{intelligence.sources?.recalls.status === "UNAVAILABLE" ? "Campaign lookup unavailable. Verify the VIN at source." : "No campaigns returned; verify the VIN at source."}</p>}</div>
+        <aside><NhtsaPublicCatalogPanel vehicleId={vehicle.id} key={`${intelligence.model.year}-${intelligence.model.make}-${intelligence.model.model}-${intelligence.retrievedAt}`} intelligence={intelligence} /><NhtsaComplaintPatterns intelligence={intelligence} />{intelligence.warnings.map(warning => <div className={styles.warning} key={warning}><AlertTriangle /><p>{warning}</p></div>)}</aside>
       </div> : null}
     </section>
   </div>;
 }
 
-export function Vehicle360Workspace({ captureHref, initial, work }: { captureHref?: string; initial: Vehicle360View; work?: VehicleWorkActions }) {
+export function Vehicle360Workspace({ captureHref, initial, work, canReconcile = false }: { captureHref?: string; initial: Vehicle360View; work?: VehicleWorkActions; canReconcile?: boolean }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const requestedSection = searchParams.get("section");
@@ -168,6 +206,7 @@ export function Vehicle360Workspace({ captureHref, initial, work }: { captureHre
   const [accessLevel, setAccessLevel] = useState("INTERNAL");
   const [retention, setRetention] = useState(() => { const next = new Date(); next.setUTCFullYear(next.getUTCFullYear() + 3); return next.toISOString().slice(0, 10); });
   const [safety, setSafety] = useState<NhtsaSafetyIntelligence | null>(null);
+  const safetyRequest = useRef(0);
   const [safetyLoading, setSafetyLoading] = useState(false);
   const [safetyError, setSafetyError] = useState("");
   const [liveDecode, setLiveDecode] = useState<VehicleDecode | null>(null);
@@ -175,7 +214,7 @@ export function Vehicle360Workspace({ captureHref, initial, work }: { captureHre
   const [decodeLoading, setDecodeLoading] = useState(false);
   const [decodeError, setDecodeError] = useState("");
   const vehicle = view.summary.vehicle;
-  const specifications = liveDecode ?? view.tabs.specifications.specifications;
+  const specifications = view.tabs.specifications.available ? view.tabs.specifications.specifications : liveDecode ?? view.tabs.specifications.specifications;
   const specificationView = useMemo<SpecificationView>(() => liveDecode ? {
     ...view.tabs.specifications,
     available: true,
@@ -186,7 +225,7 @@ export function Vehicle360Workspace({ captureHref, initial, work }: { captureHre
     warnings: ["Displayed from a live NHTSA VIN refresh. The canonical specification snapshot has not yet been reconciled."],
   } : view.tabs.specifications, [liveDecode, liveDecodeAt, view.tabs.specifications]);
   const nodes = useMemo(() => new Map(view.graph.nodes.map(node => [node.id, node])), [view.graph.nodes]);
-  const identityName = [specifications.modelYear ?? vehicle.year, specifications.make ?? vehicle.make, specifications.model ?? vehicle.model, specifications.trim].filter(Boolean).join(" ") || vehicle.vehicleNumber;
+  const identityName = [vehicle.year, vehicle.make, vehicle.model, view.tabs.specifications.specifications.trim].filter(Boolean).join(" ") || vehicle.vehicleNumber;
   const mileage = view.summary.latestOdometer ? view.summary.latestOdometer.reading : null;
   const missingCanonical = [["Plate", vehicle.licensePlate], ["Color", vehicle.color], ["Year", vehicle.year], ["Make", vehicle.make], ["Model", vehicle.model]].filter(([, value]) => !present(value));
   const vehicle360Return = withReturn(`/vehicles/360/${vehicle.id}`, returnTo);
@@ -196,13 +235,25 @@ export function Vehicle360Workspace({ captureHref, initial, work }: { captureHre
 
   async function request(url: string, init?: RequestInit) { const response = await fetch(url, init); const body = await response.json().catch(() => ({})); if (!response.ok) throw new Error(body.error ?? "Vehicle 360 request failed."); return body; }
   async function refresh() { setView(await request(`/api/vehicles/${vehicle.id}/360`) as Vehicle360View); }
+  const [reconciliation, setReconciliation] = useState<{ addedCount: number; preservedCount: number; conflictCount: number; conflicts: { field: string; stored: unknown; decoded: unknown }[] } | null>(null);
+  async function reconcileSpecifications() {
+    setBusy(true); setNotice(""); setReconciliation(null);
+    try {
+      const response = await request(`/api/vehicles/${vehicle.id}/specifications/reconcile`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ expectedVersion: vehicle.version, idempotencyKey: crypto.randomUUID(), reason: "Staff requested NHTSA missing specification enrichment." }) });
+      setReconciliation(response.result);
+      setLiveDecode(null); setLiveDecodeAt(null);
+      await refresh();
+      setNotice("Specifications reconciled. Existing values preserved.");
+    } catch (error) { setNotice(`Reconciliation failed: ${error instanceof Error ? error.message : "Unable to save specifications."}`); }
+    finally { setBusy(false); }
+  }
   function base64(selected: File) { return new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onerror = () => reject(new Error("Unable to read the selected file.")); reader.onload = () => { const result = String(reader.result ?? ""), comma = result.indexOf(","); resolve(comma >= 0 ? result.slice(comma + 1) : result); }; reader.readAsDataURL(selected); }); }
   async function upload(event: FormEvent) { event.preventDefault(); if (!file) return; if (file.type.startsWith("image/") || file.type === "video/mp4") { setNotice("Photos and videos are managed in Media."); router.push(`/vehicles/${encodeURIComponent(vehicle.id)}/media`); return; } setBusy(true); setNotice(""); try { const result = await request("/api/vehicle-evidence", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ vehicleId: vehicle.id, fileName: file.name, contentType: file.type || "application/octet-stream", contentBase64: await base64(file), category, accessLevel, retentionUntil: new Date(`${retention}T23:59:59.999Z`).toISOString(), subjectType: "VEHICLE", subjectId: vehicle.id, relationship: "SUPPORTS", idempotencyKey: crypto.randomUUID(), reason: "Attach governed operational evidence to Vehicle 360." }) }); setNotice(result.evidence?.status === "QUARANTINED" ? "The file was stored in quarantine and is not available for download." : "Evidence uploaded, verified, and linked to Vehicle 360."); setFile(null); await refresh(); } catch (error) { setNotice(error instanceof Error ? error.message : "Evidence upload failed."); } finally { setBusy(false); } }
   async function govern(item: EvidenceItem, changes: Record<string, unknown>, reason: string) { setBusy(true); try { await request(`/api/vehicle-evidence/${item.evidenceObjectId}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ expectedVersion: item.evidenceObject.version, idempotencyKey: crypto.randomUUID(), reason, ...changes }) }); setNotice("Evidence governance updated with an audit record."); await refresh(); } catch (error) { setNotice(error instanceof Error ? error.message : "Evidence governance update failed."); } finally { setBusy(false); } }
-  const safetyYear = Number(specifications.modelYear ?? vehicle.year);
-  const safetyMake = String(specifications.make ?? vehicle.make ?? "").trim();
-  const safetyModel = String(specifications.model ?? vehicle.model ?? "").trim();
-  const loadSafety = useCallback(async () => { if (!safetyYear || !safetyMake || !safetyModel) { setSafety(null); setSafetyError("Year, make, and model are required before NHTSA safety intelligence can be checked."); return; } setSafetyLoading(true); setSafetyError(""); try { const response = await fetch("/api/service-intake/safety-intelligence", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ concern: "", make: safetyMake, model: safetyModel, year: safetyYear }) }); const body = await response.json().catch(() => ({})) as { error?: string; safetyIntelligence?: NhtsaSafetyIntelligence }; if (!response.ok || !body.safetyIntelligence) throw new Error(body.error ?? "Vehicle safety intelligence is unavailable."); setSafety(body.safetyIntelligence); } catch (error) { setSafety(null); setSafetyError(error instanceof Error ? error.message : "Vehicle safety intelligence is unavailable."); } finally { setSafetyLoading(false); } }, [safetyMake, safetyModel, safetyYear, setSafety, setSafetyError, setSafetyLoading]);
+  const safetyYear = Number(vehicle.year);
+  const safetyMake = String(vehicle.make ?? "").trim();
+  const safetyModel = String(vehicle.model ?? "").trim();
+  const loadSafety = useCallback(async (refresh = false) => { const sequence = ++safetyRequest.current; if (!safetyYear || !safetyMake || !safetyModel) { setSafetyLoading(false); setSafety(null); setSafetyError("Year, make, and model are required before NHTSA safety intelligence can be checked."); return; } setSafetyLoading(true); setSafetyError(""); try { const response = await fetch("/api/service-intake/safety-intelligence", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ concern: "", make: safetyMake, model: safetyModel, year: safetyYear, vehicleId: vehicle.id, refresh }) }); const body = await response.json().catch(() => ({})) as { error?: string; safetyIntelligence?: NhtsaSafetyIntelligence }; if (!response.ok || !body.safetyIntelligence) throw new Error(body.error ?? "Vehicle safety intelligence is unavailable."); if (sequence === safetyRequest.current) setSafety(body.safetyIntelligence); } catch (error) { if (sequence === safetyRequest.current) { setSafety(null); setSafetyError(error instanceof Error ? error.message : "Vehicle safety intelligence is unavailable."); } } finally { if (sequence === safetyRequest.current) setSafetyLoading(false); } }, [safetyMake, safetyModel, safetyYear, vehicle.id, setSafety, setSafetyError, setSafetyLoading]);
 
   useEffect(() => {
     if (!["identity", "safety"].includes(active) || view.tabs.specifications.available || !vehicle.vin) return;
@@ -228,7 +279,9 @@ export function Vehicle360Workspace({ captureHref, initial, work }: { captureHre
   useEffect(() => {
     if (active !== "safety") return;
     const timer = window.setTimeout(() => void loadSafety(), 0);
-    return () => window.clearTimeout(timer);
+    // This is a request epoch, not a DOM ref; invalidate the latest request.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => { window.clearTimeout(timer); safetyRequest.current++; };
   }, [active, loadSafety]);
 
   return <section className={styles.workspace} aria-label={`Vehicle 360 for ${identityName}`}>
@@ -267,10 +320,11 @@ export function Vehicle360Workspace({ captureHref, initial, work }: { captureHre
       <section className={styles.panel} aria-label="Vehicle identity">
         <p>{[vehicle.vin ? `VIN ${vehicle.vin}` : null, vehicle.licensePlate ? `Plate ${vehicle.licensePlate}` : null, relationship(view)].filter(Boolean).join(" · ")}</p>
       </section>
-      <VehicleSpecifications view={specificationView} />
+      {canReconcile && vehicle.vin && vehicle.vinState === "VALID" && <section className={styles.panel}><button className={styles.secondaryButton} disabled={busy} type="button" onClick={() => void reconcileSpecifications()}>{busy ? "Reconciling..." : "Refresh & save missing specifications"}</button><small>Existing values are retained.</small>{reconciliation && <><p>{reconciliation.addedCount} added · {reconciliation.preservedCount} preserved · {reconciliation.conflictCount} conflicts</p>{reconciliation.conflicts.length > 0 && <details><summary>Review conflicts</summary>{reconciliation.conflicts.map(item => <p key={item.field}>{item.field}: {rawLabel(item.stored)} (saved) · {rawLabel(item.decoded)} (NHTSA)</p>)}</details>}</>}</section>}
+      <VehicleSpecifications view={specificationView} vehicle={vehicle} />
     </> : null}
     {active === "work" ? <WorkHistory view={view} /> : null}
-    {active === "safety" ? <SafetyIntelligence intelligence={safety} loading={safetyLoading} error={safetyError} onRefresh={() => void loadSafety()} vehicle={vehicle} /> : null}
+    {active === "safety" ? <SafetyIntelligence intelligence={safety} loading={safetyLoading} error={safetyError} onRefresh={() => void loadSafety(true)} vehicle={vehicle} /> : null}
     {active === "evidence" ? <EvidenceWorkspace accessLevel={accessLevel} busy={busy} category={category} file={file} items={view.tabs.documents.items} allowed={view.tabs.documents.allowed} retention={retention} onAccessLevel={setAccessLevel} onCategory={setCategory} onFile={setFile} onGovern={govern} onRetention={setRetention} onUpload={upload} /> : null}
   </section>;
 }
@@ -283,7 +337,7 @@ function Overview({ view, specifications, specificationAvailable, specificationS
     <div className={styles.sectionStack}>
       <section className={styles.panel}><SectionHeading eyebrow="Current operational state" title={sentence(view.summary.stage)} detail={`${sentence(view.summary.operatingState)} · ${view.summary.location?.name ?? "No active location"}${view.summary.targetAt ? ` · target ${dateTime(view.summary.targetAt)}` : ""}`} action={<Link className={styles.secondaryButton} href={primaryHref}>Continue work<ArrowRight /></Link>} /><div className={styles.nextAction}><Gauge /><div><small>Do this next</small><strong>{nextAction}</strong><p>The command center preserves context while the authoritative work remains in its governed workflow.</p></div></div></section>
       <VehicleTruthMap view={view} missingCanonical={missingCanonical} onOpenEvidence={onOpenEvidence} onOpenIdentity={onOpenIdentity} onOpenPhotos={onOpenPhotos} onOpenWork={onOpenWork} primaryHref={primaryHref} vehicle360Return={vehicle360Return} />
-      <section className={styles.panel}><SectionHeading eyebrow="Safety intelligence" title={safetyLoading ? "Checking NHTSA sources" : safetyError ? "Safety source needs attention" : recallCount ? `${recallCount} model-level campaign${recallCount === 1 ? "" : "s"} found` : safety ? "No model-level campaigns returned" : "Safety intelligence pending"} detail="Potential campaigns require VIN-specific verification before they can be treated as an open recall." action={<button className={styles.textButton} onClick={onOpenSafety} type="button">Open safety review<ArrowRight /></button>} />{safetyError ? <div className={styles.warning}><AlertTriangle /><p>{safetyError}</p></div> : recallCount ? <div className={styles.safetyPreview}><ShieldAlert /><div><OperationalBadge tone="attention">Potentially applicable—verify by VIN</OperationalBadge><strong>{safety?.recalls[0]?.component}</strong><p>{safety?.recalls[0]?.summary}</p></div></div> : <div className={styles.safetyPreview}><ShieldCheck /><div><strong>{safetyLoading ? "Retrieving current model-level results" : safety ? "No model-level campaign returned" : "VIN verification policy remains active"}</strong><p>A model-level search does not replace the NHTSA or manufacturer VIN-specific lookup.</p></div></div>}</section>
+      <section className={styles.panel}><SectionHeading eyebrow="Safety intelligence" title={safetyLoading ? "Checking NHTSA sources" : safetyError || safety?.sources?.recalls.status === "UNAVAILABLE" ? "Safety source needs attention" : recallCount ? `${recallCount} model-level campaign${recallCount === 1 ? "" : "s"} found` : safety && safety.coverage?.recallCampaigns === 0 ? "No model-level campaigns returned" : "Safety intelligence pending"} detail="Potential campaigns require VIN-specific verification before they can be treated as an open recall." action={<button className={styles.textButton} onClick={onOpenSafety} type="button">Open safety review<ArrowRight /></button>} />{safetyError ? <div className={styles.warning}><AlertTriangle /><p>{safetyError}</p></div> : recallCount ? <div className={styles.safetyPreview}><ShieldAlert /><div><OperationalBadge tone="attention">Potentially applicable—verify by VIN</OperationalBadge><strong>{safety?.recalls[0]?.component}</strong><p>{safety?.recalls[0]?.summary}</p></div></div> : <div className={styles.safetyPreview}><ShieldCheck /><div><strong>{safetyLoading ? "Retrieving current model-level results" : safety && safety.coverage?.recallCampaigns == null ? "Recall lookup unavailable or incomplete" : safety ? "No model-level campaign returned" : "VIN verification policy remains active"}</strong><p>A model-level search does not replace the NHTSA or manufacturer VIN-specific lookup.</p></div></div>}</section>
       <section className={styles.panel}><SectionHeading eyebrow="Vehicle facts" title="Canonical identity and decoded specifications" detail={`The most useful identity and technical facts are visible here. Decode status: ${specificationStatus}.`} action={<button className={styles.textButton} onClick={onOpenIdentity} type="button">View all specifications<ArrowRight /></button>} /><dl className={styles.factGrid}><div><dt>Year / make / model</dt><dd>{[specifications.modelYear ?? vehicle.year, specifications.make ?? vehicle.make, specifications.model ?? vehicle.model].filter(Boolean).join(" ") || dash}</dd></div><div><dt>Trim / series</dt><dd>{rawLabel(specifications.trim ?? specifications.series)}</dd></div><div><dt>Engine</dt><dd>{[specifications.displacementLiters ? `${specifications.displacementLiters}L` : null, specifications.engineCylinders ? `${specifications.engineCylinders} cylinder` : null, specifications.engineConfiguration].filter(Boolean).join(" · ") || dash}</dd></div><div><dt>Drive / transmission</dt><dd>{[specifications.driveType, specifications.transmissionStyle].filter(Boolean).map(rawLabel).join(" · ") || dash}</dd></div><div><dt>Body / doors</dt><dd>{[specifications.bodyClass, specifications.doors ? `${specifications.doors} door` : null].filter(Boolean).map(rawLabel).join(" · ") || dash}</dd></div><div><dt>Manufactured</dt><dd>{[specifications.manufacturer, specifications.plantCountry].filter(Boolean).map(rawLabel).join(" · ") || dash}</dd></div></dl></section>
       <section className={styles.panel}><SectionHeading eyebrow="Connected activity" title="Work, service, and evidence timeline" detail="Events from durable source records are presented in one vehicle history." /><div className={styles.timeline}>{view.timeline.length ? view.timeline.slice(0, 8).map(item => { const Icon = sourceIcon(item.source); return <article key={item.id}><Icon /><div><small>{sentence(item.source)} · {sentence(item.type)}</small><strong>{item.title}</strong><p>{item.detail ?? `${item.subjectType} ${item.subjectId}`}</p></div><time>{dateTime(item.occurredAt)}</time></article>; }) : <AccessEmpty allowed labelText="Timeline" />}</div></section>
     </div>

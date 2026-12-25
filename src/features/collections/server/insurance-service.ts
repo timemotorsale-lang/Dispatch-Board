@@ -46,6 +46,7 @@ export async function insuranceAction(actor: AuthenticatedUser | null, accountId
   const settings = await loadCollectionsSettings(access.organizationId);
   const today = chicagoToday();
   return prisma.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
     await findAccount(tx, access, accountId);
     const event = (type: string, after: unknown, reason = "") => recordAccountEvent(tx, { organizationId: access.organizationId, accountId, type, userId: access.actor.id, after, reason });
     switch (action) {
@@ -65,7 +66,7 @@ export async function insuranceAction(actor: AuthenticatedUser | null, accountId
           }
         });
         await event("INSURANCE_ADDED", { recordId: record.id, carrier: record.carrier, expirationDate, hasProof: Boolean(proofDocumentId) });
-        return { ok: true as const, message: expirationDate < today ? "Saved. This policy has already expired." : "Saved. An admin can now verify it." };
+        return { ok: true as const, message: expirationDate < today ? "Saved. This policy has already expired." : effectiveDate && effectiveDate > today ? "Saved. This policy has not started; confirm current coverage separately." : !proofDocumentId ? "Saved as unverified. Attach policy proof before a manager can verify it." : "Saved. A manager can now verify it." };
       }
       case "MARK_INSURANCE_MISSING": {
         const notes = text(input.notes, 1000);
@@ -78,7 +79,9 @@ export async function insuranceAction(actor: AuthenticatedUser | null, accountId
         const current = await tx.insuranceRecord.findFirst({ where: { accountId, organizationId: access.organizationId }, orderBy: { createdAt: "desc" } });
         if (!current || current.id !== text(input.recordId, 100)) throw new CollectionsError("Verify the newest insurance record (it may have changed; refresh the page).", 409);
         if (current.status === "MISSING" || !current.expirationDate) throw new CollectionsError("There's no policy to verify yet.");
+        if (current.effectiveDate && toYmd(current.effectiveDate)! > today) throw new CollectionsError("This policy is not yet effective. Confirm current coverage or verify on its start date.");
         if (toYmd(current.expirationDate)! < today) throw new CollectionsError("This policy has expired, so it can't be verified.");
+        if (current.status === "VERIFIED") return { ok: true as const, message: "This policy is already verified." };
         if (!current.proofDocumentId) throw new CollectionsError("Upload the proof (card photo or insurer document) before verifying.");
         if (lienValue(input.lienholderConfirmed) !== true) throw new CollectionsError("Confirm that the dealership is listed as lienholder / loss payee.");
         const now = new Date();

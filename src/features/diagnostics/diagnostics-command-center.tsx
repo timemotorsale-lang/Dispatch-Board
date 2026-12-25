@@ -95,7 +95,7 @@ function key() {
   return typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
 }
 
-export function DiagnosticsCommandCenter({ model }: { model: DiagnosticsCommandCenterModel }) {
+export function DiagnosticsCommandCenter({ model, canViewRepairEffectiveness = false }: { model: DiagnosticsCommandCenterModel; canViewRepairEffectiveness?: boolean }) {
   const router = useRouter();
   const [view, setView] = useState<View>("MINE");
   const [quickFilter, setQuickFilter] = useState<QuickFilter>("ALL");
@@ -164,6 +164,7 @@ export function DiagnosticsCommandCenter({ model }: { model: DiagnosticsCommandC
     <header className={styles.simpleHeader}>
       <div><span>DIAGNOSTIC WORKSPACE</span><h1>Diagnose a vehicle</h1><p>Start with the problem. The system will guide the next test.</p></div>
       <nav className={styles.simpleActions} aria-label="Diagnostic actions">
+        {canViewRepairEffectiveness && <><Link href="/diagnostics/repair-effectiveness"><BarChart3 />Repair effectiveness</Link><Link href="/diagnostics/repair-cost"><BarChart3 />Repair costs</Link></>}
         <Link href="/vehicles/discovery?intent=diagnostics"><ScanLine />Scan VIN</Link>
         <Link className={styles.simplePrimary} href="/diagnostics/intake" title={!commandsEnabled ? `Intake review is available; creation remains controlled by rollout: ${label(model.rollout.reason)}` : "Start a governed diagnostic intake"}><Plus />New Diagnostic Case</Link>
         <details className={styles.moreTools}><summary>More tools<ChevronDown /></summary><div><Link href="/diagnostics/troubleshooting-console"><Stethoscope />Trial Console</Link><Link href="/diagnostics/troubleshooting-review"><Stethoscope />Troubleshooting Review</Link><Link href="/diagnostics/pilot-readiness"><BarChart3 />Pilot Readiness</Link><Link href="/settings/vehicle-operations"><CircleGauge />Rollout controls</Link></div></details>

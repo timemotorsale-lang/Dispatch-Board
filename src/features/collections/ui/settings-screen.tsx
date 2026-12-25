@@ -92,7 +92,7 @@ export function SettingsScreen({ page }: { page: Page }) {
           {field("Import reminder time", s.importReminderTime, v => patch(d => { d.importReminderTime = v; }), { type: "time" })}
           <label>Collectors see<select value={s.collectorVisibility} onChange={e => patch(d => { d.collectorVisibility = e.target.value as CollectionsSettings["collectorVisibility"]; })}><option value="ALL_ACCOUNTS">All accounts</option><option value="ASSIGNED_ONLY">Only accounts assigned to them</option></select></label>
         </div>
-        <p className={styles.muted}>Review days (starter-disable, follow-up, 30-day, repo) are set in the <a href="/collections/playbook">Playbook</a>. The Minnesota late-fee question is in the open questions list. The app only displays the fee; DealerCenter charges it.</p>
+        <p className={styles.muted}>Set review intervals in the <a href="/collections/playbook">Playbook</a>. Fee defaults require policy review; saving does not assess or post fees.</p>
       </section>
 
       <section className={styles.panel} aria-labelledby="msg-h">
@@ -128,7 +128,7 @@ export function SettingsScreen({ page }: { page: Page }) {
           {field("Flag a posted fee/credit not seen in imports after (days)", s.adjustmentConfirmationDays, v => patch(d => { d.adjustmentConfirmationDays = Number(v); }), { type: "number", min: 1 })}
           {(["REPO_FEE", "STORAGE_FEE", "RETURNED_PAYMENT_FEE"] as const).map(key => field(`Default ${label(key).toLowerCase()} ($)`, s.feeDefaults[key] / 100, v => patch(d => { d.feeDefaults[key] = Math.round(Number(v) * 100); }), { type: "number", min: 0, step: "0.01", key }))}
         </div>
-        <p className={styles.muted}>Fee amounts must stay within Minnesota limits: confirm with your attorney.</p>
+        <p className={styles.muted}>Use only fee amounts approved under company policy and applicable requirements.</p>
       </section>
 
       <section className={styles.panel} aria-labelledby="letters-h">

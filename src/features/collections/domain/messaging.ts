@@ -3,7 +3,7 @@
  * database or a phone provider. The server checks every message, manual or automatic,
  * with checkSendRules() before anything is sent.
  */
-import { chicagoClock, timeToMinutes } from "./money-dates";
+import { chicagoClock, timeToMinutes, toE164 } from "./money-dates";
 import type { CollectionsSettings } from "./settings";
 
 export type Channel = "SMS" | "EMAIL";
@@ -12,7 +12,7 @@ export type Channel = "SMS" | "EMAIL";
 
 const STOP_WORDS = ["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "REVOKE", "OPTOUT", "OPT OUT", "PARAR", "ALTO", "JOOJI", "ACHA", "SITISHA"];
 const START_WORDS = ["START", "UNSTOP", "SUBSCRIBE", "COMENZAR", "BILOW", "ANZA"];
-/** YES confirms a promise from a reminder text (or re-subscribes someone who had texted STOP). */
+/** YES confirms a promise from a reminder text; only explicit START restores consent. */
 const YES_WORDS = ["YES", "Y", "CONFIRM", "CONFIRMED", "SI", "SÍ", "CONFIRMO", "HAA", "HAYE", "NDIYO", "NDIO"];
 /** PAID creates a "customer says they paid" for review. */
 const PAID_WORDS = ["PAID", "I PAID", "ALREADY PAID", "PAGADO", "PAGUE", "PAGUÉ", "YA PAGUE", "YA PAGUÉ", "WAAN BIXIYAY", "NIMELIPA", "NIMESHALIPA"];
@@ -74,6 +74,12 @@ export type SendRuleInput = {
   /** The account's contract includes text consent (contract consent counts). */
   contractConsent: boolean;
   overrideReason?: string | null;
+  /** Only the dealership owner may authorize a manual attorney override. */
+  overrideAuthorized?: boolean;
+  /** A live message requires consent tied to the current recipient. */
+  requireRecordedConsent?: boolean;
+  /** A direct STOP/START/HELP acknowledgement, not a collection solicitation. */
+  administrativeReply?: boolean;
   automaticSentLast7Days: number;
   weeklyCap: number;
   bodyLength: number;
@@ -86,7 +92,19 @@ export type SendRuleInput = {
 export type SendRuleResult = { allowed: boolean; reason: string | null; warnings: string[] };
 
 export function latestConsent(consents: ConsentRecord[]) {
-  return [...consents].sort((a, b) => b.recordedAt.getTime() - a.recordedAt.getTime())[0] ?? null;
+  return [...consents].sort((a, b) => b.recordedAt.getTime() - a.recordedAt.getTime() || Number(b.status === "REVOKED") - Number(a.status === "REVOKED"))[0] ?? null;
+}
+
+/** Consent belongs to a specific destination, never a former phone or email. */
+export function recipientAddress(channel: Channel, address: string | null | undefined) {
+  return channel === "SMS" ? toE164(address) : address?.trim().toLowerCase() || null;
+}
+
+export function consentForAddress<T extends { channel: string; address: string; status: string; recordedAt: string | Date }>(consents: readonly T[], channel: Channel, address: string | null | undefined): T | null {
+  const current = recipientAddress(channel, address);
+  if (!current) return null;
+  return [...consents].filter(c => c.channel === channel && recipientAddress(channel, c.address) === current)
+    .sort((a, b) => new Date(b.recordedAt).getTime() - new Date(a.recordedAt).getTime() || Number(b.status === "REVOKED") - Number(a.status === "REVOKED"))[0] ?? null;
 }
 
 export function checkSendRules(input: SendRuleInput): SendRuleResult {
@@ -102,6 +120,7 @@ export function checkSendRules(input: SendRuleInput): SendRuleResult {
   if (input.channel === "EMAIL" && scopes.has("NO_EMAIL")) return block("Contact restricted: no email.");
   if (flags.has("ATTORNEY_REPRESENTED")) {
     if (input.automatic) return block("Attorney represented: automatic messages are stopped.");
+    if (!input.overrideAuthorized) return block("Attorney represented: only the owner may authorize a manual override.");
     if (!input.overrideReason || input.overrideReason.trim().length < 5) return block("Attorney represented: a manual override with a reason is required.");
     warnings.push("Sent with an attorney-represented override.");
   }
@@ -110,13 +129,16 @@ export function checkSendRules(input: SendRuleInput): SendRuleResult {
 
   if (input.channel === "SMS") {
     const consent = latestConsent(input.consents);
-    if (consent?.status === "REVOKED") return block("The customer opted out of texts (STOP). A new recorded consent from the customer is needed.");
-    if (!consent && !input.contractConsent) return block("No text consent on file.");
+    if (!input.administrativeReply) {
+      if (consent?.status === "REVOKED") return block("The customer opted out of texts (STOP). A new recorded consent from the customer is needed.");
+      if (!consent && (input.requireRecordedConsent || !input.contractConsent)) return block("No text consent on file for this recipient.");
+    }
     if (input.bodyLength > input.maxLength) return block(`The text is too long (${input.bodyLength} of ${input.maxLength} characters).`);
   }
+  if (input.channel === "EMAIL" && latestConsent(input.consents)?.status === "REVOKED") return block("The customer opted out of email.");
   if (input.missingFields.length) return block(`Missing details for the message: ${input.missingFields.join(", ")}. Fill them in under Settings.`);
   if (input.automatic && !input.templateApproved) return block("The template isn't approved yet.");
-  if (input.automaticSentLast7Days >= input.weeklyCap) {
+  if (!input.administrativeReply && input.automaticSentLast7Days >= input.weeklyCap) {
     if (input.automatic) return block(`Weekly limit reached (${input.weeklyCap} automatic messages in 7 days).`);
     warnings.push(`This account already had ${input.automaticSentLast7Days} automatic messages in the last 7 days.`);
   }

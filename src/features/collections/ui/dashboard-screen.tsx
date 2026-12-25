@@ -53,8 +53,9 @@ function Card({ id, title, csv, children, wide }: { id: string; title: string; c
   );
 }
 
-export function DashboardScreen({ data, kpis }: { data: Data; kpis: Kpis }) {
+export function DashboardScreen({ data, kpis, canImport = false }: { data: Data; kpis: Kpis; canImport?: boolean }) {
   const t = data.tiles;
+  const noData = !t.lastImportAsOf;
   const maxCount = Math.max(...data.buckets.map(b => b.count), 1);
   const maxDue = Math.max(...data.buckets.map(b => b.amountDueCents), 1);
   const pct = (n: number) => `${n}%`;
@@ -62,13 +63,14 @@ export function DashboardScreen({ data, kpis }: { data: Data; kpis: Kpis }) {
   return (
     <>
       <div className={`${styles.actions} ${styles.hideOnPrint}`} style={{ marginBottom: 12 }}>
-        <span className={styles.muted} style={{ marginRight: "auto" }}>Last import: {t.lastImportAt ? formatWhen(t.lastImportAt) : "never"} · <Link href="/collections/import">Import</Link></span>
+        <span className={styles.muted} style={{ marginRight: "auto" }}>Data as of: {t.lastImportAsOf ? formatDay(t.lastImportAsOf) : "No committed report"} · Last import: {t.lastImportAt ? formatWhen(t.lastImportAt) : "never"} {canImport && <> · <Link href="/collections/import">Import</Link></>}</span>
         <button type="button" onClick={() => window.print()}>Print this page</button>
       </div>
 
+      {noData && <p role="status" className={styles.muted}>No committed account report. Portfolio totals are not verified.</p>}
       <div className={styles.kpis} role="group" aria-label="Headline numbers">
-        <Link className={`${styles.kpi} ${styles.kpiAccent}`} href="/collections/accounts"><strong>{t.totalAccounts}</strong><span>Accounts · {formatCents(t.totalBalanceCents)} balance</span></Link>
-        <Link className={`${styles.kpi} ${styles.kpiDanger}`} href="/collections/queue?tab=PAST_DUE"><strong>{formatCents(t.pastDueAmountCents)}</strong><span>Past due · {t.pastDueAccounts} accounts</span></Link>
+        <Link className={`${styles.kpi} ${styles.kpiAccent}`} href="/collections/accounts"><strong>{noData && !t.totalAccounts ? "—" : t.totalAccounts}</strong><span>Accounts · {noData && !t.totalAccounts ? "—" : formatCents(t.totalBalanceCents)} balance</span></Link>
+        <Link className={`${styles.kpi} ${styles.kpiDanger}`} href="/collections/queue?tab=PAST_DUE"><strong>{noData && !t.pastDueAccounts ? "—" : formatCents(t.pastDueAmountCents)}</strong><span>Past due · {t.pastDueAccounts} accounts</span></Link>
         <Link className={`${styles.kpi} ${styles.kpiWarn}`} href="/collections/queue?tab=BROKEN"><strong>{t.brokenPromisesToday}</strong><span>Broken promises today</span></Link>
         <div className={`${styles.kpi} ${styles.kpiGood}`}><strong>{orNone(kpis.promisesKeptPercent)}</strong><span>Promises kept · 30 days</span></div>
       </div>

@@ -40,6 +40,9 @@ describe("enterprise labor guide console", () => {
     const markup = renderToStaticMarkup(<EnterpriseLaborGuideConsole presentation="explorer" activeRepairOrder={{ id: "ro", repairOrderNumber: "RO-1", openedAt: "2026-07-21T14:00:00.000Z", concern: "", customer: "Saved customer", vehicle: { id: "vehicle", label: "Saved vehicle", vin: "VIN" } }} catalog={[]} laborAddOns={[]} repairTaxonomy={LABOR_OPERATION_TAXONOMY} estimateRevision={revision} initialExplorerSeed={estimateRevisionSeed(revision, [])} />);
     expect(markup).toContain("Save revised estimate");
     expect(markup).toContain("Revising estimate v1");
+    expect(markup).toContain('aria-label="Repair order tools"');
+    expect(markup).toContain('href="/vehicles/repair-workbench?repairOrderId=ro&amp;tool=partsOperations&amp;workflow=shop"');
+    expect(markup).toContain('href="/vehicles/repair-workbench?repairOrderId=ro&amp;workflow=shop"');
     expect(markup).toContain("Saved labor line");
     expect(markup).toContain("Saved part line");
     expect(markup).toContain("Add manual labor");
@@ -50,6 +53,7 @@ describe("enterprise labor guide console", () => {
     const props = { presentation: "explorer" as const, activeRepairOrder: null, catalog: [], laborAddOns: [], repairTaxonomy: LABOR_OPERATION_TAXONOMY };
     const fallback = renderToStaticMarkup(<EnterpriseLaborGuideConsole {...props} returnTo="/my-tasks" returnLabel="My work" />);
     expect(fallback.match(/href="\/my-tasks"/g)).toHaveLength(1);
+    expect(fallback).not.toContain('aria-label="Repair order tools"');
     const distinct = renderToStaticMarkup(<EnterpriseLaborGuideConsole {...props} returnTo="/crm-next/deals" returnLabel="Back to deal" />);
     expect(distinct).toContain('href="/crm-next/deals">Back to deal');
   });
@@ -65,6 +69,8 @@ describe("enterprise labor guide console", () => {
     expect(markup).not.toContain("Diagnostic vehicle workspace");
     expect(markup).not.toContain("Sample estimate");
     expect(markup).not.toContain("Review ten-system expansion");
+    expect(markup).toContain('aria-label="Parts Operations (opens in a new tab)"');
+    expect(markup).toContain('aria-label="RO summary workbench (opens in a new tab)"');
     expect(markup).toContain('href="/vehicles/service-billing?repairOrderId=ro-saved&amp;returnTo=%2Fprototype%2Frepair-explorer%3FrepairOrderId%3Dro-saved">Billing &amp; receipts');
     expect(markup).toContain('target="_blank" rel="noreferrer" href="/diagnostics/labor-guide?repairOrderId=ro-saved&amp;mode=invoice&amp;returnTo=%2Fprototype%2Frepair-explorer%3FrepairOrderId%3Dro-saved">Review saved estimate for invoicing</a>');
     expect(markup).toContain(">Record deposit</button>");

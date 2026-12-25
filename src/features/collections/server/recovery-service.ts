@@ -16,6 +16,7 @@ import { chicagoToday, formatCents, parseBusinessDate, parseMoneyToCents } from 
 import { collectionsAccess, recordAccountEvent, type CollectionsAccess } from "./access";
 import { findAccount, text } from "./account-service";
 import { recalculateAccounts } from "./account-state";
+import { ensureCollectionsBoardDay } from "./board-day";
 import { storeRestrictedDocument } from "./documents";
 import { gpsClientFor } from "./gps-client";
 import { buildLetterPdf, LETTER_TITLES, type LetterKey } from "./letter-pdf";
@@ -52,10 +53,11 @@ export async function recoveryAction(actor: AuthenticatedUser | null, accountId:
   const action = text(input.action, 40);
   const permission: CollectionsPermission = REQUEST_ACTIONS.has(action) ? "REQUEST_DISABLE_OR_REPO" : "APPROVE_DISABLE_OR_REPO";
   const access = await collectionsAccess(actor, permission);
-  const settings = await loadCollectionsSettings(access.organizationId);
   // Letters are built (and stored) before the transaction so file storage never holds a database lock.
-  if (action === "GENERATE_LETTER") return generateLetter(access, accountId, input, settings);
+  if (action === "GENERATE_LETTER") return generateLetter(access, accountId, input, await loadCollectionsSettings(access.organizationId));
   return prisma.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
+    const settings = await loadCollectionsSettings(access.organizationId, tx);
     const account = await findAccount(tx, access, accountId);
     const event = (type: string, before: unknown, after: unknown, why = "") => recordAccountEvent(tx, { organizationId: access.organizationId, accountId, type, userId: access.actor.id, before, after, reason: why });
     const done = async (message: string, extra: Record<string, unknown> = {}) => {
@@ -139,8 +141,8 @@ export async function recoveryAction(actor: AuthenticatedUser | null, accountId:
         await assertNotFrozen(tx, accountId, "starter disables or messages");
         const { message, warnings } = await sendManualTemplateMessage(tx, accountId, access.actor.id, settings, { channel: "SMS", templateKey: "DISABLE_WARNING", body: text(input.body, 2000) || null });
         const reallySent = message.status === "SENT" || message.status === "DELIVERED";
-        await tx.starterDisableAction.update({ where: { id: a.id }, data: { warningMessageId: message.id, warningMethod: "TEXT", ...(reallySent ? { warningSentAt: new Date() } : {}) } });
-        await event("DISABLE_WARNING_SENT", null, { actionId: a.id, messageId: message.id, status: message.status });
+        await tx.starterDisableAction.update({ where: { id: a.id }, data: { warningMessageId: message.id, ...(reallySent ? { warningMethod: "TEXT", warningSentAt: new Date() } : {}) } });
+        await event(reallySent ? "DISABLE_WARNING_SENT" : "DISABLE_WARNING_ATTEMPTED", null, { actionId: a.id, messageId: message.id, status: message.status });
         const words = message.status === "BLOCKED" ? `Not sent: ${message.blockedReason}` : message.status === "DRY_RUN" ? "Saved as a dry run (test mode). Nothing was actually sent, so don't count it as the warning." : message.status === "FAILED" ? `Sending failed: ${message.errorMessage}` : "Warning text sent.";
         return { ok: true as const, message: words, warnings };
       }
@@ -169,6 +171,7 @@ export async function recoveryAction(actor: AuthenticatedUser | null, accountId:
         return done(assign ? `Assigned to ${TLC_VENDOR_NAME}. A board task tracks it.` : "Repo approved.");
       }
       case "UPDATE_REPO": {
+        await assertNotFrozen(tx, accountId, "repossession steps");
         const c = await repoCase();
         const next = String(input.status) as RepossessionCaseStatus;
         if (!["LOCATED", "RECOVERED", "IN_STORAGE"].includes(next)) throw new CollectionsError("Choose Located, Recovered or In storage.");
@@ -187,6 +190,7 @@ export async function recoveryAction(actor: AuthenticatedUser | null, accountId:
         return done("Repo status updated.");
       }
       case "REPO_OUTCOME": {
+        await assertNotFrozen(tx, accountId, "repossession steps");
         const c = await repoCase();
         const outcome = String(input.outcome) as RepossessionCaseStatus;
         if (!["REDEEMED", "RETURNED_TO_INVENTORY", "SENT_TO_AUCTION"].includes(outcome)) throw new CollectionsError("Choose Redeemed, Returned to inventory or Sent to auction.");
@@ -197,7 +201,7 @@ export async function recoveryAction(actor: AuthenticatedUser | null, accountId:
         if (outcome === "RETURNED_TO_INVENTORY") {
           if (!account.vehicleId) warnings.push("This account isn't linked to a dispatch board vehicle yet. Link it so the inventory task points to the right car.");
           const date = new Date(`${chicagoToday()}T00:00:00.000Z`);
-          const boardDay = await tx.boardDay.upsert({ where: { date }, update: {}, create: { date }, select: { id: true } });
+          const boardDay = await ensureCollectionsBoardDay(tx, date);
           const task = await tx.task.create({ data: {
             boardDayId: boardDay.id, title: `Repo returned to inventory: check in and recon${account.stockNumberRaw ? ` (stock ${account.stockNumberRaw})` : ""}`,
             description: `Recovered by ${TLC_VENDOR_NAME}. ${c.storageLocation ? `Storage: ${c.storageLocation}. ` : ""}${c.personalPropertyNotes ? `Personal property: ${c.personalPropertyNotes}. ` : ""}Collections account: /collections/accounts/${accountId}`,
@@ -209,7 +213,7 @@ export async function recoveryAction(actor: AuthenticatedUser | null, accountId:
         }
         await tx.repossessionCase.update({ where: { id: c.id }, data: { status: outcome, outcomeAt: new Date(), outcomeNotes: notes || null, inventoryTaskId, version: { increment: 1 } } });
         await event("REPO_OUTCOME", { status: c.status }, { status: outcome, caseId: c.id, inventoryTaskId }, notes);
-        const message = outcome === "REDEEMED" ? "Recorded as redeemed. The account goes back to its DealerCenter status; a re-enable task is created if the starter is disabled."
+        const message = outcome === "REDEEMED" ? "Recorded as redeemed. The account goes back to its imported status; a re-enable task is created if the starter is disabled."
           : outcome === "RETURNED_TO_INVENTORY" ? "Recorded. An inventory check-in task was added to the board." : "Recorded as sent to auction.";
         return done(message, { warnings });
       }
@@ -224,6 +228,7 @@ export async function recoveryAction(actor: AuthenticatedUser | null, accountId:
 
       // ---------------- Letters ----------------
       case "RECORD_LETTER_SENT": {
+        await assertNotFrozen(tx, accountId, "letters");
         const letter = await tx.collectionLetter.findFirst({ where: { id: text(input.letterId, 100), accountId, organizationId: access.organizationId } });
         if (!letter) throw new CollectionsError("That letter isn't on this account.", 404);
         if (letter.isDraftWording) throw new CollectionsError("This letter has DRAFT placeholder wording. Add attorney-approved wording in Settings, generate it again, then record it as sent.", 409);
@@ -273,7 +278,24 @@ async function generateLetter(access: CollectionsAccess, accountId: string, inpu
     organizationId: access.organizationId, actorId: access.actor.id, ownerType: "COLLECTION_ACCOUNT", ownerId: account.id, ownerLabel: `Collections · ${account.buyerNameRaw}`,
     documentType: `COLLECTIONS_${key}`, fileName: `${key.toLowerCase().replaceAll("_", "-")}-${account.dealNumber ?? account.externalAccountId}-${chicagoToday()}.pdf`, contentType: "application/pdf", bytes
   });
-  const letter = await prisma.collectionLetter.create({ data: { organizationId: access.organizationId, accountId, repoCaseId: caseId, templateKey: key, generatedDocumentId: stored.documentId, isDraftWording, generatedByUserId: access.actor.id } });
-  await recordAccountEvent(prisma, { organizationId: access.organizationId, accountId, type: "LETTER_GENERATED", userId: access.actor.id, after: { letterId: letter.id, templateKey: key, isDraftWording } });
+  // A freeze, changed data or revised wording during PDF creation must not publish a stale notice.
+  const result = await prisma.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
+    const current = await findAccount(tx, access, accountId).catch((err: unknown) => { if (err instanceof CollectionsError) return null; throw err; });
+    const currentSettings = await loadCollectionsSettings(access.organizationId, tx);
+    const currentCustomer = current?.customerId ? await tx.customer.findUnique({ where: { id: current.customerId }, select: { displayName: true } }) : null;
+    if (!current || current.version !== account.version || await isFrozen(tx, accountId)
+      || customer?.displayName !== currentCustomer?.displayName
+      || JSON.stringify(settings.dealership) !== JSON.stringify(currentSettings.dealership)
+      || settings.letterWording[key] !== currentSettings.letterWording[key]) {
+      await tx.documentLibraryDocument.update({ where: { id: stored.documentId }, data: { status: "ARCHIVED", archivedAt: new Date(), updatedByUserId: access.actor.id } });
+      return null;
+    }
+    const letter = await tx.collectionLetter.create({ data: { organizationId: access.organizationId, accountId, repoCaseId: caseId, templateKey: key, generatedDocumentId: stored.documentId, isDraftWording, generatedByUserId: access.actor.id } });
+    await recordAccountEvent(tx, { organizationId: access.organizationId, accountId, type: "LETTER_GENERATED", userId: access.actor.id, after: { letterId: letter.id, templateKey: key, isDraftWording } });
+    return letter;
+  }, { timeout: 30_000 });
+  if (!result) throw new CollectionsError("The account or letter settings changed during generation. Refresh and review before generating a new notice.", 409);
+  const letter = result;
   return { ok: true as const, message: isDraftWording ? `${LETTER_TITLES[key as LetterKey]} generated with DRAFT placeholder wording. Don't mail it until approved wording is added.` : `${LETTER_TITLES[key as LetterKey]} generated. Print it, mail it, then record how it was sent.`, letterId: letter.id, documentId: stored.documentId };
 }

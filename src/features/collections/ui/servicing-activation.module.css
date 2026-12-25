@@ -1,0 +1,28 @@
+.toolbar { align-items: flex-end; }
+.toolbar label { display: grid; gap: 4px; flex: 1 1 190px; max-width: 360px; }
+.summary, .reviewBar { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; padding: 12px; }
+.summary span { color: var(--muted, #4b5d73); font-size: 13px; }
+.table { min-width: 790px; }
+.table td small { display: block; margin-top: 5px; color: var(--muted, #4b5d73); }
+.evidenceCell { padding: 12px !important; }
+.evidence { border: 1px solid var(--line, #d7e0ec); border-radius: 6px; padding: 12px; min-width: 0; }
+.evidence legend { font-weight: 600; }
+.references { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.references label { display: grid; gap: 4px; }
+.check { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+.reviewBar, .results { border-top: 1px solid var(--line, #d7e0ec); }
+.reviewBar p { margin: 0; flex: 1 1 240px; }
+.results { padding: 12px; }
+.results ul { margin-bottom: 0; padding-left: 20px; }
+.results li { margin: 4px 0; }
+@media (max-width: 700px) { .references { grid-template-columns: 1fr; } .toolbar label { max-width: none; } }
+@media (max-width: 700px) {
+  .table { min-width: 0; display: block; }
+  .table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .table tbody, .table tbody tr { display: block; }
+  .table tbody tr { padding: 8px 12px; border-bottom: 1px solid var(--line, #d7e0ec); }
+  .table tbody td { display: block; padding: 6px 0; border: 0; overflow-wrap: anywhere; }
+  .table td[data-label]::before { content: attr(data-label); display: block; color: var(--muted, #4b5d73); font-size: 12px; margin-bottom: 2px; }
+  .table td[data-label="Review"]:empty { display: none; }
+  .table td.evidenceCell { padding: 0 !important; }
+}

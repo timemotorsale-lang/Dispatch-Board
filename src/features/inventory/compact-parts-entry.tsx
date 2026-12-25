@@ -433,7 +433,7 @@ function PartsEntryForm({ repairOrderId, disabled, suppliers = [], purchaseOrder
             {outcomeOnly && <input type="hidden" name="usage" value={usage} />}
             {!receiptLine && usage !== "NOT_YET" && <label>Qty for this outcome<input name="usageQuantity" type="number" min="1" step="1" placeholder="Whole received quantity" /></label>}
             {usage === "USED" && <div className={styles.purchase}>
-              <label>Repair job<select required name="repairJobId" defaultValue={taskLayout && jobs.length === 1 ? jobs[0].id : ""}><option value="">Choose the job</option>{jobs.map(job => <option key={job.id} value={job.id}>{job.label}</option>)}</select></label>
+              <label>Repair job<select aria-label="Repair job" required name="repairJobId" defaultValue={taskLayout && jobs.length === 1 ? jobs[0].id : ""}><option value="">Choose the job</option>{jobs.map(job => <option key={job.id} value={job.id}>{job.label}</option>)}</select></label>
               <label>Used at<input required name="usageOccurredAt" type="datetime-local" step="0.001" max={today + "T23:59:59.999"} /></label>
 
 

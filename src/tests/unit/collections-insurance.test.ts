@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { findDates, parseInsuranceText } from "@/features/collections/domain/insurance";
+import { effectiveInsuranceStatus } from "@/features/collections/domain/tasks";
 import { isTwilioMediaUrl } from "@/features/collections/server/insurance-service";
 
 const card = `PROGRESSIVE
@@ -44,5 +45,17 @@ describe("texted photo links", () => {
     expect(isTwilioMediaUrl("https://evil.example.test/2010-04-01/Accounts/x")).toBe(false);
     expect(isTwilioMediaUrl("https://api.twilio.com.evil.test/2010-04-01/Accounts/x")).toBe(false);
     expect(isTwilioMediaUrl("not a url")).toBe(false);
+  });
+});
+
+describe("current insurance evidence", () => {
+  it("does not treat a future-dated policy as current coverage", () => {
+    const policy = { status: "VERIFIED", effectiveDate: "2026-12-22", expirationDate: "2027-06-22" };
+    expect(effectiveInsuranceStatus(policy, "2026-12-20", 14)).toBe("NOT_STARTED");
+    expect(effectiveInsuranceStatus(policy, "2026-12-22", 14)).toBe("VERIFIED");
+    expect(effectiveInsuranceStatus(policy, "2027-06-23", 14)).toBe("EXPIRED");
+  });
+  it("leaves invalid OCR dates out of suggestions", () => {
+    expect(findDates("2/30/2026 2026-04-31 2/29/2028").map(d => d.value)).toEqual(["2028-02-29"]);
   });
 });

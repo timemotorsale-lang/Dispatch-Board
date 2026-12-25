@@ -3,20 +3,29 @@
  * Every read is scoped to the user's organization; every change writes an audit event.
  */
 import type { CollectionAccountType, CollectionContactChannel, CollectionContactOutcome, CollectionContactScope, CollectionFlagType, CollectionLanguage, CollectionPaymentFrequency, Prisma } from "@prisma/client";
+import { createHash } from "node:crypto";
 
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { prisma } from "@/server/db/client";
 
+import { resolveSendingMode } from "../config/flags";
 import { CollectionsError, hasCollectionsPermission } from "../config/permissions";
 import { chicagoToday, dateOnly, toE164, toYmd } from "../domain/money-dates";
-import { buildQueue, queueReason, queueSummary, type QueueFacts, type QueueFilters } from "../domain/queue";
+import { followUpBlockReason, parseFollowUpDate } from "../domain/follow-up";
+import { buildQueue, queueReason, queueSummary, routineWorkReviewReason, type QueueFacts, type QueueFilters } from "../domain/queue";
+import { parseQueueContext, queueContinuationHref } from "../domain/queue-navigation";
 import type { Bucket } from "../domain/status";
 import { effectiveInsuranceStatus } from "../domain/tasks";
 import { collectionsAccess, collectionsStaffQueueScope, recordAccountEvent, type CollectionsAccess } from "./access";
 import { recalculateAccounts } from "./account-state";
 import { assertAccountDocument } from "./documents";
 import { loadCollectionsSettings } from "./settings-store";
+import { listEligibleCollectionsWorkers, syncCollectionTasks, transferOpenCollectionTasks } from "./task-sync";
 import { formatDay } from "../domain/account-ref";
+import { collectQueueBatches } from "./queue-batches";
+import { ACCOUNT_NOTE, appendAccountNote } from "./account-notes";
+import { noteMetadata } from "../domain/account-activity";
+import { receiptNumberFor, readPaymentIntake, readPaymentPosting } from "../domain/payment-posting";
 
 type Db = Prisma.TransactionClient;
 
@@ -41,14 +50,14 @@ function requireReason(value: unknown, min = 5) {
 }
 
 /** Collector visibility setting: all accounts, or only the ones assigned to them. */
-export async function visibilityWhere(access: CollectionsAccess): Promise<Prisma.CollectionAccountWhereInput> {
+export async function visibilityWhere(access: CollectionsAccess, db: Db = prisma): Promise<Prisma.CollectionAccountWhereInput> {
   if (access.role === "ADMIN") return {};
-  const settings = await loadCollectionsSettings(access.organizationId);
+  const settings = await loadCollectionsSettings(access.organizationId, db);
   return settings.collectorVisibility === "ASSIGNED_ONLY" ? { assignedCollectorUserId: access.actor.id } : {};
 }
 
 export async function findAccount(db: Db, access: CollectionsAccess, id: string) {
-  const account = await db.collectionAccount.findFirst({ where: { id, organizationId: access.organizationId, ...(await visibilityWhere(access)) } });
+  const account = await db.collectionAccount.findFirst({ where: { id, organizationId: access.organizationId, ...(await visibilityWhere(access, db)) } });
   if (!account) throw new CollectionsError("This account isn't available.", 404);
   return account;
 }
@@ -57,32 +66,34 @@ export async function findAccount(db: Db, access: CollectionsAccess, id: string)
 // Queue
 // ---------------------------------------------------------------------------
 
-export async function loadQueueFacts(access: CollectionsAccess): Promise<QueueFacts[]> {
-  const today = dateOnly(chicagoToday());
-  const brokenSince = new Date(Date.now() - 14 * 86_400_000);
-  const insuranceSoonDays = (await loadCollectionsSettings(access.organizationId)).insuranceExpiringSoonDays;
-  const accounts = await prisma.collectionAccount.findMany({
-    where: { organizationId: access.organizationId, archivedAt: null, closedStatus: null, ...(await visibilityWhere(access)) },
-    take: 10_000,
+export async function loadQueueFacts(access: CollectionsAccess, db: Db = prisma, now = new Date()): Promise<QueueFacts[]> {
+  const todayYmd = chicagoToday(now);
+  const today = dateOnly(todayYmd);
+  const brokenSince = new Date(now.getTime() - 14 * 86_400_000);
+  const insuranceSoonDays = (await loadCollectionsSettings(access.organizationId, db)).insuranceExpiringSoonDays;
+  const scope = { organizationId: access.organizationId, archivedAt: null, closedStatus: null, ...(await visibilityWhere(access, db)) };
+  return collectQueueBatches((after, limit) => db.collectionAccount.findMany({
+    where: { ...scope, ...(after ? { id: { gt: after } } : {}) },
+    orderBy: { id: "asc" },
+    take: limit,
     select: {
       id: true, buyerNameRaw: true, dealNumber: true, stockNumberRaw: true, vehicleDescriptionRaw: true, primaryPhone: true, accountType: true,
       status: true, bucket: true, daysPastDue: true, amountDueCents: true, assignedCollectorUserId: true, lastContactAt: true, nextActionAt: true,
       customerId: true, vehicleId: true, missingFromImportAt: true, riskScore: true,
-      flags: { where: { clearedAt: null }, select: { type: true } },
+      flags: { where: { clearedAt: null }, select: { type: true, scope: true } },
       promises: { where: { OR: [{ status: "OPEN" }, { status: "BROKEN", resolvedAt: { gte: brokenSince } }] }, select: { status: true, promisedDate: true, resolvedAt: true } },
       reportedPayments: { where: { status: "NOT_FOUND" }, select: { id: true } },
-      insuranceRecords: { orderBy: { createdAt: "desc" }, take: 1, select: { status: true, expirationDate: true } },
+      insuranceRecords: { orderBy: { createdAt: "desc" }, take: 1, select: { status: true, effectiveDate: true, expirationDate: true } },
       snapshots: { orderBy: [{ asOfDate: "desc" }, { createdAt: "desc" }], take: 1, select: { dmsInsuranceStatus: true, paymentDueDate: true } },
       inboundMessages: { where: { readAt: null }, select: { id: true } }
     }
-  });
-  return accounts.map(account => {
+  }), account => {
     const open = account.promises.filter(p => p.status === "OPEN");
     const broken = account.promises.filter(p => p.status === "BROKEN");
     const latestBroken = broken.reduce<Date | null>((max, p) => (p.resolvedAt && (!max || p.resolvedAt > max) ? p.resolvedAt : max), null);
     const record = account.insuranceRecords[0];
     // Records are append-only, so expired/expiring is worked out from the dates.
-    const insurance = record ? effectiveInsuranceStatus({ status: record.status, expirationDate: toYmd(record.expirationDate) }, chicagoToday(), insuranceSoonDays) : null;
+    const insurance = record ? effectiveInsuranceStatus({ status: record.status, effectiveDate: toYmd(record.effectiveDate), expirationDate: toYmd(record.expirationDate) }, todayYmd, insuranceSoonDays) : null;
     const dmsInsurance = (account.snapshots[0]?.dmsInsuranceStatus ?? "").toUpperCase();
     return {
       id: account.id,
@@ -106,11 +117,12 @@ export async function loadQueueFacts(access: CollectionsAccess): Promise<QueueFa
       vehicleLinked: Boolean(account.vehicleId),
       missingFromImport: Boolean(account.missingFromImportAt),
       activeFlags: account.flags.map(flag => flag.type),
+      activeFlagScopes: account.flags.flatMap(flag => flag.scope ? [flag.scope] : []),
       // Broken counts until a newer promise is made (an open promise replaces it).
       brokenPromise: Boolean(latestBroken) && open.length === 0,
       promiseDueToday: open.some(p => p.promisedDate.getTime() === today.getTime()),
       reportedNotFound: account.reportedPayments.length > 0,
-      insuranceProblem: insurance ? ["EXPIRED", "MISSING", "EXPIRING_SOON"].includes(insurance) : ["EXPIRED", "MISSING", "CANCELLED", "LAPSED"].includes(dmsInsurance),
+      insuranceProblem: insurance ? ["EXPIRED", "MISSING", "EXPIRING_SOON", "NOT_STARTED"].includes(insurance) : ["EXPIRED", "MISSING", "CANCELLED", "LAPSED"].includes(dmsInsurance),
       unreadInbound: account.inboundMessages.length
     };
   });
@@ -131,11 +143,20 @@ export async function getQueue(actor: AuthenticatedUser | null, filters: QueueFi
   const facts = await loadQueueFacts(access);
   const today = chicagoToday();
   const queue = buildQueue(facts, filters, today);
-  const lastImport = await prisma.collectionsImportRun.findFirst({ where: { organizationId: access.organizationId, status: "COMMITTED" }, orderBy: { committedAt: "desc" }, select: { committedAt: true, asOfDate: true } });
+  const assignedOnly = access.role === "COLLECTOR" && Boolean((await visibilityWhere(access)).assignedCollectorUserId);
+  const [lastImport, collectors] = await Promise.all([
+    prisma.collectionsImportRun.findFirst({ where: { organizationId: access.organizationId, status: "COMMITTED", profileKey: "DEALERCENTER_ACTIVE_ACCOUNTS" }, orderBy: [{ asOfDate: "desc" }, { committedAt: "desc" }, { id: "desc" }], select: { committedAt: true, asOfDate: true } }),
+    listEligibleCollectionsWorkers(prisma, access.organizationId, new Date(), assignedOnly ? [access.actor.id] : undefined)
+  ]);
+  const pageSize = 500;
+  const pages = Math.max(1, Math.ceil(queue.rows.length / pageSize));
+  const page = Math.max(1, Math.min(pages, Number.isFinite(filters.page) ? Math.floor(filters.page!) : 1));
   return {
     ...queue,
-    rows: queue.rows.slice(0, 500).map(row => ({ ...row, reason: queueReason(row, today) })),
+    rows: queue.rows.slice((page - 1) * pageSize, page * pageSize).map(row => ({ ...row, reason: queueReason(row, today) })),
     totalRows: queue.rows.length,
+    page, pageSize, pages,
+    collectors: [...(assignedOnly ? [] : [{ id: "unassigned", name: "Unassigned" }]), ...collectors.map(({ id, name }) => ({ id, name }))],
     /** Every account id in this view, in queue order (for "3 of 126" and next/previous on the account page). */
     orderIds: queue.rows.map(row => row.id),
     summary: queueSummary(facts, today),
@@ -154,7 +175,7 @@ export type AccountSort = keyof typeof SORTS;
 export async function listAccounts(actor: AuthenticatedUser | null, query: { q?: string; sort?: string; dir?: string; page?: number; type?: string; status?: string; includeClosed?: boolean; pageSize?: number }) {
   const access = await collectionsAccess(actor, "VIEW");
   const q = text(query.q, 100);
-  const sortKey = (query.sort && query.sort in SORTS ? query.sort : "dpd") as AccountSort;
+  const sortKey = (query.sort && Object.prototype.hasOwnProperty.call(SORTS, query.sort) ? query.sort : "dpd") as AccountSort;
   const dir: "asc" | "desc" = query.dir === "asc" ? "asc" : "desc";
   const pageSize = Math.min(Math.max(query.pageSize ?? 50, 1), 10_000);
   const page = Math.max(1, Math.floor(query.page ?? 1));
@@ -193,12 +214,15 @@ export async function listAccounts(actor: AuthenticatedUser | null, query: { q?:
 export function csvCell(value: unknown) {
   const s = value === null || value === undefined ? "" : String(value);
   // Prevent spreadsheet formula injection.
-  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
-  return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  const safe = /^(?:[\s\uFEFF]*[=+\-@]|[\t\r\n])/.test(s) ? `'${s}` : s;
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
 export async function exportAccountsCsv(actor: AuthenticatedUser | null, query: Parameters<typeof listAccounts>[1]) {
   const result = await listAccounts(actor, { ...query, page: 1, pageSize: 10_000 });
+  if (result.total > result.accounts.length) throw new CollectionsError("This export exceeds 10,000 accounts. Narrow the filters, then export again.");
+  const access = await collectionsAccess(actor, "VIEW");
+  await recordAccountEvent(prisma, { organizationId: access.organizationId, userId: access.actor.id, type: "COLLECTIONS_EXPORT", reason: "Accounts CSV", after: { count: result.accounts.length, filtered: Boolean(query.q || query.type || query.status), includeClosed: Boolean(query.includeClosed) } });
   const header = ["AccountId", "Customer", "Deal #", "Stock #", "Vehicle", "Type", "Status", "Bucket", "Days past due", "Amount due", "Total balance"];
   const lines = result.accounts.map(a => [a.externalAccountId, a.buyerNameRaw, a.dealNumber, a.stockNumberRaw, a.vehicleDescriptionRaw, a.accountType, a.status, a.bucket, a.daysPastDue, (a.amountDueCents / 100).toFixed(2), (a.totalBalanceCents / 100).toFixed(2)].map(csvCell).join(","));
   return [header.join(","), ...lines].join("\n") + "\n";
@@ -208,12 +232,12 @@ export async function exportAccountsCsv(actor: AuthenticatedUser | null, query: 
 // Account detail
 // ---------------------------------------------------------------------------
 
-export type TimelineItem = { id: string; at: string; kind: string; title: string; detail?: string; by?: string | null };
+export type TimelineItem = { id: string; at: string; kind: string; title: string; detail?: string; by?: string | null; important?: boolean };
 
 export async function getAccountDetail(actor: AuthenticatedUser | null, accountId: string) {
   const access = await collectionsAccess(actor, "VIEW");
   const account = await findAccount(prisma, access, accountId);
-  const [snapshot, customer, suggestedCustomer, vehicle, flags, contacts, promises, plans, reported, outbound, inbound, insurance, starter, repoCases, letters, events, users, consents] = await Promise.all([
+  const [snapshot, customer, suggestedCustomer, vehicle, flags, contacts, promises, plans, reported, outbound, inbound, insurance, starter, repoCases, letters, events, users, consents, followUp, supplementalDetails, notes, importantNotes] = await Promise.all([
     prisma.collectionAccountSnapshot.findFirst({ where: { accountId }, orderBy: [{ asOfDate: "desc" }, { createdAt: "desc" }] }),
     account.customerId ? prisma.customer.findFirst({ where: { id: account.customerId, organizationId: access.organizationId }, select: { id: true, displayName: true, phoneNumber: true, email: true } }) : null,
     account.suggestedCustomerId && !account.customerId ? prisma.customer.findFirst({ where: { id: account.suggestedCustomerId, organizationId: access.organizationId }, select: { id: true, displayName: true } }) : null,
@@ -229,16 +253,33 @@ export async function getAccountDetail(actor: AuthenticatedUser | null, accountI
     prisma.starterDisableAction.findMany({ where: { accountId }, orderBy: { createdAt: "desc" }, take: 20 }),
     prisma.repossessionCase.findMany({ where: { accountId }, orderBy: { createdAt: "desc" }, include: { letters: true, vendor: { select: { name: true } } } }),
     prisma.collectionLetter.findMany({ where: { accountId }, orderBy: { createdAt: "desc" } }),
-    prisma.collectionAccountEvent.findMany({ where: { accountId, type: { in: ["IMPORT_UPDATED", "IMPORT_CREATED", "STATUS_CHANGE", "TYPE_CHANGE", "TYPE_CONFIRMED", "NOT_IN_LATEST_IMPORT", "CLOSURE_CONFIRMED", "CONTACT_INFO_CHANGE", "CUSTOMER_LINKED", "ASSIGNMENT"] } }, orderBy: { occurredAt: "desc" }, take: 100 }),
+    prisma.collectionAccountEvent.findMany({ where: { accountId, type: { in: ["IMPORT_UPDATED", "IMPORT_CREATED", "STATUS_CHANGE", "TYPE_CHANGE", "TYPE_CONFIRMED", "NOT_IN_LATEST_IMPORT", "CLOSURE_CONFIRMED", "CONTACT_INFO_CHANGE", "CUSTOMER_LINKED", "RETAIL_HANDOFF_LINKED", "STANDALONE_CONTRACT_ATTACHED", "ASSIGNMENT", "NEXT_ACTION", "NOTE_FOLLOW_UP_LINKED"] } }, orderBy: { occurredAt: "desc" }, take: 100 }),
     prisma.user.findMany({ where: { isActive: true, appointmentLocationAccess: { some: { location: { organizationId: access.organizationId } } } }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
-    prisma.contactConsent.findMany({ where: { accountId }, orderBy: { recordedAt: "desc" }, take: 50 })
+    prisma.contactConsent.findMany({ where: { accountId, organizationId: access.organizationId }, orderBy: [{ recordedAt: "desc" }, { id: "desc" }] }),
+    prisma.collectionTaskLink.findFirst({ where: { organizationId: access.organizationId, accountId, reason: "SCHEDULED_FOLLOW_UP", status: "OPEN" }, select: { task: { select: { id: true, status: true, dueAt: true, assignedUserId: true } } } }),
+    prisma.collectionAccountEvent.findFirst({ where: { accountId, organizationId: access.organizationId, type: "SUPPLEMENTAL_DETAILS_IMPORTED" }, orderBy: [{ occurredAt: "desc" }, { id: "desc" }], select: { after: true } }),
+    prisma.collectionAccountEvent.findMany({ where: { accountId, organizationId: access.organizationId, type: ACCOUNT_NOTE }, orderBy: [{ occurredAt: "desc" }, { id: "desc" }], take: 100 }),
+    prisma.collectionAccountEvent.findMany({ where: { accountId, organizationId: access.organizationId, type: ACCOUNT_NOTE, after: { path: ["important"], equals: true } }, orderBy: [{ occurredAt: "desc" }, { id: "desc" }], take: 3 })
   ]);
+  const eligibleOwners = access.role === "ADMIN" || followUp
+    ? await listEligibleCollectionsWorkers(prisma, access.organizationId, new Date(), access.role === "ADMIN" ? undefined : [followUp!.task.assignedUserId])
+    : [];
   const names = new Map(users.map(user => [user.id, user.name]));
   const who = (id: string | null | undefined) => (id ? names.get(id) ?? "Staff" : "System");
   const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+  const importantCorrections = importantNotes.length ? await prisma.collectionAccountEvent.findMany({ where: { accountId, organizationId: access.organizationId, type: ACCOUNT_NOTE, OR: importantNotes.map(n => ({ after: { path: ["correctionOf"], equals: n.id } })) }, select: { after: true } }) : [];
+  const receiptEvents = reported.length ? await prisma.collectionAccountEvent.findMany({
+    where: { organizationId: access.organizationId, accountId, type: { in: ["PAYMENT_REPORTED", "PAYMENT_POSTING_ACKNOWLEDGMENT"] }, OR: reported.map(r => ({ after: { path: ["reportedPaymentId"], equals: r.id } })) },
+    select: { type: true, after: true }
+  }) : [];
+  const receiptDetails = new Map(receiptEvents.flatMap(e => { const intake = readPaymentIntake(e.type === "PAYMENT_REPORTED" ? e.after : null); return intake ? [[intake.reportedPaymentId, intake] as const] : []; }));
+  const receiptPostings = new Map(receiptEvents.flatMap(e => { const posting = readPaymentPosting(e.type === "PAYMENT_POSTING_ACKNOWLEDGMENT" ? e.after : null); return posting?.reportedPaymentId ? [[posting.reportedPaymentId, posting.transactionId] as const] : []; }));
+  const correctedImportantIds = new Set(importantCorrections.map(n => noteMetadata(n.after).correctionOf));
+  const noteItem = (n: typeof notes[number]): TimelineItem => ({ id: n.id, at: n.occurredAt.toISOString(), kind: "note", title: noteMetadata(n.after).correctionOf ? "Note correction" : "Internal note", detail: n.reason, by: who(n.userId), important: noteMetadata(n.after).important });
   const timeline: TimelineItem[] = [
-    ...contacts.map(c => ({ id: c.id, at: c.occurredAt.toISOString(), kind: "contact", title: `${c.channel.replaceAll("_", " ").toLowerCase()}: ${c.outcome.replaceAll("_", " ").toLowerCase()}`, detail: c.notes, by: who(c.userId) })),
-    ...promises.map(p => ({ id: p.id, at: p.createdAt.toISOString(), kind: "promise", title: `Promise ${money(p.promisedAmountCents)} on ${formatDay(toYmd(p.promisedDate))} (${p.status.toLowerCase().replaceAll("_", " ")})`, detail: p.source === "IMPORTED_FROM_DMS" ? "From DealerCenter" : p.resolutionNote ?? undefined, by: who(p.takenByUserId) })),
+    ...notes.map(noteItem),
+    ...contacts.map(c => ({ id: c.id, at: c.occurredAt.toISOString(), kind: "contact", title: `${c.channel.replaceAll("_", " ").toLowerCase()}: ${c.outcome.replaceAll("_", " ").toLowerCase()}`, detail: [c.contactPoint, c.notes].filter(Boolean).join(" · ") || undefined, by: who(c.userId) })),
+    ...promises.map(p => ({ id: p.id, at: p.createdAt.toISOString(), kind: "promise", title: `Promise ${money(p.promisedAmountCents)} on ${formatDay(toYmd(p.promisedDate))} (${p.status.toLowerCase().replaceAll("_", " ")})`, detail: p.source === "IMPORTED_FROM_DMS" ? "Imported from source data" : p.resolutionNote ?? undefined, by: who(p.takenByUserId) })),
     ...plans.map(p => ({ id: p.id, at: p.createdAt.toISOString(), kind: "plan", title: `Payment plan ${money(p.totalCatchUpCents)} in ${p.installments.length} payments (${p.status.toLowerCase()})`, detail: p.reason, by: who(p.createdByUserId) })),
     ...reported.map(r => ({ id: r.id, at: r.reportedAt.toISOString(), kind: "reported", title: `Customer says they paid ${money(r.amountCents)} by ${r.method.toLowerCase().replaceAll("_", " ")} (${r.status.toLowerCase().replaceAll("_", " ")})`, detail: r.notes, by: who(r.enteredByUserId) })),
     ...outbound.map(m => ({ id: m.id, at: m.createdAt.toISOString(), kind: "message-out", title: `${m.channel === "SMS" ? "Text" : "Email"} ${m.status.toLowerCase().replaceAll("_", " ")}${m.automationRuleKey ? ` (automatic: ${m.automationRuleKey})` : ""}`, detail: m.blockedReason ? `Blocked: ${m.blockedReason}` : m.renderedBody, by: m.sentByUserId ? who(m.sentByUserId) : "System" })),
@@ -256,6 +297,10 @@ export async function getAccountDetail(actor: AuthenticatedUser | null, accountI
 
   const openPromises = promises.filter(p => p.status === "OPEN");
   const latestInsurance = insurance[0] ?? null;
+  const source = supplementalDetails?.after;
+  const supplemental = source && typeof source === "object" && !Array.isArray(source) && typeof source.asOfDate === "string"
+    ? Object.fromEntries(["asOfDate", "homePhone", "street", "vin", "vehicle"].map(key => [key, typeof source[key] === "string" ? source[key] : ""]))
+    : null;
   return {
     account: {
       ...account,
@@ -266,26 +311,33 @@ export async function getAccountDetail(actor: AuthenticatedUser | null, accountI
       archivedAt: null
     },
     snapshot: snapshot ? { ...snapshot, asOfDate: toYmd(snapshot.asOfDate), paymentDueDate: toYmd(snapshot.paymentDueDate), promiseDateFromDms: toYmd(snapshot.promiseDateFromDms), createdAt: snapshot.createdAt.toISOString() } : null,
-    customer, suggestedCustomer, vehicle,
+    customer, suggestedCustomer, vehicle, supplementalDetails: supplemental,
     activeFlags: flags.filter(f => !f.clearedAt).map(f => ({ id: f.id, type: f.type, scope: f.scope, setAt: f.setAt.toISOString(), setReason: f.setReason, attorneyName: f.attorneyName, attorneyFirm: f.attorneyFirm, attorneyPhone: f.attorneyPhone, attorneyEmail: f.attorneyEmail, bankruptcyChapter: f.bankruptcyChapter, bankruptcyCaseNumber: f.bankruptcyCaseNumber })),
     openPromises: openPromises.map(p => ({ id: p.id, amountCents: p.promisedAmountCents, date: toYmd(p.promisedDate), source: p.source, planId: p.planId })),
     plans: plans.map(p => ({ id: p.id, status: p.status, reason: p.reason, totalCatchUpCents: p.totalCatchUpCents, installments: p.installments.map(i => ({ id: i.id, number: i.installmentNumber, amountCents: i.promisedAmountCents, date: toYmd(i.promisedDate), status: i.status })) })),
-    reportedPayments: reported.map(r => ({ id: r.id, amountCents: r.amountCents, method: r.method, paidDate: toYmd(r.paidDate), status: r.status, referenceNumber: r.referenceNumber })),
+    reportedPayments: reported.map(r => ({ id: r.id, amountCents: r.amountCents, method: r.method, paidDate: toYmd(r.paidDate), status: r.status, referenceNumber: r.referenceNumber, receiptNumber: receiptDetails.get(r.id)?.received ? receiptNumberFor(r.id, receiptDetails.get(r.id)) : null, tender: receiptDetails.get(r.id)?.tender ?? null, received: receiptDetails.get(r.id)?.received ?? false, appliedTransactionId: receiptPostings.get(r.id) ?? null })),
     insurance: latestInsurance ? {
       ...latestInsurance, effectiveDate: toYmd(latestInsurance.effectiveDate), expirationDate: toYmd(latestInsurance.expirationDate), verifiedAt: latestInsurance.verifiedAt?.toISOString() ?? null, createdAt: latestInsurance.createdAt.toISOString(),
-      effectiveStatus: effectiveInsuranceStatus({ status: latestInsurance.status, expirationDate: toYmd(latestInsurance.expirationDate) }, chicagoToday(), (await loadCollectionsSettings(access.organizationId)).insuranceExpiringSoonDays),
+      effectiveStatus: effectiveInsuranceStatus({ status: latestInsurance.status, effectiveDate: toYmd(latestInsurance.effectiveDate), expirationDate: toYmd(latestInsurance.expirationDate) }, chicagoToday(), (await loadCollectionsSettings(access.organizationId)).insuranceExpiringSoonDays),
       proofFileName: latestInsurance.proofDocumentId ? (await prisma.documentLibraryDocument.findUnique({ where: { id: latestInsurance.proofDocumentId }, select: { fileName: true } }))?.fileName ?? "proof" : null
     } : null,
+    canDownloadTextedPhotos: resolveSendingMode("SMS") === "LIVE",
     textedPhotos: inbound.flatMap(m => (Array.isArray(m.mediaDocumentIds) ? (m.mediaDocumentIds as Array<{ savedDocumentId?: string | null }>) : []).map((media, index) => ({ inboundMessageId: m.id, mediaIndex: index, receivedAt: m.receivedAt.toISOString(), savedDocumentId: media?.savedDocumentId ?? null }))),
     starterActions: starter.map(s => ({ id: s.id, action: s.action, status: s.status, reason: s.reason, warningMethod: s.warningMethod, warningSentAt: s.warningSentAt?.toISOString() ?? null, warningMessageId: s.warningMessageId, deviceSerial: s.deviceSerial, requestedAt: s.requestedAt.toISOString(), approvedAt: s.approvedAt?.toISOString() ?? null, performedInPortalAt: s.performedInPortalAt?.toISOString() ?? null })),
     letters: letters.map(l => ({ id: l.id, templateKey: l.templateKey, repoCaseId: l.repoCaseId, documentId: l.generatedDocumentId, isDraftWording: l.isDraftWording, sentAt: l.sentAt?.toISOString() ?? null, sentMethod: l.sentMethod, certifiedTrackingNumber: l.certifiedTrackingNumber, createdAt: l.createdAt.toISOString() })),
     gpsPortalUrl: (await loadCollectionsSettings(access.organizationId)).dealership.advantageGpsPortalUrl || null,
     repoCases: repoCases.map(r => ({ id: r.id, status: r.status, vendorName: r.vendor?.name ?? null, taskId: r.taskId, inventoryTaskId: r.inventoryTaskId, storageFeeCents: r.storageFeeCents, repoFeeCents: r.repoFeeCents, personalPropertyNotes: r.personalPropertyNotes, outcomeAt: r.outcomeAt?.toISOString() ?? null, storageLocation: r.storageLocation, assignedAt: r.assignedAt?.toISOString() ?? null, recoveredAt: r.recoveredAt?.toISOString() ?? null, outcomeNotes: r.outcomeNotes, letters: r.letters.map(l => ({ id: l.id, templateKey: l.templateKey, sentAt: l.sentAt?.toISOString() ?? null, sentMethod: l.sentMethod, certifiedTrackingNumber: l.certifiedTrackingNumber, isDraftWording: l.isDraftWording })) })),
-    consents: consents.map(c => ({ channel: c.channel, address: c.address, status: c.status, source: c.source, recordedAt: c.recordedAt.toISOString() })),
+    consents: consents.map(c => ({ id: c.id, channel: c.channel, address: c.address, status: c.status, source: c.source, evidence: c.evidence, recordedByUserId: c.recordedByUserId, recordedByName: who(c.recordedByUserId), recordedAt: c.recordedAt.toISOString() })),
     timeline,
-    collectors: users,
+    importantNotes: importantNotes.map(n => ({ ...noteItem(n), corrected: correctedImportantIds.has(n.id) })),
+    assignedCollectorName: account.assignedCollectorUserId ? who(account.assignedCollectorUserId) : null,
+    followUpTask: followUp ? { id: followUp.task.id, status: followUp.task.status, dueAt: followUp.task.dueAt.toISOString(), assignedUserName: who(followUp.task.assignedUserId), ownerEligible: eligibleOwners.some(u => u.id === followUp.task.assignedUserId) } : null,
+    collectors: access.role === "ADMIN" ? eligibleOwners.map(({ id, name }) => ({ id, name })) : [],
     permissions: {
       isAdmin: access.role === "ADMIN",
+      canLogActivity: hasCollectionsPermission(access.actor, "LOG_ACTIVITY"),
+      canClaim: hasCollectionsPermission(access.actor, "LOG_ACTIVITY") && !account.assignedCollectorUserId && !account.archivedAt && !account.closedStatus &&
+        !routineWorkReviewReason({ status: account.status, activeFlags: flags.filter(f => !f.clearedAt).map(f => f.type), missingFromImport: Boolean(account.missingFromImportAt) }),
       canClearFlag: hasCollectionsPermission(access.actor, "CLEAR_FLAG"),
       canChangeType: hasCollectionsPermission(access.actor, "CHANGE_ACCOUNT_TYPE"),
       canApprove: hasCollectionsPermission(access.actor, "APPROVE_DISABLE_OR_REPO")
@@ -309,36 +361,101 @@ export async function logContact(db: Db, access: CollectionsAccess, accountId: s
   const outcome = oneOf(input.outcome, CONTACT_OUTCOMES, "result");
   const occurredAt = input.occurredAt ? new Date(String(input.occurredAt)) : new Date();
   if (Number.isNaN(occurredAt.getTime()) || occurredAt.getTime() > Date.now() + 5 * 60_000) throw new CollectionsError("Choose when the contact happened (not in the future).");
+  const requestId = input.requestId;
+  if (requestId !== undefined && (typeof requestId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestId))) throw new CollectionsError("Invalid contact request. Reopen the account and try again.");
+  const id = typeof requestId === "string" ? "manual-contact-" + createHash("sha256").update(JSON.stringify([access.organizationId, accountId, access.actor.id, requestId.toLowerCase()])).digest("hex") : undefined;
+  const notes = text(input.notes, 4000), contactPoint = text(input.contactPoint, 200) || null, messageId = text(input.messageId, 100) || null;
+  if (id) {
+    const previous = await db.collectionContactAttempt.findUnique({ where: { id } });
+    if (previous) {
+      if (previous.channel !== channel || previous.outcome !== outcome || previous.notes !== notes || previous.contactPoint !== contactPoint || previous.messageId !== messageId || (input.occurredAt && previous.occurredAt.getTime() !== occurredAt.getTime())) {
+        throw new CollectionsError("This contact request was already saved with different details. Reopen the account to review it before recording a new contact.", 409);
+      }
+      return previous;
+    }
+  }
   const attempt = await db.collectionContactAttempt.create({
-    data: { organizationId: access.organizationId, accountId, userId: access.actor.id, occurredAt, channel, outcome, notes: text(input.notes, 4000), contactPoint: text(input.contactPoint, 200) || null, messageId: text(input.messageId, 100) || null }
+    data: { id, organizationId: access.organizationId, accountId, userId: access.actor.id, occurredAt, channel, outcome, notes, contactPoint, messageId }
   });
-  await db.collectionAccount.update({ where: { id: accountId }, data: { lastContactAt: occurredAt, version: { increment: 1 } } });
+  // Historical entries must never erase a newer contact. Recover earlier manual
+  // contact history too, if an older version of this workflow regressed the date.
+  const latest = await db.collectionContactAttempt.findFirst({ where: { organizationId: access.organizationId, accountId }, orderBy: { occurredAt: "desc" }, select: { occurredAt: true } });
+  const newest = latest?.occurredAt ?? occurredAt;
+  const updated = await db.collectionAccount.updateMany({ where: { id: accountId, organizationId: access.organizationId, OR: [{ lastContactAt: null }, { lastContactAt: { lt: newest } }] }, data: { lastContactAt: newest, version: { increment: 1 } } });
+  if (!updated.count) await db.collectionAccount.update({ where: { id: accountId }, data: { version: { increment: 1 } } });
   return attempt;
 }
 
 export async function accountAction(actor: AuthenticatedUser | null, accountId: string, input: Record<string, unknown>): Promise<ActionResult> {
   const action = text(input.action, 50);
   const permission = ({
-    LOG_CONTACT: "LOG_ACTIVITY", SET_FLAG: "SET_FLAG", CLEAR_FLAG: "CLEAR_FLAG", CHANGE_TYPE: "CHANGE_ACCOUNT_TYPE", EDIT_CONTACT: "LOG_ACTIVITY",
-    LINK_CUSTOMER: "LOG_ACTIVITY", LINK_VEHICLE: "LOG_ACTIVITY", CONFIRM_MISSING: "IMPORT", ASSIGN_COLLECTOR: "EDIT_SETTINGS", SET_NEXT_ACTION: "LOG_ACTIVITY"
+    LOG_CONTACT: "LOG_ACTIVITY", ADD_ACCOUNT_NOTE: "LOG_ACTIVITY", SET_FLAG: "SET_FLAG", CLEAR_FLAG: "CLEAR_FLAG", CHANGE_TYPE: "CHANGE_ACCOUNT_TYPE", EDIT_CONTACT: "LOG_ACTIVITY",
+    LINK_CUSTOMER: "IMPORT", LINK_VEHICLE: "LOG_ACTIVITY", CONFIRM_MISSING: "IMPORT", ASSIGN_COLLECTOR: "EDIT_SETTINGS", CLAIM_ACCOUNT: "LOG_ACTIVITY", SET_NEXT_ACTION: "LOG_ACTIVITY"
   } as const)[action as "LOG_CONTACT"];
   if (!permission) throw new CollectionsError("Unknown action.");
   const access = await collectionsAccess(actor, permission);
-  return prisma.$transaction(async tx => {
+  const result = await prisma.$transaction<ActionResult>(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
     const account = await findAccount(tx, access, accountId);
     const event = (type: string, before: unknown, after: unknown, reason = "") => recordAccountEvent(tx, { organizationId: access.organizationId, accountId, type, userId: access.actor.id, before, after, reason });
+    const syncScheduled = async () => syncCollectionTasks(tx, access.organizationId, await loadCollectionsSettings(access.organizationId, tx), { accountIds: [accountId], fallbackUserId: access.actor.id, scheduledOnly: true });
 
     switch (action) {
+      case "ADD_ACCOUNT_NOTE": {
+        const note = await appendAccountNote(tx, access, accountId, input);
+        return { ok: true, message: "Note saved.", noteId: note.id };
+      }
       case "LOG_CONTACT": {
         const attempt = await logContact(tx, access, accountId, input);
         return { ok: true, message: "Contact logged.", contactId: attempt.id };
       }
+      case "CLAIM_ACCOUNT": {
+        if (account.assignedCollectorUserId === access.actor.id) return { ok: true, message: "This account is already assigned to you." };
+        if (account.assignedCollectorUserId) throw new CollectionsError("Another collector owns this account. Ask your manager to reassign it if needed.", 409);
+        if (account.archivedAt || account.closedStatus) throw new CollectionsError("Closed or archived accounts cannot be claimed.", 409);
+        const flags = await tx.collectionFlag.findMany({ where: { organizationId: access.organizationId, accountId, clearedAt: null }, select: { type: true } });
+        const blocked = routineWorkReviewReason({ status: account.status, activeFlags: flags.map(f => f.type), missingFromImport: Boolean(account.missingFromImportAt) });
+        if (blocked) throw new CollectionsError(blocked, 409);
+        const userId = await assertStaff(tx, access, access.actor.id);
+        const claimed = await tx.collectionAccount.updateMany({ where: { id: accountId, organizationId: access.organizationId, assignedCollectorUserId: null, archivedAt: null, closedStatus: null }, data: { assignedCollectorUserId: userId, version: { increment: 1 } } });
+        if (!claimed.count) throw new CollectionsError("The account changed while you were claiming it. Refresh the list and try again.", 409);
+        await event("ASSIGNMENT", { assignedCollectorUserId: null }, { assignedCollectorUserId: userId }, "Claimed by Collections staff.");
+        await transferOpenCollectionTasks(tx, access.organizationId, [accountId], userId, access.actor.id);
+        if (account.nextActionAt) await syncScheduled();
+        return { ok: true, message: "Account assigned to you." };
+      }
       case "SET_NEXT_ACTION": {
-        const when = input.nextActionAt ? new Date(String(input.nextActionAt)) : null;
-        if (when && Number.isNaN(when.getTime())) throw new CollectionsError("Choose a valid date.");
-        await tx.collectionAccount.update({ where: { id: accountId }, data: { nextActionAt: when, version: { increment: 1 } } });
-        await event("NEXT_ACTION", { nextActionAt: account.nextActionAt }, { nextActionAt: when });
-        return { ok: true, message: when ? "Next action date saved." : "Next action date cleared." };
+        let when: Date | null;
+        try { when = parseFollowUpDate(input.nextActionAt); }
+        catch (error) { throw new CollectionsError(error instanceof Error ? error.message : "Choose a valid follow-up date."); }
+        const previous = account.nextActionAt?.toISOString() ?? null;
+        const next = when?.toISOString() ?? null;
+        const noteId = input.noteId === undefined ? null : text(input.noteId, 200);
+        if (input.noteId !== undefined && (!noteId || !when || !await tx.collectionAccountEvent.findFirst({ where: { id: noteId, organizationId: access.organizationId, accountId, type: ACCOUNT_NOTE }, select: { id: true } }))) throw new CollectionsError("The follow-up note is not available on this account.", 404);
+        if ("expectedNextActionAt" in input && input.expectedNextActionAt !== previous && previous !== next) {
+          throw new CollectionsError("Another staff member changed the follow-up. Reopen the account and try again.", 409);
+        }
+        if (when) {
+          const flags = await tx.collectionFlag.findMany({ where: { organizationId: access.organizationId, accountId, clearedAt: null }, select: { type: true } });
+          const blocked = followUpBlockReason(account, flags.map(f => f.type));
+          if (blocked) throw new CollectionsError(blocked, 409);
+          if (chicagoToday(when) < chicagoToday() && previous !== next) throw new CollectionsError("Choose today or a future follow-up date.");
+          if (previous === next && await tx.collectionTaskLink.findFirst({ where: { organizationId: access.organizationId, accountId, reason: "SCHEDULED_FOLLOW_UP", status: "OPEN", task: { status: "COMPLETED" } }, select: { id: true } })) {
+            throw new CollectionsError("This reminder was completed on the Dispatch Board. Mark it complete here before scheduling the same date again, or choose a different date.", 409);
+          }
+        }
+        if (previous !== next) {
+          const reason = when ? `Follow-up ${previous ? "rescheduled" : "scheduled"} for ${formatDay(chicagoToday(when))}.` : input.resolution === "COMPLETE" ? "Follow-up marked complete." : "Scheduled follow-up removed.";
+          await tx.collectionAccount.update({ where: { id: accountId }, data: { nextActionAt: when, version: { increment: 1 } } });
+          await event("NEXT_ACTION", { nextActionAt: account.nextActionAt }, { nextActionAt: when, ...(noteId ? { noteId } : {}) }, reason);
+        }
+        await syncScheduled();
+        const saved = await tx.collectionAccount.findUniqueOrThrow({ where: { id: accountId }, select: { nextActionAt: true } });
+        const linked = await tx.collectionTaskLink.findFirst({ where: { organizationId: access.organizationId, accountId, reason: "SCHEDULED_FOLLOW_UP", status: "OPEN", task: { status: { not: "COMPLETED" } } }, select: { taskId: true } });
+        if (noteId && saved.nextActionAt && !await tx.collectionAccountEvent.findFirst({ where: { organizationId: access.organizationId, accountId, type: "NOTE_FOLLOW_UP_LINKED", AND: [{ after: { path: ["noteId"], equals: noteId } }, { after: { path: ["nextActionAt"], equals: saved.nextActionAt.toISOString() } }, { after: { path: ["taskId"], equals: linked?.taskId ?? "" } }] }, select: { id: true } })) {
+          await event("NOTE_FOLLOW_UP_LINKED", null, { noteId, nextActionAt: saved.nextActionAt, taskId: linked?.taskId ?? "" }, `Follow-up linked to an internal note for ${formatDay(chicagoToday(saved.nextActionAt))}.`);
+        }
+        return { ok: true, message: saved.nextActionAt ? linked ? "Follow-up saved and linked to the Dispatch Board." : "Follow-up date saved. No active reminder; review the account status and assign an eligible Collections owner." : when ? "The previous reminder was already completed on the board. Schedule another follow-up if needed." : input.resolution === "COMPLETE" ? "Follow-up completed." : "Follow-up cleared.", nextActionAt: saved.nextActionAt?.toISOString() ?? null, taskId: linked?.taskId ?? null };
       }
       case "SET_FLAG": {
         const type = oneOf(input.type, FLAG_TYPES, "flag");
@@ -358,6 +475,7 @@ export async function accountAction(actor: AuthenticatedUser | null, accountId: 
         });
         await event("FLAG_SET", null, { flagId: flag.id, type, scope }, reason);
         await afterChange(tx, access, accountId);
+        if (account.nextActionAt && ["BANKRUPTCY", "DECEASED"].includes(type)) await syncScheduled();
         return { ok: true, message: type === "BANKRUPTCY" ? "Bankruptcy flag set. The account is fully frozen: no texts, emails, disables, repos or letters." : "Flag set." };
       }
       case "CLEAR_FLAG": {
@@ -374,6 +492,7 @@ export async function accountAction(actor: AuthenticatedUser | null, accountId: 
         await tx.collectionFlag.update({ where: { id: flag.id }, data: { clearedAt: new Date(), clearedByUserId: access.actor.id, clearReason: reason, clearDocumentId } });
         await event("FLAG_CLEARED", { flagId: flag.id, type: flag.type }, { cleared: true, clearDocumentId }, reason);
         await afterChange(tx, access, accountId);
+        if (account.nextActionAt && ["BANKRUPTCY", "DECEASED"].includes(flag.type)) await syncScheduled();
         return { ok: true, message: "Flag cleared." };
       }
       case "CHANGE_TYPE": {
@@ -406,12 +525,7 @@ export async function accountAction(actor: AuthenticatedUser | null, accountId: 
         return { ok: true, message: "Contact details saved." };
       }
       case "LINK_CUSTOMER": {
-        const customerId = text(input.customerId, 100);
-        const customer = await tx.customer.findFirst({ where: { id: customerId, organizationId: access.organizationId, mergedIntoCustomerId: null }, select: { id: true, displayName: true } });
-        if (!customer) throw new CollectionsError("Choose a customer from this company.");
-        await tx.collectionAccount.update({ where: { id: accountId }, data: { customerId: customer.id, suggestedCustomerId: null, version: { increment: 1 } } });
-        await event("CUSTOMER_LINKED", { customerId: account.customerId }, { customerId: customer.id }, `Linked to ${customer.displayName}`);
-        return { ok: true, message: `Linked to customer ${customer.displayName}.` };
+        throw new CollectionsError("Customer links require verified identity evidence. Use Customer identity reconciliation to confirm the relationship.", 409);
       }
       case "LINK_VEHICLE": {
         const vehicle = await tx.vehicle.findFirst({ where: { id: text(input.vehicleId, 100), organizationId: access.organizationId, mergedIntoVehicleId: null }, select: { id: true } });
@@ -430,23 +544,39 @@ export async function accountAction(actor: AuthenticatedUser | null, accountId: 
         }
         await event("CLOSURE_CONFIRMED", { missingFromImportAt: account.missingFromImportAt, closedStatus: account.closedStatus }, { resolution }, reason);
         await afterChange(tx, access, accountId);
+        if (account.nextActionAt && resolution !== "STILL_ACTIVE") await syncScheduled();
         return { ok: true, message: resolution === "STILL_ACTIVE" ? "Kept as active." : `Marked ${resolution === "PAID_OFF" ? "paid off" : "closed"}.` };
       }
       case "ASSIGN_COLLECTOR": {
         const userId = await assertStaff(tx, access, text(input.userId, 100));
-        await tx.collectionAccount.update({ where: { id: accountId }, data: { assignedCollectorUserId: userId, version: { increment: 1 } } });
-        await event("ASSIGNMENT", { assignedCollectorUserId: account.assignedCollectorUserId }, { assignedCollectorUserId: userId });
+        if (account.assignedCollectorUserId !== userId) {
+          await tx.collectionAccount.update({ where: { id: accountId }, data: { assignedCollectorUserId: userId, version: { increment: 1 } } });
+          await event("ASSIGNMENT", { assignedCollectorUserId: account.assignedCollectorUserId }, { assignedCollectorUserId: userId });
+        }
+        await transferOpenCollectionTasks(tx, access.organizationId, [accountId], userId, access.actor.id);
+        if (account.nextActionAt) await syncScheduled();
         return { ok: true, message: "Collector assigned." };
       }
     }
     throw new CollectionsError("Unknown action.");
   }, { timeout: 30_000 });
+  // A failed list refresh must not pretend the already-committed contact failed.
+  if (action === "LOG_CONTACT" && typeof input.continueQueue === "string") {
+    const params = new URLSearchParams(input.continueQueue.length <= 4000 ? input.continueQueue : "");
+    const context = parseQueueContext(key => params.get(key));
+    try {
+      const queue = await getQueue(actor, context);
+      return { ...result, nextHref: queueContinuationHref(context, queue.orderIds, accountId, text(input.nextAccountId, 100) || null, queue.pageSize) };
+    } catch {
+      return { ...result, message: "Contact logged. Could not refresh the next account; return to the queue to continue." };
+    }
+  }
+  return result;
 }
 
 async function assertStaff(db: Db, access: CollectionsAccess, userId: string) {
-  const now = new Date();
-  const user = await db.user.findFirst({ where: { id: userId, isActive: true, appointmentLocationAccess: { some: { location: { organizationId: access.organizationId }, validFrom: { lte: now }, OR: [{ validTo: null }, { validTo: { gte: now } }] } } }, select: { id: true } });
-  if (!user) throw new CollectionsError("Choose active staff in this company.");
+  const [user] = await listEligibleCollectionsWorkers(db, access.organizationId, new Date(), [userId]);
+  if (!user) throw new CollectionsError("Choose active Collections staff with current access to this company.");
   return user.id;
 }
 
@@ -458,7 +588,8 @@ export async function bulkAccountAction(actor: AuthenticatedUser | null, input: 
   if (action !== "CHANGE_TYPE" && action !== "ASSIGN_COLLECTOR") throw new CollectionsError("Unknown bulk action.");
   const access = await collectionsAccess(actor, action === "CHANGE_TYPE" ? "CHANGE_ACCOUNT_TYPE" : "EDIT_SETTINGS");
   return prisma.$transaction(async tx => {
-    const accounts = await tx.collectionAccount.findMany({ where: { organizationId: access.organizationId, id: { in: ids } }, select: { id: true, accountType: true, assignedCollectorUserId: true } });
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`collections-automation:${access.organizationId}`}))`;
+    const accounts = await tx.collectionAccount.findMany({ where: { organizationId: access.organizationId, id: { in: ids } }, select: { id: true, accountType: true, assignedCollectorUserId: true, nextActionAt: true } });
     if (accounts.length !== ids.length) throw new CollectionsError("Some selected accounts aren't available. Refresh and try again.", 409);
     let changed = 0;
     if (action === "CHANGE_TYPE") {
@@ -476,6 +607,9 @@ export async function bulkAccountAction(actor: AuthenticatedUser | null, input: 
         await recordAccountEvent(tx, { organizationId: access.organizationId, accountId: account.id, type: "ASSIGNMENT", userId: access.actor.id, before: { assignedCollectorUserId: account.assignedCollectorUserId }, after: { assignedCollectorUserId: userId } });
         changed += 1;
       }
+      await transferOpenCollectionTasks(tx, access.organizationId, ids, userId, access.actor.id);
+      const scheduled = accounts.filter(a => a.nextActionAt).map(a => a.id);
+      if (scheduled.length) await syncCollectionTasks(tx, access.organizationId, await loadCollectionsSettings(access.organizationId, tx), { accountIds: scheduled, fallbackUserId: access.actor.id, scheduledOnly: true });
     }
     return { ok: true as const, message: `${changed} account(s) updated.`, changed };
   }, { timeout: 60_000 });

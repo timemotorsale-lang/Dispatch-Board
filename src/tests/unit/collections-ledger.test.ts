@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { addDays } from "@/features/collections/domain/money-dates";
 
-import { applyWeekendRule, buildSchedule, dueDates, replayLedger, simpleInterestCents, type ContractTerms, type LedgerTx } from "@/features/collections/domain/ledger";
+import { applyWeekendRule, buildSchedule, dueDates, replayLedger, simpleInterestCents, type ContractTerms, type LedgerTx, type AllocationStep } from "@/features/collections/domain/ledger";
 
 const fixed: ContractTerms = {
   calcMethod: "FIXED_PAYMENT", frequency: "WEEKLY", contractDate: "2026-01-01", firstDueDate: "2026-01-08", numberOfPayments: 10,
@@ -92,6 +93,20 @@ describe("fixed-payment replay", () => {
 
 describe("reversals and returned payments", () => {
   const s = buildSchedule(fixed);
+  it.each(["PAYMENT_REVERSAL", "RETURNED_PAYMENT"] as const)("does not apply a future %s to an earlier statement", type => {
+    const payment = tx("PAYMENT", 10000, "2026-01-08");
+    const reversal = tx(type, 10000, "2026-01-12", { reversesTransactionId: payment.id });
+    const before = replayLedger(fixed, s, [payment, reversal], "2026-01-11");
+    expect(before).toMatchObject({ totalBalanceCents: 89500, pastDueCents: 0, reversed: [] });
+    expect(replayLedger(fixed, s, [payment, reversal], "2026-01-12")).toMatchObject({ totalBalanceCents: 99500, pastDueCents: 10000, reversed: [payment.id] });
+  });
+  it("flags and ignores a reversal with an effective date before its payment", () => {
+    const payment = tx("PAYMENT", 10000, "2026-01-08");
+    const reversal = tx("PAYMENT_REVERSAL", 10000, "2026-01-07", { reversesTransactionId: payment.id });
+    const state = replayLedger(fixed, s, [payment, reversal], "2026-01-12");
+    expect(state).toMatchObject({ totalBalanceCents: 89500, reversed: [] });
+    expect(state.warnings).toEqual([expect.stringContaining("predates")]);
+  });
   it("a reversal cancels the payment and later payments are re-split", () => {
     const p1 = tx("PAYMENT", 10000, "2026-01-08"), p2 = tx("PAYMENT", 10000, "2026-01-15");
     const rev = tx("PAYMENT_REVERSAL", 10000, "2026-01-16", { reversesTransactionId: p1.id });
@@ -186,5 +201,44 @@ describe("other transaction types", () => {
   });
   it("transactions dated after the 'as of' date are ignored", () => {
     expect(replayLedger(fixed, s, [tx("PAYMENT", 10000, "2026-02-01")], "2026-01-20").pastDueCents).toBe(20000);
+  });
+});
+
+
+describe("effective-dated schedule replay", () => {
+  const original = buildSchedule(fixed);
+  const shifted = original.map(i => ({ ...i, dueDate: i.number >= 2 ? addDays(i.dueDate, 21) : i.dueDate }));
+  const revision = { version: 2, effectiveDate: "2026-01-17", recordedAt: "2026-01-16T18:00:00Z", installments: shifted };
+  it("preserves the original allocation before a revision and changes only dates at the approved effective boundary", () => {
+    const entry = tx("PAYMENT", 10000, "2026-01-16");
+    const custom: AllocationStep[] = ["CURRENT", "PAST_DUE", "FEE", "LATE_FEE", "PRINCIPAL"];
+    const before = replayLedger(fixed, original, [entry], "2026-01-16", custom, [revision]);
+    const after = replayLedger(fixed, original, [entry], "2026-01-17", custom, [revision]);
+    expect(before.installments[1].dueDate).toBe("2026-01-15");
+    expect(after.installments[1].dueDate).toBe("2026-02-05");
+    expect(before.allocations[entry.id]).toEqual([{ bucket: "INSTALLMENT", installmentNumber: 3, amountCents: 10000 }]);
+    expect(after.allocations[entry.id]).toEqual(before.allocations[entry.id]);
+    expect(after.totalBalanceCents).toBe(before.totalBalanceCents);
+  });
+  it("orders same-day existing entries before the recorded revision, and applies it before subsequent entries", () => {
+    const order: AllocationStep[] = ["CURRENT", "PAST_DUE", "FEE", "LATE_FEE", "PRINCIPAL"];
+    const prior = tx("PAYMENT", 10000, "2026-01-16", { postedAt: "2026-01-16T17:00:00Z" });
+    const later = tx("PAYMENT", 10000, "2026-01-16", { postedAt: "2026-01-16T19:00:00Z" });
+    const state = replayLedger(fixed, original, [later, prior], "2026-01-16", order, [{ ...revision, effectiveDate: "2026-01-16" }]);
+    expect(state.allocations[prior.id][0].installmentNumber).toBe(3);
+    expect(state.allocations[later.id][0].installmentNumber).toBe(2);
+  });
+  it("applies a scheduled future change at the start of its effective day even to previously entered transactions", () => {
+    const order: AllocationStep[] = ["CURRENT", "PAST_DUE", "FEE", "LATE_FEE", "PRINCIPAL"];
+    const entry = tx("PAYMENT", 10000, "2026-01-17", { postedAt: "2026-01-16T17:00:00Z" });
+    const state = replayLedger(fixed, original, [entry], "2026-01-17", order, [revision]);
+    expect(state.allocations[entry.id][0].installmentNumber).toBe(2);
+  });
+  it("warns on unsupported financial-term changes rather than silently applying one", () => {
+    const changes = shifted.map(i => i.number === 2 ? { ...i, amountCents: 500 } : i);
+    const state = replayLedger(fixed, original, [], "2026-01-19", undefined, [{ ...revision, installments: changes }]);
+    expect(state.totalBalanceCents).toBe(fixed.totalOfPaymentsCents);
+    expect(state.installments[1].dueDate).toBe(original[1].dueDate);
+    expect(state.warnings).toEqual([expect.stringContaining("unsupported changes")]);
   });
 });

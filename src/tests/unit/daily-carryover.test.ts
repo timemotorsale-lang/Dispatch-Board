@@ -2,10 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import { draftReportCalendar } from "@/lib/reporting/calendar";
 import { generateDailyCarryoverForBoardDate } from "@/server/services/daily-carryover";
 
-const db = vi.hoisted(() => ({ reports: vi.fn(), findTask: vi.fn(), createTask: vi.fn() }));
+const db = vi.hoisted(() => ({ reports: vi.fn(), findTask: vi.fn(), createTask: vi.fn(), findLinks: vi.fn().mockResolvedValue([]) }));
 vi.mock("@/server/db/client", () => ({ prisma: {
   staffDailyReport: { findMany: db.reports },
   task: { findUnique: db.findTask, create: db.createTask },
+  collectionTaskLink: { findMany: db.findLinks },
 } }));
 vi.mock("@/server/reporting/calendar-service", () => ({ loadReportingCalendar: async () => draftReportCalendar }));
 vi.mock("@/lib/staff-execution-flags", () => ({ getStaffExecutionFlags: () => ({ enabled: true, endOfDayReportEnabled: true }) }));
@@ -33,6 +34,13 @@ describe("daily carryover selection", () => {
     db.createTask.mockClear();
     db.reports.mockResolvedValue([record("2026-12-11", "2026-12-14T18:00:00Z", "late-friday")]);
     await expect(generateDailyCarryoverForBoardDate("2026-12-15", "target")).resolves.toMatchObject({ createdCount: 0 });
+    expect(db.createTask).not.toHaveBeenCalled();
+  });
+  it("keeps a Collections scheduled follow-up as its one linked task instead of cloning it", async () => {
+    db.createTask.mockClear();
+    db.reports.mockResolvedValue([record("2026-12-12", "2026-12-13T02:00:00Z", "follow-up")]);
+    db.findLinks.mockResolvedValueOnce([{ taskId: "follow-up" }]);
+    await expect(generateDailyCarryoverForBoardDate("2026-12-15", "target")).resolves.toMatchObject({ createdCount: 0, skippedCount: 1 });
     expect(db.createTask).not.toHaveBeenCalled();
   });
 });

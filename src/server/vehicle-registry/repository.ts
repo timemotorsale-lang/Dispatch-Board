@@ -5,6 +5,8 @@ import { describeVehicleCustodySelection } from "@/lib/vehicle-use-custody";
 import { vehicleCustodySelection } from "@/server/deal-continuity/custody-selection";
 import { EnterpriseCommandConflictError } from "@/server/enterprise-command/domain";
 import type { EnterpriseCommandCommitInput } from "@/server/enterprise-command/repository";
+import type { NhtsaDecodeResult } from "@/server/vehicle-identification/nhtsa";
+import { reconcileNhtsaSpecifications } from "@/server/vehicle-identification/nhtsa-specification-reconciliation";
 
 type Tx = Prisma.TransactionClient;
 type MutationResult = { result: unknown; previous?: unknown };
@@ -65,6 +67,8 @@ const detailInclude = {
   duplicateCasesAsCandidate: { orderBy: { createdAt: "desc" as const }, include: { primaryVehicle: { select: { id: true, vehicleNumber: true, vinRaw: true, stockNumber: true } } } }
 };
 
+const specificationVehicleSelect = { id: true, vin: true, vinState: true, year: true, make: true, model: true, mergedIntoVehicleId: true, duplicateKey: true, version: true, updatedAt: true, specificationSnapshot: true } satisfies Prisma.VehicleSelect;
+
 export function createVehicleRegistryRepository(database: PrismaClient = prisma) {
   return {
     getCreateOptions(organizationId: string) {
@@ -95,6 +99,26 @@ export function createVehicleRegistryRepository(database: PrismaClient = prisma)
       if (!row) return null;
       const { vehicleUseBookings, ...vehicle } = row;
       return { ...vehicle, custodyLabel: describeVehicleCustodySelection(vehicleUseBookings ?? [])?.label ?? null };
+    },
+    getSpecificationVehicle(organizationId: string, id: string) {
+      return database.vehicle.findFirst({ where: { id, organizationId }, select: specificationVehicleSelect });
+    },
+    async getSpecificationReconciliationReplay(command: EnterpriseCommandCommitInput) {
+      const existing = await database.enterpriseCommandLedger.findUnique({ where: { organizationId_domain_commandType_idempotencyKey: { organizationId: command.organizationId, domain: command.domain, commandType: command.commandType, idempotencyKey: command.idempotencyKey } } });
+      if (!existing) return null;
+      if (existing.requestHash !== command.requestHash) throw new EnterpriseCommandConflictError("Idempotency key was already used with a different request.", "IDEMPOTENCY_KEY_REUSED");
+      return { duplicate: true, result: existing.resultSnapshot, version: existing.resultingVersion ?? command.expectedVersion };
+    },
+    reconcileSpecifications(command: EnterpriseCommandCommitInput, decode: NhtsaDecodeResult) {
+      return executeRegistryMutation(database, command, async (tx, version) => {
+        const previous = await tx.vehicle.findFirst({ where: { id: command.subjectId, organizationId: command.organizationId }, select: specificationVehicleSelect });
+        if (!previous) throw new Error("Vehicle was not found.");
+        const reconciliation = reconcileNhtsaSpecifications(previous, previous.specificationSnapshot, decode);
+        if (previous.version !== command.expectedVersion) throw new EnterpriseCommandConflictError("The vehicle changed; reload before reconciling specifications.", "VERSION_CONFLICT");
+        const updated = await tx.vehicle.updateMany({ where: { id: previous.id, organizationId: command.organizationId, version: previous.version, updatedAt: previous.updatedAt }, data: { specificationSnapshot: json(reconciliation.snapshot), version } });
+        if (updated.count !== 1) throw new EnterpriseCommandConflictError("The vehicle changed during reconciliation; reload before retrying.", "VERSION_CONFLICT");
+        return { previous: previous.specificationSnapshot, result: { id: previous.id, version, ...reconciliation } };
+      });
     },
     findPotentialDuplicate(organizationId: string, identity: Pick<RegistryIdentity, "stockNumberNormalized" | "vin">, excludeId?: string) {
       const matches: Prisma.VehicleWhereInput[] = [];

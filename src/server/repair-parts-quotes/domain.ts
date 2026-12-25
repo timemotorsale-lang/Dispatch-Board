@@ -1,5 +1,41 @@
+import type { CompactPartsEntryProgress } from "@/lib/compact-parts-entry";
+
 export class PartsQuoteError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
+}
+
+/** The quote's durable need link is independent of checkout progress. Older
+ * quotes stored a bare compact-entry checkpoint; continue to resume those. */
+export type QuoteCheckoutMetadata = { demandId: string | null; progress: CompactPartsEntryProgress | null };
+
+export function readQuoteDemandId(raw: unknown): string | null {
+  if (raw == null || raw === "") return null;
+  if (typeof raw !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(raw)) throw new PartsQuoteError("Select a valid saved part need.");
+  return raw;
+}
+
+export function readQuoteCheckoutMetadata(raw: unknown): QuoteCheckoutMetadata {
+  if (raw == null) return { demandId: null, progress: null };
+  if (typeof raw !== "object" || Array.isArray(raw)) throw new PartsQuoteError("Saved quote checkout information is invalid. Review this quote before continuing.", 409);
+  const record = raw as Record<string, unknown>;
+  if (record.version === 1) {
+    const demandId = readQuoteDemandId(record.demandId);
+    const progress = record.progress as CompactPartsEntryProgress | null;
+    if (!demandId || (progress && progress.input?.demandId !== demandId)) throw new PartsQuoteError("Saved quote need information is invalid. Review this quote before continuing.", 409);
+    return { demandId, progress };
+  }
+  if (record.input && record.submissionId && record.steps) return { demandId: null, progress: raw as CompactPartsEntryProgress };
+  throw new PartsQuoteError("Saved quote checkout information is invalid. Review this quote before continuing.", 409);
+}
+
+export function writeQuoteCheckoutMetadata(demandId: string | null, progress: CompactPartsEntryProgress | null) {
+  return demandId ? { version: 1, demandId, progress } : progress;
+}
+
+export function validateQuoteNeed(need: { status: string; quantityRemaining: number; part: string; partStatus: string } | null, quote: { part: string; quantity: number }) {
+  if (!need || !["OPEN", "PARTIALLY_RESERVED"].includes(need.status) || need.partStatus !== "ACTIVE" || need.quantityRemaining < 1) throw new PartsQuoteError("This saved part need is no longer available for sourcing. Refresh the list.", 409);
+  if (quote.part !== need.part.trim()) throw new PartsQuoteError("The quote must describe the selected saved part need. Refresh and select that need.", 409);
+  if (quote.quantity !== need.quantityRemaining) throw new PartsQuoteError("The quote quantity must match the remaining quantity of the selected need.", 409);
 }
 
 export function readPartsQuote(raw: Record<string, unknown>) {

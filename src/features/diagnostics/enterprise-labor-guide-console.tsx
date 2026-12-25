@@ -33,6 +33,7 @@ import { BrakeOperationScope } from "./brake-operation-scope";
 import { SteeringOperationScope } from "./steering-operation-scope";
 import { LightDutyOperationScope } from "./light-duty-operation-scope";
 import { ConnectedRepairCatalog } from "./connected-repair-catalog";
+import { RepairOrderToolLinks } from "./repair-order-tool-links";
 import { connectedLaborSelection, LABOR_PILOT_SYSTEMS } from "@/lib/labor-catalog-selection";
 import type { RepairOperation } from "@/features/prototype/repair-explorer/catalog";
 import { repairBaselineForId, repairScopeConflict } from "@/lib/repair-catalog-baselines";
@@ -1311,6 +1312,7 @@ export function EnterpriseLaborGuideConsole({ presentation = "workspace", attach
   );
   const worksheet = (
     <>
+      {!explorerPresentation && <RepairOrderToolLinks repairOrderId={selectedRepairOrder?.id} />}
       {selectedRepairOrder ? <nav className={styles.repairActions} aria-label="Continue this repair order">
         <Link href={reviewWorkflow ? repairReviewHref(selectedRepairOrder.id, "diagnosis") : assignTechnicianHref}>Findings &amp; tests</Link>
         <Link href={reviewWorkflow ? repairReviewHref(selectedRepairOrder.id, "authorization") : `/vehicles/shop-planning?repairOrderId=${encodeURIComponent(selectedRepairOrder.id)}&returnTo=${encodeURIComponent(laborGuideReturnTo)}`}>Customer authorization &amp; approved jobs</Link><Link href={`/service-documents?repairOrderId=${encodeURIComponent(selectedRepairOrder.id)}`}>Estimates &amp; documents</Link>
@@ -1399,6 +1401,7 @@ export function EnterpriseLaborGuideConsole({ presentation = "workspace", attach
           {estimateRevision ? <strong>Revising estimate v{estimateRevision.version}</strong> : savedDraftTitle && <strong>{savedDraftTitle}</strong>}
           <p>{[contextCustomer, contextVin, selectedRepairOrder?.repairOrderNumber ?? "Preliminary quote · no repair order"].filter(Boolean).join(" · ")}</p>
           {initialNotice && <p role="alert">{initialNotice}</p>}
+          <RepairOrderToolLinks repairOrderId={selectedRepairOrder?.id} />
         </div>,
         toolbar: <>
           <GuideRepairHistory initialVehicleId={selectedRepairOrder?.vehicle.id ?? manualDetails.vehicleId} />

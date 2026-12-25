@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { prisma } from "@/server/db/client";
 import type { AuthenticatedUser } from "@/server/auth/store";
@@ -21,10 +21,55 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections starter disable, repo and lett
 
   beforeAll(async () => {
     ctx = await createCollectionsTestOrg();
+    // Never let inherited provider settings influence fixture imports or automations.
+    vi.stubEnv("COLLECTIONS_SMS_SENDING", "OFF");
+    vi.stubEnv("COLLECTIONS_EMAIL_SENDING", "OFF");
     const preview = await previewCollectionsImport(ctx.owner, { fileName: "first.csv", bytes: fixtureBytes("active-accounts.sample.csv"), asOfDate: today });
     await commitCollectionsImport(ctx.owner, preview.runId);
-    await runCollectionsAutomations(ctx.organizationId, { trigger: "IMPORT", actorId: ctx.owner.id });
+    // The committed import ID is required to initialize settings and templates.
+    await runCollectionsAutomations(ctx.organizationId, { trigger: "IMPORT", actorId: ctx.owner.id, importRunId: preview.runId });
     for (const a of await prisma.collectionAccount.findMany({ where: { organizationId: ctx.organizationId } })) ids[a.externalAccountId] = a.id;
+  });
+
+  afterAll(() => { vi.unstubAllEnvs(); });
+
+  it("serializes concurrent starter requests and retains the documented warning in test mode", async () => {
+    // The imported account has no mobile number; use a reserved fictional number
+    // and explicit synthetic consent so this tests a genuine DRY_RUN, not BLOCKED.
+    await prisma.collectionAccount.update({ where: { id: ids["FAKE-1012"] }, data: { primaryPhone: "612-555-0101", consentSource: "CONTRACT" } });
+    const request = { action: "REQUEST_STARTER", kind: "DISABLE", warningMethod: "CALL", warningDate: today };
+    const results = await Promise.allSettled([act("FAKE-1012", request), act("FAKE-1012", request)]);
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter(r => r.status === "rejected")).toHaveLength(1);
+    const starter = await latestStarter("FAKE-1012");
+    expect(await prisma.starterDisableAction.count({ where: { accountId: ids["FAKE-1012"], status: "REQUESTED" } })).toBe(1);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("External requests are forbidden in recovery tests."));
+    try {
+      expect(process.env.COLLECTIONS_MODULE).toBe("REVIEW");
+      process.env.COLLECTIONS_SMS_SENDING = "DRY_RUN";
+      const dryRun = await act("FAKE-1012", { action: "SEND_DISABLE_WARNING", actionId: starter.id, body: "Please call us. Reply STOP to opt out." });
+      expect(dryRun.message).toMatch(/dry run/i);
+      const attempted = await latestStarter("FAKE-1012");
+      expect(attempted).toMatchObject({ warningMethod: "CALL", warningSentAt: starter.warningSentAt });
+      expect(attempted.warningMessageId).toBeTruthy();
+      expect(await prisma.outboundMessage.findUniqueOrThrow({ where: { id: attempted.warningMessageId! } })).toMatchObject({
+        accountId: ids["FAKE-1012"], status: "DRY_RUN", to: "+16125550101", providerMessageId: null
+      });
+
+      process.env.COLLECTIONS_SMS_SENDING = "OFF";
+      const blocked = await act("FAKE-1012", { action: "SEND_DISABLE_WARNING", actionId: starter.id, body: "Please call us. Reply STOP to opt out." });
+      expect(blocked.message).toMatch(/turned off/i);
+      const blockedAttempt = await latestStarter("FAKE-1012");
+      expect(blockedAttempt).toMatchObject({ warningMethod: "CALL", warningSentAt: starter.warningSentAt });
+      expect(blockedAttempt.warningMessageId).toBeTruthy();
+      expect(blockedAttempt.warningMessageId).not.toBe(attempted.warningMessageId);
+      expect(await prisma.outboundMessage.findUniqueOrThrow({ where: { id: blockedAttempt.warningMessageId! } })).toMatchObject({ status: "BLOCKED", providerMessageId: null });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      process.env.COLLECTIONS_SMS_SENDING = "OFF";
+      fetchSpy.mockRestore();
+    }
+    await act("FAKE-1012", { action: "CANCEL_STARTER", actionId: starter.id, reason: "Test complete" });
   });
 
   it("disable: request (with warning), approve, done in portal; review task closes", async () => {
@@ -95,6 +140,17 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections starter disable, repo and lett
     await expect(act("FAKE-1022", { action: "REQUEST_STARTER", kind: "DISABLE", warningMethod: "CALL", warningDate: today })).rejects.toThrow(/Bankruptcy/);
     await expect(act("FAKE-1022", { action: "START_REPO_REVIEW", reason: "61 days past due" })).rejects.toThrow(/Bankruptcy/);
     await expect(act("FAKE-1022", { action: "GENERATE_LETTER", templateKey: "PRE_REPO_NOTICE" })).rejects.toThrow(/Bankruptcy/);
+  });
+
+  it("freezes already-assigned recovery cases and approved unsent letters, while still allowing cancellation", async () => {
+    const c = await openCase("FAKE-1025");
+    await act("FAKE-1025", { action: "SET_FLAG", type: "BANKRUPTCY", reason: "Chapter 13 filed after assignment" });
+    const letter = await prisma.collectionLetter.create({ data: { organizationId: ctx.organizationId, accountId: ids["FAKE-1025"], templateKey: "PRE_REPO_NOTICE", isDraftWording: false, generatedByUserId: ctx.owner.id } });
+    await expect(act("FAKE-1025", { action: "UPDATE_REPO", caseId: c.id, status: "LOCATED" })).rejects.toThrow(/Bankruptcy/);
+    await expect(act("FAKE-1025", { action: "REPO_OUTCOME", caseId: c.id, outcome: "RETURNED_TO_INVENTORY" })).rejects.toThrow(/Bankruptcy/);
+    await expect(act("FAKE-1025", { action: "RECORD_LETTER_SENT", letterId: letter.id, sentMethod: "FIRST_CLASS" })).rejects.toThrow(/Bankruptcy/);
+    await act("FAKE-1025", { action: "CANCEL_REPO", caseId: c.id, reason: "Bankruptcy freeze" });
+    expect((await openCase("FAKE-1025")).status).toBe("CANCELLED");
   });
 
   it("a draft letter can't be recorded as sent; an approved one needs the tracking number for certified mail", async () => {

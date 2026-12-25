@@ -35,6 +35,12 @@ const administrationItems: NavigationItem[] = [
     icon: BriefcaseBusiness
   },
   {
+    href: "/administration/data-migration",
+    title: "Data Migration",
+    description: "Import customer directories and account reports, review receipts and resolve import exceptions.",
+    icon: RefreshCw
+  },
+  {
     href: "/integrations",
     title: "Integrations",
     description: "Connected systems, provider health, and reconciliation.",

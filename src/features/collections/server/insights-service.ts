@@ -23,11 +23,11 @@ export async function loadInsights(db: Db, organizationId: string, settings: Col
   const accounts = await db.collectionAccount.findMany({
     where: { organizationId, closedStatus: null, archivedAt: null, ...(options.accountIds ? { id: { in: options.accountIds } } : {}) },
     select: {
-      id: true, daysPastDue: true, status: true, paymentFrequency: true, contractDate: true, lastContactAt: true,
-      snapshots: { where: { asOfDate: { gte: since120 } }, orderBy: { asOfDate: "asc" }, select: { asOfDate: true, daysPastDue: true, amountDueCents: true } },
+      id: true, daysPastDue: true, status: true, paymentFrequency: true, contractDate: true, lastContactAt: true, nextActionAt: true,
+      snapshots: { where: { asOfDate: { gte: since120 } }, orderBy: { asOfDate: "asc" }, select: { asOfDate: true, daysPastDue: true, amountDueCents: true, dmsInsuranceStatus: true } },
       promises: { where: { OR: [{ status: "OPEN" }, { status: "BROKEN", resolvedAt: { gte: since90 } }] }, select: { status: true, promisedDate: true, resolvedAt: true, createdAt: true } },
       contactAttempts: { where: { occurredAt: { gte: since90 } }, orderBy: { occurredAt: "desc" }, select: { outcome: true, channel: true, occurredAt: true } },
-      insuranceRecords: { orderBy: { createdAt: "desc" }, take: 1, select: { status: true, expirationDate: true } },
+      insuranceRecords: { orderBy: { createdAt: "desc" }, take: 1, select: { status: true, effectiveDate: true, expirationDate: true } },
       skipAlerts: { where: { status: "OPEN" }, select: { id: true } },
       inboundMessages: { where: { readAt: null }, select: { id: true } },
       reportedPayments: { where: { status: { not: "CANCELLED" } }, select: { status: true, createdAt: true } },
@@ -51,7 +51,7 @@ export async function loadInsights(db: Db, organizationId: string, settings: Col
     const rpc = a.contactAttempts.filter(c => RIGHT_PARTY_OUTCOMES.includes(c.outcome)).length;
     const calls = a.contactAttempts.filter(c => c.channel === "CALL_OUT").slice(0, 4);
     const ins = a.insuranceRecords[0];
-    const insuranceStatus = ins ? effectiveInsuranceStatus({ status: ins.status, expirationDate: toYmd(ins.expirationDate) }, today, settings.insuranceExpiringSoonDays) : "UNKNOWN";
+    const insuranceStatus = ins ? effectiveInsuranceStatus({ status: ins.status, effectiveDate: toYmd(ins.effectiveDate), expirationDate: toYmd(ins.expirationDate) }, today, settings.insuranceExpiringSoonDays) : "UNKNOWN";
     const ageMonths = a.contractDate ? Math.floor(daysBetween(toYmd(a.contractDate)!, today) / 30.4) : null;
     const starter = a.starterActions[0];
     const disabledAt = starter?.action === "DISABLE" ? starter.performedInPortalAt ?? starter.updatedAt : null;
@@ -64,13 +64,15 @@ export async function loadInsights(db: Db, organizationId: string, settings: Col
     }, settings.riskWeights);
     const next = nextBestAction({
       frozen: a.flags.length > 0, unreadTexts: a.inboundMessages.length,
+      followUpDue: Boolean(a.nextActionAt && chicagoToday(a.nextActionAt) <= today),
       brokenPromiseDaysAgo: latestBroken && !a.promises.some(p => p.status === "OPEN") ? Math.max(0, daysBetween(chicagoToday(latestBroken), today)) : null,
       answeredOfLast: { answered: calls.filter(c => RIGHT_PARTY_OUTCOMES.includes(c.outcome)).length, tries: calls.length },
       reportedPaymentNotFound: a.reportedPayments.some(r => r.status === "NOT_FOUND"),
       promiseDueToday: a.promises.some(p => p.status === "OPEN" && p.promisedDate.getTime() === todayDate.getTime()),
       starterDisabled: Boolean(disabledAt), arrangementSinceDisable: Boolean(disabledAt && arrangements.some(d => d > disabledAt)) || Boolean(disabledAt && a.daysPastDue === 0),
       disableEligible: a.status === "DISABLE_ELIGIBLE", openPromise: a.promises.some(p => p.status === "OPEN"),
-      insuranceProblem: ["EXPIRED", "MISSING", "EXPIRING_SOON"].includes(insuranceStatus), possibleSkip: a.skipAlerts.length > 0,
+      insuranceImportProblem: !ins && ["EXPIRED", "MISSING", "CANCELLED", "LAPSED"].includes((snaps[snaps.length - 1]?.dmsInsuranceStatus ?? "").trim().toUpperCase()),
+      insuranceProblem: ["EXPIRED", "MISSING", "EXPIRING_SOON", "NOT_STARTED"].includes(insuranceStatus), possibleSkip: a.skipAlerts.length > 0,
       daysPastDue: a.daysPastDue, daysSinceContact: a.lastContactAt ? daysBetween(chicagoToday(a.lastContactAt), today) : null, repoInProgress: a.repoCases.length > 0
     });
     return { accountId: a.id, score, factors, next };

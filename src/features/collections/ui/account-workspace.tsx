@@ -1,12 +1,15 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { createContext, useContext, useState, type FormEvent, type ReactNode } from "react";
+import { createContext, useContext, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import { formatCents } from "../domain/money-dates";
-import { accountAction, callCollections, formatWhen, label, uploadAccountDocument } from "./client-api";
+import { accountAction, formatWhen, label, uploadAccountDocument } from "./client-api";
 import styles from "./collections.module.css";
+import { contactPoints, contactPointLabel } from "./contact-points";
 import { formatDay } from "../domain/account-ref";
+import type { PaymentPosting } from "../domain/payment-posting";
 
 // The detail shape comes from getAccountDetail(); kept loose here so later stages can add fields.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -17,6 +20,17 @@ const OUTCOMES = ["NO_ANSWER", "LEFT_MESSAGE", "SPOKE_WITH_CUSTOMER", "WRONG_NUM
 const FLAGS = ["BANKRUPTCY", "ATTORNEY_REPRESENTED", "CONTACT_RESTRICTED", "DISPUTE", "DECEASED", "SKIP", "DO_NOT_REPO_REVIEW_HOLD"];
 const SCOPES = ["NO_TEXT", "NO_CALL", "NO_EMAIL", "NO_CONTACT", "ATTORNEY_ONLY"];
 
+export function contactRequestId() {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  // randomUUID needs a secure context; getRandomValues is also available on
+  // dealership LAN HTTP and still provides a cryptographically random token.
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 15) | 64;
+  b[8] = (b[8] & 63) | 128;
+  const h = Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
 /** Small hook: run an action, show the result, refresh server data. */
 export function useAccountAction(accountId: string) {
   const router = useRouter();
@@ -26,7 +40,7 @@ export function useAccountAction(accountId: string) {
   async function run(action: string, values: Record<string, unknown>, onDone?: () => void) {
     setBusy(true); setError(""); setMessage("");
     try {
-      const result = await accountAction(accountId, action, values);
+      const result = await accountAction<{ ok: true; message: string; nextHref?: string; posting?: PaymentPosting; reportedPaymentId?: string; receiptNumber?: string | null }>(accountId, action, values);
       setMessage(result.message);
       onDone?.();
       router.refresh();
@@ -58,45 +72,73 @@ export function Panel({ id, title, children, open = true }: { id?: string; title
   );
 }
 
-export function MoneyPanel({ d }: { d: AccountDetail }) {
+export function MoneyPanel({ d, paymentFacts, paymentActions }: { d: AccountDetail; paymentFacts?: ReactNode; paymentActions?: ReactNode }) {
   const s = d.snapshot;
-  if (!s) return <section className={styles.panel}><h2>Money</h2><p className={styles.empty}>No DealerCenter data yet.</p></section>;
+  const a = d.account;
   return (
     <section className={styles.panel} aria-labelledby="money-heading">
-      <h2 id="money-heading">Money</h2>
-      <div className={styles.tiles}>
-        <div className={styles.tile}>Total balance<strong>{formatCents(s.totalBalanceCents)}</strong></div>
-        <div className={styles.tile}>Amount due<strong>{formatCents(s.amountDueCents)}</strong></div>
-        <div className={styles.tile}>Days past due<strong>{s.daysPastDue}</strong></div>
-        <div className={styles.tile}>Late fees<strong>{formatCents(s.lateCents)}</strong></div>
-        <div className={styles.tile}>Due date<strong>{formatDay(s.paymentDueDate)}</strong></div>
-        <div className={styles.tile}>Payments left<strong>{s.paymentsRemaining ?? "—"}</strong></div>
-      </div>
-      <details>
-        <summary>Balance breakdown</summary>
-        <dl className={styles.dl}>
-          <dt>Down</dt><dd>{formatCents(s.downCents)}</dd><dt>Principal</dt><dd>{formatCents(s.principalCents)}</dd><dt>Interest</dt><dd>{formatCents(s.interestCents)}</dd>
-          <dt>Other</dt><dd>{formatCents(s.otherCents)}</dd><dt>Late</dt><dd>{formatCents(s.lateCents)}</dd><dt>Side note</dt><dd>{formatCents(s.sideNoteCents)}</dd><dt>Credit</dt><dd>{formatCents(s.creditCents)}</dd>
-          <dt>Payment</dt><dd>{formatCents(s.paymentAmountCents)}</dd><dt>Autopay</dt><dd>{s.dmsAutopayStatus ?? "—"}</dd>
-        </dl>
-      </details>
-      <p className={styles.muted}>Data as of {formatDay(s.asOfDate)} (DealerCenter import). DealerCenter is still the official record.</p>
+      <h2 id="money-heading">Account terms &amp; balance detail</h2>
+      <dl className={styles.accountFacts}>
+        <div><dt>Contract date</dt><dd>{formatDay(a.contractDate)}</dd></div>
+        <div><dt>Payment frequency</dt><dd>{a.paymentFrequency && a.paymentFrequency !== "UNKNOWN" ? label(a.paymentFrequency) : "Not on file"}</dd></div>
+        <div><dt>Scheduled payment</dt><dd>{formatCents(s?.paymentAmountCents)}</dd></div>
+        <div><dt>Payments remaining</dt><dd>{s?.paymentsRemaining ?? "-"}</dd></div>
+        <div><dt>Principal balance</dt><dd>{formatCents(s?.principalCents)}</dd></div>
+        <div><dt>Interest balance</dt><dd>{formatCents(s?.interestCents)}</dd></div>
+        <div><dt>Down balance</dt><dd>{formatCents(s?.downCents)}</dd></div>
+        <div><dt>Late fees</dt><dd>{formatCents(s?.lateCents)}</dd></div>
+        <div><dt>Other balance</dt><dd>{formatCents(s?.otherCents)}</dd></div>
+        <div><dt>Side note</dt><dd>{formatCents(s?.sideNoteCents)}</dd></div>
+        <div><dt>Credits</dt><dd>{formatCents(s?.creditCents)}</dd></div>
+        {paymentFacts}
+      </dl>
+      {paymentActions}
+      <p className={styles.muted}>{s ? `Financial report: ${formatDay(s.asOfDate)}. Optional balances may show zero when not reported.` : "No financial report on file. Review the servicing ledger."}</p>
     </section>
   );
 }
 
-export function LogContactPanel({ d, initialChannel }: { d: AccountDetail; initialChannel: string }) {
-  const { busy, run, feedback } = useAccountAction(d.account.id);
+export function LogContactPanel({ d, initialChannel, continuation }: { d: AccountDetail; initialChannel: string; continuation?: { queue: string; candidateId: string | null } }) {
+  const { busy, run, feedback, setError } = useAccountAction(d.account.id);
+  const router = useRouter();
+  const pending = useRef(false);
+  const requestId = useRef<string | null>(null);
+  const defaultChannel = CHANNELS.includes(initialChannel) ? initialChannel : "CALL_OUT";
+  const [channel, setChannel] = useState(defaultChannel);
+  const [selection, setSelection] = useState<string | null>(null);
+  const points = contactPoints(channel, d.account, d.customer);
+  const pointLabel = contactPointLabel(channel);
+  const chosen = selection === "__other__" || selection === "" || (selection !== null && points.includes(selection)) ? selection : points[0] ?? "";
   return (
     <Panel id="log" title="Log a contact" open={Boolean(initialChannel)}>
       {feedback}
-      <form className={styles.form} onSubmit={event => { const form = event.currentTarget; const v = formValues(event); void run("LOG_CONTACT", v, () => form.reset()); }}>
-        <label>How<select name="channel" defaultValue={initialChannel && CHANNELS.includes(initialChannel) ? initialChannel : "CALL_OUT"}>{CHANNELS.map(c => <option key={c} value={c}>{label(c)}</option>)}</select></label>
+      <form className={styles.form} onSubmit={async event => {
+        const form = event.currentTarget;
+        const v = formValues(event);
+        if (pending.current) return;
+        const submitter = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
+        const advance = continuation && submitter?.value === "next";
+        const contactPoint = !pointLabel ? "" : chosen === "__other__" ? (v.otherContactPoint ?? "").trim() : chosen;
+        if (pointLabel && chosen === "__other__" && !contactPoint) { setError("Enter the actual contact detail or select unknown."); return; }
+        pending.current = true;
+        try {
+          requestId.current ??= contactRequestId();
+          const result = await run("LOG_CONTACT", { channel: v.channel, outcome: v.outcome, occurredAt: v.occurredAt ? new Date(v.occurredAt).toISOString() : "", notes: v.notes, contactPoint, requestId: requestId.current, ...(advance ? { continueQueue: continuation.queue, nextAccountId: continuation.candidateId } : {}) }, () => { form.reset(); setChannel(defaultChannel); setSelection(null); requestId.current = null; });
+          if (advance && result?.nextHref) router.push(result.nextHref);
+        } catch { setError("Could not prepare this contact. Refresh the page and try again."); }
+        finally { pending.current = false; }
+      }}>
+        <label>How<select name="channel" value={channel} onChange={event => { setChannel(event.target.value); setSelection(null); }}>{CHANNELS.map(c => <option key={c} value={c}>{label(c)}</option>)}</select></label>
         <label>Result<select name="outcome" defaultValue="NO_ANSWER">{OUTCOMES.map(o => <option key={o} value={o}>{label(o)}</option>)}</select></label>
-        <label>Number or email used<input name="contactPoint" defaultValue={d.account.primaryPhone ?? ""} /></label>
+        {pointLabel ? <label>{pointLabel}<select value={chosen} onChange={event => setSelection(event.target.value)}>
+          {points.map(point => <option key={point} value={point}>{point}</option>)}
+          <option value="">{points.length ? "Unknown / not recorded" : "Not on file"}</option>
+          <option value="__other__">Use a different {channel === "LETTER" ? "address" : channel.startsWith("EMAIL_") ? "email" : "number"}</option>
+        </select></label> : null}
+        {pointLabel && chosen === "__other__" ? <label key={channel}>Actual contact detail used<input name="otherContactPoint" required maxLength={200} type={channel.startsWith("EMAIL_") ? "email" : "text"} /></label> : null}
         <label>When<input type="datetime-local" name="occurredAt" /></label>
         <label className={styles.wide}>Notes<textarea name="notes" /></label>
-        <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy}>Save contact</button></div>
+        <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy}>Save contact</button>{continuation ? <button type="submit" value="next" disabled={busy}>Save contact &amp; {continuation.candidateId ? "next" : "return to queue"}</button> : null}</div>
       </form>
     </Panel>
   );
@@ -158,33 +200,39 @@ export function FlagsPanel({ d }: { d: AccountDetail }) {
   );
 }
 
-export function DetailsPanel({ d }: { d: AccountDetail }) {
+export function DetailsPanel({ d, part }: { d: AccountDetail; part: "details" | "link" | "account" }) {
   const { busy, run, feedback } = useAccountAction(d.account.id);
   const a = d.account;
-  const [results, setResults] = useState<Array<{ id: string; displayName: string; customerNumber: string }>>([]);
-  async function search(q: string) {
-    if (q.trim().length < 2) { setResults([]); return; }
-    try { setResults((await callCollections<{ customers: typeof results }>(`/api/collections/customers?q=${encodeURIComponent(q)}`)).customers); } catch { setResults([]); }
-  }
   return (
-    <Panel id="details" title="Contact details, customer link and account type" open={false}>
+    <Panel id={part} title={part === "details" ? "Contact details" : part === "link" ? "Customer link" : "Account status and type"} open={false}>
       {feedback}
+      {part === "link" ? <>
       {!d.customer ? (
         <>
           <h3>Link the customer</h3>
-          {d.suggestedCustomer ? (
-            <p>Suggested: <strong>{d.suggestedCustomer.displayName}</strong> <button type="button" disabled={busy} onClick={() => void run("LINK_CUSTOMER", { customerId: d.suggestedCustomer.id })}>Confirm this customer</button></p>
-          ) : <p className={styles.muted}>No suggestion. Search for the customer below.</p>}
-          <label>Find customer<input onChange={event => void search(event.target.value)} placeholder="Type a name" /></label>
-          <ul>{results.map(c => <li key={c.id}>{c.displayName} ({c.customerNumber}) <button type="button" disabled={busy} onClick={() => void run("LINK_CUSTOMER", { customerId: c.id })}>Link</button></li>)}</ul>
+          {d.permissions.isAdmin ? <Link className={styles.button} href={`/collections/reconciliation/customers?accountId=${encodeURIComponent(a.id)}`}>Review identity and link customer</Link> : <p className={styles.muted}>A manager must verify customer identity before linking this account.</p>}
         </>
-      ) : null}
-      <p className={styles.muted} style={{ fontSize: 13 }}>DealerCenter account ID (for reference): {a.externalAccountId}</p>
+      ) : <p>Linked to {d.customer.displayName}.</p>}
+      </> : null}
+      {part === "details" ? <>
+      <p className={styles.muted} style={{ fontSize: 13 }}>External account ID (for reference): {a.externalAccountId}</p>
       <h3>Contact details</h3>
       <p className={styles.muted}>Only the main customer is ever contacted. Never enter co-buyers or references here.</p>
       <form className={styles.form} onSubmit={event => void run("EDIT_CONTACT", formValues(event))}>
         <label>Mobile phone<input name="primaryPhone" defaultValue={a.primaryPhone ?? ""} inputMode="tel" /></label>
         <label>Email<input name="primaryEmail" type="email" defaultValue={a.primaryEmail ?? ""} /></label>
+        {d.customer && ((!a.primaryPhone && d.customer.phoneNumber) || (!a.primaryEmail && d.customer.email)) ? (
+          <div className={`${styles.actions} ${styles.wide}`}>
+            <button type="button" onClick={event => {
+              const form = event.currentTarget.form;
+              const phone = form?.elements.namedItem("primaryPhone") as HTMLInputElement | null;
+              const email = form?.elements.namedItem("primaryEmail") as HTMLInputElement | null;
+              if (phone && !phone.value && d.customer.phoneNumber) phone.value = d.customer.phoneNumber;
+              if (email && !email.value && d.customer.email) email.value = d.customer.email;
+            }}>Use linked customer contact details</button>
+            <small>Review and save before using for Collections messaging.</small>
+          </div>
+        ) : null}
         <label className={styles.wide}>Mailing address<input name="mailingAddress" defaultValue={a.mailingAddress ?? ""} /></label>
         <label>Language<select name="preferredLanguage" defaultValue={a.preferredLanguage}><option value="EN">English</option><option value="ES">Spanish</option><option value="SO">Somali</option><option value="SW">Swahili</option></select></label>
         <label>Payment frequency<select name="paymentFrequency" defaultValue={a.paymentFrequency}>{["WEEKLY", "BIWEEKLY", "SEMIMONTHLY", "MONTHLY", "UNKNOWN"].map(f => <option key={f} value={f}>{label(f)}</option>)}</select></label>
@@ -193,6 +241,9 @@ export function DetailsPanel({ d }: { d: AccountDetail }) {
         <label>GPS disclosed in contract?<select name="gpsDisclosedInContract" defaultValue={a.gpsDisclosedInContract === true ? "YES" : a.gpsDisclosedInContract === false ? "NO" : ""}><option value="">Not checked yet</option><option value="YES">Yes</option><option value="NO">No</option></select></label>
         <div className={`${styles.actions} ${styles.wide}`}><button className={styles.primary} disabled={busy}>Save details</button></div>
       </form>
+      </> : null}
+      {part === "account" ? <>
+      {!d.permissions.canChangeType && !(d.permissions.isAdmin && a.missingFromImportAt) ? <p className={styles.muted}>Account type: {label(a.accountType)}. Type changes require manager access.</p> : null}
       {d.permissions.canChangeType ? (
         <>
           <h3>Account type</h3>
@@ -214,6 +265,7 @@ export function DetailsPanel({ d }: { d: AccountDetail }) {
           </form>
         </>
       ) : null}
+      </> : null}
     </Panel>
   );
 }

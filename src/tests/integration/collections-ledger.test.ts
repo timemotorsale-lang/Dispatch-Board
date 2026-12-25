@@ -4,7 +4,7 @@ import { prisma } from "@/server/db/client";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { runAccountAction } from "@/features/collections/server/action-router";
 import { commitCollectionsImport, previewCollectionsImport } from "@/features/collections/server/import-service";
-import { getAccountLedger, postLedgerTransaction } from "@/features/collections/server/ledger-service";
+import { getAccountLedger, loadLedger, postLedgerTransaction } from "@/features/collections/server/ledger-service";
 import { loadCollectionsSettings } from "@/features/collections/server/settings-store";
 import { addDays, chicagoToday } from "@/features/collections/domain/money-dates";
 
@@ -35,7 +35,10 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections shadow ledger (database)", () 
   });
 
   it("posts payments, stores the split, and recalculates", async () => {
-    await act({ action: "POST_LEDGER_TRANSACTION", type: "PAYMENT", amount: "250", effectiveDate: today, source: "ZELLE" });
+    const contract = await prisma.servicingContract.findUniqueOrThrow({ where: { accountId } });
+    const settings = await loadCollectionsSettings(ctx.organizationId);
+    // Legacy ledger replay fixture, not the newly gated staff entry point.
+    await prisma.$transaction(tx => postLedgerTransaction(tx, { organizationId: ctx.organizationId, accountId, contractId: contract.id, type: "PAYMENT", amountCents: 25000, effectiveDate: today, source: "ZELLE", enteredByUserId: ctx.owner.id, settings }));
     const l = await ledger();
     expect(l.state).toMatchObject({ pastDueCents: 5000, daysPastDue: 7 }); // $250 pays #1, #2 and half of #3
     const payment = l.transactions.find(t => t.type === "PAYMENT")!;
@@ -65,11 +68,42 @@ describe.skipIf(!RUN_COLLECTIONS_DB)("collections shadow ledger (database)", () 
 
   it("a reschedule is a new schedule version, and moves the due dates", async () => {
     const before = await ledger();
+    await expect(act({ action: "RESCHEDULE", fromInstallment: "2", shiftDays: "28", reason: "Retroactive extension", effectiveDate: addDays(today, -1) })).rejects.toThrow(/cannot precede an existing ledger entry/);
+    await expect(act({ action: "RESCHEDULE", fromInstallment: "1", shiftDays: "28", reason: "Attempt to move paid installment" })).rejects.toThrow(/paid and partially paid/);
+    await expect(act({ action: "RESCHEDULE", fromInstallment: "999", shiftDays: "28", reason: "Invalid installment number" })).rejects.toThrow(/payment number/);
     await act({ action: "RESCHEDULE", fromInstallment: "2", shiftDays: "28", reason: "Approved extension: hospital stay" });
     const after = await ledger();
     expect(after.scheduleVersion).toBe(2);
+    expect(after.state.installments[0].dueDate).toBe(before.state.installments[0].dueDate);
     expect(after.state.daysPastDue).toBeLessThan(before.state.daysPastDue + 1);
     expect(await prisma.paymentSchedule.count({ where: { contract: { accountId } } })).toBe(2);
+  });
+
+  it("records a future revision once, rejects changed retries and stale edits, and preserves prior snapshots", async () => {
+    const contract = await prisma.servicingContract.findUniqueOrThrow({ where: { accountId } });
+    const settings = await loadCollectionsSettings(ctx.organizationId);
+    const before = await loadLedger(prisma, contract.id, settings, today);
+    const request = { action: "RESCHEDULE", fromInstallment: "2", shiftDays: "14", reason: "Approved future extension reference", effectiveDate: addDays(today, 1), expectedVersion: 2, requestId: crypto.randomUUID() };
+    await act(request);
+    expect((await act(request)).message).toMatch(/already recorded/);
+    await expect(act({ ...request, shiftDays: "15" })).rejects.toThrow(/different terms/);
+    await expect(act({ ...request, requestId: crypto.randomUUID() })).rejects.toThrow(/changed since/);
+    const after = await loadLedger(prisma, contract.id, settings, today);
+    const future = await loadLedger(prisma, contract.id, settings, addDays(today, 1));
+    expect(after.schedule?.version).toBe(2);
+    expect(after.state.installments).toEqual(before.state.installments);
+    expect(future.schedule?.version).toBe(3);
+    expect(future.state.installments[1].dueDate).toBe(addDays(before.state.installments[1].dueDate, 14));
+    expect(future.state.totalBalanceCents).toBe(before.state.totalBalanceCents);
+    expect(await prisma.paymentSchedule.count({ where: { contractId: contract.id } })).toBe(3);
+  });
+
+  it("recognizes a source reference across browser sessions and rejects a conflicting use", async () => {
+    const request = { action: "POST_LEDGER_TRANSACTION", type: "FEE", amount: "10", source: "MANUAL", effectiveDate: today, referenceNumber: "DMS-test-fee-1", memo: "DealerCenter fee reference", requestId: crypto.randomUUID() };
+    await act(request);
+    expect((await act({ ...request, requestId: crypto.randomUUID() })).message).toMatch(/already recorded/);
+    await expect(act({ ...request, requestId: crypto.randomUUID(), amount: "15" })).rejects.toThrow(/source reference/);
+    expect(await prisma.ledgerTransaction.count({ where: { accountId, referenceNumber: request.referenceNumber } })).toBe(1);
   });
 
   it("only admins can touch the ledger", async () => {

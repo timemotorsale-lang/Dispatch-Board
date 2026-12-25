@@ -99,7 +99,7 @@ export function AccountsScreen({ data, query, collectors, canChangeType, canAssi
       ) : null}
 
       <p className={styles.muted}>{data.total} account(s). Page {data.page} of {data.pages}.</p>
-      {data.accounts.length === 0 ? <p className={styles.empty}>No accounts yet. <Link href="/collections/import">Import your DealerCenter file</Link> to get started.</p> : (
+      {data.accounts.length === 0 ? <p className={styles.empty}>No accounts yet. <Link href="/collections/import">Import your account file</Link> to get started.</p> : (
         <div className={styles.tableWrap}>
           <table className={styles.table}>
             <caption className={styles.srOnly}>Collections accounts</caption>

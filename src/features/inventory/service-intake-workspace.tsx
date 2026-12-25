@@ -33,6 +33,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "re
 import { BackToServiceAdvisorWorkspace } from "@/features/advisor/advisor-return-link";
 import { isSameRepairOrderConcern } from "@/server/repair-order/domain";
 import type { VehicleDecode } from "@/server/vehicle-identification/nhtsa";
+import { NhtsaComplaintPatterns, NhtsaPublicCatalogPanel, NhtsaSourceLabel, sourceCount } from "./nhtsa-intelligence-panel";
 import type { NhtsaSafetyIntelligence } from "@/server/vehicle-identification/nhtsa-safety";
 
 export type ServiceIntakeOptions = {
@@ -361,7 +362,9 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
   const [selectedVehicleDetails, setSelectedVehicleDetails] = useState<SelectedVehicleDetails | null>(null);
   const [selectedVehicleDetailsError, setSelectedVehicleDetailsError] = useState("");
   const [selectedVehicleDetailsLoading, setSelectedVehicleDetailsLoading] = useState(false);
-  const [safetyIntelligence, setSafetyIntelligence] = useState<NhtsaSafetyIntelligence | null>(null);
+  const [rawSafetyIntelligence, setSafetyIntelligence] = useState<NhtsaSafetyIntelligence | null>(null);
+  const safetyRequest = useRef(0);
+  const detailRequest = useRef(0);
   const [safetyIntelligenceError, setSafetyIntelligenceError] = useState("");
   const [safetyIntelligenceLoading, setSafetyIntelligenceLoading] = useState(false);
   const [inventoryUnitRecords, setInventoryUnitRecords] = useState(options.inventoryUnits);
@@ -394,10 +397,11 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
   const selectedVehicle = vehicleRecords.find((vehicle) => vehicle.id === form.vehicleId);
   const isCustomerVehicle = form.vehicleRelationship === "CUSTOMER_VEHICLE";
   const customerCheckIn = isCustomerVehicle && !sourceHandoff && !isAutobodyReturn(returnTo);
-  const safetyVehicleDetailsReady = Boolean(selectedVehicleDetails);
-  const safetyVehicleYear = selectedVehicleDetails?.decoded.modelYear ?? selectedVehicle?.year ?? null;
-  const safetyVehicleMake = selectedVehicleDetails?.decoded.make ?? selectedVehicle?.make ?? null;
-  const safetyVehicleModel = selectedVehicleDetails?.decoded.model ?? selectedVehicle?.model ?? null;
+  const safetyVehicleDetailsReady = Boolean(selectedVehicle?.year && selectedVehicle?.make && selectedVehicle?.model);
+  const safetyVehicleYear = selectedVehicle?.year ?? null;
+  const safetyVehicleMake = selectedVehicle?.make ?? null;
+  const safetyVehicleModel = selectedVehicle?.model ?? null;
+  const safetyIntelligence = rawSafetyIntelligence && rawSafetyIntelligence.model.year === safetyVehicleYear && rawSafetyIntelligence.model.make.toUpperCase() === safetyVehicleMake?.trim().toUpperCase() && rawSafetyIntelligence.model.model.toUpperCase() === safetyVehicleModel?.trim().toUpperCase() && rawSafetyIntelligence.concernEvaluated === form.concernSummary.trim().slice(0, 2000) ? rawSafetyIntelligence : null;
   const selectedVehicleOrders = repairOrderRecords.filter((order) => order.vehicle.id === form.vehicleId).slice().sort((left, right) => new Date(left.openedAt).getTime() - new Date(right.openedAt).getTime());
   const openVehicleOrders = selectedVehicleOrders.filter((order) => !order.closedAt);
   const sameConcernOrder = form.concernSummary.trim().length > 0 ? openVehicleOrders.find((order) => isSameRepairOrderConcern(order.serviceVisit.concernSummary, form.concernSummary)) : undefined;
@@ -659,7 +663,7 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
   function flagSafetyReview() {
     const concernMatches = safetyIntelligence?.recalls.filter((recall) => recall.relevance === "CONCERN_MATCH").length ?? 0;
     const parkGuidance = safetyIntelligence?.recalls.filter((recall) => recall.parkIt || recall.parkOutside).length ?? 0;
-    const advisory = `[NHTSA advisory] ${concernMatches} possible concern match${concernMatches === 1 ? "" : "es"}; ${parkGuidance} model campaign${parkGuidance === 1 ? "" : "s"} with park guidance. VIN-specific recall status must be verified before repair decisions.`;
+    const advisory = safetyIntelligence?.sources?.recalls.status !== "AVAILABLE" || safetyIntelligence.coverage?.recallCampaigns == null ? "[NHTSA advisory] Recall information not current or incomplete; verify VIN status before repair decisions." : `[NHTSA advisory] ${concernMatches} possible concern match${concernMatches === 1 ? "" : "es"}; ${parkGuidance} model campaign${parkGuidance === 1 ? "" : "s"} with park guidance. VIN-specific recall status must be verified before repair decisions.`;
     setForm((current) => ({ ...current, intakeNotes: current.intakeNotes.includes("[NHTSA advisory]") ? current.intakeNotes : [current.intakeNotes.trim(), advisory].filter(Boolean).join("\n"), urgency: "SAFETY_CONCERN" }));
     setNotice("Safety review flagged for technician handoff. The advisory does not confirm an open recall; verify the VIN with NHTSA or the manufacturer.");
   }
@@ -747,6 +751,9 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
   }
 
   const loadSelectedVehicleDetails = useCallback(async (vehicleId: string) => {
+    const sequence = ++detailRequest.current;
+    setSelectedVehicleDetails(null);
+    setSelectedVehicleDetailsLoading(false);
     const vehicle = vehicleRecords.find((record) => record.id === vehicleId) ?? options.vehicles.find((record) => record.id === vehicleId);
     setSelectedVehicleDetailsError("");
     if (!vehicle) {
@@ -768,12 +775,12 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
       const response = await fetch("/api/inventory-console/workflows/add-vehicle/preview", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ lookupType: "VIN", vin: vehicle.vin }) });
       const body = await response.json().catch(() => ({}));
       if (!response.ok || !body.decode?.decoded) throw new Error(body.error ?? "Decoded vehicle information is unavailable.");
-      setSelectedVehicleDetails({ decoded: body.decode.decoded as VehicleDecode, provider: String(body.decode.provider ?? "NHTSA_VPIC"), retrievedAt: typeof body.decode.retrievedAt === "string" ? body.decode.retrievedAt : null, source: "LIVE_DECODE", warnings: Array.isArray(body.decode.warnings) ? body.decode.warnings.filter((item: unknown): item is string => typeof item === "string") : [] });
+      if (sequence === detailRequest.current) setSelectedVehicleDetails({ decoded: body.decode.decoded as VehicleDecode, provider: String(body.decode.provider ?? "NHTSA_VPIC"), retrievedAt: typeof body.decode.retrievedAt === "string" ? body.decode.retrievedAt : null, source: "LIVE_DECODE", warnings: Array.isArray(body.decode.warnings) ? body.decode.warnings.filter((item: unknown): item is string => typeof item === "string") : [] });
     } catch (error) {
-      setSelectedVehicleDetails(null);
-      setSelectedVehicleDetailsError(error instanceof Error ? error.message : "Decoded vehicle information is unavailable.");
+      if (sequence === detailRequest.current) { setSelectedVehicleDetails(null);
+      setSelectedVehicleDetailsError(error instanceof Error ? error.message : "Decoded vehicle information is unavailable."); }
     } finally {
-      setSelectedVehicleDetailsLoading(false);
+      if (sequence === detailRequest.current) setSelectedVehicleDetailsLoading(false);
     }
   }, [options.vehicles, vehicleRecords]);
 
@@ -785,11 +792,15 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
         setSelectedVehicleDetailsError("");
       }
     }, 0);
-    return () => window.clearTimeout(timer);
+    // Invalidate all outstanding requests for this vehicle, including manual refresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => { window.clearTimeout(timer); detailRequest.current++; };
   }, [form.vehicleId, loadSelectedVehicleDetails]);
 
-  async function loadSafetyIntelligence() {
+  async function loadSafetyIntelligence(refresh = false) {
+    const sequence = ++safetyRequest.current;
     if (!form.vehicleId || !safetyVehicleDetailsReady) {
+      setSafetyIntelligenceLoading(false);
       setSafetyIntelligence(null);
       setSafetyIntelligenceError("");
       return;
@@ -798,6 +809,7 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
     const make = safetyVehicleMake;
     const model = safetyVehicleModel;
     if (!year || !make || !model) {
+      setSafetyIntelligenceLoading(false);
       setSafetyIntelligence(null);
       setSafetyIntelligenceError("Year, make, and model are required before safety intelligence can be checked.");
       return;
@@ -805,21 +817,22 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
     setSafetyIntelligenceLoading(true);
     setSafetyIntelligenceError("");
     try {
-      const response = await fetch("/api/service-intake/safety-intelligence", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ concern: form.concernSummary, make, model, year }) });
+      const response = await fetch("/api/service-intake/safety-intelligence", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ concern: form.concernSummary, make, model, year, vehicleId: form.vehicleId, refresh }) });
       const body = await response.json().catch(() => ({}));
       if (!response.ok || !body.safetyIntelligence) throw new Error(body.error ?? "Vehicle safety intelligence is unavailable.");
-      setSafetyIntelligence(body.safetyIntelligence as NhtsaSafetyIntelligence);
+      if (sequence === safetyRequest.current) setSafetyIntelligence(body.safetyIntelligence as NhtsaSafetyIntelligence);
     } catch (error) {
-      setSafetyIntelligence(null);
-      setSafetyIntelligenceError(error instanceof Error ? error.message : "Vehicle safety intelligence is unavailable.");
+      if (sequence === safetyRequest.current) { setSafetyIntelligence(null); setSafetyIntelligenceError(error instanceof Error ? error.message : "Vehicle safety intelligence is unavailable."); }
     } finally {
-      setSafetyIntelligenceLoading(false);
+      if (sequence === safetyRequest.current) setSafetyIntelligenceLoading(false);
     }
   }
 
   useEffect(() => {
     const timer = window.setTimeout(() => void loadSafetyIntelligence(), form.concernSummary.trim() ? 650 : 0);
-    return () => window.clearTimeout(timer);
+    // This is a request epoch, not a DOM ref; invalidate the latest request.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => { window.clearTimeout(timer); safetyRequest.current++; };
     // The safety refresh reads the primitive vehicle facts above; keep the effect tied to those values.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [form.concernSummary, form.vehicleId, safetyVehicleDetailsReady, safetyVehicleMake, safetyVehicleModel, safetyVehicleYear]);
@@ -1478,13 +1491,13 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
             <Link href={`/prototype/inventory-intake?${new URLSearchParams({ vehicleId: selectedVehicle.id })}`} target="_blank" rel="noopener noreferrer">Try compact intake · New form for review</Link>
           </section> : null}
           {selectedVehicle && selectedVehicleDetails ? <section className="sic-safety-intelligence" aria-label="NHTSA safety and service intelligence">
-            <header><ShieldAlert /><div><small>NHTSA safety &amp; service intelligence</small><strong>Advisory review for this intake</strong><span>{safetyIntelligence ? `${safetyIntelligence.model.year} ${safetyIntelligence.model.make} ${safetyIntelligence.model.model} · checked ${new Date(safetyIntelligence.retrievedAt).toLocaleString()}` : "Checking official model-level safety sources…"}</span></div><button disabled={safetyIntelligenceLoading} onClick={() => void loadSafetyIntelligence()} type="button"><RefreshCw />{safetyIntelligenceLoading ? "Checking…" : "Refresh"}</button></header>
+            <header><ShieldAlert /><div><small>NHTSA safety &amp; service intelligence</small><strong>Advisory review for this intake</strong><span>{safetyIntelligence ? `${safetyIntelligence.model.year} ${safetyIntelligence.model.make} ${safetyIntelligence.model.model} · checked ${new Date(safetyIntelligence.retrievedAt).toLocaleString()}` : "Checking official model-level safety sources…"}</span></div><button disabled={safetyIntelligenceLoading} onClick={() => void loadSafetyIntelligence(true)} type="button"><RefreshCw />{safetyIntelligenceLoading ? "Checking…" : "Refresh"}</button></header>
             {safetyIntelligence ? <>
               <div className="sic-safety-boundary"><ShieldCheck /><div><strong>VIN verification required</strong><span>Campaigns below are model-level results, not confirmation of an open recall for this VIN.</span></div><button onClick={flagSafetyReview} type="button">Flag safety review</button><a href={safetyIntelligence.sourcePolicy.vinVerificationUrl} rel="noreferrer" target="_blank">Verify VIN with NHTSA</a></div>
               {safetyIntelligence.warnings.map((warning) => <p className="sic-safety-warning" key={warning}><AlertTriangle />{warning}</p>)}
               <div className="sic-safety-columns">
-                <div className="sic-recall-list"><h3>Potential recall campaigns <b>{safetyIntelligence.recalls.length}</b></h3>{safetyIntelligence.recalls.length ? safetyIntelligence.recalls.slice(0, 6).map((recall) => <article className={recall.relevance === "CONCERN_MATCH" ? "concern-match" : ""} key={recall.campaignNumber}><div><span>{recall.relevance === "CONCERN_MATCH" ? "Possible concern match" : recall.parkIt || recall.parkOutside ? "Immediate safety review" : "Model-level campaign"}</span><b>{recall.verificationLabel}</b></div><strong>{recall.component}</strong><small>Campaign {recall.campaignNumber}{recall.manufacturer ? ` · ${recall.manufacturer}` : ""}</small>{recall.relevanceReasons.length ? <em>Matched intake topic: {recall.relevanceReasons.join(", ")}</em> : null}<p>{recall.summary}</p>{recall.consequence ? <details><summary>Consequence &amp; remedy</summary><p>{recall.consequence}</p>{recall.remedy ? <p>{recall.remedy}</p> : null}</details> : null}{recall.parkIt || recall.parkOutside ? <mark>{recall.parkIt ? "Park-it guidance reported" : "Park-outside guidance reported"} · confirm current VIN status and instructions</mark> : null}</article>) : <div className="sic-safety-empty">No model-level campaigns were returned. This does not prove that the VIN has no unrepaired recalls.</div>}</div>
-                <div className="sic-safety-supporting"><section><h3>Complaint background <b>{safetyIntelligence.complaints.reduce((total, item) => total + item.count, 0)}</b></h3><p>{safetyIntelligence.sourcePolicy.complaints}</p>{safetyIntelligence.complaints.slice(0, 6).map((item) => <article className={item.relevance === "CONCERN_MATCH" ? "concern-match" : ""} key={item.component}><strong>{item.component}</strong><span>{item.count} public report{item.count === 1 ? "" : "s"}</span>{item.relevanceReasons.length ? <em>Possible topic match: {item.relevanceReasons.join(", ")}</em> : null}</article>)}</section><section><h3>Manufacturer communications / TSBs</h3><b>{safetyIntelligence.manufacturerCommunications.label}</b><p>{safetyIntelligence.manufacturerCommunications.message}</p><a href={safetyIntelligence.manufacturerCommunications.sourceUrl} rel="noreferrer" target="_blank">Open official NHTSA datasets &amp; search</a></section></div>
+                <div className="sic-recall-list"><h3>Potential recall campaigns <b>{sourceCount(safetyIntelligence.coverage?.recallCampaigns, safetyIntelligence.sources?.recalls.status)}</b></h3><NhtsaSourceLabel source={safetyIntelligence.sources?.recalls} />{safetyIntelligence.recalls.length ? safetyIntelligence.recalls.slice(0, 6).map((recall) => <article className={recall.relevance === "CONCERN_MATCH" ? "concern-match" : ""} key={recall.campaignNumber}><div><span>{recall.parkIt || recall.parkOutside ? "Immediate safety review" : recall.relevance === "CONCERN_MATCH" ? "Possible concern match" : "Model-level campaign"}</span><b>{recall.verificationLabel}</b></div><strong>{recall.component}</strong><small>Campaign {recall.campaignNumber}{recall.manufacturer ? ` · ${recall.manufacturer}` : ""}</small>{recall.relevanceReasons.length ? <em>Matched intake topic: {recall.relevanceReasons.join(", ")}</em> : null}<p>{recall.summary}</p>{recall.consequence ? <details><summary>Consequence &amp; remedy</summary><p>{recall.consequence}</p>{recall.remedy ? <p>{recall.remedy}</p> : null}</details> : null}{recall.parkIt || recall.parkOutside ? <mark>{recall.parkIt ? "Park-it guidance reported" : "Park-outside guidance reported"} · confirm current VIN status and instructions</mark> : null}</article>) : <div className="sic-safety-empty">{safetyIntelligence.coverage?.recallCampaigns == null ? "Recall lookup unavailable or incomplete. Verify VIN at source." : "No model-level campaigns returned. Verify VIN at source."}</div>}</div>
+                <div className="sic-safety-supporting"><NhtsaPublicCatalogPanel vehicleId={form.vehicleId} key={`${safetyIntelligence.model.year}-${safetyIntelligence.model.make}-${safetyIntelligence.model.model}-${safetyIntelligence.retrievedAt}`} intelligence={safetyIntelligence} /><NhtsaComplaintPatterns intelligence={safetyIntelligence} /></div>
               </div>
             </> : <div className={safetyIntelligenceError ? "sic-safety-status error" : "sic-safety-status"}>{safetyIntelligenceLoading ? "Retrieving model-level campaigns and complaint background from NHTSA…" : safetyIntelligenceError || "Safety intelligence will appear after vehicle specifications are available."}</div>}
           </section> : null}

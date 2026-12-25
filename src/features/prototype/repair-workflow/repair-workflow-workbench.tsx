@@ -428,7 +428,7 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
       const model = canOpen ? await getQualityControlWorkspace(user, {}, order.id).catch(() => null) : null;
       tool = <>
         {!model?.repairOrders.length && <RepairQcDiagnostics order={order} unavailable={canOpen} />}
-        {model?.repairOrders.length ? <QualityControlWorkspace initial={serialized(model)} initialRepairOrderId={order.id} reviewOrderId={order.id} returnTo={home} returnLabel="Return to Repair Workbench" />
+        {model?.repairOrders.length ? <QualityControlWorkspace initial={serialized(model)} initialRepairOrderId={order.id} reviewOrderId={order.id} returnTo={home} returnLabel="Return to Repair Workbench" showResearch={false} />
           : !canOpen ? <InventoryQcChecklistPreview key={order.id} repairOrderId={order.id} /> : null}
       </>;
     } else if (selected === "assignment" && !order.repairJobs.some(job => job.status !== "CANCELLED")) {
@@ -525,11 +525,11 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
         : <p role="status">You don’t have access to attachments for this repair order.</p>
     : partsOperationsOpen
       ? partsAccess.parts && !closed ? <section className={styles.recordSummary}>
-        <p>Use parts tools for {order.repairOrderNumber}. Parts work does not complete a repair stage.</p>
-        <div className="form-actions">
-          <Link className="button button-primary" href={purchaseUrl}>Order or receive parts</Link>
-          <Link className="button button-secondary" href={`${purchaseUrl}&action=return#repair-parts-returns`}>Return received parts</Link>
+        <div className={styles.partsTools} aria-label="Parts tasks">
+          <Link className="button button-primary" href={`${purchaseUrl}&action=need`}>Needed parts</Link>
           <Link className="button button-secondary" href={`/vehicles/parts/workbook?${new URLSearchParams({ repairOrderId: order.id, returnTo: partsHub })}`}>Parts search workbook</Link>
+          <Link className="button button-primary" href={purchaseUrl}>Buy &amp; receive</Link>
+          <Link className="button button-secondary" href={`${purchaseUrl}&action=return#repair-parts-returns`}>Use &amp; return</Link>
         </div>
         <Link href={repairReviewHref(order.id, selected, { ...context, repairJobId, repairAction })}>Back to repair task</Link>
       </section> : <p role="status">Parts operations are unavailable for this repair order or your role. <Link href={home}>Back to repair task</Link></p>

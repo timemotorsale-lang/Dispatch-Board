@@ -20,6 +20,7 @@ import { text } from "./account-service";
 import { recalculateAccounts } from "./account-state";
 import { seedCollectionsForOrganization } from "./seed";
 import { loadCollectionsSettings } from "./settings-store";
+import { getShadowPostingFreeze, lockShadowPostingWrites } from "./period-control";
 
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -91,12 +92,14 @@ export async function saveSettings(actor: AuthenticatedUser | null, input: { val
   // DISABLE_WARNING can never be automatic (parse enforces it too).
   next.messageRules.DISABLE_WARNING.enabled = false;
   return prisma.$transaction(async tx => {
+    await lockShadowPostingWrites(tx, access.organizationId);
     const row = await tx.collectionsSetting.findUnique({ where: { organizationId: access.organizationId } });
     if (!row) throw new CollectionsError("Settings aren't set up yet. Reload the page.", 409);
     if (row.version !== input.version) throw new CollectionsError("Someone else changed the settings since you opened this page. Reload to see their changes, then try again.", 409);
     const before = parseCollectionsSettings(row.values);
     const changed = changedKeys(before, next);
     if (!changed.length) return { ok: true as const, message: "Nothing changed.", version: row.version };
+    if (changed.includes("ledger") && (await getShadowPostingFreeze(tx, access.organizationId))?.throughDate) throw new CollectionsError("Ledger policy changes can affect historical calculations. Reopen all shadow posting dates before changing the ledger policy.", 409);
     const version = row.version + 1;
     const values = next as unknown as Prisma.InputJsonValue;
     await tx.collectionsSetting.update({ where: { organizationId: access.organizationId }, data: { values, version, updatedByUserId: access.actor.id } });

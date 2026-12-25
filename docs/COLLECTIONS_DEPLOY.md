@@ -1,9 +1,13 @@
 # Collections: deployment notes (texts, email, scheduled job)
 
-Everything on this page is **off by default**. Nothing here is needed for REVIEW mode,
-where every text and email is saved as a "dry run" and nothing leaves the building.
-Do these steps only when you're ready to send real texts (PILOT or LIVE mode), after the
-Minnesota attorney review in `docs/COLLECTIONS_OPEN_QUESTIONS.md`.
+Everything on this page is **off by default**. The parallel-run release also hard-locks
+SMS/email sending to OFF or DRY_RUN in every enabled module mode, and vendor adapters
+to OFF or TEST. A LIVE environment value cannot activate them. Collections → Integrations →
+Readiness & test outbox records non-secret review references and runs synthetic fixtures only.
+The vendor setup notes below are future activation prerequisites, not authorization to
+configure credentials, expose webhooks, or deliver real messages. Require explicit release
+approval, tenant-routing and provider acceptance tests, and the review in
+`docs/COLLECTIONS_OPEN_QUESTIONS.md` first.
 
 ## 0. Turning the module on (REVIEW)
 
@@ -29,8 +33,8 @@ Your Docker scheduler (`deploy/docker/scripts/run-production-scheduler.mjs`) now
 `collections-dispatch-link` branch, at your request). While `COLLECTIONS_MODULE=OFF` the
 route does nothing. When the module is on, it runs the daily automations once a day
 (creating and closing the dispatch board tasks) and the import reminder. Texts and emails
-still follow `COLLECTIONS_SMS_SENDING` / `COLLECTIONS_EMAIL_SENDING`, which stay `DRY_RUN`
-until you switch them. If you deploy on Vercel instead, add the same route to `vercel.json`.
+still follow the OFF / DRY_RUN cap in `COLLECTIONS_SMS_SENDING` / `COLLECTIONS_EMAIL_SENDING`.
+If you deploy on Vercel instead, add the same route to `vercel.json` only during an approved deployment.
 
 ## 2. Texts (Twilio)
 
@@ -51,13 +55,17 @@ until you switch them. If you deploy on Vercel instead, add the same route to `v
    Twilio also blocks numbers that text STOP, and by default it sends its own reply. To
    avoid two confirmations, turn off Twilio's default opt-out reply text, or leave it on and
    accept two.
-6. Set `COLLECTIONS_SMS_SENDING=DRY_RUN` first. Watch the Inbox and the account timelines
-   for a few days, then switch to `LIVE`. `LIVE` only works when
-   `COLLECTIONS_MODULE=PILOT` or `LIVE`; REVIEW mode always forces a dry run.
+6. After separate activation approval, start with `COLLECTIONS_SMS_SENDING=DRY_RUN`.
+   Do not switch to LIVE until the release lock, delivery deduplication, recipient checks,
+   opt-out handling and verified organization-specific routing have been reviewed and tested.
 
 ### Exposing only the webhooks
 
-The webhooks check Twilio's signature on every request. Anything not signed with your
+During the current parallel-run lock both external webhooks return 404 and write no data,
+even for a signed request. Existing stored inbound records and manual contact logs remain
+available. Before unblocking, prove explicit tenant routing for the approved connection
+and STOP handling; never infer a company solely from the incoming phone number.
+The future live webhooks check Twilio's signature on every request. Anything not signed with your
 `TWILIO_AUTH_TOKEN` is rejected (403), and requests are rate-limited. Even so, **don't
 expose the rest of the app.** Use one of these:
 
@@ -90,8 +98,8 @@ Here `127.0.0.1:8099` is a Caddy that only allows the two paths. Check with
 
 **Check it:** from a phone that isn't on Tailscale:
 - `https://<public address>/` should **not** show the app;
-- `https://<public address>/api/collections/sms/inbound` should answer `403` (unsigned
-  request).
+- `https://<public address>/api/collections/sms/inbound` should answer `404` while the
+  current release is locked (`403` for an unsigned request after separate live activation).
 
 ## 3. Email (Resend)
 
@@ -100,7 +108,7 @@ Collections email reuses the app's Resend key:
 - `COLLECTIONS_EMAIL_FROM` is a sender on a domain verified in Resend.
 - `COLLECTIONS_EMAIL_REPLY_TO` is where customer replies go. Customer email replies don't
   come into the Inbox in Release 1.
-- Start with `COLLECTIONS_EMAIL_SENDING=DRY_RUN`, then `LIVE`.
+- Test with `COLLECTIONS_EMAIL_SENDING=DRY_RUN`. LIVE is capped to DRY_RUN until explicit release approval.
 
 ## 4. What's logged
 
