@@ -142,3 +142,20 @@ details.alertGroup:not([open]) > :not(summary) { display: none; }
 .legend [data-tone="danger"] i { background:var(--danger); }
 .legend [data-tone="pending"] i { background:var(--muted); }
 .legend [data-tone="vendor"] i { background:var(--review); }
+
+.savedViews { border:1px solid var(--line); border-radius:8px; padding:8px 10px; background:var(--surface-strong); }
+.savedViews summary { cursor:pointer; font-size:.85rem; font-weight:600; }
+.savedViews label { display:grid; gap:3px; font-size:.8rem; }
+.savedViews :is(input,select) { min-height:40px; max-width:100%; border:1px solid var(--line-strong); padding:6px; border-radius:5px; background:var(--surface-strong); color:var(--ink); }
+.savedViews .actions { align-items:end; margin-block:8px; }
+.personalQueue { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr)); gap:8px; padding:8px; }
+.personalQueue .card { display:flex!important; }
+@media(max-width:740px) { .savedViews :is(input,select) { min-height:48px; } .personalQueue { grid-template-columns:1fr; } }
+
+.quickActions { grid-column:1/-1; display:grid; gap:6px; border-top:1px solid var(--line); padding-top:6px; }
+.quickActions > .button { justify-self:start; }
+
+/* Long location names must not widen the performance page at phone widths. */
+.reportFilters label { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; max-width: 100%; }
+.reportFilters select { display: block; min-width: 0; max-width: 100%; }
+@media (max-width: 740px) { .reportFilters label:has(select[name="location"]) { flex: 1 1 100%; } .reportFilters select[name="location"] { width: 100%; } }

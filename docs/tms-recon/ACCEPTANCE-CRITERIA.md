@@ -53,3 +53,11 @@ Do not treat local evidence as a release approval. See STATUS.md and VERIFICATIO
 ### Colored card and movement acceptance (2026-12-26)
 - AC01/03/10: verify semantic tone and label combinations including critical and aging precedence, true desktop drag with one exact eligible stage, invalid drop and canonical refusal, keyboard/mobile alternative, refresh persistence and deduplicated event. Verify light and dark computed color and four appearance/viewport captures; see exact result in VERIFICATION-REPORT.md.
 - AC02/04/06/08/09/11/12 are not automatically closed by this slice. See FINAL-ACCEPTANCE-AUDIT.md for outstanding acceptance requirements, independently gated integrations and no-production boundary.
+
+### Updated local acceptance evidence (2026-12-26, 51853370 working tree)
+- AC02/03/06/07/10: exact Flag and Photo UI, assignment/evidence permissions, persistence and connected customer closure passed. Physical camera and final release visual acceptance remain.
+- AC04/06: combined single-RO complex exception journey passed ten Chromium/HTTP checkpoints and shared canonical service integration; additional authorized jobs remain open. No claim of all-click full close.
+- AC09: 39 focused isolated provider/policy/approval-link/callback tests passed. Live publisher, real staff delivery, reviewed ingress and credential/canary approval remain gated.
+- AC12: local synthetic backup/restore verified exact critical-record fingerprints, 421 tables and 236 completed migrations. Not a production recovery drill. Linux storage checks and exact release CI required.
+- AC11: production-mode local warm board load benchmark 1055 synthetic ROs, 18/18 across six independent same-role authenticated sessions, median 1036.5ms, p95/max 1136ms (target ~2000ms); canonical counts unchanged. Cold-start/production hosting and exact released revision remain unverified.
+- AC12: exact source full regression 8339 passed/306 skipped, lint passed, Webpack build passed including TypeScript and 553 static pages. Do not substitute Windows local verification for native Linux CI or owner release approval.

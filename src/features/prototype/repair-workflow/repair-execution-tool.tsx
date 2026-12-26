@@ -6,7 +6,7 @@ import { repairProcedureEvidenceRequirements } from "@/lib/repair-procedure-evid
 import { useContext, useEffect, useRef, useState, type FormEvent } from "react";
 
 import { notifyRepairReviewSaved, repairReviewHref } from "@/lib/repair-workflow-review";
-import { laborActionLabels, repairExecutionNextStep, technicianExecutionState, type LaborAction, type TechnicianExecutionJob } from "./technician-execution-state";
+import { laborActionLabels, repairExecutionNextStep, technicianExecutionState, type RepairAction, type TechnicianExecutionJob } from "./technician-execution-state";
 import styles from "./repair-workflow.module.css";
 import { RepairTaskNavigationContext } from "./repair-task-navigation";
 
@@ -15,18 +15,22 @@ const actions = {
   PROGRESS: "Record progress update",
   FINDING: "Report finding to advisor",
 };
-type RepairAction = LaborAction | "PROGRESS" | "FINDING";
 
-export function RepairExecutionTool({ repairOrderId, jobs, actorId, manager, initialJobId, openProgress }: {
+export function RepairExecutionTool({ repairOrderId, jobs, actorId, manager, initialJobId, openProgress, initialQuickAction, quickRequested = false, orderLocationId, recoveryHref }: {
   repairOrderId: string;
   jobs: TechnicianExecutionJob[];
   actorId: string;
   manager: boolean;
   initialJobId?: string;
   openProgress?: boolean;
+  initialQuickAction?: RepairAction;
+  quickRequested?: boolean;
+  orderLocationId?: string | null;
+  recoveryHref?: string;
 }) {
   const [selected, setSelected] = useState(jobs.find(job => job.id === initialJobId)?.id ?? jobs.find(job => ["DISPATCHED", "IN_PROGRESS", "PAUSED"].includes(job.status))?.id);
-  const [chosenAction, setChosenAction] = useState<RepairAction | null>(openProgress ? "PROGRESS" : null);
+  const [chosenAction, setChosenAction] = useState<RepairAction | null>(initialQuickAction ?? (openProgress ? "PROGRESS" : null));
+  const [quickDone,setQuickDone]=useState(false);
   const [evidence, setEvidence] = useState(""), [notes, setNotes] = useState(""), [blocker, setBlocker] = useState("");
   const [procedureEvidence, setProcedureEvidence] = useState<Record<string, string>>({});
   const [verification, setVerification] = useState(""), [finding, setFinding] = useState("");
@@ -48,7 +52,9 @@ export function RepairExecutionTool({ repairOrderId, jobs, actorId, manager, ini
   const available: RepairAction[] = canRecordLabor && state ? [...state.actions] : [];
   if (canRecordProgress) available.push("PROGRESS");
   if (canRecordLabor && state?.executable) available.push("FINDING");
-  const eventType = chosenAction && available.includes(chosenAction) ? chosenAction : available[0];
+  const strictQuick = quickRequested && !quickDone;
+  const quickInvalid = strictQuick && (!initialJobId || job?.id!==initialJobId || technician!==actorId || state?.active?.position!=="CURRENT" || (orderLocationId!==undefined && state.active.locationId!==orderLocationId) || job.dispatches.filter(d=>d.status==="ACTIVE").length!==1 || !initialQuickAction || !available.includes(initialQuickAction));
+  const eventType = quickInvalid ? undefined : chosenAction && available.includes(chosenAction) ? chosenAction : available[0];
   const reportTask = useContext(RepairTaskNavigationContext);
   const selectedJobId = job?.id;
   const progressOpen = chosenAction === "PROGRESS" && eventType === "PROGRESS";
@@ -112,6 +118,7 @@ export function RepairExecutionTool({ repairOrderId, jobs, actorId, manager, ini
       if (!response.ok || !body) throw new Error(body?.error ?? "The repair update could not be confirmed. Retry the same action to recover it.");
 
       pending.current = null;
+      setQuickDone(true);
       setChosenAction(null);
       setProgress("");
       setFinding("");
@@ -139,9 +146,10 @@ export function RepairExecutionTool({ repairOrderId, jobs, actorId, manager, ini
     }
   }
 
+  if (quickInvalid) return <p role="alert">This exact job/action is no longer available to you. Review the current assignment or return to My Work. <Link href={recoveryHref ?? repairReviewHref(repairOrderId,"repair")}>Review repair work</Link></p>;
   if (!job || !state) return <p role="status">Create an authorized repair job in Parts &amp; release, then assign it before recording technician work.</p>;
   return <form className={styles.form} aria-label={`Execution for ${job.jobNumber}`} onSubmit={save}>
-      <label>Repair job<select disabled={busy} value={job.id} onChange={event => selectJob(event.target.value)}>{jobs.map(item => <option key={item.id} value={item.id}>{item.jobNumber} · {item.description}</option>)}</select></label>
+      <label>Repair job<select disabled={busy || strictQuick} value={job.id} onChange={event => selectJob(event.target.value)}>{jobs.map(item => <option key={item.id} value={item.id}>{item.jobNumber} · {item.description}</option>)}</select></label>
       <p><strong>Technician instructions</strong><br />{job.plannedCorrection || job.description}</p>
       <p role="status">{job.status.replaceAll("_", " ").toLowerCase()} · {job.laborClocks.reduce((total, item) => total + item.accumulatedMinutes, 0)} minutes recorded</p>
       {job.executionBlockerReason && <p>{job.executionBlockerReason}</p>}
@@ -151,8 +159,8 @@ export function RepairExecutionTool({ repairOrderId, jobs, actorId, manager, ini
         : !technician ? <p>Book this job as the technician’s current assignment. <Link href={repairReviewHref(repairOrderId, "assignment")}>Open assignment</Link></p>
         : !eventType ? <p>Review the assignment and saved labor before continuing. <Link href={repairReviewHref(repairOrderId, "assignment")}>Review assignment</Link></p> : null}
       {state.executable && technician && !canRecordLabor && <p>The assigned technician or a manager can record progress and complete this job.</p>}
-    {canRecordProgress && eventType !== "PROGRESS" && <button type="button" disabled={busy || refreshingLabor} onClick={() => { setChosenAction("PROGRESS"); setNotice(""); setFailed(false); }}>Add progress note</button>}
-    {available.length > 1 && <label>Repair action<select disabled={busy} value={eventType} onChange={event => setChosenAction(event.target.value as RepairAction)}>{available.map(action => <option key={action} value={action}>{actions[action]}</option>)}</select></label>}
+    {!strictQuick && canRecordProgress && eventType !== "PROGRESS" && <button type="button" disabled={busy || refreshingLabor} onClick={() => { setChosenAction("PROGRESS"); setNotice(""); setFailed(false); }}>Add progress note</button>}
+    {!strictQuick && available.length > 1 && <label>Repair action<select disabled={busy} value={eventType} onChange={event => setChosenAction(event.target.value as RepairAction)}>{available.map(action => <option key={action} value={action}>{actions[action]}</option>)}</select></label>}
     {eventType === "PROGRESS" && <label>Repair progress note<textarea rows={2} required maxLength={1000} value={progress} onChange={event => setProgress(event.target.value)} /></label>}
     {eventType === "FINDING" && <>
       <label>Finding or additional work requested<textarea rows={3} required maxLength={1000} value={finding} onChange={event => setFinding(event.target.value)} /></label>

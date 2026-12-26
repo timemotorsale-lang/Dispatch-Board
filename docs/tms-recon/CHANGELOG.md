@@ -77,3 +77,9 @@ Created independent feature checkout, inventoried canonical lifecycle and read a
 
 ### 2026-12-26 - Correct older repair parts access
 - Repair-specific parts operations resolve exact authorized RO and related records independently of the recent queue limits, preserving context on reload and recovery. Older purchase receipt/transition/revision commands resolve exact purchases. Added authenticated synthetic regression and authorization tests.
+
+## 2026-12-26 - M2-M6 acceptance continuation
+- Browser-local account-scoped reusable filters, exact contextual position restore, priority My Work, canonical job-action shortcuts; mobile report filter overflow corrected.
+- Verified assigned technician finding and scoped evidence upload through actual authenticated UI, including unauthorized stale URL/direct request rejection and persisted attachment bytes. Added combined complex approval, procurement, return, vendor and QC/rework browser/HTTP acceptance scenario and reusable service fixture.
+- Added dedicated fixture-injected provider boundary and exact ephemeral approval-link validation; external provider publishing and staff delivery remain disabled.
+- Verified local backup/restore against nine critical record fingerprints. See VERIFICATION-REPORT.md for exact current checks and residual gates. No production change.

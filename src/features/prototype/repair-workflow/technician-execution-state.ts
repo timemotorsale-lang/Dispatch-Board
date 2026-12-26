@@ -8,7 +8,7 @@ export type TechnicianExecutionJob = Parameters<typeof waitingJobPartsReady>[0] 
   plannedCorrection?: string | null;
   status: string;
   qcFailedAt?: string | null;
-  dispatches: { technicianUserId: string; status: string }[];
+  dispatches: { technicianUserId: string; status: string; position?: string; locationId?: string | null }[];
   laborClocks: { technicianUserId: string; state: string; accumulatedMinutes: number; finishedAt?: string | null }[];
 };
 
@@ -20,6 +20,10 @@ export const laborActionLabels = {
 };
 
 export type LaborAction = keyof typeof laborActionLabels;
+export type RepairAction = LaborAction | "PROGRESS" | "FINDING";
+export function normalizeRepairQuickAction(value: unknown): RepairAction | undefined {
+  return typeof value === "string" && ["START","RESUME","FINISH","PROGRESS","FINDING"].includes(value) ? value as RepairAction : undefined;
+}
 
 export function repairExecutionNextStep(action: string, finishedJobId: string, jobs: Pick<TechnicianExecutionJob, "id" | "status">[]) {
   return action === "FINISH" && jobs.every(job => job.id === finishedJobId

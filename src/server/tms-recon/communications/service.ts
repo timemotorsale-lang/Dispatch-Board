@@ -9,6 +9,7 @@ import { normalizeReconSettings } from "../settings";
 import { callbackTransition, evaluateReconDelivery, externalReleaseBlocker, inboundKeyword, matchInboundOrders, normalizeRecipient, recipientEvidence, reconChannels, reconEventKinds, reconSendingMode, type ReconChannel, type ReconEventKind } from "./domain";
 import type { ReconSmsBinding } from "./webhook";
 import type { ReconEmailBinding, ReconEmailStatusEvent } from "./email-webhook";
+import { prepareReconEstimateApprovalUrl } from "./approval-link";
 
 type Scope = Awaited<ReturnType<typeof getTmsReconReadScope>>;
 function allowed(scope: Scope, capability: VehicleCapability, locationId: string, now: Date) {
@@ -160,17 +161,17 @@ export async function recordReconEmailStatus(binding: ReconEmailBinding, event: 
 }
 
 /** Deliberately not attached to any route/scheduler or transport. Synthetic provider never receives customer identity, contact, tokens, message text or canonical IDs. */
-export type SyntheticReconProvider=(request:Readonly<{channel:ReconChannel;eventKind:Exclude<ReconEventKind,"ESTIMATE_APPROVAL">;idempotencyKey:string;attempt:number}>)=>Promise<"ACCEPTED"|"TEMPORARY"|"PERMANENT"|"UNCERTAIN">;
+export type SyntheticReconProvider=(request:Readonly<{channel:ReconChannel;eventKind:ReconEventKind;idempotencyKey:string;attempt:number}>)=>Promise<"ACCEPTED"|"TEMPORARY"|"PERMANENT"|"UNCERTAIN">;
 const syntheticClaimTimeoutMs=5*60_000;
 const syntheticRetryDelayMs=60_000;
-export async function dispatchSyntheticReconCommunication(actor:AuthenticatedUser|null,id:string,provider:SyntheticReconProvider,dependencies:{now?:Date;env?:NodeJS.ProcessEnv}={}){
+export async function dispatchSyntheticReconCommunication(actor:AuthenticatedUser|null,id:string,provider:SyntheticReconProvider,dependencies:{now?:Date;env?:NodeJS.ProcessEnv;approvalToken?:string}={}){
   const env=dependencies.env??process.env,now=dependencies.now??new Date();
   if(!id||id.length>100||!actor?.isActive||env.TMS_RECON_BOARD!=="LIVE")throw new Error("Simulation unavailable.");
   const scope=await getTmsReconReadScope(actor,now),hashKey=env.TMS_RECON_CONTACT_HASH_KEY?.trim()??"";
   if(hashKey.length<32)throw new Error("Simulation unavailable.");
   const claim=await prisma.$transaction(async tx=>{
     const row=await tx.tmsReconCommunication.findFirst({where:{id,organizationId:scope.organizationId,locationId:{in:scope.locationIds},createdByUserId:scope.user.id}});
-    if(!row||row.mode!=="DRY_RUN"||!reconChannels.includes(row.channel as ReconChannel)||!reconEventKinds.includes(row.eventKind as ReconEventKind)||row.eventKind==="ESTIMATE_APPROVAL"||reconSendingMode(row.channel as ReconChannel,env)!=="DRY_RUN")throw new Error("Simulation unavailable.");
+    if(!row||row.mode!=="DRY_RUN"||!reconChannels.includes(row.channel as ReconChannel)||!reconEventKinds.includes(row.eventKind as ReconEventKind)||reconSendingMode(row.channel as ReconChannel,env)!=="DRY_RUN")throw new Error("Simulation unavailable.");
     const input=parse({repairOrderId:row.repairOrderId,eventId:row.eventId,kind:row.eventKind,channel:row.channel});
     const order=await currentOrder(tx,scope,row.repairOrderId,now,true);
     if(!order.customer||order.locationId!==row.locationId||order.customerId!==row.customerId)throw new Error("Simulation unavailable.");
@@ -187,15 +188,25 @@ export async function dispatchSyntheticReconCommunication(actor:AuthenticatedUse
     if(!["DRY_RUN","SIMULATION_RETRY_PENDING","SIMULATION_HELD"].includes(row.state))return {state:row.state};
     if(row.attempts<0||row.attempts>=2||(row.state==="DRY_RUN"&&row.attempts!==0)||(row.state==="SIMULATION_RETRY_PENDING"&&row.attempts!==1)||row.providerMessageId!==null)throw new Error("Simulation unavailable.");
     if(row.notBeforeAt&&row.notBeforeAt>now)return {state:row.state};
+    if(input.kind==="ESTIMATE_APPROVAL"&&!dependencies.approvalToken)throw new Error("Simulation unavailable: exact current approval token required.");
     const {eligibility}=await preflight(tx,order,scope,input,row,now,hashKey,"DRY_RUN");
     if(eligibility.state!=="ELIGIBLE"){
       const state=eligibility.state==="HELD"?"SIMULATION_HELD":"SIMULATION_BLOCKED";
       await transition({state,stateReason:eligibility.reason,...(state==="SIMULATION_BLOCKED"?{notBeforeAt:null}:{})});
       return {state};
     }
+    if(input.kind==="ESTIMATE_APPROVAL"){
+      // Preflight already established that this exact event is the current revision,
+      // recipient and active portal grant. Independently prove possession of the
+      // original bearer token before claiming an approval-link attempt; repeat on retry.
+      const proof=await tx.customerEstimateApprovalRequest.findFirst({where:{id:input.eventId,organizationId:scope.organizationId,repairOrderId:order.id,customerId:order.customerId,estimateVersionId:order.estimateVersions[0]?.id,channel:input.channel,status:"PENDING",expiresAt:{gt:now},deliveredAt:null},select:{tokenHashSha256:true}});
+      if(!proof||!prepareReconEstimateApprovalUrl(dependencies.approvalToken,proof.tokenHashSha256,env.TMS_RECON_PUBLIC_WEBHOOK_BASE_URL))throw new Error("Simulation unavailable: approval token or configured HTTPS origin cannot be verified.");
+      // The ephemeral URL proves transport preparation only. It is neither retained
+      // nor passed to the injected simulation provider or any external transport.
+    }
     const attempt=row.attempts+1;
     await transition({state:"SIMULATION_IN_FLIGHT",stateReason:"Synthetic attempt claimed; no external delivery.",attempts:attempt,attemptedAt:now,notBeforeAt:null});
-    return {state:"SIMULATION_IN_FLIGHT",request:{channel:input.channel,eventKind:input.kind as Exclude<ReconEventKind,"ESTIMATE_APPROVAL">,idempotencyKey:createHash("sha256").update("recon-synthetic:"+row.id).digest("hex"),attempt}};
+    return {state:"SIMULATION_IN_FLIGHT",request:{channel:input.channel,eventKind:input.kind,idempotencyKey:createHash("sha256").update("recon-synthetic:"+row.id).digest("hex"),attempt}};
   },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});
   if(!claim.request)return {state:claim.state,attempted:false};
   // The claim committed before the only injected call. A thrown/invalid response is uncertainty, never retryable.

@@ -34,6 +34,7 @@ type PageProps = {
     step?: string;
     repairJobId?: string;
     repairAction?: string;
+    quickAction?: string;
     reconPath?: string;
     resume?: string;
     workflow?: string;

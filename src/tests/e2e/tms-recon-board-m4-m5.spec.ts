@@ -1,4 +1,5 @@
 import {test,expect} from "@playwright/test";
+import {prisma} from "@/server/db/client";
 import {prepareIsolatedRepairWorkday} from "./helpers/synthetic-workday";
 test.skip(process.env.TMS_RECON_TEST_MODE!=="LIVE","Requires isolated Recon preview.");
 test("Recon analytics, dispatcher and internal alert views render desktop and mobile",async({page})=>{
@@ -17,6 +18,16 @@ test("Recon analytics, dispatcher and internal alert views render desktop and mo
   await page.getByRole("link",{name:"Performance",exact:true}).click();
   await expect(page.getByRole("heading",{name:"Recon performance"})).toBeVisible({timeout:30000});
   await expect(page.getByRole("form",{name:"Report filters"})).toBeVisible();
+  // Retained synthetic runs can deliberately exceed the report's all-location safety cap.
+  // Verify the refusal is truthful and use a bounded, nonempty authorized site for the dashboard smoke check.
+  if(await page.getByRole("alert").filter({hasText:"Report exceeds a safe record limit"}).isVisible()) {
+    const scoped=await prisma.repairOrder.groupBy({by:["locationId"],where:{closedAt:null},_count:{_all:true}});
+    const options=await page.getByRole("combobox",{name:"Location"}).locator("option").evaluateAll(items=>items.map(item=>(item as HTMLOptionElement).value));
+    const candidate=scoped.find(row=>row.locationId&&options.includes(row.locationId)&&row._count._all>0&&row._count._all<100);
+    expect(candidate,"A bounded authorized location with open orders is required").toBeTruthy();
+    await page.getByRole("combobox",{name:"Location"}).selectOption(candidate!.locationId!);
+    await page.getByRole("button",{name:"Apply",exact:true}).click();
+  }
   await expect(page.getByRole("link",{name:/^On-time vs original promise:/})).toBeVisible();
   await page.screenshot({path:test.info().outputPath("performance-desktop.png"),fullPage:true});
   await page.setViewportSize({width:390,height:844});

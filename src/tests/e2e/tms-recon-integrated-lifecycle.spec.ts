@@ -8,7 +8,7 @@ import { prepareIsolatedRepairWorkday } from "./helpers/synthetic-workday";
 const expect = playwrightExpect.configure({ timeout: 30_000 });
 
 test.skip(process.env.TMS_RECON_TEST_MODE !== "LIVE", "Requires isolated TMS Recon LIVE preview.");
-test.setTimeout(240_000);
+test.setTimeout(540_000);
 
 async function command(page: Page, url: string, data: Record<string, unknown>) {
   const response = await page.request.post(url, { data });
@@ -19,7 +19,7 @@ async function command(page: Page, url: string, data: Record<string, unknown>) {
 test("a newly checked-in customer repair follows approval, parts, execution, QC and handover in both workspaces", async ({ page }) => {
   const db = new URL(process.env.DATABASE_URL ?? "invalid:");
   const app = new URL(process.env.PLAYWRIGHT_BASE_URL ?? "invalid:");
-  if (db.hostname !== "127.0.0.1" || app.hostname !== "127.0.0.1" || !db.searchParams.get("schema")?.startsWith("dispatch_board_e2e_tms_recon_")) throw new Error("Requires disposable local TMS Recon test schema and server.");
+  if (db.hostname !== "127.0.0.1" || db.pathname !== "/tms_recon_test" || app.hostname !== "127.0.0.1" || !db.searchParams.get("schema")?.startsWith("dispatch_board_e2e_tms_recon_")) throw new Error("Requires disposable local TMS Recon test schema and server.");
   page.setDefaultTimeout(30_000);
   const tag = `RECON-LIFECYCLE-${randomUUID().slice(0, 8)}`;
   const site = { organizationId: location.organizationId, locationId: location.id };
@@ -41,13 +41,18 @@ test("a newly checked-in customer repair follows approval, parts, execution, QC 
   expect(intakeURL.searchParams.get("returnTo")).toContain("/recon-board");
   const concern = `Synthetic bracket concern ${tag}`;
   for (const [key, value] of Object.entries({ customerId: customer.id, vehicleId: vehicle.id, concernSummary: concern })) intakeURL.searchParams.set(key, value);
-  await page.goto(intakeURL.href);
+  await page.goto(intakeURL.href,{waitUntil:"domcontentloaded",timeout:60000});
   await page.getByText("Authorization, ownership, promise & advanced custody", { exact: true }).click();
-  await page.getByRole("combobox", { name: "Location", exact: true }).selectOption(location.id);
+  const locationSelect=page.getByRole("combobox", { name: "Location", exact: true });
+  await expect(async()=>{
+    await locationSelect.selectOption(location.id,{timeout:5000});
+    await expect(page.locator(".sic-intake-summary dl > div").filter({has:page.getByText("Location",{exact:true})}).locator("dd")).toHaveText(location.name,{timeout:2000});
+  }).toPass({timeout:30000});
   await page.locator("footer.sic-footer").getByRole("button", { name: "Complete Check-In & Create Repair Order" }).click();
   await expect(page.getByRole("heading", { name: /Check-in saved/ })).toBeVisible();
   const order = await prisma.repairOrder.findFirstOrThrow({ where: { vehicleId: vehicle.id }, include: { serviceVisit: true } });
   expect(order.serviceVisit.concernSummary).toBe(concern);
+  expect(order.locationId).toBe(location.id);
   const planning = `/api/repair-orders/${order.id}/planning`;
   const parts = `/api/repair-orders/${order.id}/parts`;
   const metadata = (step: string) => ({ idempotencyKey: `${tag}-${step}`, reason: `Synthetic lifecycle ${step}` });
@@ -92,7 +97,20 @@ test("a newly checked-in customer repair follows approval, parts, execution, QC 
   expect((await prisma.repairPartDemand.findUniqueOrThrow({ where: { id: demand.id } })).quantityReserved).toBe(1);
   await board();
   await expect(card.locator("span").filter({ hasText: /^Parts wait$/ })).toHaveCount(0);
-  const technician = await prisma.user.create({ data: { email: `${tag.toLowerCase()}@example.invalid`, name: `Synthetic technician ${tag}`, passwordHash: "not-a-login-fixture" } });
+  const mechanicRole = await prisma.role.findFirstOrThrow({where:{name:"Mechanic"}});
+  const technician = await prisma.user.create({ data: { email: `${tag.toLowerCase()}@example.invalid`, name: `Synthetic technician ${tag}`, passwordHash: manager.passwordHash, userRoles:{create:{roleId:mechanicRole.id}} } });
+  async function signIn(email:string) {
+    const result=await page.request.post("/api/auth/login",{data:{email,password:"dispatch123!"}});
+    expect(result.ok(),await result.text()).toBe(true);
+    await prepareIsolatedRepairWorkday(page,boardPath);
+  }
+  async function openShortcut(name:string) {
+    await page.goto(`${boardPath}&mine=1`);
+    await expect(card).toBeVisible();
+    await card.getByRole("link",{name,exact:true}).click();
+    await expect(page.getByRole("form",{name:`Execution for ${job.jobNumber}`})).toBeVisible();
+    expect(new URL(page.url()).searchParams.get("repairJobId")).toBe(job.id);
+  }
   const resourceType = await prisma.schedulableResourceType.create({ data: { organizationId: site.organizationId, code: tag, name: "Synthetic staff resource type", kind: "STAFF", defaultCapacityMode: "EXCLUSIVE", defaultConflictPolicy: "HARD_BLOCK" } });
   await prisma.schedulableResource.create({ data: { ...site, resourceTypeId: resourceType.id, code: tag, name: technician.name, capacityMode: "EXCLUSIVE", conflictPolicy: "HARD_BLOCK", userId: technician.id, effectiveFrom: new Date(Date.now() - 86_400_000) } });
   await command(page, `/api/repair-jobs/${job.id}/dispatch`, { position: "CURRENT", scheduledStartAt: time(), scheduledEndAt: new Date(Date.now() + 3_600_000).toISOString(), technicianUserId: technician.id, resourceIds: [], ...metadata("dispatch") });
@@ -100,11 +118,90 @@ test("a newly checked-in customer repair follows approval, parts, execution, QC 
   await board();
   await expect(card.locator("span").filter({ hasText: /^Parts wait$/ })).toHaveCount(0);
   const reservation = await prisma.partReservation.findFirstOrThrow({ where: { demandId: demand.id, status: "ACTIVE" } });
-  await command(page, `/api/repair-jobs/${job.id}/labor`, { eventType: "START", occurredAt: time(), technicianUserId: technician.id, ...metadata("start") });
+  await signIn(technician.email);
+  await openShortcut("Start");
+  const staleStart=page.url();
+  await page.getByRole("button",{name:"Start repair",exact:true}).click();
+  await expect.poll(async()=> (await prisma.repairJob.findUniqueOrThrow({where:{id:job.id}})).status).toBe("IN_PROGRESS");
+  await page.goto(staleStart);
+  await expect(page.getByRole("alert").filter({hasText:"This exact job/action is no longer available"})).toBeVisible();
+  await openShortcut("Update");
+  await page.getByLabel("Repair progress note").fill("Synthetic exact job progress");
+  const progressResponse=page.waitForResponse(r=>r.request().method()==="POST"&&r.url().endsWith(planning));
+  await page.getByRole("button",{name:"Record progress update",exact:true}).click();
+  expect((await progressResponse).ok()).toBe(true);
+  // Flag is an internal advisory finding, not permission to expand approved work.
+  const finding = `Synthetic finding ${tag}: inspect secondary bracket; no added work authorized`;
+  const jobBeforeFlag = await prisma.repairJob.findUniqueOrThrow({where:{id:job.id}});
+  await openShortcut("Flag");
+  const flagURL=page.url();
+  const findingResponse = page.waitForResponse(r=>r.request().method()==="POST"&&r.url().endsWith(planning));
+  await page.getByLabel("Finding or additional work requested").fill(finding);
+  await page.getByRole("button",{name:"Report finding to advisor",exact:true}).click();
+  const recordedFinding = await findingResponse;
+  expect(recordedFinding.ok(),await recordedFinding.text()).toBe(true);
+  const findingBody=recordedFinding.request().postDataJSON();
+  await command(page,planning,findingBody);
+  const findings=await prisma.repairAdvisorUpdate.findMany({where:{repairOrderId:order.id,statusCode:"TECHNICIAN_FINDING",authorUserId:technician.id}});
+  expect(findings).toHaveLength(1);
+  expect(findings[0].internalNotes).toContain(finding);
+  expect(findings[0].internalNotes).toContain(job.jobNumber);
+  expect(findings[0].contactDirection).toBe("INTERNAL");
+  expect(await prisma.repairJob.findUniqueOrThrow({where:{id:job.id}})).toEqual(jobBeforeFlag);
+  expect(await prisma.repairAuthorization.count({where:{repairOrderId:order.id}})).toBe(1);
+  const otherMechanic=await prisma.user.create({data:{email:`other-${tag.toLowerCase()}@example.invalid`,name:`Synthetic unassigned mechanic ${tag}`,passwordHash:manager.passwordHash,userRoles:{create:{roleId:mechanicRole.id}}}});
+  await signIn(otherMechanic.email);
+  await page.goto(flagURL);
+  await expect(page.getByRole("alert").filter({hasText:"This exact job/action is no longer available"})).toBeVisible();
+  const deniedFlag=await page.request.post(planning,{data:{...findingBody,idempotencyKey:randomUUID()}});
+  expect(deniedFlag.status()).toBe(403);
+  expect(await deniedFlag.text()).toContain("comments are limited to the assigned technician or a manager");
+  expect(await prisma.repairAdvisorUpdate.count({where:{repairOrderId:order.id,statusCode:"TECHNICIAN_FINDING"}})).toBe(1);
+  await signIn(technician.email);
+  // Ordinary mechanics have evidence view, not general upload authority. Prove the
+  // denial, then exercise the existing explicit scoped grant (synthetic staff only).
+  const photoName=`${tag}.png`;
+  const photo=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aB9sAAAAASUVORK5CYII=","base64");
+  const attachmentEndpoint=`/api/repair-orders/${order.id}/attachments`;
+  await page.goto(`${boardPath}&mine=1`);
+  await expect(card).toBeVisible();
+  await expect(card.getByRole("link",{name:"Photo",exact:true})).toHaveCount(0);
+  const deniedPhoto=await page.request.post(attachmentEndpoint,{multipart:{file:{name:photoName,mimeType:"image/png",buffer:photo},idempotencyKey:randomUUID()}});
+  expect(deniedPhoto.status(),await deniedPhoto.text()).toBe(403);
+  expect(await prisma.vehicleEvidenceLink.count({where:{subjectId:order.id,subjectType:"REPAIR_ORDER_ATTACHMENT"}})).toBe(0);
+  await prisma.vehicleCapabilityGrant.create({data:{...site,userId:technician.id,capability:"VEHICLE_EVIDENCE_MANAGE",effect:"ALLOW",constraints:{},validFrom:new Date(Date.now()-60000)}});
+  await page.reload();
+  await card.getByRole("link",{name:"Photo",exact:true}).click();
+  const attachments=page.getByRole("region",{name:"Repair order attachments"});
+  await expect(attachments).toBeVisible();
+  expect(new URL(page.url()).searchParams.get("repairOrderId")).toBe(order.id);
+  await attachments.locator('input[type="file"]').setInputFiles({name:photoName,mimeType:"image/png",buffer:photo});
+  await expect(attachments.getByText(`Selected: ${photoName}`)).toBeVisible();
+  const photoResponse=page.waitForResponse(r=>r.request().method()==="POST"&&r.url().endsWith(attachmentEndpoint));
+  await attachments.getByRole("button",{name:"Attach document or photo",exact:true}).click();
+  const uploaded=await photoResponse;
+  expect(uploaded.ok(),await uploaded.text()).toBe(true);
+  await expect(attachments.getByRole("link",{name:photoName,exact:true})).toBeVisible();
+  await page.reload();
+  await expect(attachments.getByRole("link",{name:photoName,exact:true})).toBeVisible();
+  const links=await prisma.vehicleEvidenceLink.findMany({where:{subjectId:order.id,subjectType:"REPAIR_ORDER_ATTACHMENT"},include:{evidenceObject:true}});
+  expect(links).toHaveLength(1);
+  expect(links[0]).toMatchObject({vehicleId:vehicle.id,category:"PHOTO",createdByUserId:technician.id,evidenceObject:{fileName:photoName,status:"AVAILABLE"}});
+  const download=await page.request.get((await attachments.getByRole("link",{name:photoName,exact:true}).getAttribute("href"))!);
+  expect(download.ok()).toBe(true);
+  expect(await download.body()).toEqual(photo);
+  await page.screenshot({path:test.info().outputPath("recon-photo-desktop.png")});
+  await signIn(manager.email);
   const custody = { action: "RECORD_PART_CUSTODY", partId: part.id, quantity: 1, repairJobId: job.id, stockLocationId: bin.id, unitCostCents: 300 };
   await command(page, "/api/service-close-parts", { ...custody, type: "ISSUE", reservationId: reservation.id, occurredAt: time(), sourceId: `${tag}-issue`, ...metadata("issue") });
   await command(page, "/api/service-close-parts", { ...custody, type: "INSTALL", occurredAt: time(), sourceId: `${tag}-install`, evidence: ["Synthetic installation"], ...metadata("install") });
-  await command(page, `/api/repair-jobs/${job.id}/labor`, { eventType: "FINISH", occurredAt: time(), technicianUserId: technician.id, evidence: ["Synthetic installation"], qcHandoffNotes: "Synthetic bracket installed", ...metadata("finish") });
+  await signIn(technician.email);
+  await openShortcut("Done");
+  await page.getByLabel("Work completed and QC handoff notes").fill("Synthetic bracket installed");
+  await page.getByLabel("Verification performed").fill("Synthetic installation verified");
+  await page.getByRole("button",{name:"Complete repair & send to QC",exact:true}).click();
+  await expect.poll(async()=> (await prisma.repairJob.findUniqueOrThrow({where:{id:job.id}})).status).toBe("READY_FOR_QC");
+  await signIn(manager.email);
   expect((await prisma.repairJob.findUniqueOrThrow({ where: { id: job.id } })).status).toBe("READY_FOR_QC");
   await board();
   await card.getByText("Details", { exact: true }).click();

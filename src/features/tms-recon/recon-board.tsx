@@ -13,6 +13,8 @@ import { ReconCommunicationsPanel } from "./communications-panel";
 import { DispatcherControls } from "./dispatcher-controls";
 import { TrackAssessment } from "./track-assessment";
 import styles from "./recon-board.module.css";
+import { SavedViews } from "./saved-views";
+import { positionKey, readBoardPosition, browserPositionTime, type BoardPosition } from "./board-preferences";
 import { cardPresentation, canMoveCard, isNextDropTarget, CARD_TONES } from "./card-presentation";
 
 function duration(minutes: number | null) {
@@ -28,7 +30,7 @@ function cardClockRows(card: ReconCard): Array<[string, number | null]> {
   const c=card.clocks;
   return c?[["Active",c.activeOperationalMinutes],["Parts wait",c.partsWaitMinutes],["Approval wait",c.approvalWaitMinutes],["Vendor wait",c.vendorWaitMinutes],["Paused",c.pausedMinutes],["Recorded labor",c.laborMinutes],...(card.lane!=="CUSTOMER_REPAIR"?[["Time to frontline",c.t2lMinutes] as [string,number|null]]:[])]:[];
 }
-function Card({ card, tv, returnTo, onAdvance, dragEnabled, dragging, onDragChange }: { card: ReconCard; tv: boolean; returnTo: string; onAdvance: (card: ReconCard) => void; dragEnabled: boolean; dragging: boolean; onDragChange: (id: string | null) => void }) {
+function Card({ card, tv, personal = false, returnTo, onAdvance, dragEnabled, dragging, onDragChange }: { card: ReconCard; tv: boolean; personal?: boolean; returnTo: string; onAdvance: (card: ReconCard) => void; dragEnabled: boolean; dragging: boolean; onDragChange: (id: string | null) => void }) {
   const [communications,setCommunications]=useState(false);
   const completed = Boolean(card.exitAt);
   const { tone, label } = cardPresentation(card);
@@ -53,6 +55,10 @@ function Card({ card, tv, returnTo, onAdvance, dragEnabled, dragging, onDragChan
       {!completed && !card.overdue && !card.blockers.length && <span>{readable(card.operatingState)}</span>}
     </div>
     <div className={styles.meta}>Stage: {duration(card.stageElapsedMinutes)}{!tv && card.stageBusinessMinutes !== null ? ` · ${duration(card.stageBusinessMinutes)} business` : ""}</div>
+    {personal && !tv && <div className={styles.quickActions} aria-label="My Work actions">
+      {card.myWorkJobs?.map(job=><div className={styles.actions} key={job.id}><span className={styles.meta}>{job.label}</span>{job.actions.map(action=><Link key={action} className={styles.button} prefetch={false} href={`/vehicles/repair-workbench?${new URLSearchParams({repairOrderId:card.id,step:"repair",repairJobId:job.id,quickAction:action,returnTo,returnLabel:"Back to TMS Recon"})}`}>{action==="START"?"Start":action==="RESUME"?"Resume":action==="FINISH"?"Done":action==="PROGRESS"?"Update":"Flag"}</Link>)}</div>)}
+      {card.canUploadPhoto&&<Link className={styles.button} prefetch={false} href={`/vehicles/repair-workbench?${new URLSearchParams({repairOrderId:card.id,tool:"attachments",returnTo,returnLabel:"Back to TMS Recon"})}`}>Photo</Link>}
+    </div>}
     {!tv && <>{card.estimateCents !== null && <div className={styles.meta}>Estimate {new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(card.estimateCents / 100)}</div>}<details className={styles.details}><summary>Details <ChevronDown size={14} /></summary>
       <dl><dt>Total age</dt><dd>{duration(card.totalElapsedMinutes)}</dd>{cardClockRows(card).filter(([,minutes])=>minutes!==null).flatMap(([label,minutes])=>[<dt key={`${label}-label`}>{label}</dt>,<dd key={label}>{duration(minutes)}</dd>])}
         {card.location && <><dt>Location</dt><dd>{card.location}</dd></>}
@@ -79,7 +85,7 @@ function boardUrl(path: string, query: ReconBoardQuery, page: number, view: "boa
   return `${path}?${params}`;
 }
 
-export function ReconBoard({ board, tv = false, initialView = "board", workload, alertsEnabled=false }: { board: ReconBoardProjection; tv?: boolean; initialView?: "board" | "list"; workload?:Awaited<ReturnType<typeof getReconWorkload>>; alertsEnabled?:boolean }) {
+export function ReconBoard({ board, tv = false, initialView = "board", workload, alertsEnabled=false, preferenceScope }: { board: ReconBoardProjection; tv?: boolean; initialView?: "board" | "list"; workload?:Awaited<ReturnType<typeof getReconWorkload>>; alertsEnabled?:boolean; preferenceScope?: string }) {
   const router = useRouter();
   const view = initialView;
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -88,14 +94,15 @@ export function ReconBoard({ board, tv = false, initialView = "board", workload,
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [hoveredCell, setHoveredCell] = useState<string | null>(null);
   const [preparing, setPreparing] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const confirmationRef = useRef<HTMLFormElement>(null);
   const noticeRef = useRef<HTMLDivElement>(null);
   const dragCard = board.cards.find(card => card.id === draggingId);
-  const canDrag = !tv && view === "board" && !advance && !preparing && !sending;
+  const canDrag = !tv && view === "board" && !board.query.mine && !advance && !preparing && !sending;
   function changeDrag(id: string | null) { setDraggingId(id); setHoveredCell(null); }
   const [notice, setNotice] = useState<{ text: string; href?: string; error?: boolean } | null>(null);
   useEffect(() => {
-    const refresh = () => { if (document.visibilityState === "visible" && !advance && !draggingId && !preparing && !document.querySelector("details[open] form")) router.refresh(); };
+    const refresh = () => { if (document.visibilityState === "visible" && !advance && !draggingId && !preparing && !document.querySelector("details[open] form, [data-testid=\"recon-saved-views\"][open]")) router.refresh(); };
     const timer = window.setInterval(refresh, 15_000);
     document.addEventListener("visibilitychange", refresh);
     return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", refresh); };
@@ -106,6 +113,38 @@ export function ReconBoard({ board, tv = false, initialView = "board", workload,
   const path = tv ? "/recon-board/tv" : "/recon-board";
   const returnTo = boardUrl(path, board.query, board.page, view);
   const query = board.query;
+  const preferenceKey = !tv && preferenceScope ? "tms-recon:v1:" + preferenceScope : undefined;
+  const routeKey = positionKey(returnTo);
+  function scrollAncestors() {
+    const ancestors: HTMLElement[] = [];
+    for (let el = scrollRef.current?.parentElement; el && el !== document.body; el = el.parentElement) ancestors.push(el);
+    return ancestors;
+  }
+  useEffect(() => {
+    if (!preferenceKey) return;
+    let first = 0, second = 0;
+    try {
+      const pos = readBoardPosition(sessionStorage.getItem(preferenceKey+":position"), routeKey, browserPositionTime());
+      if (!pos) return;
+      first = requestAnimationFrame(() => {
+        setCollapsed(pos.collapsed);
+        second = requestAnimationFrame(() => {
+          if (scrollRef.current) scrollRef.current.scrollLeft = pos.x;
+          const ancestors: HTMLElement[] = [];
+          for (let el = scrollRef.current?.parentElement; el && el !== document.body; el = el.parentElement) ancestors.push(el);
+          ancestors.forEach((el,i)=>{if(pos.ancestors[i]!==undefined)el.scrollTop=pos.ancestors[i];});
+          window.scrollTo(0,pos.windowY);
+          try { sessionStorage.removeItem(preferenceKey+":position"); } catch { /* Optional storage. */ }
+        });
+      });
+    } catch { /* Position restoration is optional. */ }
+    return () => {cancelAnimationFrame(first);cancelAnimationFrame(second);};
+  }, [preferenceKey,routeKey]);
+  function savePosition() {
+    if (!preferenceKey || !scrollRef.current) return;
+    const position: BoardPosition = { key: routeKey, at: browserPositionTime(), x: scrollRef.current.scrollLeft, windowY: window.scrollY, ancestors: scrollAncestors().map(el=>el.scrollTop), collapsed };
+    try { sessionStorage.setItem(preferenceKey+":position",JSON.stringify(position)); } catch { /* Navigation must remain available. */ }
+  }
   const lastPage = Math.max(1, Math.ceil(board.total / board.pageSize));
   async function chooseAdvance(card: ReconCard) {
     if (tv || advance || preparing || sending || !canMoveCard(card)) return;
@@ -145,7 +184,7 @@ export function ReconBoard({ board, tv = false, initialView = "board", workload,
     } finally { setSending(false); }
   }
   const metrics = [["Open", board.totals.open], ["Blocked", board.totals.blocked], ["Overdue", board.totals.overdue], ["Completed", board.totals.completed]] as const;
-  return <section className={`${styles.workspace} ${tv ? styles.tv : ""}`} aria-label="TMS Recon board" data-testid="recon-board">
+  return <section className={`${styles.workspace} ${tv ? styles.tv : ""}`} aria-label="TMS Recon board" data-testid="recon-board" onClickCapture={event => { if (!(event.target instanceof Element)) return; const link=event.target.closest("a"); if (!link) return; const url=new URL(link.href,window.location.href); if(url.origin===window.location.origin && url.pathname!==path && url.searchParams.get("returnTo")===returnTo)savePosition(); }}>
     <header className={styles.header}>
       <div><h1>TMS Recon{tv ? " · TV" : ""}</h1><span className={styles.meta}>{tv ? "Read-only display" : "Repair & reconditioning"} · refreshed {new Date(board.generatedAt).toLocaleTimeString("en-US", { timeZone: "America/Chicago", hour: "numeric", minute: "2-digit" })} CT</span></div>
       <div className={styles.actions}>
@@ -159,6 +198,7 @@ export function ReconBoard({ board, tv = false, initialView = "board", workload,
     {!tv&&board.performance&&<details className={styles.details}><summary>Open order aging · {board.performance.openCount}</summary><div className={styles.agingChart}>{board.performance.openAging.map(band=><Link key={band.key} className={styles.agingRow} href={boardUrl(path,{age:band.key},1,"list")}><span>{band.label}</span><span className={styles.agingTrack}><span data-band={band.key} style={{width:`${board.performance!.openCount?band.count/board.performance!.openCount*100:0}%`}}/></span><strong>{band.count}</strong></Link>)}</div><p className={styles.meta}>All authorized open repair orders · Central calendar days since opening.</p></details>}
     {!tv&&workload&&workload.length>0&&<details className={styles.details}><summary>Staffing & dispatcher</summary>{workload.map(store=><div key={store.locationId} className={styles.actions}><strong>{store.locationName}</strong><span>Dispatcher: {store.dispatcher.dispatcher?.name??"Unassigned"}</span><DispatcherControls locationId={store.locationId}/><span>Active ROs: {store.capacity.activeDistinctOrders}</span><span>Available slots: {store.capacity.freeSlots??"Unverified"}</span><span>Job fit: {store.jobFit.withVerifiedFit}/{store.jobFit.waitingJobs} verified</span>{store.jobFit.unverified>0&&<span className={styles.meta}>{store.jobFit.unverified} unverified</span>}{store.capacity.suggestCustomerWork&&<span className={styles.warning}>Customer work opportunity</span>}<span className={styles.meta}>{store.rosterNote}</span>{store.capacity.workforce.map(worker=><span key={worker.userId} className={styles.meta}>{worker.name}: {worker.committedOrders} orders · {worker.estimatedRemainingMinutes===null?"Guide time unverified":`${duration(worker.estimatedRemainingMinutes)} guide remaining`}</span>)}</div>)}</details>}
     {!tv && <div className={styles.toolbar}><div className={styles.actions}><button type="button" className={styles.button} aria-pressed={view === "board"} onClick={() => router.push(boardUrl(path, query, board.page, "board"))}><LayoutGrid size={16} /> Board</button><button type="button" className={styles.button} aria-pressed={view === "list"} onClick={() => router.push(boardUrl(path, query, board.page, "list"))}><List size={16} /> List</button></div><span className={styles.meta}><span data-testid="recon-total-count">{board.total}</span> repair orders · showing {board.cards.length}</span></div>}
+    {!tv && preferenceKey && <SavedViews key={preferenceKey} storageKey={preferenceKey+":views"} query={query} view={view} apply={item=>router.push(boardUrl(path,item.query,1,item.view))}/>}
     {!tv && <form className={styles.filters} action="/recon-board" method="GET" key={JSON.stringify(query)}>
       {view === "list" && <input type="hidden" name="view" value="list" />}{query.age&&<span className={styles.meta}>Aging filter: {board.performance?.openAging.find(b=>b.key===query.age)?.label}<input type="hidden" name="age" value={query.age}/></span>}
       <label className={styles.searchLabel}>Search<input name="q" defaultValue={query.q ?? ""} placeholder="Vehicle, VIN, RO, customer, staff" /></label>
@@ -182,10 +222,10 @@ export function ReconBoard({ board, tv = false, initialView = "board", workload,
       <button type="submit" className={styles.button} disabled={sending || !advance.reason.trim() || Boolean(advance.milestoneAcknowledgements?.length&&!advance.acknowledged)}>{sending ? "Saving…" : "Confirm advance"}</button>
       <button type="button" className={styles.button} disabled={sending} onClick={() => setAdvance(null)}>Cancel</button>
     </form>}
-    {!tv && view === "board" && <div className={styles.dragHint} role="status">{dragCard ? `Move ${dragCard.repairOrderNumber} to ${board.columns.find(c => c.key === dragCard.nextColumn)?.label ?? "the next step"} (confirmation required)` : preparing ? "Checking transition requirements…" : "Drag an enabled card to the highlighted next stage, or use Advance current step."}</div>}
+    {!tv && view === "board" && !query.mine && <div className={styles.dragHint} role="status">{dragCard ? `Move ${dragCard.repairOrderNumber} to ${board.columns.find(c => c.key === dragCard.nextColumn)?.label ?? "the next step"} (confirmation required)` : preparing ? "Checking transition requirements…" : "Drag an enabled card to the highlighted next stage, or use Advance current step."}</div>}
     {!tv && <div className={styles.legend} aria-label="Card statuses">{CARD_TONES.map(([tone,label]) => <span key={tone} data-tone={tone}><i aria-hidden="true" />{label}</span>)}</div>}
-    <div className={styles.scroll} data-view={view}>
-      <div className={styles.grid}>
+    <div ref={scrollRef} data-testid="recon-scroll" className={styles.scroll} data-view={view}>
+      {!tv && query.mine ? <div className={styles.personalQueue} role="region" aria-label="My Work priority queue">{board.cards.map(card=><Card key={card.id} card={card} tv={false} personal returnTo={returnTo} onAdvance={chooseAdvance} dragEnabled={false} dragging={false} onDragChange={changeDrag}/>)}</div> : <div className={styles.grid}>
         <div className={styles.columnHeader}>{board.columns.map(column => <h2 key={column.key} aria-label={column.label}>{column.label}<span>{column.count}</span></h2>)}</div>
         {board.lanes.map(lane => {
           const isCollapsed = collapsed[lane.key] ?? lane.count === 0;
@@ -209,7 +249,7 @@ export function ReconBoard({ board, tv = false, initialView = "board", workload,
               }}><div className={styles.cellCount}>{column.label} · {count}{eligible && <span className={styles.dropLabel}>Drop here</span>}</div>{cards.map(card => <Card key={card.id} card={card} tv={tv} returnTo={returnTo} onAdvance={chooseAdvance} dragEnabled={canDrag} dragging={draggingId === card.id} onDragChange={changeDrag} />)}{!cards.length && <span className={styles.empty}>{count ? "On another page" : "-"}</span>}</div>;
           })}</div>}
         </section>; })}
-      </div>
+      </div>}
     </div>
     {!board.total && <p className={styles.emptyBoard}>No repair orders match this view.</p>}
     <footer className={styles.footer}><span className={styles.meta}>Page {board.page} of {lastPage}</span>{board.page > 1 && <Link className={styles.button} href={boardUrl(path, query, board.page - 1, view)}>Previous</Link>}{board.page < lastPage && <Link className={styles.button} href={boardUrl(path, query, board.page + 1, view)}>Next</Link>}</footer>

@@ -215,3 +215,17 @@ it("does not reclassify a verified completed Rapid order after later settings ch
  const order=row("done",{trackOverlay:{track:"RAPID",version:1,stale:true},closedAt:start,closureEvents:[{type:"CLOSED",occurredAt:start,resultingStage:"CLOSED",keysVerified:true}]});
  const card=projectReconBoard([order],now).cards[0];expect(card).toMatchObject({lane:"RAPID",column:"DONE",trackStale:false,canAssess:false});
 });
+
+it("projects exact active own-job shortcuts, not other users, staged jobs, closed jobs or TV",()=>{
+ const dispatch={status:"ACTIVE",position:"CURRENT",locationId:"store-one",technicianUserId:"staff"};
+ const job={id:"job-1",jobNumber:"JOB-1",status:"DISPATCHED",qcFailedAt:null,qcPassedAt:null,partDemands:[],dispatches:[dispatch],laborClocks:[]};
+ const source=row("shortcuts",{repairJobs:[job,{...job,id:"other",dispatches:[{...dispatch,technicianUserId:"other"}]},{...job,id:"staged",dispatches:[{...dispatch,status:"STAGED"}]},{...job,id:"wrong-site",dispatches:[{...dispatch,locationId:"other-site"}]},{...job,id:"complete",status:"READY_FOR_QC"}]});
+ const opts={actorId:"staff",query:{mine:true},canExecuteJob:()=>true,canUploadPhoto:()=>true};
+ const card=projectReconBoard([source],now,opts).cards[0];
+ expect(card.myWorkJobs).toEqual([{id:"job-1",label:"JOB-1",actions:["START","PROGRESS","FINDING"]}]);
+ expect(card.canUploadPhoto).toBe(true);
+ expect(projectReconBoard([source],now,{...opts,canExecuteJob:()=>false,canUploadPhoto:()=>false}).cards[0].myWorkJobs).toEqual([]);
+ expect(projectReconBoard([source],now,{...opts,tv:true}).cards[0].myWorkJobs).toBeUndefined();
+ const running=row("running",{repairJobs:[{...job,status:"IN_PROGRESS",laborClocks:[{state:"RUNNING",technicianUserId:"staff",accumulatedMinutes:10}]}]});
+ expect(projectReconBoard([running],now,opts).cards[0].myWorkJobs?.[0].actions).toEqual(["FINISH","PROGRESS","FINDING"]);
+});

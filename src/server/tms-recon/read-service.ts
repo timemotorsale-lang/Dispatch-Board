@@ -83,7 +83,7 @@ export async function getTmsReconBoard(actor: AuthenticatedUser | null, options:
       estimateVersions:{where:{organizationId},orderBy:{version:"desc"},take:1,select:{id:true,version:true,status:true,presentedAt:true,lineItems:true,totalCents:true,authorizations:{where:{organizationId},orderBy:[{decidedAt:"desc"},{id:"desc"}],take:1,select:{id:true,repairOrderId:true,disposition:true,authorizedLineKeys:true}}}},
       releaseAuthorization:{select:{id:true,organizationId:true}},
       deliveryReadinessEvaluations:{where:{organizationId},orderBy:{version:"desc"},take:1,select:{disposition:true,releaseAuthorizationId:true}},
-      repairJobs:{where:{organizationId},select:{id:true,status:true,partsRequired:true,executionBlockerReason:true,partCustodyEvents:{where:{organizationId},select:{partId:true,type:true,quantity:true}},qcFailedAt:true,qcPassedAt:true,laborClocks:{where:{organizationId,startedAt:{not:null}},select:{state:true,accumulatedMinutes:true}},partDemands:{where:{organizationId},select:partSelect},dispatches:{where:{organizationId,locationId:{in:locationIds},status:{in:["STAGED","ACTIVE"]}},select:{status:true,technicianUserId:true,technicianUser:{select:{name:true}}}}}},
+      repairJobs:{where:{organizationId},select:{id:true,jobNumber:true,status:true,partsRequired:true,executionBlockerReason:true,partCustodyEvents:{where:{organizationId},select:{partId:true,type:true,quantity:true}},qcFailedAt:true,qcPassedAt:true,laborClocks:{where:{organizationId,startedAt:{not:null}},select:{state:true,accumulatedMinutes:true,technicianUserId:true,finishedAt:true}},partDemands:{where:{organizationId},select:partSelect},dispatches:{where:{organizationId,locationId:{in:locationIds},status:{in:["STAGED","ACTIVE"]}},select:{status:true,locationId:true,position:true,technicianUserId:true,technicianUser:{select:{name:true}}}}}},
       partDemands:{where:{organizationId,repairJobId:null},select:partSelect},
       vendorWorks:{where:{organizationId},select:{id:true,workType:true,scope:true,status:true,approvalStatus:true}},
       inventoryUnit:{select:{organizationId:true,locationId:true,inventoryNumber:true,lifecycleStage:true,financialAcquiredAt:true,stateEvents:{where:{organizationId,locationId:{in:locationIds},toStage:"FRONTLINE_READY",occurredAt:{lte:now}},orderBy:{occurredAt:"asc"},take:1,select:{occurredAt:true}},titleReadiness:{where:{organizationId},orderBy:{version:"desc"},take:1,select:{status:true}},merchandisingPackage:{select:{organizationId:true,photoReferences:true}}}},
@@ -137,6 +137,8 @@ export async function getTmsReconBoard(actor: AuthenticatedUser | null, options:
         canViewEstimate:row=>canViewReconEstimate(user,grants,row,now),
     canCreate:!options.tv&&locationIds.some(locationId=>allowed("REPAIR_ORDER_MANAGE",locationId)&&rollout(locationId)),
     canViewCommunications:row=>allowed("CUSTOMER_LIFECYCLE_VIEW",row.locationId),
+    canExecuteJob:row=>allowed("REPAIR_ORDER_VIEW",row.locationId)&&rollout(row.locationId),
+    canUploadPhoto:row=>allowed("REPAIR_ORDER_VIEW",row.locationId)&&allowed("VEHICLE_EVIDENCE_VIEW",row.locationId)&&allowed("VEHICLE_EVIDENCE_MANAGE",row.locationId)&&rollout(row.locationId),
     canViewParts:row=>allowed("REPAIR_ORDER_VIEW",null)&&[null,row.locationId].every(id=>allowed("PARTS_VIEW",id)),
     // The existing Vehicle 360 workspace loads org-wide service history, so don't
     // offer it directly to someone whose board access is location restricted.
