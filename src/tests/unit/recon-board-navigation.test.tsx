@@ -77,6 +77,10 @@ describe("TMS Recon independent navigation", () => {
       expect(resolvePostLoginRoute(actor, "/recon-board")).toBe(fallback);
       expect(resolvePostLoginRoute(actor, "/recon-board?lane=customer", null, true)).toBe("/recon-board?lane=customer");
       expect(resolvePostLoginRoute(actor, "/recon-board/tv", null, true)).toBe("/recon-board/tv");
+      for(const route of ["/recon-board/performance?days=90","/recon-board/alerts","/recon-board/communications","/recon-board/settings"]){
+        expect(resolvePostLoginRoute(actor,route,null,true)).toBe(route);
+        expect(resolvePostLoginRoute(actor,route)).toBe(fallback);
+      }
       for (const unsafe of ["//evil/recon-board", "/recon-board\\evil", "/recon-board/../administration", "/recon-boardx", "/recon-board/unknown"]) {
         expect(resolvePostLoginRoute(actor, unsafe, null, true)).toBe(fallback);
       }

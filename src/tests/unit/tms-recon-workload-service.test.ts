@@ -56,9 +56,10 @@ describe("Recon workload scoped projection",()=>{
     db.schedulableResource.findMany.mockResolvedValue([mechanic,manager].map(u=>({id:`res-${u.id}`,locationId:"loc",userId:u.id,user:u,status:"ACTIVE",resourceType:{visibilityClass:"OPERATIONAL"},operatingWindows:input().windows,unavailability:[]})));
     db.userLocationAccess.findMany.mockResolvedValue([mechanic,manager].map(u=>({userId:u.id,locationId:"loc",user:u,canParticipate:true})));
     db.repairJobDispatch.findMany.mockResolvedValue([{id:"d1",locationId:"loc",technicianUserId:"mechanic",status:"ACTIVE",repairJob:{id:"job",status:"READY_FOR_REPAIR",laborGuideMinutes:60,laborClocks:[],repairOrder:{id:"ro",locationId:"loc",origin:"CUSTOMER_REPAIR"}}},{id:"d2",locationId:"loc",technicianUserId:"mechanic",status:"STAGED",repairJob:{id:"job2",status:"READY_FOR_REPAIR",laborGuideMinutes:30,laborClocks:[],repairOrder:{id:"ro",locationId:"loc",origin:"CUSTOMER_REPAIR"}}},{id:"wrong-store",locationId:"loc",technicianUserId:"mechanic",status:"ACTIVE",repairJob:{id:"private-job",repairOrder:{id:"private-ro",locationId:"other",origin:"CUSTOMER_REPAIR"}}}]);
-    db.repairJob.findMany.mockResolvedValue([{repairOrder:{locationId:"loc"}}]);
+    db.repairJobDispatch.findMany.mockResolvedValueOnce([{id:"d1",locationId:"loc",technicianUserId:"mechanic",status:"ACTIVE",repairJob:{id:"job",status:"READY_FOR_REPAIR",laborGuideMinutes:60,laborClocks:[],repairOrder:{id:"ro",locationId:"loc",origin:"CUSTOMER_REPAIR"}}},{id:"d2",locationId:"loc",technicianUserId:"mechanic",status:"STAGED",repairJob:{id:"job2",status:"READY_FOR_REPAIR",laborGuideMinutes:30,laborClocks:[],repairOrder:{id:"ro",locationId:"loc",origin:"CUSTOMER_REPAIR"}}},{id:"wrong-store",locationId:"loc",technicianUserId:"mechanic",status:"ACTIVE",repairJob:{id:"private-job",repairOrder:{id:"private-ro",locationId:"other",origin:"CUSTOMER_REPAIR"}}}]).mockResolvedValue([{id:"d1",locationId:"loc",technicianUserId:"mechanic"},{id:"d2",locationId:"loc",technicianUserId:"mechanic"}]);
+    db.repairJob.findMany.mockResolvedValue([{id:"waiting-job",repairOrderId:"waiting-ro",authorizedLineKey:"manual-operation",requiredSkills:["MECHANICAL"],requiredCertifications:[],laborGuideMinutes:90,repairOrder:{locationId:"loc",origin:"CUSTOMER_REPAIR"}}]);
     db.boardDay.findUnique.mockResolvedValue({generationStatus:"GENERATED"});
-    db.technicianQualification.findMany.mockResolvedValue([{technicianUserId:"mechanic",code:"MECHANICAL",sourceReference:"verified",verifiedByUserId:"manager"}]);
+    db.technicianQualification.findMany.mockResolvedValue([{technicianUserId:"mechanic",type:"SKILL",code:"MECHANICAL",sourceReference:"verified",verifiedByUserId:"manager"}]);
     db.timeAttendanceSession.findMany.mockResolvedValue([mechanic,manager].map(u=>({staffUserId:u.id,locationId:"loc",workDate:day,state:"OPEN",openedAt:input().attendance[0].openedAt,closedAt:null,breaks:[]})));
     db.staffDay.findMany.mockResolvedValue([mechanic,manager].map(u=>({userId:u.id,...input().staffDay,dutyItems:u.id==="manager"?[{id:"duty-today",sourceDuty:{name:"Shop Dispatcher"}}]:[]})));
     db.vehicleCapabilityGrant.findMany.mockResolvedValue([]);
@@ -71,6 +72,15 @@ describe("Recon workload scoped projection",()=>{
     expect(db.timeAttendanceSession.findMany).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({organizationId:"org",locationId:{in:["loc"]},staffUserId:{in:["mechanic","manager"]}})}));
     expect(JSON.stringify(result)).not.toContain("openedAt");
     expect(JSON.stringify(result)).not.toContain("private-ro");
+    expect(result[0].jobFit).toMatchObject({waitingJobs:1,withoutVerifiedFit:1,jobs:[]});
+  });
+  it("fails closed on unseen cross-store commitments without exposing their identities",async()=>{
+    setup();
+    db.repairJobDispatch.findMany.mockResolvedValue([{id:"d1",locationId:"loc",technicianUserId:"mechanic"},{id:"d2",locationId:"loc",technicianUserId:"mechanic"},{id:"confidential",locationId:"hidden",technicianUserId:"mechanic"}]);
+    const result=await getReconWorkload({user:actor,grants:[],organizationId:"org",locationIds:["loc"]},new Map(),now);
+    expect(result[0]).toMatchObject({capacity:{capacityKnown:false,capacitySlots:null},jobFit:{withVerifiedFit:0,unverified:1,jobs:[]}});
+    expect(JSON.stringify(result)).not.toContain("confidential");
+    expect(JSON.stringify(result)).not.toContain("hidden");
   });
   it("does not count missing roster/availability as zero or assume dispatch candidates are present",async()=>{
     setup();

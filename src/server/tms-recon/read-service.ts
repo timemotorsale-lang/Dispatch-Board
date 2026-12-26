@@ -131,6 +131,7 @@ export async function getTmsReconBoard(actor: AuthenticatedUser | null, options:
     canAssess:row=>allowed("INVENTORY_RECON_MANAGE",row.locationId)&&allowed("SERVICE_BILLING_VIEW",row.locationId)&&rollout(row.locationId),
         canViewEstimate:row=>canViewReconEstimate(user,grants,row,now),
     canCreate:!options.tv&&locationIds.some(locationId=>allowed("REPAIR_ORDER_MANAGE",locationId)&&rollout(locationId)),
+    canViewCommunications:row=>allowed("CUSTOMER_LIFECYCLE_VIEW",row.locationId),
     canViewParts:row=>allowed("REPAIR_ORDER_VIEW",null)&&[null,row.locationId].every(id=>allowed("PARTS_VIEW",id)),
     // The existing Vehicle 360 workspace loads org-wide service history, so don't
     // offer it directly to someone whose board access is location restricted.

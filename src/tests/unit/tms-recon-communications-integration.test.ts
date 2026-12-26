@@ -1,0 +1,45 @@
+import {randomUUID,createHash} from "node:crypto";
+import {describe,expect,it,vi} from "vitest";
+import {prisma} from "@/server/db/client";
+import {INITIAL_MINNEAPOLIS_LOCATION as location} from "@/server/appointments/location-foundation";
+import {getReconCommunications,listReconUnmatched,queueReconCommunication,recordReconInbound,recordReconSmsStatus} from "@/server/tms-recon/communications/service";
+import {recipientEvidence} from "@/server/tms-recon/communications/domain";
+import type {AuthenticatedUser} from "@/server/auth/store";
+const enabled=process.env.TMS_RECON_COMMUNICATIONS_ISOLATED_TEST==="YES";
+const env={TMS_RECON_SMS_SENDING:"DRY_RUN",TMS_RECON_CONTACT_HASH_KEY:"synthetic-recon-communication-test-key-000"};
+const now=new Date("2030-01-07T16:00:00Z"),before=new Date("2030-01-06T16:00:00Z"),expiry=new Date("2030-01-08T16:00:00Z");
+
+describe.skipIf(!enabled)("Recon communication durable integration (local synthetic schema)",()=>{
+  it("revalidates exact approved request and consent, records dry run once, preserves STOP evidence and deduplicates callback states",async()=>{
+    const db=new URL(process.env.DATABASE_URL??"invalid:");if(db.hostname!=="127.0.0.1"||!db.searchParams.get("schema")?.startsWith("dispatch_board_e2e_tms_recon_")||db.pathname!=="/tms_recon_test")throw new Error("Synthetic local test schema required.");
+    vi.stubEnv("TMS_RECON_BOARD","LIVE");
+    try {
+      const manager=await prisma.user.findUniqueOrThrow({where:{email:"morgan.manager@local.test"}});
+      const actor:AuthenticatedUser={id:manager.id,name:manager.name,email:manager.email,isActive:true,roles:["General Manager"],duties:{direct:[],roleDefaults:[],all:[]}};
+      const tag=`M4-COMM-${randomUUID().slice(0,8)}`;const site={organizationId:location.organizationId,locationId:location.id};const used=new Set((await prisma.customer.findMany({where:{organizationId:site.organizationId,phoneNumber:{startsWith:"+120255501"}},select:{phoneNumber:true}})).map(row=>row.phoneNumber));const number=Array.from({length:100},(_,i)=>`+120255501${String(i).padStart(2,"0")}`).find(n=>n!=="+12025550124"&&!used.has(n));if(!number)throw new Error("Synthetic reserved phone fixtures exhausted; use a fresh disposable schema.");
+      const customer=await prisma.customer.create({data:{organizationId:site.organizationId,customerNumber:tag,displayName:"Synthetic communication customer",phoneNumber:number}});
+      await prisma.customerContactPoint.create({data:{customerId:customer.id,type:"PHONE",value:number,normalizedValue:number,consentStatus:"UNKNOWN",isPrimary:true,updatedAt:new Date("2029-12-31T16:00:00Z")}});
+      await prisma.customerCommunicationPreference.create({data:{organizationId:site.organizationId,customerId:customer.id,channel:"SMS",purpose:"ESTIMATE_APPROVAL",status:"GRANTED",source:"SYNTHETIC",timezone:"America/Chicago",effectiveFrom:before,recordedByUserId:actor.id,reason:"Synthetic consent test"}});
+      const vehicle=await prisma.vehicle.create({data:{organizationId:site.organizationId,vehicleNumber:tag,make:"Toyota",model:"Camry",year:2020,vinState:"NON_VIN_EXCEPTION",nonVinReason:"Synthetic only",vinValidationSource:"SYNTHETIC"}});
+      const intake={...site,customerId:customer.id,vehicleId:vehicle.id,origin:"CUSTOMER_REPAIR",intakeSource:"WALK_IN"} as const;
+      const visit=await prisma.serviceVisit.create({data:{...intake,arrivedAt:before,concernSummary:"Synthetic test",consentStatus:"NOT_REQUIRED",transportMode:"DROP_OFF",createdByUserId:actor.id}});
+      const order=await prisma.repairOrder.create({data:{...intake,serviceVisitId:visit.id,repairOrderNumber:tag,openedAt:before,stageStartedAt:before,ownerUserId:actor.id,targetAt:expiry,nextAction:"Synthetic estimate",stage:"AUTHORIZATION"}});
+      const estimate=await prisma.repairEstimateVersion.create({data:{organizationId:site.organizationId,repairOrderId:order.id,version:1,lineItems:[{key:"labor",type:"LABOR",quantity:1,unitPriceCents:1000,description:"Synthetic"}],laborSubtotalCents:1000,partsSubtotalCents:0,feeSubtotalCents:0,discountCents:0,taxCents:0,totalCents:1000,taxBoundary:"Synthetic",expiresAt:expiry,presentedAt:before,presentationChannel:"INTERNAL",authorUserId:actor.id}});
+      const createRequest=async(destination=number)=>{const tokenHashSha256=createHash("sha256").update(randomUUID()).digest("hex");const approval=await prisma.customerEstimateApprovalRequest.create({data:{organizationId:site.organizationId,repairOrderId:order.id,customerId:customer.id,estimateVersionId:estimate.id,estimateVersionNumber:1,tokenHashSha256,channel:"SMS",destinationMasked:`***-***-${number.slice(-4)}`,deliveryEvidence:{},failureEvidence:{},approvedLineKeys:[],declinedLineKeys:[],decisionEvidence:{},expiresAt:expiry,createdByUserId:actor.id}});await prisma.vehiclePortalGrant.create({data:{organizationId:site.organizationId,subjectType:"CUSTOMER",customerId:customer.id,vehicleId:vehicle.id,tokenHashSha256,scopes:["ESTIMATE_APPROVAL"],expiresAt:expiry,createdByUserId:actor.id}});const command=await prisma.enterpriseCommandLedger.create({data:{...site,actorUserId:actor.id,domain:"CUSTOMER_LIFECYCLE",subjectType:"CUSTOMER_ESTIMATE_APPROVAL",subjectId:approval.id,commandType:"CREATE_ESTIMATE_APPROVAL",status:"SUCCEEDED",idempotencyKey:randomUUID(),requestHash:randomUUID(),correlationId:randomUUID(),expectedVersion:0,resultingVersion:1}});await prisma.enterpriseDomainEvent.create({data:{...site,commandId:command.id,domain:"CUSTOMER_LIFECYCLE",aggregateType:"CUSTOMER_ESTIMATE_APPROVAL",aggregateId:approval.id,aggregateVersion:1,eventType:"CREATE_ESTIMATE_APPROVAL_COMPLETED",payload:{repairOrderId:order.id,estimateVersionId:estimate.id,channel:"SMS",tokenHashSha256,destination}}});return approval;};
+      const approval=await createRequest();const input={repairOrderId:order.id,eventId:approval.id,kind:"ESTIMATE_APPROVAL",channel:"SMS"};
+      const saved=await queueReconCommunication(actor,input,{env,now});expect(saved.record.state,saved.record.stateReason).toBe("DRY_RUN");expect(saved.record.deliveredAt).toBeNull();expect(saved.record.recipientMasked).not.toContain(number);
+      const duplicate=await queueReconCommunication(actor,input,{env,now});expect(duplicate.duplicate).toBe(true);expect(duplicate.record.id).toBe(saved.record.id);expect(await prisma.tmsReconCommunication.count({where:{repairOrderId:order.id}})).toBe(1);
+      await expect(queueReconCommunication(actor,{...input,eventId:randomUUID()},{env:{...env,TMS_RECON_SMS_SENDING:"OFF"},now})).rejects.toThrow("OFF");
+      await expect(queueReconCommunication(actor,input,{env:{...env,TMS_RECON_SMS_SENDING:"LIVE"},now})).rejects.toThrow("separate tenant-bound");
+      const wrongDestination=await createRequest("+12025550124");const wrong=await queueReconCommunication(actor,{...input,eventId:wrongDestination.id},{env,now});expect(wrong.record.state).toBe("BLOCKED");expect(wrong.record.stateReason).toMatch(/no longer current/); await expect(queueReconCommunication(null,input,{env,now})).rejects.toThrow("Authentication required"); const binding={...site,from:"+12025550124",accountSid:"synthetic",authToken:"synthetic",publicBase:"https://example.invalid",hashKey:env.TMS_RECON_CONTACT_HASH_KEY};
+      const sid=`SM${randomUUID().replaceAll("-","")}`;await recordReconInbound(binding,{From:number,To:binding.from,MessageSid:sid,Body:"STOP"});await recordReconInbound(binding,{From:number,To:binding.from,MessageSid:sid,Body:"STOP"});expect(await prisma.tmsReconInboundMessage.count({where:{providerMessageId:sid}})).toBe(1);expect(await prisma.tmsReconInboundMessage.findFirst({where:{providerMessageId:sid}})).toMatchObject({keyword:"STOP",state:"UNMATCHED"});
+      const newRequest=await createRequest();const stopped=await queueReconCommunication(actor,{...input,eventId:newRequest.id},{env,now});expect(stopped.record.state).toBe("BLOCKED");expect(stopped.record.stateReason).toMatch(/opted out/);
+      const fakeDelivery=`SM${randomUUID().replaceAll("-","")}`;const evidence=recipientEvidence("SMS",number,binding.hashKey);
+      // Synthetic callback audit only; deliberately no provider operation.
+      const fixture=await prisma.tmsReconCommunication.create({data:{...site,repairOrderId:order.id,customerId:customer.id,channel:"SMS",eventKind:"READY_FOR_PICKUP",eventId:randomUUID(),...evidence,mode:"LIVE",state:"SENT",stateReason:"Synthetic callback fixture",createdByUserId:actor.id,providerMessageId:fakeDelivery}});
+      await recordReconSmsStatus(binding,{MessageSid:fakeDelivery,To:number,MessageStatus:"delivered"});await recordReconSmsStatus(binding,{MessageSid:fakeDelivery,To:number,MessageStatus:"queued"});expect(await prisma.tmsReconCommunication.findUnique({where:{id:fixture.id}})).toMatchObject({state:"DELIVERED"});
+      expect((await getReconCommunications(actor,order.id)).history.length).toBe(4);expect((await listReconUnmatched(actor)).some(row=>row.keyword==="STOP")).toBe(true);
+      await expect(getReconCommunications(null,order.id)).rejects.toThrow("Authentication required");
+    }finally{vi.unstubAllEnvs();}
+  },30000);
+});

@@ -6,6 +6,7 @@ import { prisma } from "@/server/db/client";
 import { normalizeReconSettings } from "@/server/tms-recon/settings";
 import { isGeneralManager } from "@/server/policies/access";
 import { allowedDispatch,getReconWorkload } from "@/server/tms-recon/workload-service";
+import { reconInternalAlertsEnabled } from "@/server/tms-recon/alert-domain";
 import { ReconBoard } from "@/features/tms-recon/recon-board";
 
 export default async function TmsReconPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
@@ -18,5 +19,5 @@ export default async function TmsReconPage({ searchParams }: { searchParams: Pro
   const workload=await getReconWorkload(scope,new Map(rows.map(row=>[row.locationId,normalizeReconSettings(row.config)])));
   const priorityOverrideLocations=workload.filter(w=>allowedDispatch(scope.user,scope.grants,w.locationId,new Date())&&(isGeneralManager(scope.user)||w.dispatcher.dispatcher?.userId===scope.user.id)).map(w=>w.locationId);
   const board=await getTmsReconBoard(user,{...normalizeReconBoardQuery(params),page:Number.isSafeInteger(page)&&page>0?page:1,priorityOverrideLocations});
-  return <ReconBoard board={board} workload={workload} initialView={params.view === "list" ? "list" : "board"} />;
+  return <ReconBoard board={board} workload={workload} alertsEnabled={reconInternalAlertsEnabled()} initialView={params.view === "list" ? "list" : "board"} />;
 }

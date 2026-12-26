@@ -13216,3 +13216,55 @@ model RepairActualCostReview {
   @@unique([organizationId, requestId])
   @@index([organizationId, repairOrderId, createdAt], map: "RepairActualCostReview_org_order_created_idx")
 }
+
+/// Independent Recon communications evidence; no duplicate Collections or repair ledger.
+model TmsReconCommunication {
+  id                String    @id @default(cuid())
+  organizationId    String
+  locationId        String
+  repairOrderId     String
+  customerId        String
+  channel           String
+  eventKind         String
+  eventId           String
+  recipientHash     String
+  recipientMasked   String
+  mode              String
+  state             String
+  stateReason       String
+  createdByUserId   String
+  attempts          Int       @default(0)
+  providerMessageId String?
+  notBeforeAt       DateTime?
+  attemptedAt       DateTime?
+  deliveredAt       DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@unique([organizationId, eventKind, eventId, channel], map: "TmsReconCommunication_org_event_channel_key")
+  @@index([organizationId, locationId, createdAt], map: "TmsReconCommunication_org_location_created_idx")
+  @@index([organizationId, customerId, channel, createdAt], map: "TmsReconCommunication_org_customer_channel_created_idx")
+  @@index([organizationId, locationId, recipientHash, state], map: "TmsReconCommunication_org_location_recipient_state_idx")
+  @@index([state, notBeforeAt], map: "TmsReconCommunication_state_notBeforeAt_idx")
+  @@unique([organizationId, channel, providerMessageId], map: "TmsReconCommunication_org_channel_provider_key")
+}
+
+/// Inbound provider evidence, independent tenant-bound sender and durable MessageSid dedupe.
+model TmsReconInboundMessage {
+  id                String    @id @default(cuid())
+  organizationId    String
+  locationId        String
+  channel           String
+  providerMessageId String
+  senderHash        String
+  senderMasked      String
+  body              String
+  keyword           String?
+  state             String
+  repairOrderId     String?
+  receivedAt        DateTime  @default(now())
+
+  @@unique([organizationId, channel, providerMessageId], map: "TmsReconInboundMessage_org_channel_provider_key")
+  @@index([organizationId, locationId, state, receivedAt], map: "TmsReconInboundMessage_org_location_state_received_idx")
+  @@index([organizationId, channel, senderHash, keyword, receivedAt], map: "TmsReconInboundMessage_org_channel_sender_keyword_at_idx")
+}

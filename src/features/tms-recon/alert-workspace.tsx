@@ -1,0 +1,28 @@
+"use client";
+import Link from "next/link";
+import {useRouter} from "next/navigation";
+import {useState} from "react";
+import type {listReconAlerts} from "@/server/tms-recon/alert-service";
+import styles from "./recon-board.module.css";
+
+type Alert=Awaited<ReturnType<typeof listReconAlerts>>[number];
+const format=(value:string)=>new Intl.DateTimeFormat("en-US",{timeZone:"America/Chicago",dateStyle:"medium",timeStyle:"short"}).format(new Date(value));
+export function AlertWorkspace({alerts,includeAcknowledged}:{alerts:Alert[];includeAcknowledged:boolean}){
+  const router=useRouter();
+  const [busy,setBusy]=useState<string|null>(null),[message,setMessage]=useState("");
+  async function acknowledge(alert:Alert){
+    setBusy(alert.key);setMessage("");
+    try{
+      const response=await fetch("/api/recon-board/alerts/"+alert.key,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({expectedVersion:alert.version,idempotencyKey:crypto.randomUUID()})});
+      if(!response.ok)throw new Error((await response.json()).error??"Unable to acknowledge.");
+      router.refresh();
+    }catch(error){setMessage(error instanceof Error?error.message:"Unable to acknowledge.");}
+    finally{setBusy(null);}
+  }
+  return <main className={styles.workspace}>
+    <header className={styles.header}><div><h1>Internal alerts</h1><span className={styles.meta}>{alerts.filter(a=>a.state==="OPEN").length} open</span></div><div className={styles.actions}><Link className={styles.button} href="/recon-board">Back to board</Link><Link className={styles.button} href={includeAcknowledged?"/recon-board/alerts":"/recon-board/alerts?acknowledged=1"}>{includeAcknowledged?"Open only":"Include acknowledged"}</Link></div></header>
+    {message&&<p role="alert">{message}</p>}
+    {alerts.length===0&&<p>No alerts in this view.</p>}
+    {alerts.map(alert=><article className={styles.details} key={alert.key}><div className={styles.header}><div><strong>{alert.label}</strong><div className={styles.meta}>{alert.repairOrderNumber} · {format(alert.occurredAt)} · {alert.state==="ACKNOWLEDGED"?"Acknowledged":alert.assigned?"Assigned":"Routing unverified"}</div></div><div className={styles.actions}><Link className={styles.button} href={"/recon-board?q="+encodeURIComponent(alert.repairOrderNumber)}>Open RO</Link>{alert.state==="OPEN"&&<button className={styles.button} disabled={busy!==null} onClick={()=>void acknowledge(alert)}>Acknowledge</button>}</div></div></article>)}
+  </main>;
+}

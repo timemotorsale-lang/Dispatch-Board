@@ -38,3 +38,9 @@ Created independent feature checkout, inventoried canonical lifecycle and read a
 - Integrated evidence-bound classification and escalation, milestones and QC protection, Classic exit reconciliation, operational clocks, priority, settings and staffing with canonical repair data. Added scoped expiring priority overrides.
 - Started M4 exact-token approval safeguards, canonical approval/QC exception queues and isolated communication policy. No provider calls or production flag changes. See STATUS and VERIFICATION-REPORT for incomplete gates.
 - Independent M5 open-order aging snapshot with scoped drilldown, calendar-day bands and TV exclusion; historical performance remains pending.
+
+## 2026-12-26 - Remaining operational and historical implementation
+- Interim local checkpoint ba678c79 preserved M3/M4 foundation and open-aging analytics.
+- Added audited dispatcher responsibility and job qualification/capacity fit, internal alerts, exact consent-bound communication history and simulations, signed SMS callbacks/unmatched messages, and historical Recon performance page.
+- Compact board links and separate scoped routes, blocker-readiness links, verified-source metrics with prior-period comparisons. Additive communication migration only; no canonical repair or Collections workflow replacement.
+- M6 verification started; measured 443 synthetic RO board latency and visual desktop/mobile coverage. Do not interpret this as approval to deploy or enable real external delivery.

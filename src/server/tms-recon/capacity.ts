@@ -179,3 +179,32 @@ export function resolveReconDispatcher(input: {
   if (fallback.length === 1) return {source: "FALLBACK" as const, dispatcher: fallback[0], reason: "AUTHORIZED_FALLBACK" as const};
   return unassigned(fallback.length > 1 ? "MULTIPLE_FALLBACK" : "NO_AUTHORIZED_FALLBACK");
 }
+/** Personnel fit is advisory only; no claims about bays, tools, scheduling,
+ * customer authorization, parts or permission to dispatch. Each job is evaluated
+ * independently against actual current qualifications and committed order slots. */
+export function evaluateReconJobFit(input:{
+  workers:ReconCapacityWorker[];
+  assignments:ReconCapacityAssignment[];
+  jobs:Array<{id:string;repairOrderId:string;requiredSkills:unknown;requiredCertifications:unknown;guideMinutes:number|null}>;
+  qualifications:Array<{technicianUserId:string;type:string;code:string}>;
+  rosterComplete:boolean;
+  activeOrdersPerWorker:number;
+}) {
+  const capacity=evaluateReconCapacity({workers:input.workers,assignments:input.assignments,rosterComplete:input.rosterComplete,customerWaiting:false,activeOrdersPerWorker:input.activeOrdersPerWorker});
+  const validCodes=(codes:unknown):codes is string[]=>Array.isArray(codes)&&codes.every(code=>typeof code==="string"&&code.trim()===code&&code.length>0);
+  const jobs=input.jobs.map(job=>{
+    const requirementsKnown=validCodes(job.requiredSkills)&&validCodes(job.requiredCertifications)&&job.requiredSkills.length+job.requiredCertifications.length>0;
+    const skills=validCodes(job.requiredSkills)?job.requiredSkills:[];
+    const certifications=validCodes(job.requiredCertifications)?job.requiredCertifications:[];
+    const eligibleWorkers=requirementsKnown?capacity.workforce.filter(worker=>{
+      if(worker.availableSlots===0)return false;
+      const assignments=input.assignments.filter(a=>a.workerId===worker.userId);
+      // Canonical dispatch limits one CURRENT and one NEXT position.
+      if(assignments.some(a=>a.status==="ACTIVE")&&assignments.some(a=>a.status==="STAGED"))return false;
+      const verified=input.qualifications.filter(q=>q.technicianUserId===worker.userId);
+      return skills.every(code=>verified.some(q=>q.type==="SKILL"&&q.code===code))&&certifications.every(code=>verified.some(q=>q.type==="CERTIFICATION"&&q.code===code));
+    }):[];
+    return {jobId:job.id,repairOrderId:job.repairOrderId,guideMinutes:job.guideMinutes,eligibleWorkers:eligibleWorkers.map(w=>({userId:w.userId,name:w.name})),status:eligibleWorkers.length?"VERIFIED_PERSONNEL_FIT" as const:!requirementsKnown||!capacity.capacityKnown?"UNVERIFIED" as const:"NO_VERIFIED_FIT" as const};
+  });
+  return {advisory:true as const,waitingJobs:jobs.length,withVerifiedFit:jobs.filter(j=>j.status==="VERIFIED_PERSONNEL_FIT").length,withoutVerifiedFit:jobs.filter(j=>j.status==="NO_VERIFIED_FIT").length,unverified:jobs.filter(j=>j.status==="UNVERIFIED").length,jobs};
+}
