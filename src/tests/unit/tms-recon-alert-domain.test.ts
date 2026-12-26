@@ -6,6 +6,11 @@ const now=at("2026-12-23T23:00:00Z");
 const base:ReconAlertSource={id:"ro",locationId:"loc",ownerId:"owner",origin:"CUSTOMER_REPAIR",closed:false,targetAt:at("2026-12-24T21:00:00Z"),stage:"DIAGNOSIS",stageStartedAt:at("2026-12-23T15:00:00Z"),scopeVersion:1,stageActorId:"owner",promisedAt:null,promiseActorId:"owner",estimate:null,dispatches:[],parts:[],qc:[],rework:null,ready:null};
 const kinds=(source:ReconAlertSource,clock=now)=>deriveReconAlerts(source,clock,settings).map(a=>a.kind);
 describe("Recon internal alerts",()=>{
+  it("distinguishes a re-established promise at a prior deadline from the previous alert",()=>{
+    const promisedAt=at("2026-12-23T20:00:00Z"),candidate=(source:ReconAlertSource)=>deriveReconAlerts(source,now,settings).find(a=>a.kind==="PROMISE_OVERDUE");
+    const original=candidate({...base,promisedAt}),revised=candidate({...base,promisedAt,promiseRevisionKey:"v2",promiseActorId:"advisor"});
+    expect(original?.key).not.toBe(revised?.key);expect(revised?.evidenceActorId).toBe("advisor");
+  });
   it("keeps independent internal flag off unless both explicit LIVE",()=>{
     expect(reconInternalAlertsEnabled({TMS_RECON_BOARD:"LIVE"})).toBe(false);
     expect(reconInternalAlertsEnabled({TMS_RECON_BOARD:"LIVE",TMS_RECON_INTERNAL_ALERTS:"LIVE"})).toBe(true);

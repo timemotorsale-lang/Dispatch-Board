@@ -1,3 +1,4 @@
+import { readCustomerPromiseHistories } from "@/server/repair-order/customer-promise";
 import type { Prisma } from "@prisma/client";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
@@ -69,14 +70,14 @@ export async function getTmsReconBoard(actor: AuthenticatedUser | null, options:
   const rows = await prisma.repairOrder.findMany({
     where:reconBoardWhere(organizationId,locationIds,now,retentionDays),
     select:{
-      id:true,vehicleId:true,repairOrderNumber:true,origin:true,stage:true,operatingState:true,stateReason:true,stageStartedAt:true,openedAt:true,closedAt:true,targetAt:true,nextAction:true,locationId:true,
+      id:true,serviceVisitId:true,customerId:true,vehicleId:true,repairOrderNumber:true,origin:true,stage:true,operatingState:true,stateReason:true,stageStartedAt:true,openedAt:true,closedAt:true,targetAt:true,nextAction:true,locationId:true,
       tmsReconMilestones:{where:{organizationId,locationId:{in:locationIds}},select:{kind:true,status:true,version:true,scopeVersion:true,locationId:true,lifecycleId:true,evidenceReferences:true}},
       tmsReconTrack:{select:{organizationId:true,locationId:true,track:true,version:true,evidenceFingerprint:true}},
       ownerUser:{select:{id:true,name:true}},
       customer:options.tv?false:{select:{organizationId:true,displayName:true}},
       location:{select:{name:true}},
       vehicle:{select:{year:true,make:true,model:true,stockNumber:true,vin:true}},
-      serviceVisit:{select:{arrivedAt:true,keysReceivedCount:true,promisedAt:true}},
+      serviceVisit:{select:{arrivedAt:true,keysReceivedCount:true,promisedAt:true,locationId:true,customerId:true,origin:true,vehicleId:true,customer:{select:{organizationId:true}}}},
       inspectionVersions:{where:{organizationId},take:1,select:{id:true}},
       diagnosisVersions:{where:{organizationId},take:1,select:{id:true}},
       estimateVersions:{where:{organizationId},orderBy:{version:"desc"},take:1,select:{id:true,version:true,status:true,presentedAt:true,lineItems:true,totalCents:true,authorizations:{where:{organizationId},orderBy:[{decidedAt:"desc"},{id:"desc"}],take:1,select:{id:true,repairOrderId:true,disposition:true,authorizedLineKeys:true}}}},
@@ -97,7 +98,11 @@ export async function getTmsReconBoard(actor: AuthenticatedUser | null, options:
   const trackById=new Map(trackEvidenceRows.map(row=>[row.id,row]));
   const overrideRows=!options.tv&&rows.length?await prisma.enterpriseCommandLedger.findMany({where:{organizationId,locationId:{in:locationIds},domain:"TMS_RECON",subjectType:"PRIORITY_OVERRIDE",commandType:"SET_PRIORITY_OVERRIDE",status:"SUCCEEDED",subjectId:{in:rows.map(r=>r.id)}},orderBy:{resultingVersion:"desc"},distinct:["subjectId"],select:{subjectId:true,locationId:true,resultingVersion:true,resultSnapshot:true}}):[];
   const overrides=new Map(overrideRows.map(row=>[row.subjectId,row]));
+  const eligiblePromiseRows=rows.filter(r=>r.origin==="CUSTOMER_REPAIR"&&r.customerId&&r.customerId===r.serviceVisit.customerId&&r.locationId===r.serviceVisit.locationId&&r.serviceVisit.origin==="CUSTOMER_REPAIR"&&r.serviceVisit.vehicleId===r.vehicleId&&r.serviceVisit.customer?.organizationId===organizationId);
+  const promiseHistories=await readCustomerPromiseHistories(prisma,organizationId,eligiblePromiseRows.map(r=>({id:r.id,locationId:r.locationId,serviceVisitId:r.serviceVisitId,customerId:r.customerId!,openedAt:r.openedAt,originalPromiseAt:r.serviceVisit.promisedAt})),now);
   const safeRows = rows.map(row => {
+    const promise=promiseHistories.get(row.id);
+    const customerPromise=row.origin==="CUSTOMER_REPAIR"?{state:promise?.state??"UNAVAILABLE" as const,version:promise?.version??0,currentPromiseAt:promise?.currentPromiseAt??null,originalPromiseAt:promise?.originalPromiseAt??null,canView:Boolean(promise)}:undefined;
     const inventory = row.inventoryUnit?.organizationId === organizationId && locationIds.includes(row.inventoryUnit.locationId) ? row.inventoryUnit : null;
     const track=row.tmsReconTrack?.organizationId===organizationId&&row.tmsReconTrack.locationId===row.locationId?row.tmsReconTrack:null;
     const evidence=trackById.get(row.id);
@@ -112,7 +117,7 @@ export async function getTmsReconBoard(actor: AuthenticatedUser | null, options:
     const acks=lifecycle?requiredQcAcknowledgements({milestones:milestoneRows,scopeVersion:lifecycle.scopeVersion,scopes}):[];
     const milestones=lifecycle?kinds.flatMap(kind=>{const m=milestoneRows.find(item=>item.kind===kind);if(!m)return scopes[kind].requiredScope===true?[{kind,status:"REQUIRED" as const,version:0,scopeChanged:false}]:[];return [{kind,status:m.status,version:m.version,scopeChanged:acks.some(a=>a.kind===kind)&&!( ["REQUIRED","IN_PROGRESS","BLOCKED","REOPENED"].includes(m.status))||m.scopeVersion!==lifecycle.scopeVersion}];}):[];
     const override=overrides.get(row.id);const priorityOverride=override?.locationId===row.locationId?readPriorityOverride(override.resultSnapshot,override.resultingVersion??0):undefined;
-    return {...row,trackOverlay,milestones,priorityOverride,estimateVersions:estimates,
+    return {...row,customerPromise,trackOverlay,milestones,priorityOverride,estimateVersions:estimates,
       customerName:!options.tv&&row.customer?.organizationId===organizationId ? row.customer.displayName:null,
       inventoryNumber:inventory?.inventoryNumber??null,
       inventoryUnit: inventory ? {...inventory,merchandisingPackage:inventory.merchandisingPackage?.organizationId===organizationId ? inventory.merchandisingPackage:null}:null,

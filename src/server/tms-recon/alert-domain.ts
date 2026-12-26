@@ -8,7 +8,7 @@ export type ReconAlertCandidate={key:string;kind:ReconAlertKind;repairOrderId:st
 type Timestamped={id:string;at:Date;actorId:string};
 export type ReconAlertSource={
   id:string;locationId:string;ownerId:string;origin:string;closed:boolean;targetAt:Date;stage:string;stageStartedAt:Date;scopeVersion:number;stageActorId:string;
-  promisedAt:Date|null;promiseActorId:string;
+  promisedAt:Date|null;promiseActorId:string;promiseRevisionKey?:string;
   estimate:{id:string;version:number;status:string;presentedAt:Date;authorId:string;decision:{id:string;disposition:string;at:Date;actorId:string}|null}|null;
   dispatches:Array<Timestamped&{technicianId:string}>;
   parts:Array<{id:string;status:string;requiredAt:Date;required:number;reserved:number;actorId:string;receipts:Timestamped[]}>;
@@ -52,8 +52,8 @@ export function deriveReconAlerts(order:ReconAlertSource,now:Date,settings:Recon
   }
   const promise=order.promisedAt;
   if(promise){
-    if(promise<now)add("PROMISE_OVERDUE",promise.toISOString(),promise,order.promiseActorId,"OWNER","Customer promise overdue",owner);
-    else if(calendar.localDate(promise)===calendar.localDate(now))add("PROMISE_TODAY",promise.toISOString(),now,order.promiseActorId,"OWNER","Customer promise due today",owner);
+    if(promise<now)add("PROMISE_OVERDUE",promise.toISOString()+(order.promiseRevisionKey?`:${order.promiseRevisionKey}`:""),promise,order.promiseActorId,"OWNER","Customer promise overdue",owner);
+    else if(calendar.localDate(promise)===calendar.localDate(now))add("PROMISE_TODAY",promise.toISOString()+(order.promiseRevisionKey?`:${order.promiseRevisionKey}`:""),now,order.promiseActorId,"OWNER","Customer promise due today",owner);
   }
   if(order.targetAt<now)add("STAGE_OVERDUE",order.stage+":"+order.scopeVersion+":"+order.targetAt.toISOString(),order.targetAt,order.stageActorId,"OWNER","Stage target overdue",owner);
   for(const job of order.qc){

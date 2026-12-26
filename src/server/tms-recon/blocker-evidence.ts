@@ -50,3 +50,35 @@ export function currentReconBlockerAges(input: {
   }
   return result;
 }
+
+export type HistoricalBlockerEpisode = { code: string; startedAt: string; endedAt: string; minutes: number };
+/** Only typed, canonical hold starts and explicit replacements/clears are evidence.
+ * An incomplete sequence invalidates the in-flight episode, not previously
+ * completed ones. Repeated QC failures in the same unbroken hold do not reset it.
+ * This describes lifecycle blocker-code history, not all underlying job delays. */
+export function verifiedHistoricalBlockerEpisodes(events: Array<Partial<LifecycleClockEvent>>, openedAt: Date, now: Date): HistoricalBlockerEpisode[] {
+  if (!valid(openedAt, openedAt, now) || events.length > 500) return [];
+  const ordered=[...events].sort((a,b)=>(a.sequence??-1)-(b.sequence??-1));
+  if (ordered.some(e=>!Number.isSafeInteger(e.sequence)||e.sequence!<1)||new Set(ordered.map(e=>e.sequence)).size!==ordered.length) return [];
+  let previous: Partial<LifecycleClockEvent>|null=null;
+  const hold: {active:{code:string;at:Date}|null}={active:null};
+  const result:HistoricalBlockerEpisode[]=[];
+  const complete=(at:Date)=>{if(hold.active && at>=hold.active.at)result.push({code:hold.active.code,startedAt:hold.active.at.toISOString(),endedAt:at.toISOString(),minutes:Math.floor((+at-+hold.active.at)/60000)});hold.active=null;};
+  for (const e of ordered) {
+    if (!valid(e.occurredAt,openedAt,now) || !e.toStage || !e.toOperatingState) {hold.active=null;previous=null;continue;}
+    const at=e.occurredAt;
+    if (previous && (e.sequence!==previous.sequence!+1 || !previous.occurredAt || at<previous.occurredAt || e.fromStage!==previous.toStage || e.fromOperatingState!==previous.toOperatingState)) hold.active=null;
+    const payload=record(e.payload);
+    const anchor= e.eventType==="STAGE_MOVED" && e.toStage==="PARTS_RESOURCE_READINESS" && e.toOperatingState==="WAITING" && ["DISPATCH_WORK_STAGING","REPAIR_EXECUTION"].includes(e.fromStage??"") && payload.returnReason==="PARTS_NOT_READY" ? "BLK-WAITING_PARTS"
+      : e.eventType==="SCOPE_CHANGE_SUBMITTED" && e.toStage==="FINDINGS_REPAIR_PLAN" && e.toOperatingState==="BLOCKED" && typeof payload.scopeChangeId==="string"&&payload.scopeChangeId ? "BLK-SCOPE-CHANGED"
+      : e.eventType==="QC_FAILED_REWORK" && e.toStage==="REPAIR_EXECUTION" && e.toOperatingState==="REWORK" && typeof payload.inspectionId==="string"&&payload.inspectionId ? "BLK-QC-FAILED" : null;
+    const clears=e.eventType==="STAGE_COMPLETED" && ["ACTIVE","CLOSED"].includes(e.toOperatingState) && record(payload.decision).allowed===true
+      || e.eventType==="QC_PASSED" && e.toStage==="QUALITY_CONTROL_ROAD_TEST"&&e.toOperatingState==="ACTIVE"&&typeof payload.inspectionId==="string"&&Boolean(payload.inspectionId);
+    const retained=e.fromStage===e.toStage&&e.fromOperatingState===e.toOperatingState&&(e.eventType==="DRAFT_SAVED"||e.eventType==="OVERRIDE_GRANTED"||e.eventType==="STAGE_EVIDENCE_PUBLISHED"&&e.toStage!=="SAFETY_MOBILITY_TRIAGE"||e.eventType==="QC_PASSED"&&e.toOperatingState==="REWORK"&&hold.active?.code==="BLK-QC-FAILED"&&typeof payload.inspectionId==="string"&&Boolean(payload.inspectionId));
+    if(anchor){if(hold.active?.code!==anchor){complete(at);hold.active={code:anchor,at};}}
+    else if(clears)complete(at);
+    else if(!retained)hold.active=null;
+    previous=e;
+  }
+  return result.reverse();
+}

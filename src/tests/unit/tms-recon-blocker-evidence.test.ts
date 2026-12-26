@@ -26,3 +26,24 @@ describe("Recon exact current blocker evidence",()=>{
     expect(currentReconBlockerAges({...base,estimate:{...base.estimate,authorizations:[{disposition:"DEFERRED"}]},jobs:[{qcFailedAt:at(400),qcPassedAt:null}]})).toEqual({});
   });
 });
+
+describe("Historical typed hold episodes",()=>{
+  const complete=(sequence:number,fromStage:string,fromOperatingState:string,toStage:string,minute:number):LifecycleClockEvent=>({sequence,eventType:"STAGE_COMPLETED",fromStage,toStage,fromOperatingState,toOperatingState:"ACTIVE",occurredAt:at(minute),payload:{decision:{allowed:true}}});
+  it("uses explicit canonical clear after contiguous draft, not stage age",async()=>{
+    const {verifiedHistoricalBlockerEpisodes}=await import("@/server/tms-recon/blocker-evidence");
+    const exit=complete(11,parts.toStage!,"WAITING","DISPATCH_WORK_STAGING",260);
+    expect(verifiedHistoricalBlockerEpisodes([exit,parts,draft],openedAt,now)).toEqual([{code:"BLK-WAITING_PARTS",startedAt:at(180).toISOString(),endedAt:at(260).toISOString(),minutes:80}]);
+    expect(verifiedHistoricalBlockerEpisodes([parts,exit],openedAt,now)).toEqual([]);
+    expect(verifiedHistoricalBlockerEpisodes([parts,draft,{...exit,payload:{}}],openedAt,now)).toEqual([]);
+    expect(verifiedHistoricalBlockerEpisodes([parts,draft],openedAt,now)).toEqual([]);
+  });
+  it("keeps a repeated QC failure in one episode and retains completed evidence independently of later gaps",async()=>{
+    const {verifiedHistoricalBlockerEpisodes}=await import("@/server/tms-recon/blocker-evidence");
+    const failure:LifecycleClockEvent={sequence:1,eventType:"QC_FAILED_REWORK",fromStage:"QUALITY_CONTROL_ROAD_TEST",toStage:"REPAIR_EXECUTION",fromOperatingState:"ACTIVE",toOperatingState:"REWORK",occurredAt:at(60),payload:{inspectionId:"i1"}};
+    const repeat:LifecycleClockEvent={...failure,sequence:2,fromStage:"REPAIR_EXECUTION",fromOperatingState:"REWORK",occurredAt:at(90),payload:{inspectionId:"i2"}};
+    const partial:LifecycleClockEvent={...repeat,eventType:"QC_PASSED",sequence:3,occurredAt:at(120),payload:{inspectionId:"i3"}};
+    const passed:LifecycleClockEvent={...partial,sequence:4,toStage:"QUALITY_CONTROL_ROAD_TEST",toOperatingState:"ACTIVE",occurredAt:at(150),payload:{inspectionId:"i4"}};
+    expect(verifiedHistoricalBlockerEpisodes([failure,repeat,partial,passed,parts],openedAt,now)).toEqual([{code:"BLK-QC-FAILED",startedAt:at(60).toISOString(),endedAt:at(150).toISOString(),minutes:90}]);
+    expect(verifiedHistoricalBlockerEpisodes([failure,{...repeat,sequence:1},passed],openedAt,now)).toEqual([]);
+  });
+});

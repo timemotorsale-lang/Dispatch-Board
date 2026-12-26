@@ -45,6 +45,15 @@ describe("TMS recon evidence performance",()=>{
     expect(metric(report,"on-time-original").details.map(x=>x.value)).toEqual([0,null,null,null]);
     expect(metric(report,"on-time-original").details[3].note).toContain("conflicts with recorded intake promise");
   });
+  it("measures revised commitments separately without retroactively changing the intake baseline",()=>{
+    const original=d("2026-12-02"),deadline=d("2026-12-04"),later=d("2026-12-09");
+    const revision={version:1,promisedAt:deadline.toISOString(),priorPromiseAt:original.toISOString(),occurredAt:d("2026-12-02").toISOString(),actorUserId:"advisor",channel:"PHONE" as const,reason:"Parts",contactEvidence:"Call"};
+    const closed=row({closedAt:exit,stage:"CLOSED",operatingState:"CLOSED",closure:{type:"CLOSED",resultingStage:"CLOSED",keysVerified:true,occurredAt:exit},promisedAt:original,originalPromise:{at:original,recordedAt:open},customerPromiseHistory:{state:"REVISED",version:2,originalPromiseAt:original.toISOString(),currentPromiseAt:later.toISOString(),revisions:[revision,{...revision,version:2,occurredAt:d("2026-12-05").toISOString(),priorPromiseAt:deadline.toISOString(),promisedAt:later.toISOString()}]}});
+    const report=projectReconPerformance([closed],[],from,to,now);
+    expect(metric(report,"on-time-original").value).toBe(0);
+    expect(metric(report,"on-time-revised")).toMatchObject({value:100,eligible:1,verified:1});expect(metric(report,"on-time-revised").details[0].note).toContain("v1");
+    const unavailable={...closed,customerPromiseHistory:undefined};expect(metric(projectReconPerformance([unavailable],[],from,to,now),"on-time-revised").value).toBeNull();
+  });
   it("attributes recorded labor and solo guide efficiency but never duplicates shared guide minutes",()=>{
     const clock=(technicianUserId:string,accumulatedMinutes:number)=>({technicianUserId,state:"FINISHED",startedAt:open,finishedAt:exit,accumulatedMinutes});
     const events=(technicianUserId:string)=>[{technicianUserId,eventType:"START",occurredAt:open,correctionMinutes:null},{technicianUserId,eventType:"FINISH",occurredAt:exit,correctionMinutes:null}];

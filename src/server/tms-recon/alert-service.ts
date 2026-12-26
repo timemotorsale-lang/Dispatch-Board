@@ -1,3 +1,4 @@
+import { readCustomerPromiseHistories } from "@/server/repair-order/customer-promise";
 import {Prisma} from "@prisma/client";
 import type {AuthenticatedUser} from "@/server/auth/store";
 import {INITIAL_ORGANIZATION} from "@/server/appointments/location-foundation";
@@ -22,9 +23,9 @@ export function readAlertSnapshot(value:unknown):AlertSnapshot|null{
 const scopedOrder=(organizationId:string,locationIds?:string[]):Prisma.RepairOrderWhereInput=>({organizationId,...(locationIds?{locationId:{in:locationIds}}:{}),vehicle:{organizationId},serviceVisit:{organizationId,...(locationIds?{locationId:{in:locationIds}}:{})}});
 function alertSelect(organizationId:string){
   return {
-    id:true,locationId:true,repairOrderNumber:true,ownerUserId:true,origin:true,closedAt:true,stage:true,operatingState:true,stageStartedAt:true,targetAt:true,
+    id:true,locationId:true,serviceVisitId:true,customerId:true,vehicleId:true,openedAt:true,repairOrderNumber:true,ownerUserId:true,origin:true,closedAt:true,stage:true,operatingState:true,stageStartedAt:true,targetAt:true,
     closureEvents:{where:{organizationId},orderBy:{version:"desc"},take:1,select:{id:true,type:true,resultingStage:true,occurredAt:true,actorUserId:true}},
-    serviceVisit:{select:{locationId:true,promisedAt:true,createdByUserId:true}},
+    serviceVisit:{select:{locationId:true,customerId:true,promisedAt:true,createdByUserId:true,origin:true,vehicleId:true,customer:{select:{organizationId:true}}}},
     shopReconLifecycle:{select:{organizationId:true,locationId:true,stage:true,operatingState:true,scopeVersion:true,stageStartedAt:true,targetAt:true,lastSavedByUserId:true,events:{where:{organizationId,eventType:{in:["QC_FAILED_REWORK","STAGE_COMPLETED","RELEASED"]}},orderBy:{sequence:"desc"},take:20,select:{id:true,eventType:true,fromStage:true,toStage:true,toOperatingState:true,scopeVersion:true,occurredAt:true,actorUserId:true}}}},
     estimateVersions:{where:{organizationId},orderBy:{version:"desc"},take:1,select:{id:true,version:true,status:true,presentedAt:true,authorUserId:true,authorizations:{where:{organizationId},orderBy:[{decidedAt:"desc"},{id:"desc"}],take:1,select:{id:true,repairOrderId:true,disposition:true,decidedAt:true,decidedByUserId:true}}}},
     partDemands:{where:{organizationId},select:{id:true,status:true,requiredAt:true,quantityRequired:true,quantityReserved:true,createdByUserId:true,requisitions:{where:{organizationId},select:{purchaseOrders:{where:{organizationId},select:{locationId:true,receipts:{where:{organizationId},select:{id:true,receivedAt:true,receivedByUserId:true}}}}}}}},
@@ -104,6 +105,12 @@ export async function reconcileReconOrderAlerts(repairOrderId:string,organizatio
     if(!order)return {opened:0,resolved:0,rerouted:0};
     const source=toSource(order,organizationId);
     if(!source)return {opened:0,resolved:0,rerouted:0};
+    if(order.origin==="CUSTOMER_REPAIR"){
+      const history=order.customerId&&order.customerId===order.serviceVisit.customerId&&order.serviceVisit.origin==="CUSTOMER_REPAIR"&&order.serviceVisit.vehicleId===order.vehicleId&&order.serviceVisit.customer?.organizationId===organizationId?(await readCustomerPromiseHistories(tx,organizationId,[{id:order.id,locationId:order.locationId,serviceVisitId:order.serviceVisitId,customerId:order.customerId,openedAt:order.openedAt,originalPromiseAt:order.serviceVisit.promisedAt}],now)).get(order.id):undefined;
+      source.promisedAt=history?.currentPromiseAt?new Date(history.currentPromiseAt):null;
+      const revision=history?.state==="REVISED"?history.revisions.at(-1):undefined;
+      if(revision){source.promiseActorId=revision.actorUserId;source.promiseRevisionKey=`v${revision.version}`;}
+    }
     const config=await tx.tmsReconSettings.findUnique({where:{organizationId_locationId:{organizationId,locationId:source.locationId}}});
     const settings=normalizeReconSettings(config?.config??{}),current=deriveReconAlerts(source,now,settings),prior=await latest(tx,organizationId,repairOrderId,[source.locationId]);
     const byKey=new Map(prior.map(a=>[a.key,a])),active=new Set(current.map(a=>a.key));let opened=0,resolved=0,rerouted=0;

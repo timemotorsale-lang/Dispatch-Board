@@ -59,3 +59,8 @@ Created independent feature checkout, inventoried canonical lifecycle and read a
 - Reuse canonical parts readiness for correct card badge and assignment advisory after reservation or installation, retaining all actual dispatch gates.
 - Record-evidence-based individual current blocker ages, unknown when start is not proved. Populated performance and exact original/recorded intake promise labels, not internal targets.
 - Optional manager-controlled internal routine grouping and urgent repeat-QC escalation, independent default OFF; current recipient scope and reopened handoff correctness. New connected customer lifecycle and populated analytics acceptance tests.
+
+## 2026-12-26 - Recorded history, inventory journeys and communication boundary
+- Added real connected Rapid and Full synthetic inventory browser coverage, including explicit parts/approval guards, parallel milestone evidence and physical shop handoff distinct from frontline readiness.
+- Added shared, audited customer promise revision and separate original/current/target evidence, exact alerts and revised performance; historical blocker episodes require contiguous typed canonical event evidence.
+- Added signed Resend email delivery status callback and separately gated dry-run management morning summary with recipient opt-in, no real sending; default OFF.

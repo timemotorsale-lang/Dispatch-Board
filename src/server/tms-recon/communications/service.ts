@@ -7,6 +7,7 @@ import { createOperationalCalendar } from "../operations-intelligence";
 import { normalizeReconSettings } from "../settings";
 import { callbackTransition, evaluateReconDelivery, externalReleaseBlocker, inboundKeyword, matchInboundOrders, normalizeRecipient, recipientEvidence, reconChannels, reconEventKinds, reconSendingMode, type ReconChannel, type ReconEventKind } from "./domain";
 import type { ReconSmsBinding } from "./webhook";
+import type { ReconEmailBinding, ReconEmailStatusEvent } from "./email-webhook";
 
 type Scope = Awaited<ReturnType<typeof getTmsReconReadScope>>;
 function allowed(scope: Scope, capability: VehicleCapability, locationId: string, now: Date) {
@@ -136,5 +137,16 @@ export async function recordReconSmsStatus(binding:ReconSmsBinding,params:Record
     if(!record)return;
     const state=callbackTransition(record.state,params.MessageStatus??params.SmsStatus??"");
     if(state!==record.state)await tx.tmsReconCommunication.updateMany({where:{id:record.id,state:record.state},data:{state,stateReason:"Verified provider status callback",...(state==="DELIVERED"?{deliveredAt:new Date()}: {})}});
+  },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});
+}
+
+/** A verified Resend callback can update only the exact existing live email row. No follow-up, consent change, or new message can be created here. */
+export async function recordReconEmailStatus(binding: ReconEmailBinding, event: ReconEmailStatusEvent) {
+  const evidence = recipientEvidence("EMAIL",event.recipient,binding.hashKey);
+  await prisma.$transaction(async tx => {
+    const record = await tx.tmsReconCommunication.findFirst({where:{organizationId:binding.organizationId,locationId:binding.locationId,channel:"EMAIL",mode:"LIVE",providerMessageId:event.providerMessageId,recipientHash:evidence.recipientHash}});
+    if (!record) return;
+    const state = callbackTransition(record.state,event.status);
+    if (state !== record.state) await tx.tmsReconCommunication.updateMany({where:{id:record.id,state:record.state},data:{state,stateReason:"Verified Resend status callback",...(state === "DELIVERED" ? {deliveredAt:new Date()} : {})}});
   },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});
 }
