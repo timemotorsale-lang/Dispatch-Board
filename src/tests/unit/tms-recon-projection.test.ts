@@ -45,6 +45,23 @@ describe("TMS Recon read-only board projection",()=>{
     expect(byId.get("customer")?.completionLabel).toBe("Customer handover completed");
     expect(byId.get("arbitrary-event")?.exitAt).toBeNull();
   });
+  it("uses a confirmed canonical reopen instead of stale closed lifecycle actions and readiness",()=>{
+    const reopenedAt=new Date(+now-5*60_000);
+    const prior=lifecycle("VEHICLE_HANDOVER_SHOP_EXIT",{version:5,operatingState:"CLOSED",nextAction:"Old shop exit",blockerCodes:["BLK-SCOPE-CHANGED"],events:[{eventType:"STAGE_COMPLETED",occurredAt:start,fromStage:"VEHICLE_HANDOVER_SHOP_EXIT",toOperatingState:"CLOSED"}]});
+    const closure={type:"REOPENED",occurredAt:reopenedAt,resultingStage:"HANDOFF",keysVerified:false};
+    const reopened=row("reopened",{origin:"CUSTOMER_REPAIR",stage:"HANDOFF",operatingState:"ACTIVE",stageStartedAt:reopenedAt,nextAction:"Review reopened service close",shopReconLifecycle:prior,closureEvents:[closure],releaseAuthorization:{id:"old"},deliveryReadinessEvaluations:[{disposition:"READY",releaseAuthorizationId:"old"}]});
+    const sibling=row("sibling",{closedAt:start,closureEvents:[{type:"CLOSED",occurredAt:start,resultingStage:"CLOSED",keysVerified:true}],shopReconLifecycle:prior});
+    const board=projectReconBoard([reopened,sibling],now,{canComplete:()=>true});
+    const card=board.cards.find(x=>x.id==="reopened")!;
+    expect(card).toMatchObject({column:"DONE",stage:"VEHICLE_HANDOVER_SHOP_EXIT",operatingState:"ACTIVE",exitAt:null,completionLabel:"Reopened — review handoff",nextAction:"Review reopened service close",stageElapsedMinutes:5,lifecycleVersion:null,canComplete:false,canOpenMilestones:false,blockers:[]});
+    expect(board.totals).toMatchObject({open:1,completed:1});
+    expect(projectReconBoard([reopened,sibling],now,{query:{recent:true}}).cards.map(c=>c.id)).toEqual(["sibling"]);
+    expect(projectReconBoard([reopened],now,{tv:true}).cards[0]).toMatchObject({operatingState:"ACTIVE",completionLabel:"Reopened — review handoff",nextAction:null});
+    expect(prior).toMatchObject({operatingState:"CLOSED",version:5,nextAction:"Old shop exit"});
+    // A genuinely active lifecycle still owns current actions after a reopen.
+    const active=row("active",{...reopened,id:"active",shopReconLifecycle:lifecycle("DIAGNOSIS",{version:6})});
+    expect(projectReconBoard([active],now).cards[0]).toMatchObject({stage:"DIAGNOSIS",lifecycleVersion:6,operatingState:"ACTIVE"});
+  });
   it("reports current blockers and redacts TV personal and financial content, preserving totals",()=>{
     const source=row("private",{shopReconLifecycle:lifecycle("PARTS_RESOURCE_READINESS",{operatingState:"BLOCKED",blockerCodes:["BLK-FIN-LIMIT_OR_PRICE","untrusted free form"]}),partDemands:[{quantityRequired:2,quantityReserved:1,status:"OPEN"},{quantityRequired:8,quantityReserved:0,status:"CANCELLED"}],estimateVersions:[{status:"PRESENTED",totalCents:12500,authorizations:[]}]});
     const denied=projectReconBoard([source],now), permitted=projectReconBoard([source],now,{canViewEstimate:()=>true}), tv=projectReconBoard([source],now,{tv:true,canViewEstimate:()=>true});

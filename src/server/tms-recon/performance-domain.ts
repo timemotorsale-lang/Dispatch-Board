@@ -19,7 +19,7 @@ type Inspection={id:string;version:number;disposition:string;inspectedAt:Date};
 type LaborClock={technicianUserId:string;state:string;startedAt:Date|null;finishedAt:Date|null;accumulatedMinutes:number};
 type LaborEvent={technicianUserId:string;eventType:string;occurredAt:Date;correctionMinutes:number|null};
 type Job={id:string;jobNumber:string;status:string;laborGuideMinutes:number;qcPassedAt:Date|null;inspections:Inspection[];clocks:LaborClock[];events:LaborEvent[]};
-export type PerformanceOrder={id:string;reference:string;label:string;locationId:string;location:string;origin:string;stage:string;operatingState:string;openedAt:Date;closedAt:Date|null;promisedAt:Date|null;
+export type PerformanceOrder={id:string;reference:string;label:string;locationId:string;location:string;origin:string;stage:string;operatingState:string;openedAt:Date;closedAt:Date|null;promisedAt:Date|null;originalPromise?:{at:Date;recordedAt:Date}|null;
   track:TrackEvidence|null;lifecycle:Lifecycle|null;closure:{type:string;resultingStage:string;keysVerified:boolean;occurredAt:Date}|null;
   jobs:Job[];estimates:Array<{id:string;presentedAt:Date;decisions:Array<{disposition:string;decidedAt:Date}>}>;
   vendors:Array<{id:string;sentAt:Date;returnedAt:Date|null;status:string;events:Array<{toStatus:string;occurredAt:Date}>}>;
@@ -150,14 +150,15 @@ function t2lDetails(units:PerformanceUnit[],from:Date,to:Date,asOf:Date){
     return [{id:unit.id,targetId:unit.id,kind:"INVENTORY" as const,reference:unit.reference,label:unit.label,location:unit.location,track:inventoryTrack(unit,anchor),when:(known&&at?at:unit.acquiredAt).toISOString(),value:known?elapsed(unit.acquiredAt,at):null,note:known?"Verified post-release availability":"Frontline verification unavailable for period"}];
   });
 }
-export function projectReconPerformance(orders:PerformanceOrder[],units:PerformanceUnit[],from:Date,to:Date,now:Date) {
+export function projectReconPerformance(orders:PerformanceOrder[],units:PerformanceUnit[],from:Date,to:Date,now:Date,technicianNames:ReadonlyMap<string,string>=new Map()) {
   const baselineFrom=new Date(+from-(+to-+from));
   const distinctOrders=[...new Map(orders.map(r=>[r.id,r])).values()],distinctUnits=[...new Map(units.map(r=>[r.id,r])).values()];
   const exits=distinctOrders.flatMap(r=>{const exit=verifiedExit(r,now);return exit?[{r,exit}]:[];});
   const completed=exits.filter(({exit})=>inPeriod(exit.at,from,to));
   const prior=exits.filter(({exit})=>inPeriod(exit.at,baselineFrom,from));
   const closedIds=new Set(exits.map(({r})=>r.id));
-  const open=distinctOrders.filter(r=>!r.closedAt&&!closedIds.has(r.id)&&r.stage!=="CANCELLED"&&r.operatingState!=="CLOSED"&&!(["CANCELLED","CLOSED"].includes(r.lifecycle?.operatingState??"")));
+  const reopened=(r:PerformanceOrder)=>!r.closedAt&&r.stage==="HANDOFF"&&r.operatingState==="ACTIVE"&&r.closure?.type==="REOPENED"&&r.closure.resultingStage==="HANDOFF"&&(!r.lifecycle||r.lifecycle.operatingState==="CLOSED");
+  const open=distinctOrders.filter(r=>!r.closedAt&&!closedIds.has(r.id)&&r.stage!=="CANCELLED"&&r.operatingState!=="CLOSED"&&(reopened(r)||!(["CANCELLED","CLOSED"].includes(r.lifecycle?.operatingState??""))));
   const unknownClosed=distinctOrders.filter(r=>!closedIds.has(r.id)&&r.stage!=="CANCELLED"&&r.lifecycle?.operatingState!=="CANCELLED"&&inPeriod(r.closedAt,from,to));
   const exitDetails=(cohort:typeof completed)=>cohort.map(({r,exit})=>orderDetail(r,1,exit.customerHandover?"Verified customer handover":"Verified shop exit",exit.at));
   const durationDetails=(cohort:typeof completed)=>cohort.map(({r,exit})=>orderDetail(r,elapsed(r.openedAt,exit.at),"RO open to verified exit",exit.at));
@@ -174,14 +175,14 @@ export function projectReconPerformance(orders:PerformanceOrder[],units:Performa
   const t2l=t2lDetails(distinctUnits,from,to,now),prevT2l=t2lDetails(distinctUnits,baselineFrom,from,now);
   const t2lMetrics=PERFORMANCE_TRACKS.flatMap(([track,label])=>{
     const list=t2l.filter(d=>d.track===track),previous=prevT2l.filter(d=>d.track===track);
-    return [baseline(metric(`t2l-${track}`,`${label}: median T2L`,"MINUTES",list,"Verified acquisition to first verified frontline availability; one unit per acquisition cycle."),metric("prev-t2l","Prior T2L","MINUTES",previous,"")),metric(`slowest-${track}`,`${label}: slowest 10% mean`,"MINUTES",list,"Mean of slowest ceiling(verified × 10%); drilldown lists only that decile.","slowest")];
+    return [baseline(metric(`t2l-${track}`,`${label}: median T2L`,"MINUTES",list,"Verified acquisition to first verified frontline availability; one unit per acquisition cycle."),metric("prev-t2l","Prior T2L","MINUTES",previous,"")),metric(`slowest-${track}`,`${label}: slowest 10% mean`,"MINUTES",list,"Mean of slowest ceiling(verified Ã— 10%); drilldown lists only that decile.","slowest")];
   });
   const completedClock=completed.map(({r,exit})=>({r,exit,history:historicalStageMinutes(r,exit.at)}));
   const priorClock=prior.map(({r,exit})=>({r,exit,history:historicalStageMinutes(r,exit.at)}));
   const stageDetails=(cohort:typeof completedClock,key:typeof STAGE_BUCKETS[number][0])=>cohort.map(({r,exit,history})=>orderDetail(r,history?.totals[key]??null,history?"Contiguous canonical stage history":"Stage timeline incomplete",exit.at));
   const stageMetrics=STAGE_BUCKETS.map(([key,label])=>baseline(metric(`stage-${key}`,label,"MINUTES",stageDetails(completedClock,key),"Median elapsed time in canonical stages; complete histories only."),metric("prior-stage",label,"MINUTES",stageDetails(priorClock,key),"")));
   const checkIn=(cohort:typeof completedClock)=>cohort.map(({r,exit,history})=>orderDetail(r,history?history.totals.intake+history.totals.inspection:null,history?"Combined intake, inspection and diagnosis for Check-in column":"Stage timeline incomplete",exit.at));
-  const checkInMetric=baseline(metric("column-check-in","Check-in (combined)","MINUTES",checkIn(completedClock),"Canonical stages 1–7, projected to Check-in; sum per RO before calculating median."),metric("prior-check-in","Check-in","MINUTES",checkIn(priorClock),""));
+  const checkInMetric=baseline(metric("column-check-in","Check-in (combined)","MINUTES",checkIn(completedClock),"Canonical stages 1â€“7, projected to Check-in; sum per RO before calculating median."),metric("prior-check-in","Check-in","MINUTES",checkIn(priorClock),""));
   // Parallel milestones are overlays, never subtract them from canonical elapsed time.
   const milestoneMetrics=["COSMETIC","DETAIL"].map(kind=>metric(`milestone-${kind}`,kind==="COSMETIC"?"Cosmetic activity":"Detail activity","MINUTES",completed.map(({r,exit})=>{
     const m=r.milestones.find(m=>m.kind===kind),evidence=Array.isArray(m?.evidenceReferences)&&m.evidenceReferences.some(s=>typeof s==="string"&&s.startsWith("EVIDENCE_LINK:"));
@@ -195,6 +196,7 @@ export function projectReconPerformance(orders:PerformanceOrder[],units:Performa
     metric("active-time","Active operational time","MINUTES",completedClock.map(({r,exit,history})=>orderDetail(r,history?.clocks.activeOperationalMinutes??null,history?.clocks.activeOperationalMinutes==null?"Activity history incomplete":"Canonical active/rework intervals",exit.at)),"Median elapsed active operational state; not clocked technician labor."),
   ];
   const qcDetails:PerformanceDetail[]=[],reworkDetails:PerformanceDetail[]=[],laborDetails:PerformanceDetail[]=[],efficiencyDetails:PerformanceDetail[]=[],comebacks:PerformanceDetail[]=[];
+  const individual=new Map<string,{labor:PerformanceDetail[];efficiency:PerformanceDetail[]}>();
   for(const r of distinctOrders){
     for(const j of r.jobs){
       const first=[...j.inspections].sort((a,b)=>a.version-b.version)[0],qualifying=j.inspections.filter(i=>inPeriod(i.inspectedAt,from,to));
@@ -205,6 +207,17 @@ export function projectReconPerformance(orders:PerformanceOrder[],units:Performa
         const actual=verifiedJobLabor(j,r.openedAt,to),guide=Number.isSafeInteger(j.laborGuideMinutes)&&j.laborGuideMinutes>0?j.laborGuideMinutes:null;
         laborDetails.push(orderDetail(r,actual,`${j.jobNumber}: ${actual===null?"completed clock evidence unavailable":"verified finished labor clocks"}`,j.qcPassedAt,j.id));
         efficiencyDetails.push({...orderDetail(r,actual!==null&&actual>0?guide:null,`${j.jobNumber}: guide / ${actual===null?"unavailable":`${actual} actual min`}`,j.qcPassedAt,j.id),weight:actual??undefined});
+        // Do not allocate the same guide minutes to several technicians. Shared jobs
+        // contribute recorded clock time to each technician, not an individual guide ratio.
+        for(const tech of new Set([...j.clocks.map(c=>c.technicianUserId),...j.events.map(e=>e.technicianUserId)])){
+          if(!technicianNames.has(tech))continue;
+          const bucket=individual.get(tech)??{labor:[],efficiency:[]};
+          const minutes=actual===null?null:j.clocks.find(c=>c.technicianUserId===tech)?.accumulatedMinutes??null;
+          const solo=j.clocks.length===1&&minutes!==null&&minutes>0;
+          bucket.labor.push(orderDetail(r,minutes,`${j.jobNumber}: ${minutes===null?"verified clock unavailable":"recorded technician clock"}`,j.qcPassedAt,j.id));
+          bucket.efficiency.push({...orderDetail(r,solo?guide:null,`${j.jobNumber}: ${!solo?(j.clocks.length>1?"shared job: guide allocation unavailable":"verified positive clock unavailable"):guide===null?"guide unavailable":`${guide} guide / ${minutes} actual min`}`,j.qcPassedAt,j.id),weight:solo?minutes:undefined});
+          individual.set(tech,bucket);
+        }
       }
     }
     for(const c of r.comebackCases)if(inPeriod(c.reportedAt,from,to)&&r.jobs.some(j=>j.id===c.originalRepairJobId))comebacks.push(orderDetail(r,1,`${c.caseNumber}: recorded comeback`,c.reportedAt,c.id));
@@ -213,9 +226,16 @@ export function projectReconPerformance(orders:PerformanceOrder[],units:Performa
     const promised=valid(r.promisedAt)&&r.promisedAt>=r.openedAt?r.promisedAt:null;
     return orderDetail(r,promised?Number(exit.at<=promised):null,promised?exit.at<=promised?"On or before recorded promise":"After recorded promise":"Promise unavailable",exit.at);
   });
-  const quality=[metric("first-pass","First-pass QC","RATE",qcDetails,"Passed first inspections / known first inspections (jobs).","rate"),metric("rework","QC failures","COUNT",reworkDetails,"Distinct jobs with a recorded failed QC inspection in the period.","count"),metric("comebacks","Reported comebacks","COUNT",comebacks,"Distinct linked comeback cases reported in the period; not an inferred recurrence rate.","count"),metric("on-time","On-time vs recorded promise","RATE",customerDetails,"Verified customer handover compared with the currently recorded promise; original promise history unavailable; no promise is excluded.","rate"),metric("labor","Recorded technician labor","MINUTES",laborDetails,"Sum of verified finished clock minutes on QC-passed jobs; incomplete clocked jobs excluded.","sum"),metric("efficiency","Team labor efficiency","RATE",efficiencyDetails,"Recorded guide minutes / actual clock minutes for verified positive-clock completed jobs; not an individual score.","weighted")];
+  const originalPromiseDetails=(cohort:typeof completed)=>cohort.filter(({r,exit})=>r.origin==="CUSTOMER_REPAIR"&&exit.customerHandover).map(({r,exit})=>{
+    const evidence=r.originalPromise;
+    const original=evidence&&valid(evidence.at)&&evidence.at>=r.openedAt&&between(evidence.recordedAt,r.openedAt,exit.at)?evidence.at:null;
+    return orderDetail(r,original?Number(exit.at<=original):null,original?`${exit.at<=original?"On or before":"After"} original intake promise (${original.toISOString()})`:"Original intake promise unavailable",exit.at);
+  });
+  const originalPromise=baseline(metric("on-time-original","On-time vs original promise","RATE",originalPromiseDetails(completed),"Verified customer handover against the original canonical intake promise. Missing or contradictory evidence excluded.","rate"),metric("prior-original","Prior original promise","RATE",originalPromiseDetails(prior),"","rate"));
+  const technicians=[...individual].map(([id,b])=>({name:technicianNames.get(id)!,labor:metric(`tech-labor-${id}`,`${technicianNames.get(id)}: recorded labor`,"MINUTES",b.labor,"Verified completed-job clock minutes attributed to this technician; not utilization.","sum"),efficiency:metric(`tech-efficiency-${id}`,`${technicianNames.get(id)}: solo-job guide efficiency`,"RATE",b.efficiency,"Guide / verified positive clock minutes for single-technician jobs only. Shared jobs and unknown evidence excluded.","weighted")})).sort((a,b)=>a.name.localeCompare(b.name)||a.labor.key.localeCompare(b.labor.key));
+  const quality=[metric("first-pass","First-pass QC","RATE",qcDetails,"Passed first inspections / known first inspections (jobs).","rate"),metric("rework","QC failures","COUNT",reworkDetails,"Distinct jobs with a recorded failed QC inspection in the period.","count"),metric("comebacks","Reported comebacks","COUNT",comebacks,"Distinct linked comeback cases reported in the period; not an inferred recurrence rate.","count"),metric("on-time","On-time vs recorded promise","RATE",customerDetails,"Verified customer handover compared with the currently recorded promise; no promise is excluded.","rate"),originalPromise,metric("labor","Recorded technician labor","MINUTES",laborDetails,"Sum of verified finished clock minutes on QC-passed jobs; incomplete clocked jobs excluded.","sum"),metric("efficiency","Team labor efficiency","RATE",efficiencyDetails,"Recorded guide minutes / actual clock minutes for verified positive-clock completed jobs; not an individual score.","weighted")];
   const columnMetrics=[checkInMetric,stageMetrics[2],stageMetrics[3],...milestoneMetrics,stageMetrics[4],stageMetrics[5]];
-  return {metrics,aging,t2lMetrics,stageMetrics:[...stageMetrics,...milestoneMetrics],columnMetrics,waitMetrics,quality,all:[...metrics,...aging,...t2lMetrics,...stageMetrics,checkInMetric,...milestoneMetrics,...waitMetrics,...quality]};
+  return {metrics,aging,t2lMetrics,stageMetrics:[...stageMetrics,...milestoneMetrics],columnMetrics,waitMetrics,quality,technicians,all:[...metrics,...aging,...t2lMetrics,...stageMetrics,checkInMetric,...milestoneMetrics,...waitMetrics,...quality,...technicians.flatMap(t=>[t.labor,t.efficiency])]};
 }
 export const PERFORMANCE_MINUTE_MS=minute;
 export const PERFORMANCE_DAY_MS=day;

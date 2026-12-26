@@ -32,7 +32,7 @@ async function currentOrder(db: Prisma.TransactionClient, scope: Scope, id: stri
 }
 type Order = Awaited<ReturnType<typeof currentOrder>>;
 async function availableEvents(db: Prisma.TransactionClient, order: Order, scope: Scope, now: Date, channel: ReconChannel) {
-  if (order.closedAt || order.operatingState === "CLOSED" || !order.customer || !order.customerId || order.customer.archivedAt || order.customer.mergedIntoCustomerId || order.customer.status !== "ACTIVE") return [];
+  if (order.closedAt || order.operatingState === "CLOSED" || order.stage === "CLOSED" || order.stage === "CANCELLED" || !order.customer || !order.customerId || order.customer.archivedAt || order.customer.mergedIntoCustomerId || order.customer.status !== "ACTIVE") return [];
   const events: { kind: ReconEventKind; id: string; label: string }[] = [];
   const estimate = order.estimateVersions[0], revision = estimate?.version;
   // Only an exact current, undecided, expiring canonical approval request. No raw link can be recovered from its hash; simulation only.
@@ -120,8 +120,9 @@ export async function recordReconInbound(binding:ReconSmsBinding,params:Record<s
     // Only previous real outbound conversations can match. Historical dry runs do not identify a customer.
     const candidates=await tx.tmsReconCommunication.findMany({where:{organizationId:binding.organizationId,locationId:binding.locationId,channel:"SMS",recipientHash:evidence.recipientHash,mode:"LIVE",state:{in:["SENT","DELIVERED"]}},select:{repairOrderId:true,customerId:true},take:101});
     const ids=[...new Set(candidates.map(c=>c.repairOrderId))];
-    const orders=await tx.repairOrder.findMany({where:{id:{in:ids},locationId:binding.locationId,organizationId:binding.organizationId,origin:"CUSTOMER_REPAIR",closedAt:null,customer:{organizationId:binding.organizationId}},select:{id:true,customerId:true,customer:{select:{phoneNumber:true}}}});
-    const matches=candidates.filter(c=>orders.some(o=>o.id===c.repairOrderId&&o.customerId===c.customerId&&normalizeRecipient("SMS",o.customer?.phoneNumber)===sender)).map(c=>c.repairOrderId);
+    // Historical conversation evidence alone is insufficient: verify the current scoped customer, visit and open repair again.
+    const orders=await tx.repairOrder.findMany({where:{id:{in:ids},locationId:binding.locationId,organizationId:binding.organizationId,origin:"CUSTOMER_REPAIR",closedAt:null,operatingState:{not:"CLOSED"},stage:{notIn:["CLOSED","CANCELLED"]},vehicle:{organizationId:binding.organizationId},serviceVisit:{organizationId:binding.organizationId,locationId:binding.locationId},customer:{organizationId:binding.organizationId,status:"ACTIVE",archivedAt:null,mergedIntoCustomerId:null}},select:{id:true,customerId:true,vehicleId:true,customer:{select:{phoneNumber:true}},serviceVisit:{select:{customerId:true,vehicleId:true}}}});
+    const matches=candidates.filter(c=>orders.some(o=>o.id===c.repairOrderId&&o.customerId===c.customerId&&o.serviceVisit.customerId===o.customerId&&o.serviceVisit.vehicleId===o.vehicleId&&normalizeRecipient("SMS",o.customer?.phoneNumber)===sender)).map(c=>c.repairOrderId);
     const match=matchInboundOrders(candidates.length>100?[]:matches);
     // STOP retained independently of matching; START never removes a STOP or changes canonical consent.
     await tx.tmsReconInboundMessage.createMany({data:{organizationId:binding.organizationId,locationId:binding.locationId,channel:"SMS",providerMessageId:params.MessageSid,senderHash:evidence.recipientHash,senderMasked:evidence.recipientMasked,body,keyword,...match},skipDuplicates:true});

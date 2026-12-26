@@ -1,15 +1,44 @@
 import {describe,it,expect,vi,beforeEach} from "vitest";
 import type {AuthenticatedUser} from "@/server/auth/store";
-const mock=vi.hoisted(()=>({scope:vi.fn(),constrained:vi.fn(),evaluate:vi.fn(),locations:vi.fn(),orders:vi.fn(),units:vi.fn(),transaction:vi.fn()}));
+const mock=vi.hoisted(()=>({scope:vi.fn(),constrained:vi.fn(),evaluate:vi.fn(),locations:vi.fn(),orders:vi.fn(),units:vi.fn(),events:vi.fn(),users:vi.fn(),transaction:vi.fn()}));
 vi.mock("@/server/tms-recon/read-service",()=>({getTmsReconReadScope:mock.scope,hasConstrainedReconGrant:mock.constrained}));
 vi.mock("@/server/enterprise-command/vehicle-capabilities",()=>({evaluateVehicleCapability:mock.evaluate}));
 vi.mock("@/server/db/client",()=>({prisma:{location:{findMany:mock.locations},$transaction:mock.transaction}}));
 import {getReconPerformance,normalizePerformanceQuery} from "@/server/tms-recon/performance-service";
-const user={id:"user"} as AuthenticatedUser;
+const user={id:"user",roles:[],duties:{all:[]}} as unknown as AuthenticatedUser;
 const now=new Date("2026-12-26T15:00:00Z");
-beforeEach(()=>{vi.resetAllMocks();mock.scope.mockResolvedValue({organizationId:"org",locationIds:["a","b"],user,grants:[]});mock.locations.mockResolvedValue([{id:"a",name:"Shop A"},{id:"b",name:"Shop B"}]);mock.constrained.mockReturnValue(false);mock.evaluate.mockImplementation(({locationId})=>({allowed:locationId==="a"}));mock.orders.mockResolvedValue([]);mock.units.mockResolvedValue([]);mock.transaction.mockImplementation(fn=>fn({repairOrder:{findMany:mock.orders},inventoryUnit:{findMany:mock.units}}));});
+beforeEach(()=>{vi.resetAllMocks();mock.scope.mockResolvedValue({organizationId:"org",locationIds:["a","b"],user,grants:[]});mock.locations.mockResolvedValue([{id:"a",name:"Shop A"},{id:"b",name:"Shop B"}]);mock.constrained.mockReturnValue(false);mock.evaluate.mockImplementation(({locationId})=>({allowed:locationId==="a"}));mock.orders.mockResolvedValue([]);mock.units.mockResolvedValue([]);mock.events.mockResolvedValue([]);mock.users.mockResolvedValue([]);mock.transaction.mockImplementation(fn=>fn({repairOrder:{findMany:mock.orders},inventoryUnit:{findMany:mock.units},enterpriseDomainEvent:{findMany:mock.events},user:{findMany:mock.users}}));});
 describe("TMS recon performance read boundary",()=>{
   it("does not query records for unauthorized location selection",async()=>{const report=await getReconPerformance(user,normalizePerformanceQuery({location:"other"}),now);expect(report.state).toBe("RESTRICTED");expect(mock.transaction).not.toHaveBeenCalled();});
   it("reads repair and inventory separately under exact authorized scopes",async()=>{const report=await getReconPerformance(user,normalizePerformanceQuery({days:"30"}),now);expect(report.state).toBe("COMPLETE");expect(report.inventoryLocations).toBe(1);expect(mock.orders).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({organizationId:"org",locationId:{in:["a","b"]}})}));expect(mock.units).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({organizationId:"org",locationId:{in:["a"]}})}));});
   it("does not silently truncate an oversized population",async()=>{mock.orders.mockResolvedValue(Array.from({length:501},()=>({})));const report=await getReconPerformance(user,normalizePerformanceQuery({}),now);expect(report.state).toBe("LIMIT");expect(mock.units).not.toHaveBeenCalled();expect(report).not.toHaveProperty("projection");});
+  it("reads original promise from exactly the successful creation and withholds named data from ordinary reader",async()=>{
+    const openedAt=new Date("2026-12-01T15:00:00Z"),closedAt=new Date("2026-12-03T15:00:00Z"),original=new Date("2026-12-02T15:00:00Z");
+    const r={id:"ro",repairOrderNumber:"RO-1",origin:"CUSTOMER_REPAIR",stage:"CLOSED",operatingState:"CLOSED",openedAt,closedAt,locationId:"a",location:{name:"Shop A"},vehicle:{year:2020,make:"Honda",model:"Pilot"},serviceVisit:{locationId:"a",promisedAt:closedAt},tmsReconTrack:null,shopReconLifecycle:null,closureEvents:[{type:"CLOSED",resultingStage:"CLOSED",keysVerified:true,occurredAt:closedAt}],repairJobs:[],estimateVersions:[],vendorWorks:[],tmsReconMilestones:[],originalComebackCases:[]};
+    mock.orders.mockResolvedValue([r]);
+    const event={aggregateId:"ro",locationId:"a",occurredAt:openedAt,payload:{locationId:"a",arrivedAt:openedAt.toISOString(),promisedAt:original.toISOString(),result:{id:"ro",version:1}},command:{subjectId:"ro",locationId:"a"}};
+    mock.events.mockResolvedValue([event]);
+    const report=await getReconPerformance(user,normalizePerformanceQuery({}),now);
+    expect(report.state).toBe("COMPLETE");if(report.state!=="COMPLETE")throw Error("missing report");
+    expect(report.projection.all.find(m=>m.key==="on-time-original")?.value).toBe(0);
+    expect(mock.events).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({organizationId:"org",locationId:{in:["a","b"]},aggregateId:{in:["ro"]},aggregateVersion:1,eventType:"CREATE_REPAIR_ORDER_COMPLETED",command:expect.objectContaining({status:"SUCCEEDED",expectedVersion:0,resultingVersion:1})})}));
+    expect(mock.users).not.toHaveBeenCalled();
+    mock.events.mockResolvedValue([{...event,command:{subjectId:"other",locationId:"a"}}]);
+    const inconsistent=await getReconPerformance(user,normalizePerformanceQuery({}),now);
+    expect(inconsistent.state==="COMPLETE"&&inconsistent.projection.all.find(m=>m.key==="on-time-original")?.value).toBeNull();
+  });
+  it("queries names only for managers and only for authorized completed-job clock actors",async()=>{
+    const openedAt=new Date("2026-12-01T15:00:00Z"),qcPassedAt=new Date("2026-12-03T15:00:00Z");
+    const manager={...user,roles:["General Manager"]};
+    const job={id:"job",jobNumber:"1",status:"QC_PASSED",laborGuideMinutes:120,qcPassedAt,qualityInspections:[],laborClocks:[{technicianUserId:"tech",state:"FINISHED",startedAt:openedAt,finishedAt:qcPassedAt,accumulatedMinutes:100}],laborEvents:[{technicianUserId:"tech",eventType:"START",occurredAt:openedAt,correctionMinutes:null},{technicianUserId:"tech",eventType:"FINISH",occurredAt:qcPassedAt,correctionMinutes:null}]};
+    const r={id:"ro",repairOrderNumber:"RO-1",origin:"CUSTOMER_REPAIR",stage:"HANDOFF",operatingState:"ACTIVE",openedAt,closedAt:null,locationId:"a",location:{name:"Shop A"},vehicle:{year:2020,make:"Honda",model:"Pilot"},serviceVisit:{locationId:"a",promisedAt:null},tmsReconTrack:null,shopReconLifecycle:null,closureEvents:[],repairJobs:[job],estimateVersions:[],vendorWorks:[],tmsReconMilestones:[],originalComebackCases:[]};
+    const wrongScope={...r,id:"other",serviceVisit:{locationId:"b",promisedAt:null},repairJobs:[{...job,laborClocks:[{...job.laborClocks[0],technicianUserId:"outsider"}],laborEvents:[]}]};
+    mock.orders.mockResolvedValue([r,wrongScope]);
+    const ordinary=await getReconPerformance(user,normalizePerformanceQuery({}),now);
+    expect(ordinary.state==="COMPLETE"&&ordinary.projection.technicians).toEqual([]);expect(mock.users).not.toHaveBeenCalled();
+    mock.scope.mockResolvedValue({organizationId:"org",locationIds:["a","b"],user:manager,grants:[]});mock.users.mockResolvedValue([{id:"tech",name:"Tech A"}]);
+    const report=await getReconPerformance(manager,normalizePerformanceQuery({}),now);
+    expect(mock.users).toHaveBeenCalledWith({where:{id:{in:["tech"]}},select:{id:true,name:true}});
+    expect(report.state==="COMPLETE"&&report.projection.technicians[0].labor.value).toBe(100);
+  });
 });

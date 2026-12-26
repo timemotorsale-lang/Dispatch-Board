@@ -17,6 +17,7 @@ test("Recon analytics, dispatcher and internal alert views render desktop and mo
   await page.getByRole("link",{name:"Performance",exact:true}).click();
   await expect(page.getByRole("heading",{name:"Recon performance"})).toBeVisible({timeout:30000});
   await expect(page.getByRole("form",{name:"Report filters"})).toBeVisible();
+  await expect(page.getByRole("link",{name:/^On-time vs original promise:/})).toBeVisible();
   await page.screenshot({path:test.info().outputPath("performance-desktop.png"),fullPage:true});
   await page.setViewportSize({width:390,height:844});
   await expect(page.getByRole("heading",{name:"Recon performance"})).toBeVisible({timeout:30000});

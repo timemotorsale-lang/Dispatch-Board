@@ -48,3 +48,9 @@ Created independent feature checkout, inventoried canonical lifecycle and read a
 - Local checkpoint dc7a5c9f recorded. Strengthened Classic customer check-in browser fixture with explicit intended location selection and persisted location assertion for multi-location synthetic tests. Scenario passed without weakening authorization or changing application code.
 
 - Forwarded independent TMS Recon environment settings to Compose and Portainer app containers with safe defaults. Added proposed release/rollback and public communications exposure review plan; no public exposure or provider activation.
+
+## 2026-12-26 - Acceptance hardening checkpoint
+- Corrected reopened orders incorrectly presented as historical completion; board and performance use the same exact canonical reopen predicate, retain closure evidence.
+- Added original-promise performance and manager-only individual labor/solo guide efficiency, with verified evidence and coverage.
+- Corrected inbound communication matching for inactive or inconsistent canonical parties/orders; expanded signed callback, consent and Collections-isolation regression coverage.
+- Added dedicated Lot/Detail permissions and actual canonical reopening browser coverage, including duplicate and multi-order identity. Added original promise browser assertion. No schema, production, Classic mutation or external sending changes.

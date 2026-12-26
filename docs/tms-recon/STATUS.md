@@ -11,8 +11,8 @@
 | M2 Interactive operations | Verified locally |
 | M3 Operational intelligence | Implemented core workflow, dispatcher accountability, job-fit and advisory capacity; acceptance gaps remain |
 | M4 Approvals and communication | Durable internal alerts, exact-token approvals and simulated communications integrated; external provider integration pending |
-| M5 Performance | Historical metrics, coverage, comparative cohorts and drilldowns integrated and locally verified; historical promise/individual productivity limitations |
-| M6 Hardening and verification | Local full unit regression, Webpack build, Classic intake/parts and six-role rendering passed; full scenario/role/integration/CI acceptance gate open |
+| M5 Performance | Historical metrics, coverage, comparative cohorts and drilldowns integrated and locally verified; original promise and manager-only named productivity added; populated visual and per-blocker history pending |
+| M6 Hardening and verification | Local full unit regression, Webpack build, Classic intake/parts, six-role rendering, Lot/Detail duty and canonical reopen tests passed; full scenario/role/integration/CI acceptance gate open |
 | Production deployment / operational activation | Not authorized / not started |
 
 Next action: complete the remaining all-role/scenario acceptance, outstanding integration/analytics gaps and exact release CI; do not deploy until authorized. Read PLAN.md, STATUS.md, CHANGELOG.md and VERIFICATION-REPORT.md when resuming.
@@ -82,3 +82,11 @@ For each checkpoint record milestone, date, exact commit, files changed, test co
 - M6 deployment-readiness gap fixed: base Compose and Portainer app containers forward all 13 independent Recon settings; defaults OFF/NO/blank, no change to existing Collections settings. Static regression 3/3, both YAMLs parse with 13 settings, scoped lint passed. Docker runtime unavailable locally; actual container configuration and activation remain release tasks. Added RELEASE-AND-COMMUNICATIONS-PLAN.md for controlled internal rollout, rollback and external exposure gate. No deployment or sending.
 
 - Corrected TEMP/TMP full regression completed successfully: 1382 files passed, 103 skipped; 8276 tests passed, 299 skipped, zero failures (320.61s). Deployment-boundary tests added after the full runner collected files separately passed 3/3. Full local unit regression green; required all-role action and A-F scenario combinations, paper/communications integration, actual runtime deployment validation and CI remain open. Current implementation checkpoint 6ecd1594 includes deployment flags; no production activation.
+
+## 2026-12-26 - Acceptance closure continuation
+- M5: original customer promise recovered only from the successful immutable version-one canonical repair-order creation event, with matching scope, subject, arrival and result. Current promise remains distinct. Named technician labor and solo-job guide efficiency visible only to managers; shared jobs count actual minutes but do not allocate guide minutes to individuals. Missing evidence remains unavailable.
+- AC01/02/07: reproduced stale closed projection after canonical reopen; corrected board and performance open counts to follow exact active HANDOFF + latest REOPENED evidence. Historical shop lifecycle, invoices, sibling orders and Classic unchanged.
+- AC03/04/10: dedicated Lot/Detail synthetic duty user browser coverage, including read-only and executor behavior, manager-only waiver denial, stale/missing evidence, replay and explicit scoped DENY.
+- AC09: signed actual SMS HTTP handlers verified against simulated callbacks; fix historical matching for inactive/archived/merged customers, terminal orders and inconsistent current conversation scope. Independent email dry-run/consent and Collections isolation verified. Real providers remain disabled.
+- Verification: 31 focused performance/projection tests, 16 communication tests, three authenticated Chromium specs (analytics, reopen, Lot/Detail), integrated TypeScript and scoped lint passed. Analytics desktop/mobile screenshots inspected; named table populated visual verification remains pending. See VERIFICATION-REPORT for exact scope and caveats.
+- Remaining acceptance: full connected A-F scenarios and per-role action matrix, blocker-specific historical timestamps, populated analytics and all drilldowns, external provider/public ingress integration, morning/staff alert escalation, exact CI and release/recovery. No production release authorized.

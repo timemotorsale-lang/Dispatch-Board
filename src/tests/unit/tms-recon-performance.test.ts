@@ -34,4 +34,36 @@ describe("TMS recon evidence performance",()=>{
     const l={id:"life",scopeVersion:1,stage:"VEHICLE_HANDOVER_SHOP_EXIT",operatingState:"CLOSED",stageStartedAt:exit,events:[{sequence:1,eventType:"INITIALIZED",fromStage:null,toStage:"SERVICE_RECON_JOB_INTAKE",fromOperatingState:null,toOperatingState:"ACTIVE",occurredAt:open},{sequence:2,eventType:"STAGE_COMPLETED",fromStage:"SERVICE_RECON_JOB_INTAKE",toStage:"VEHICLE_HANDOVER_SHOP_EXIT",fromOperatingState:"ACTIVE",toOperatingState:"CLOSED",occurredAt:exit}]};
     expect(historicalStageMinutes(row({lifecycle:l}),exit)?.totals.intake).toBe(2880);expect(historicalStageMinutes(row({lifecycle:{...l,events:l.events.map((e,i)=>i?{...e,sequence:3}:e)}}),exit)).toBeNull();
   });
+  it("uses original promise evidence separately from revised current promise and preserves coverage",()=>{
+    const closed=row({closedAt:exit,stage:"CLOSED",operatingState:"CLOSED",closure:{type:"CLOSED",resultingStage:"CLOSED",keysVerified:true,occurredAt:exit},promisedAt:exit,originalPromise:{at:d("2026-12-02"),recordedAt:open}});
+    const missing={...closed,id:"legacy",originalPromise:null};
+    const future={...closed,id:"future",originalPromise:{at:exit,recordedAt:d("2026-12-04")}};
+    const report=projectReconPerformance([closed,missing,future],[],from,to,now);
+    expect(metric(report,"on-time").value).toBe(100);
+    expect(metric(report,"on-time-original")).toMatchObject({value:0,eligible:3,verified:1,recordCount:3});
+    expect(metric(report,"on-time-original").details.map(x=>x.value)).toEqual([0,null,null]);
+  });
+  it("attributes recorded labor and solo guide efficiency but never duplicates shared guide minutes",()=>{
+    const clock=(technicianUserId:string,accumulatedMinutes:number)=>({technicianUserId,state:"FINISHED",startedAt:open,finishedAt:exit,accumulatedMinutes});
+    const events=(technicianUserId:string)=>[{technicianUserId,eventType:"START",occurredAt:open,correctionMinutes:null},{technicianUserId,eventType:"FINISH",occurredAt:exit,correctionMinutes:null}];
+    const solo={id:"solo",jobNumber:"1",status:"QC_PASSED",laborGuideMinutes:120,qcPassedAt:exit,inspections:[],clocks:[clock("a",100)],events:events("a")};
+    const shared={...solo,id:"shared",jobNumber:"2",laborGuideMinutes:100,clocks:[clock("a",40),clock("b",60)],events:[...events("a"),...events("b")]};
+    const incomplete={...solo,id:"incomplete",jobNumber:"3",clocks:[clock("b",20)],events:[]};
+    const order=row({jobs:[solo,shared,incomplete]});
+    const report=projectReconPerformance([order],[],from,to,now,new Map([["a","Tech A"],["b","Tech B"]]));
+    expect(metric(report,"tech-labor-a")).toMatchObject({value:140,eligible:2,verified:2});
+    expect(metric(report,"tech-efficiency-a")).toMatchObject({value:120,eligible:2,verified:1});
+    expect(metric(report,"tech-labor-b")).toMatchObject({value:60,eligible:2,verified:1});
+    expect(metric(report,"tech-efficiency-b")).toMatchObject({value:null,eligible:2,verified:0});
+    expect(metric(report,"labor").value).toBe(200);
+    expect(projectReconPerformance([order],[],from,to,now).technicians).toEqual([]);
+  });
+  it("counts exact canonical reopen as open despite retained terminal lifecycle, but not unrelated conflicts",()=>{
+    const lifecycle={id:"life",scopeVersion:1,stage:"VEHICLE_HANDOVER_SHOP_EXIT",operatingState:"CLOSED",stageStartedAt:exit,events:[]};
+    const reopened=row({stage:"HANDOFF",operatingState:"ACTIVE",lifecycle,closure:{type:"REOPENED",resultingStage:"HANDOFF",keysVerified:false,occurredAt:exit}});
+    const other=row({id:"other",stage:"HANDOFF",operatingState:"ACTIVE",lifecycle,closure:null});
+    const legacy={...reopened,id:"legacy-reopened",lifecycle:{...lifecycle,stage:"DIAGNOSIS"}};
+    const report=projectReconPerformance([reopened,other,legacy],[],from,to,now);
+    expect(metric(report,"open").value).toBe(2);expect(metric(report,"open").details.map(d=>d.targetId)).toEqual([reopened.id,legacy.id]);expect(metric(report,"completed").value).toBe(0);
+  });
 });

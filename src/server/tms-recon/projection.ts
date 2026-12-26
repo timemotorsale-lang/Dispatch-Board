@@ -151,18 +151,22 @@ export function projectReconBoard(rows: ReconSource[], now: Date, options: {page
   const calendars=new Map<string,ReturnType<typeof createOperationalCalendar>>();
   const defaultCalendar=createOperationalCalendar();
   for(const row of rows) {
-    const lifecycle = row.shopReconLifecycle;
+    const closure = row.closureEvents[0];
+    // Classic service reopen is a canonical active handoff, even if the prior
+    // Shop Recon lifecycle remains closed. Preserve that lifecycle as history;
+    // it must not supply current actions, a former exit, or writable versions.
+    const reopenedHandoff = !row.closedAt && row.stage === "HANDOFF" && row.operatingState === "ACTIVE" && closure?.type === "REOPENED" && closure.resultingStage === "HANDOFF" && (!row.shopReconLifecycle || row.shopReconLifecycle.operatingState === "CLOSED");
+    const lifecycle = reopenedHandoff ? null : row.shopReconLifecycle;
     const settings=options.settingsByLocation?.get(row.locationId);
     const cutoff=now.getTime()-(settings?.doneRetentionDays??7)*day;
     let calendar=calendars.get(row.locationId);
     if(!calendar){calendar=settings?createOperationalCalendar({timezone:settings.timezone,windows:settings.businessWindows,closedDates:settings.holidays}):defaultCalendar;calendars.set(row.locationId,calendar);}
     const stage = lifecycle?.stage ?? deriveShopReconStage(row);
-    const closure = row.closureEvents[0];
     const closedHandoff = row.closedAt && closure?.type === "CLOSED" && closure.resultingStage === "CLOSED" && closure.keysVerified ? closure.occurredAt : null;
     const explicitExit = lifecycle?.stage === "VEHICLE_HANDOVER_SHOP_EXIT" && lifecycle.operatingState === "CLOSED" && closure?.type !== "REOPENED" ? lifecycle.events.find(item=>item.eventType==="RELEASED" || (item.eventType==="STAGE_COMPLETED" && item.fromStage==="VEHICLE_HANDOVER_SHOP_EXIT" && item.toOperatingState==="CLOSED"))?.occurredAt ?? null : null;
     const exitAt = closedHandoff ?? explicitExit;
     if (exitAt ? exitAt.getTime() < cutoff || exitAt > now : row.closedAt || lifecycle?.operatingState === "CANCELLED") continue;
-    const milestones=row.milestones??[];
+    const milestones=reopenedHandoff?[]:row.milestones??[];
     const openMilestones=milestones.filter(m=>isOpenReconMilestone(m.status)||m.scopeChanged);
     const canonicalColumn=columnForStage(stage);
     const column:ReconColumn=exitAt?"DONE":stage==="QUALITY_CONTROL_ROAD_TEST"&&openMilestones.some(m=>m.kind==="COSMETIC")?"COSMETIC":stage==="QUALITY_CONTROL_ROAD_TEST"&&openMilestones.some(m=>m.kind==="DETAIL")?"DETAIL":canonicalColumn;
@@ -195,12 +199,12 @@ export function projectReconBoard(rows: ReconSource[], now: Date, options: {page
     const readiness = row.deliveryReadinessEvaluations[0];
     const ready = Boolean(row.releaseAuthorization && readiness?.disposition === "READY" && readiness.releaseAuthorizationId === row.releaseAuthorization.id);
     // Shop exit and actual customer handover are intentionally distinct.
-    const completionLabel = closedHandoff && lane === "CUSTOMER_REPAIR" ? "Customer handover completed" : exitAt ? "Shop handoff completed" : column === "DONE" ? operatingState === "CLOSED" ? "Exit not verified" : ready ? lane === "CUSTOMER_REPAIR" ? "Ready for pickup" : "Ready for inventory handoff" : "Awaiting release" : null;
+    const completionLabel = reopenedHandoff ? "Reopened — review handoff" : closedHandoff && lane === "CUSTOMER_REPAIR" ? "Customer handover completed" : exitAt ? "Shop handoff completed" : column === "DONE" ? operatingState === "CLOSED" ? "Exit not verified" : ready ? lane === "CUSTOMER_REPAIR" ? "Ready for pickup" : "Ready for inventory handoff" : "Awaiting release" : null;
     const target = lifecycle?.targetAt ?? row.targetAt;
     const overdue = !exitAt && (target < now || (row.serviceVisit.promisedAt !== null && row.serviceVisit.promisedAt < now));
     const photoStatus = Array.isArray(row.inventoryUnit?.merchandisingPackage?.photoReferences) && row.inventoryUnit!.merchandisingPackage!.photoReferences.length > 0 ? "Photos recorded" : null;
     // Legacy order start tracks a broader Classic stage; don't attribute that clock to a derived exact shop sub-step.
-    const start = lifecycle?.stageStartedAt;
+    const start = reopenedHandoff ? row.stageStartedAt : lifecycle?.stageStartedAt;
     const tv = options.tv;
     const stageOrder=SHOP_RECON_STAGES.find(item=>item.code===stage)!.order;
     const lifecycleVersion=!tv && Number.isSafeInteger(lifecycle?.version) && !exitAt && !["CLOSED","CANCELLED"].includes(operatingState) ? lifecycle!.version! : null;
