@@ -17,6 +17,25 @@ export function columnForStage(stage: ShopReconStageCode): ReconColumn {
   return position <= 7 ? "CHECK_IN" : position <= 9 ? "APPROVAL" : position <= 13 ? "REPAIR" : position === 14 ? "QC_PHOTOS" : "DONE";
 }
 
+export type ReconBoardQuery = {
+  q?:string; lane?:ReconLane; column?:ReconColumn; owner?:string; mine?:boolean;
+  overdue?:boolean; parts?:boolean; approval?:boolean; vendor?:boolean; qc?:boolean;
+  promise?:"today"|"overdue"|"any"; recent?:boolean;
+};
+export function normalizeReconBoardQuery(input:Record<string,unknown>):ReconBoardQuery {
+  const query:ReconBoardQuery={};
+  if(typeof input.q==="string" && input.q.trim()) query.q=input.q.trim().slice(0,120);
+  const lane=RECON_LANES.find(x=>x.key===input.lane)?.key;
+  const column=RECON_COLUMNS.find(x=>x.key===input.column)?.key;
+  if(lane) query.lane=lane;
+  if(column) query.column=column;
+  if(typeof input.owner==="string" && input.owner.trim()) query.owner=input.owner.trim().slice(0,120);
+  for(const flag of ["mine","overdue","parts","approval","vendor","qc","recent"] as const) {
+    if(input[flag]===true||input[flag]==="1") query[flag]=true;
+  }
+  if(input.promise==="today"||input.promise==="overdue"||input.promise==="any") query.promise=input.promise;
+  return query;
+}
 export type ReconCard = {
   id: string; vehicleId: string; vehicle: string; stockOrVin: string | null; repairOrderNumber: string;
   lane: ReconLane; column: ReconColumn; stage: ShopReconStageCode; stageLabel: string;
@@ -25,9 +44,12 @@ export type ReconCard = {
   targetAt: string | null; promisedAt: string | null; overdue: boolean; blockers: string[];
   estimateCents: number | null; approvalPending: boolean; approvalStatus: string | null; waitingParts: boolean; qcStatus: string | null;
   photoStatus: string | null; completionLabel: string | null; nextAction: string | null; exitAt: string | null;
+  lifecycleVersion:number|null; nextStage:ShopReconStageCode|null; nextColumn:ReconColumn|null; canComplete:boolean;
+  vendorPending:boolean; assignedToMe:boolean; canViewParts:boolean; canViewVehicle:boolean;
 };
 export type ReconBoardProjection = {
-  generatedAt: string; page: number; pageSize: number; total: number;
+  generatedAt: string; page: number; pageSize: number; total: number; scopeTotal:number;
+  query: ReconBoardQuery; ownerOptions:Array<{id:string;name:string}>; canCreate:boolean;
   totals: {open: number; completed: number; blocked: number; overdue: number};
   columns: Array<{ key: ReconColumn; label: string; count: number }>;
   lanes: Array<{ key: ReconLane; label: string; count: number }>;
@@ -40,17 +62,18 @@ export type ReconSource = {
   id: string; vehicleId: string; repairOrderNumber: string; origin: string; stage: string;
   operatingState: string; stateReason: string | null; stageStartedAt: Date; openedAt: Date; closedAt: Date | null;
   targetAt: Date; nextAction: string; locationId: string; ownerUser: { id: string; name: string } | null; location: { name: string } | null;
+  customerName?:string|null; inventoryNumber?:string|null;
   vehicle: { year: number | null; make: string | null; model: string | null; stockNumber: string | null; vin: string | null };
   serviceVisit: { arrivedAt: Date; keysReceivedCount: number; promisedAt: Date | null };
   inspectionVersions: unknown[]; diagnosisVersions: unknown[];
   estimateVersions: Array<CurrentEstimate>; releaseAuthorization: { id: string } | null;
   deliveryReadinessEvaluations: Array<{ disposition: string; releaseAuthorizationId: string | null }>;
-  repairJobs: Array<{ status: string; qcFailedAt: Date | null; qcPassedAt: Date | null; partDemands: Demand[]; dispatches: unknown[] }>;
+  repairJobs: Array<{ status: string; qcFailedAt: Date | null; qcPassedAt: Date | null; partDemands: Demand[]; dispatches: Array<{technicianUserId?:string;technicianUser?:{name:string}|null}> }>;
   partDemands: Demand[];
   vendorWorks: Array<{ status: string }>;
   inventoryUnit: { lifecycleStage: string; titleReadiness: Array<{ status: string }>; merchandisingPackage: { photoReferences: unknown } | null } | null;
   closureEvents: Array<{ type: string; occurredAt: Date; resultingStage:string; keysVerified: boolean }>;
-  shopReconLifecycle: { stage: ShopReconStageCode; operatingState: string; stageStartedAt: Date; targetAt: Date; nextAction: string; zoneCode: string; blockerCodes: unknown; events: Array<{ eventType: string; fromStage:string|null; toOperatingState:string|null; occurredAt: Date }> } | null;
+  shopReconLifecycle: { version?:number; stage: ShopReconStageCode; operatingState: string; stageStartedAt: Date; targetAt: Date; nextAction: string; zoneCode: string; blockerCodes: unknown; events: Array<{ eventType: string; fromStage:string|null; toOperatingState:string|null; occurredAt: Date }> } | null;
 };
 
 const minute = 60_000;
@@ -91,11 +114,22 @@ const tvSafeBlockers = new Set<string>([...SHOP_RECON_BLOCKERS.filter(([x])=>x!=
 const canonicalBlockers = new Set<string>([...SHOP_RECON_BLOCKERS.map(([code])=>code),"BLK-WAITING_PARTS","BLK-WORKFLOW-TRANSITION_INVALID",...Object.values(SHOP_RECON_REQUIRED_FACTS).flatMap(facts=>facts.map(fact=>"BLK-GATE-"+fact))]);
 function blockerList(value:unknown) { return Array.isArray(value) ? value.filter((x):x is string => typeof x === "string" && canonicalBlockers.has(x)) : []; }
 
-export function projectReconBoard(rows: ReconSource[], now: Date, options: { page?: number; pageSize?:number; tv?:boolean; canViewEstimate?: (row:ReconSource)=>boolean } = {}): ReconBoardProjection {
+function matchesSearch(row:ReconSource, query:string|undefined) {
+  const tokens = query?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+  if (!tokens.length) return true;
+  const fields=[String(row.vehicle.year??""),row.vehicle.make,row.vehicle.model,row.vehicle.stockNumber,row.inventoryNumber,row.vehicle.vin,row.repairOrderNumber,row.customerName,row.ownerUser?.name,...row.repairJobs.flatMap(job=>job.dispatches.map(dispatch=>dispatch.technicianUser?.name))]
+    .filter((item):item is string=>typeof item==="string").map(field=>field.toLowerCase());
+  // A year token means an exact model year where the token matches year;
+  // it can still be an exact/partial identifier, as staff may search without context.
+  return tokens.every(token=>fields.some(field=>field.includes(token)));
+}
+export function projectReconBoard(rows: ReconSource[], now: Date, options: {page?:number;pageSize?:number;tv?:boolean;query?:ReconBoardQuery;actorId?:string;canViewEstimate?:(row:ReconSource)=>boolean;canComplete?:(row:ReconSource,stage:ShopReconStageCode)=>boolean;canViewParts?:(row:ReconSource)=>boolean;canViewVehicle?:(row:ReconSource)=>boolean;canCreate?:boolean} = {}): ReconBoardProjection {
   const pageSize = Math.min(100,Math.max(1, Math.floor(options.pageSize || 100)));
   const windows = new Map<number,[number,number]>();
-  const cards: ReconCard[] = [];
-  let blockedCount = 0;
+  const completeCards: ReconCard[] = [];
+  const blockedOrderIds=new Set<string>();
+  const sourceById = new Map(rows.map(row=>[row.id,row]));
+  const query=options.tv?{}:normalizeReconBoardQuery(options.query??{});
   const cutoff = now.getTime() - 7*day;
   for(const row of rows) {
     const lifecycle = row.shopReconLifecycle;
@@ -131,7 +165,7 @@ export function projectReconBoard(rows: ReconSource[], now: Date, options: { pag
       if (row.origin === "INVENTORY_RECON" && ["BLOCKED","EXPIRED","INCOMPLETE"].includes(row.inventoryUnit?.titleReadiness[0]?.status ?? "")) blockers.add("TITLE_NOT_READY");
       if (["BLOCKED","PAUSED","WAITING","REWORK"].includes(operatingState)) blockers.add("LIFECYCLE_"+operatingState);
     }
-    if (!exitAt && [...blockers].some(code=>code!=="TITLE_NOT_READY")) blockedCount++;
+    if (!exitAt && [...blockers].some(code=>code!=="TITLE_NOT_READY")) blockedOrderIds.add(row.id);
     const readiness = row.deliveryReadinessEvaluations[0];
     const ready = Boolean(row.releaseAuthorization && readiness?.disposition === "READY" && readiness.releaseAuthorizationId === row.releaseAuthorization.id);
     // Shop exit and actual customer handover are intentionally distinct.
@@ -142,9 +176,36 @@ export function projectReconBoard(rows: ReconSource[], now: Date, options: { pag
     // Legacy order start tracks a broader Classic stage; don't attribute that clock to a derived exact shop sub-step.
     const start = lifecycle?.stageStartedAt;
     const tv = options.tv;
-    cards.push({id:row.id,vehicleId:row.vehicleId,vehicle:[row.vehicle.year,row.vehicle.make,row.vehicle.model].filter(Boolean).join(" ")||"Vehicle not identified",stockOrVin:row.vehicle.stockNumber ?? row.vehicle.vin?.slice(-6) ?? null,repairOrderNumber:row.repairOrderNumber,lane,column,stage,stageLabel:SHOP_RECON_STAGES.find(x=>x.code===stage)!.label,owner:tv ? null : row.ownerUser?.name??null,ownerId:tv?null:row.ownerUser?.id??null,location:tv?null:row.location?.name??null,operatingState,stageElapsedMinutes:elapsed(start,end),stageBusinessMinutes:start?staffedMinutes(start,end,windows):null,totalElapsedMinutes:elapsed(row.openedAt,end),targetAt:iso(target),promisedAt:iso(row.serviceVisit.promisedAt),overdue,blockers:[...blockers].filter(x=>!tv||tvSafeBlockers.has(x)),estimateCents:!tv&&options.canViewEstimate?.(row)&&estimate?estimate.totalCents:null,approvalPending,approvalStatus:disposition??(approvalPending?"PENDING":null),waitingParts,qcStatus,photoStatus,completionLabel,nextAction:tv?null:lifecycle?.nextAction??row.nextAction,exitAt:iso(exitAt)});
+    const stageOrder=SHOP_RECON_STAGES.find(item=>item.code===stage)!.order;
+    const lifecycleVersion=!tv && Number.isSafeInteger(lifecycle?.version) && !exitAt && !["CLOSED","CANCELLED"].includes(operatingState) ? lifecycle!.version! : null;
+    const nextStage=lifecycleVersion===null?null:SHOP_RECON_STAGES[Math.min(stageOrder,15)]?.code??null;
+    const vendorPending=!exitAt&&row.vendorWorks.some(work=>!["COMPLETED","CANCELLED","RETURNED"].includes(work.status));
+    const assignedToMe=!tv&&Boolean(options.actorId&&(row.ownerUser?.id===options.actorId||jobs.some(job=>job.dispatches.some(dispatch=>dispatch.technicianUserId===options.actorId))));
+    completeCards.push({id:row.id,vehicleId:row.vehicleId,vehicle:[row.vehicle.year,row.vehicle.make,row.vehicle.model].filter(Boolean).join(" ")||"Vehicle not identified",stockOrVin:row.vehicle.stockNumber ?? row.inventoryNumber ?? row.vehicle.vin?.slice(-6) ?? null,repairOrderNumber:row.repairOrderNumber,lane,column,stage,stageLabel:SHOP_RECON_STAGES.find(x=>x.code===stage)!.label,owner:tv ? null : row.ownerUser?.name??null,ownerId:tv?null:row.ownerUser?.id??null,location:tv?null:row.location?.name??null,operatingState,stageElapsedMinutes:elapsed(start,end),stageBusinessMinutes:start?staffedMinutes(start,end,windows):null,totalElapsedMinutes:elapsed(row.openedAt,end),targetAt:iso(target),promisedAt:iso(row.serviceVisit.promisedAt),overdue,blockers:[...blockers].filter(x=>!tv||tvSafeBlockers.has(x)),estimateCents:!tv&&options.canViewEstimate?.(row)&&estimate?estimate.totalCents:null,approvalPending,approvalStatus:disposition??(approvalPending?"PENDING":null),waitingParts,qcStatus,photoStatus,completionLabel,nextAction:tv?null:lifecycle?.nextAction??row.nextAction,exitAt:iso(exitAt),lifecycleVersion,nextStage,nextColumn:nextStage?columnForStage(nextStage):null,canComplete:!tv&&nextStage!==null&&Boolean(options.canComplete?.(row,stage)),vendorPending,assignedToMe,canViewParts:!tv&&Boolean(options.canViewParts?.(row)),canViewVehicle:!tv&&Boolean(options.canViewVehicle?.(row))});
   }
   // Exact count independent of visible page; priority is advisory and does not change the canonical stage.
+  const owners = new Map(completeCards.filter(card=>card.ownerId&&card.owner).map(card=>[card.ownerId!,{id:card.ownerId!,name:card.owner!}]));
+  const ownerOptions=[...owners.values()].sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
+  const cards=completeCards.filter(card=>{
+    if(!matchesSearch(sourceById.get(card.id)!,query.q))return false;
+    if(query.lane&&card.lane!==query.lane)return false;
+    if(query.column&&card.column!==query.column)return false;
+    if(query.owner&&card.ownerId!==query.owner)return false;
+    if(query.mine&&(!card.assignedToMe||card.exitAt))return false;
+    if(query.overdue&&!card.overdue)return false;
+    if(query.parts&&!card.waitingParts)return false;
+    if(query.approval&&(card.exitAt||(!card.approvalPending&&card.approvalStatus!=="PARTIAL")))return false;
+    if(query.vendor&&!card.vendorPending)return false;
+    if(query.qc&&(card.exitAt||!["FAILED","PENDING"].includes(card.qcStatus??"")))return false;
+    if(query.recent&&!card.exitAt)return false;
+    if(query.promise){
+      if(!card.promisedAt||card.exitAt)return false;
+      const promised=new Date(card.promisedAt);
+      if(query.promise==="today"&&centralDay(promised)!==centralDay(now))return false;
+      if(query.promise==="overdue"&&promised>=now)return false;
+    }
+    return true;
+  });
   cards.sort((a,b)=>Number(b.overdue)-Number(a.overdue)||Number(Boolean(a.exitAt))-Number(Boolean(b.exitAt))||(a.targetAt??"").localeCompare(b.targetAt??"")||a.repairOrderNumber.localeCompare(b.repairOrderNumber)||a.id.localeCompare(b.id));
   const total = cards.length;
   const page = Math.min(Math.max(1,Math.ceil(total/pageSize)),Math.max(1,Math.floor(options.page||1)));
@@ -152,5 +213,5 @@ export function projectReconBoard(rows: ReconSource[], now: Date, options: { pag
   const byCell = new Map(cells.map(cell=>[`${cell.lane}:${cell.column}`,cell]));
   for (const card of cards) byCell.get(`${card.lane}:${card.column}`)!.count++;
   const completed = cards.filter(c=>Boolean(c.exitAt)).length;
-  return {generatedAt:now.toISOString(),page,pageSize,total,totals:{open:total-completed,completed,blocked:blockedCount,overdue:cards.filter(c=>c.overdue).length},columns:RECON_COLUMNS.map(x=>({...x,count:cells.filter(c=>c.column===x.key).reduce((sum,c)=>sum+c.count,0)})),lanes:RECON_LANES.map(x=>({...x,count:cells.filter(c=>c.lane===x.key).reduce((sum,c)=>sum+c.count,0)})),cells,cards:cards.slice((page-1)*pageSize,page*pageSize)};
+  return {generatedAt:now.toISOString(),page,pageSize,total,scopeTotal:completeCards.length,query,ownerOptions,canCreate:!options.tv&&Boolean(options.canCreate),totals:{open:total-completed,completed,blocked:cards.filter(c=>blockedOrderIds.has(c.id)).length,overdue:cards.filter(c=>c.overdue).length},columns:RECON_COLUMNS.map(x=>({...x,count:cells.filter(c=>c.column===x.key).reduce((sum,c)=>sum+c.count,0)})),lanes:RECON_LANES.map(x=>({...x,count:cells.filter(c=>c.lane===x.key).reduce((sum,c)=>sum+c.count,0)})),cells,cards:cards.slice((page-1)*pageSize,page*pageSize)};
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SHOP_RECON_STAGES } from "@/server/shop-recon/foundation";
-import { columnForStage, projectReconBoard, staffedMinutes, type ReconSource } from "@/server/tms-recon/projection";
+import { columnForStage, normalizeReconBoardQuery, projectReconBoard, staffedMinutes, type ReconSource } from "@/server/tms-recon/projection";
 const now = new Date("2026-12-23T20:00:00Z");
 const start = new Date("2026-12-22T17:00:00Z");
 function row(id="one",patch:Partial<ReconSource>={}):ReconSource {
@@ -65,6 +65,57 @@ describe("TMS Recon read-only board projection",()=>{
   it("reports missing exact legacy stage clock explicitly",()=>{
     expect(projectReconBoard([row()],now).cards[0].stageBusinessMinutes).toBeNull();
     expect(projectReconBoard([row("persisted",{shopReconLifecycle:lifecycle("DIAGNOSIS")})],now).cards[0].stageBusinessMinutes).toBe(720);
+  });
+  it("searches all scoped rows before pagination using tokens across vehicle, RO, VIN, stock, customer and assignee",()=>{
+    const target=row("z-special",{vehicle:{year:2019,make:"Honda",model:"Pilot",vin:"5FNYF6H59KB012345",stockNumber:"STOCK77"},customerName:"Synthetic Customer",ownerUser:{id:"owner",name:"Service Advisor"},repairJobs:[{status:"IN_PROGRESS",qcFailedAt:null,qcPassedAt:null,partDemands:[],dispatches:[{technicianUserId:"tech",technicianUser:{name:"Assigned Technician"}}]}]});
+    const rows=[...Array.from({length:210},(_,i)=>row(String(i),{vehicle:{year:2020,make:"Ford",model:"Fusion",vin:null,stockNumber:null}})),target];
+    expect(projectReconBoard(rows,now).cards.some(card=>card.id===target.id)).toBe(false);
+    for(const q of ["2019 honda PILOT","RO-z-special","5fnyf6h59kb012345","012345","stock77","Synthetic Customer","Service Advisor","Assigned Technician","2019 technician"]) {
+      const found=projectReconBoard(rows,now,{query:{q},page:9});
+      expect(found.scopeTotal).toBe(211);expect(found.total).toBe(1);expect(found.page).toBe(1);
+      expect(found.cards.map(card=>card.id)).toEqual(["z-special"]);
+      expect(found.cells.reduce((sum,cell)=>sum+cell.count,0)).toBe(1);
+      expect(JSON.stringify(found.cards)).not.toContain("Synthetic Customer");
+      expect(JSON.stringify(found.cards)).not.toContain("5FNYF6H59KB012345");
+    }
+    expect(projectReconBoard(rows,now,{query:{q:"2019 Ford"}}).total).toBe(0);
+  });
+  it("filters by scoped owner and actual staged/active technician assignments with exact aggregate counts",()=>{
+    const mine=row("mine",{ownerUser:{id:"me",name:"Myself"},origin:"CUSTOMER_REPAIR"});
+    const assigned=row("assigned",{ownerUser:{id:"advisor",name:"Advisor"},repairJobs:[{status:"IN_PROGRESS",qcFailedAt:null,qcPassedAt:null,partDemands:[],dispatches:[{technicianUserId:"me"}]}]});
+    const cancelled=row("cancelled",{repairJobs:[{status:"CANCELLED",qcFailedAt:null,qcPassedAt:null,partDemands:[],dispatches:[{technicianUserId:"me"}]}]});
+    const rows=[mine,assigned,cancelled];
+    const board=projectReconBoard(rows,now,{actorId:"me",query:{mine:true}});
+    expect(board.total).toBe(2);expect(board.scopeTotal).toBe(3);
+    expect(new Set(board.cards.map(card=>card.id))).toEqual(new Set(["mine","assigned"]));
+    expect(board.ownerOptions.map(owner=>owner.id)).toEqual(["advisor","staff","me"]);
+    expect(projectReconBoard(rows,now,{query:{owner:"advisor"}}).cards.map(card=>card.id)).toEqual(["assigned"]);
+    expect(projectReconBoard(rows,now,{actorId:"me",query:{mine:true,lane:"CUSTOMER_REPAIR"}}).cards.map(card=>card.id)).toEqual(["mine"]);
+  });
+  it("filters overdue, parts, approval, vendor, QC, promise and recent completion without truncating counts",()=>{
+    const late=row("late",{origin:"CUSTOMER_REPAIR",shopReconLifecycle:lifecycle("AUTHORIZATION",{targetAt:start}),serviceVisit:{arrivedAt:start,keysReceivedCount:1,promisedAt:new Date("2026-12-23T16:00:00Z")},estimateVersions:[{status:"PRESENTED",totalCents:9000,authorizations:[]}]});
+    const parts=row("parts",{shopReconLifecycle:lifecycle("PARTS_RESOURCE_READINESS"),partDemands:[{status:"OPEN",quantityRequired:1,quantityReserved:0}],vendorWorks:[{status:"AT_VENDOR"}]});
+    const qc=row("qc",{shopReconLifecycle:lifecycle("QUALITY_CONTROL_ROAD_TEST")});
+    const recent=row("recent",{closedAt:start,closureEvents:[{type:"CLOSED",occurredAt:start,resultingStage:"CLOSED",keysVerified:true}]});
+    const rows=[late,parts,qc,recent];
+    for(const [query,id] of [[{overdue:true},"late"],[{approval:true},"late"],[{parts:true},"parts"],[{vendor:true},"parts"],[{qc:true},"qc"],[{promise:"today"},"late"],[{promise:"overdue"},"late"],[{promise:"any"},"late"],[{recent:true},"recent"],[{column:"QC_PHOTOS"},"qc"],[{lane:"CUSTOMER_REPAIR",column:"APPROVAL"},"late"]] as const) {
+      const result=projectReconBoard(rows,now,{query,pageSize:1});
+      expect(result.scopeTotal).toBe(4);expect(result.total).toBe(1);expect(result.cards[0].id).toBe(id);
+      expect(result.totals.open+result.totals.completed).toBe(1);
+    }
+  });
+  it("retains canonical version and exact consecutive step only for persisted valid rows and redacts TV mutation/filter state",()=>{
+    const persisted=row("persisted",{shopReconLifecycle:lifecycle("DIAGNOSIS",{version:7}),customerName:"Private customer"});
+    const legacy=row("legacy",{stage:"DIAGNOSIS"});
+    const board=projectReconBoard([persisted,legacy],now,{canComplete:()=>true,canViewParts:()=>true,canViewVehicle:()=>true,canCreate:true});
+    expect(board.canCreate).toBe(true);
+    expect(board.cards.find(card=>card.id==="persisted")).toMatchObject({lifecycleVersion:7,nextStage:"FINDINGS_REPAIR_PLAN",nextColumn:"APPROVAL",canComplete:true,canViewParts:true,canViewVehicle:true});
+    expect(board.cards.find(card=>card.id==="legacy")).toMatchObject({lifecycleVersion:null,nextStage:null,nextColumn:null,canComplete:false});
+    const tv=projectReconBoard([persisted,legacy],now,{tv:true,query:{q:"Private customer",mine:true},actorId:"staff",canComplete:()=>true,canViewParts:()=>true,canViewVehicle:()=>true,canCreate:true});
+    expect(tv.total).toBe(2);expect(tv.query).toEqual({});expect(tv.ownerOptions).toEqual([]);expect(tv.canCreate).toBe(false);
+    expect(tv.cards[0]).toMatchObject({lifecycleVersion:null,nextStage:null,nextColumn:null,canComplete:false,canViewParts:false,canViewVehicle:false,assignedToMe:false});
+    expect(JSON.stringify(tv)).not.toContain("Private customer");
+    expect(normalizeReconBoardQuery({q:"   test ",lane:"bogus",column:"REPAIR",owner:["x"],mine:"1",recent:"false",promise:"today"})).toEqual({q:"test",column:"REPAIR",mine:true,promise:"today"});
   });
   it("computes weekday business windows across spring and fall DST including weekend exclusion",()=>{
     expect(staffedMinutes(new Date("2026-03-06T15:00:00Z"),new Date("2026-03-09T23:00:00Z"))).toBe(1080);

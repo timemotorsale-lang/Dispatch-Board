@@ -28,3 +28,8 @@ Created independent feature checkout, inventoried canonical lifecycle and read a
 - Independent default-off TMS Recon route and TV display, seven columns/four lanes, scoped full counts, paginated canonical RO cards, verified exit/evidence-safe indicators and efficient staffed clock; compact mobile/list view, visible-only 15s refresh, Classic links with return context.
 - Server-verified navigation and exact safe post-login return; constrained access fails closed, billing permission evaluated against current estimate, no PII or financial amount sent to TV.
 - Verified 98 unit tests, lint, project TypeScript and isolated LIVE/OFF browser runs; independent review passed after security corrections. Local checkpoint only; no production changes.
+
+## 2026-12-26 - M2 interactive operations
+- Full authorized dataset search and filter before pagination, My Work based on real owner/assignments, compact list, customer and inventory intake shortcuts; exact filtered URL return from Classic.
+- Board action/drag and keyboard alternative use only canonical next-stage completion, expected version and stable idempotency. Refusals preserve stage and provide resolution; uncertain responses keep the same action key. Separate authenticated TV remains read-only.
+- Scoped unit and browser verification passed; no production changes, deployment or outbound messages.

@@ -1,0 +1,289 @@
+import { randomUUID } from "node:crypto";
+import { expect, test, type Page } from "@playwright/test";
+import { prisma } from "@/server/db/client";
+import { INITIAL_MINNEAPOLIS_LOCATION as location } from "@/server/appointments/location-foundation";
+import { prepareIsolatedRepairWorkday } from "./helpers/synthetic-workday";
+
+const mode = process.env.TMS_RECON_TEST_MODE;
+test.skip(mode !== "LIVE" && mode !== "OFF", "Requires explicit isolated TMS Recon test mode.");
+test.use({ screenshot: "only-on-failure" });
+test.setTimeout(240_000);
+
+function assertIsolation() {
+  const db = new URL(process.env.DATABASE_URL ?? "invalid:");
+  const app = new URL(process.env.PLAYWRIGHT_BASE_URL ?? "invalid:");
+  if (!["postgres:", "postgresql:"].includes(db.protocol) || db.hostname !== "127.0.0.1" ||
+    app.hostname !== "127.0.0.1" || !db.searchParams.get("schema")?.startsWith("dispatch_board_e2e_tms_recon_")) {
+    throw new Error("TMS Recon M2 browser tests require a disposable local schema and preview.");
+  }
+}
+async function login(page: Page, email: string) {
+  const result = await page.request.post("/api/auth/login", { data: { email, password: "dispatch123!" } });
+  expect(result.ok(), await result.text()).toBe(true);
+}
+const site = { organizationId: location.organizationId, locationId: location.id };
+
+async function seedScope(managerId: string, mechanicId: string) {
+  const tag = `M2-${randomUUID().slice(0, 8)}`;
+  const now = new Date();
+  const before = new Date(now.getTime() - 86_400_000);
+  const after = new Date(now.getTime() + 86_400_000 * 3);
+  const customer = await prisma.customer.create({ data: {
+    organizationId: site.organizationId, customerNumber: tag, displayName: `Synthetic Orchid ${tag}`,
+  } });
+  // A synthetic VIN-shaped identifier (fictitious WMI); the test does not call any decoder.
+  const vin = `1ZZTESTA0X${String(Math.floor(Math.random() * 10_000_000)).padStart(7, "0")}`;
+  const vehicle = await prisma.vehicle.create({ data: {
+    organizationId: site.organizationId, vehicleNumber: tag, stockNumber: `STOCK-${tag}`, vin,
+    vinState: "LEGACY_UNVERIFIED", vinValidationSource: "SYNTHETIC_E2E", year: 2019, make: "Honda", model: "Pilot",
+  } });
+  const fillerVehicle = await prisma.vehicle.create({ data: {
+    organizationId: site.organizationId, vehicleNumber: `${tag}-FILL`, year: 2010, make: "Toyota", model: "Camry",
+    vinState: "NON_VIN_EXCEPTION", nonVinReason: "Synthetic M2 pagination fixture", vinValidationSource: "SYNTHETIC_E2E",
+  } });
+  const fillerCustomer = await prisma.customer.create({ data: {
+    organizationId: site.organizationId, customerNumber: `${tag}-FILL`, displayName: `Synthetic pagination customer ${tag}`,
+  } });
+  // More than one page of higher-priority orders ensures the target cannot be found by filtering only page 1.
+  const filler = Array.from({ length: 105 }, (_, i) => ({ id: randomUUID(), number: `${tag}-FILL-${i}`, visitId: randomUUID() }));
+  const fillerIntake = { ...site, vehicleId: fillerVehicle.id, customerId: fillerCustomer.id, origin: "CUSTOMER_REPAIR", intakeSource: "WALK_IN" } as const;
+  await prisma.serviceVisit.createMany({ data: filler.map(row => ({
+    id: row.visitId, ...fillerIntake, arrivedAt: before, concernSummary: "Synthetic pagination filler", consentStatus: "NOT_REQUIRED",
+    transportMode: "DROP_OFF", createdByUserId: managerId,
+  })) });
+  await prisma.repairOrder.createMany({ data: filler.map(row => ({
+    id: row.id, ...fillerIntake, serviceVisitId: row.visitId, repairOrderNumber: row.number, openedAt: before,
+    stageStartedAt: before, targetAt: before, ownerUserId: managerId, nextAction: "Synthetic pagination filler",
+  })) });
+  const restrictedSite = await prisma.location.create({ data: {
+    organizationId: site.organizationId, code: `${tag}-OTHER`, name: "Synthetic M2 denied store", timezone: "America/Chicago", city: "Test City", region: "MN",
+  } });
+  await prisma.vehicleCapabilityGrant.create({ data: {
+    organizationId: site.organizationId, locationId: restrictedSite.id, userId: mechanicId, capability: "REPAIR_ORDER_VIEW",
+    effect: "DENY", constraints: {}, validFrom: before,
+  } });
+  // The same existing canonical policy checks a mechanic's explicit repair-management grant.
+  if (!await prisma.vehicleCapabilityGrant.findFirst({ where: { ...site, userId: mechanicId, capability: "REPAIR_ORDER_MANAGE" } })) {
+    await prisma.vehicleCapabilityGrant.create({ data: { ...site, userId: mechanicId, capability: "REPAIR_ORDER_MANAGE", effect: "ALLOW", constraints: {}, validFrom: before } });
+  }
+  for (const code of ["VEHICLE_OPERATIONS_MASTER", "SHOP_OPERATIONS", "PARTS_OPERATIONS", "RETAIL_INVENTORY"]) {
+    if (!await prisma.vehicleOperationsFeatureFlag.findFirst({ where: { ...site, code } })) {
+      await prisma.vehicleOperationsFeatureFlag.create({ data: { ...site, code, mode: "GENERAL", rolloutPercent: 100, allowedUserIds: [] } });
+    }
+  }
+  const intake = { ...site, vehicleId: vehicle.id, customerId: customer.id, origin: "CUSTOMER_REPAIR", intakeSource: "WALK_IN" } as const;
+  async function order(suffix: string, ownerUserId: string, locationId: string = site.locationId) {
+    const visit = await prisma.serviceVisit.create({ data: {
+      ...intake, locationId, arrivedAt: before, promisedAt: suffix === "TARGET" ? after : null, concernSummary: "Synthetic M2 operation", consentStatus: "NOT_REQUIRED",
+      transportMode: "DROP_OFF", createdByUserId: managerId,
+    } });
+    return prisma.repairOrder.create({ data: {
+      ...intake, locationId, serviceVisitId: visit.id, repairOrderNumber: `${tag}-${suffix}`, openedAt: before,
+      stageStartedAt: before, stage: "DIAGNOSIS", targetAt: after, ownerUserId, nextAction: "Synthetic M2 diagnosis",
+    } });
+  }
+  const target = await order("TARGET", mechanicId);
+  const otherOwner = await order("OTHER-OWNER", managerId);
+  const restricted = await order("DENIED", mechanicId, restrictedSite.id);
+
+  // A complete pre-existing diagnosis snapshot is deliberately seeded in the disposable schema.
+  // The *transition itself* must be performed by the same canonical authorized command used in Classic.
+  const lifecycle = await prisma.shopReconLifecycle.create({ data: {
+    ...site, repairOrderId: target.id, stage: "DIAGNOSIS", operatingState: "ACTIVE", stageStartedAt: before,
+    ownerUserId: mechanicId, zoneCode: "Z04_DIAGNOSTIC", targetAt: after, nextAction: "Review diagnostic evidence",
+    blockerCodes: [], version: 2, scopeVersion: 1, lastSavedByUserId: mechanicId, lastSavedAt: before,
+  } });
+  await prisma.enterpriseAggregateVersion.create({ data: {
+    ...site, domain: "SHOP_RECON", subjectType: "SHOP_RECON_LIFECYCLE", subjectId: target.id, version: 2,
+  } });
+  const draft = await prisma.shopReconStageDraft.create({ data: {
+    organizationId: site.organizationId, lifecycleId: lifecycle.id, repairOrderId: target.id, stage: "DIAGNOSIS", scopeVersion: 1, revision: 1,
+    checklist: { item_1: true, item_2: true, item_3: true, item_4: true, item_5: true },
+    formData: {
+      diagnosticEvidenceReviewed: true, diagnosticAssistInspectionPerformed: true, diagnosticTestDriveOrStaticCheckCompleted: true,
+      diagnosticDispositionSelected: true, diagnosticNextStepControlled: true, diagnosticDisposition: "Possible repair needed",
+      diagnosticNotes: "Synthetic evidenced diagnosis to use the canonical next-stage command",
+    },
+    evidence: ["Synthetic diagnostic assist", "Synthetic versioned diagnosis"], savedByUserId: mechanicId,
+    savedAt: before, reason: "Synthetic test fixture",
+  } });
+  const diagnostic = await prisma.repairDiagnosisVersion.create({ data: {
+    organizationId: site.organizationId, repairOrderId: target.id, version: 1, concern: "Synthetic diagnosis",
+    symptoms: ["Synthetic symptom"], tests: ["Synthetic inspection"], evidence: ["Synthetic measurement"], cause: "Synthetic cause",
+    uncertainty: "LOW", recommendation: "Synthetic repair plan", proposedCorrection: "Synthetic repair", technicianUserId: mechanicId, diagnosedAt: before,
+  } });
+  await prisma.shopReconStageEvidence.create({ data: {
+    organizationId: site.organizationId, lifecycleId: lifecycle.id, repairOrderId: target.id, stage: "DIAGNOSIS", scopeVersion: 1, version: 1,
+    payload: { draftId: draft.id, diagnosisId: diagnostic.id }, sourceReferences: [diagnostic.id], publishedByUserId: mechanicId,
+    publishedAt: before, reason: "Synthetic published operational evidence",
+  } });
+  return { tag, target, otherOwner, restricted, lifecycle, vehicle, customer, vin };
+}
+
+function boardPath(params: Record<string, string>) {
+  return `/recon-board?${new URLSearchParams(params)}`;
+}
+function cardFor(page: Page, id: string) { return page.getByTestId(`recon-card-${id}`); }
+
+test("M2 full-scope search, role-safe filters, My Work and canonical keyboard/mobile actions", async ({ page, browser }, testInfo) => {
+  test.skip(mode !== "LIVE", "Requires independent LIVE launch.");
+  assertIsolation();
+  const manager = await prisma.user.findUniqueOrThrow({ where: { email: "morgan.manager@local.test" } });
+  const mechanic = await prisma.user.findUniqueOrThrow({ where: { email: "casey.mechanic@local.test" } });
+  const fixture = await seedScope(manager.id, mechanic.id);
+  await login(page, manager.email);
+  await prepareIsolatedRepairWorkday(page, "/recon-board");
+  await page.goto("/recon-board");
+  expect(Number(await page.getByTestId("recon-total-count").innerText())).toBeGreaterThan(100);
+  await expect(cardFor(page, fixture.target.id)).toHaveCount(0);
+
+  const search = page.getByTestId("recon-board").getByLabel("Search", { exact: true });
+  await search.fill(fixture.vehicle.stockNumber!);
+  await page.getByTestId("recon-board").getByRole("button", { name: "Search", exact: true }).click();
+  await expect(cardFor(page, fixture.target.id)).toBeVisible();
+  await expect(cardFor(page, fixture.otherOwner.id)).toBeVisible();
+  await expect(cardFor(page, fixture.restricted.id)).toBeVisible();
+  await expect(page.getByTestId("recon-total-count")).toHaveText("3");
+  for (const query of [fixture.vin, fixture.vin.slice(-7), "2019 Honda Pilot", fixture.customer.displayName]) {
+    await page.goto(boardPath({ q: query, lane: "CUSTOMER_REPAIR" }));
+    await expect(cardFor(page, fixture.target.id)).toBeVisible();
+  }
+  await page.goto(boardPath({ q: `${fixture.tag}-FILL`, overdue: "1" }));
+  await expect(page.getByTestId("recon-total-count")).toHaveText("105");
+  await page.goto(boardPath({ q: fixture.vehicle.stockNumber!, promise: "any" }));
+  await expect(cardFor(page, fixture.target.id)).toBeVisible();
+  await expect(cardFor(page, fixture.otherOwner.id)).toHaveCount(0);
+  await expect(page.getByTestId("recon-total-count")).toHaveText("1");
+
+  await page.goto(boardPath({ q: fixture.vehicle.stockNumber!, lane: "CUSTOMER_REPAIR", column: "CHECK_IN", owner: manager.id, view: "list" }));
+  await expect(cardFor(page, fixture.otherOwner.id)).toBeVisible();
+  await expect(cardFor(page, fixture.target.id)).toHaveCount(0);
+  await expect(page.getByTestId("recon-total-count")).toHaveText("1");
+  const classicLink = cardFor(page, fixture.otherOwner.id).getByRole("link", { name: "Open in Classic", exact: true });
+  const classicUrl = new URL((await classicLink.getAttribute("href"))!, page.url());
+  const returned = new URL(classicUrl.searchParams.get("returnTo")!, page.url());
+  expect(returned.pathname).toBe("/recon-board");
+  for (const [key, value] of Object.entries({ q: fixture.vehicle.stockNumber!, lane: "CUSTOMER_REPAIR", column: "CHECK_IN", owner: manager.id, view: "list", page: "1" })) {
+    expect(returned.searchParams.get(key)).toBe(value);
+  }
+  const intakeMenu = page.getByTestId("recon-board").locator("summary").filter({ hasText: "New repair order" });
+  await intakeMenu.click();
+  for (const [name, source] of [["Customer intake", "WALK_IN"], ["Inventory intake", "INVENTORY_RECON"]]) {
+    const intakeHref = await page.getByTestId("recon-board").getByRole("link", { name, exact: true }).getAttribute("href");
+    const intake = new URL(intakeHref!, page.url());
+    expect(intake.pathname).toBe("/vehicles/repair-orders");
+    expect(intake.searchParams.get("intakeSource")).toBe(source);
+    expect(intake.searchParams.get("returnTo")).toBe(classicUrl.searchParams.get("returnTo"));
+  }
+  await page.screenshot({ path: testInfo.outputPath("m2-desktop-search.png") });
+  await intakeMenu.click();
+  await classicLink.click();
+  await expect(page).toHaveURL(url => url.pathname === "/vehicles/repair-workbench" && url.searchParams.get("repairOrderId") === fixture.otherOwner.id);
+  await page.getByRole("link", { name: /Back to TMS Recon/ }).first().click();
+  await expect(cardFor(page, fixture.otherOwner.id)).toBeVisible();
+  await expect(cardFor(page, fixture.target.id)).toHaveCount(0);
+
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  try {
+    const mobile = await context.newPage();
+    await login(mobile, mechanic.email);
+    await prepareIsolatedRepairWorkday(mobile, "/recon-board");
+    await mobile.goto(boardPath({ q: fixture.vehicle.stockNumber! }));
+    await expect(cardFor(mobile, fixture.target.id)).toBeVisible();
+    await expect(cardFor(mobile, fixture.otherOwner.id)).toBeVisible();
+    await expect(cardFor(mobile, fixture.restricted.id)).toHaveCount(0);
+    await mobile.getByRole("link", { name: "My Work", exact: true }).click();
+    await expect(cardFor(mobile, fixture.target.id)).toBeVisible();
+    await expect(cardFor(mobile, fixture.otherOwner.id)).toHaveCount(0);
+    await expect(cardFor(mobile, fixture.restricted.id)).toHaveCount(0);
+    await expect(mobile.getByTestId("recon-total-count")).toHaveText("1");
+    await expect(mobile.getByRole("dialog", { name: "Operating rhythm reminder" })).toBeHidden();
+    await mobile.screenshot({ path: testInfo.outputPath("m2-desktop-my-work.png") });
+
+    const active = cardFor(mobile, fixture.target.id);
+    const initial = await prisma.shopReconLifecycle.findUniqueOrThrow({ where: { id: fixture.lifecycle.id } });
+    expect(initial.stage).toBe("DIAGNOSIS");
+    await expect(active).toContainText("Diagnosis");
+    const forbiddenDrop = mobile.locator('[aria-label^="Customer Repair"][aria-label$="Done"]');
+    await active.dragTo(forbiddenDrop);
+    const refusal = mobile.getByTestId("recon-board").getByRole("alert");
+    await expect(refusal).toContainText("Move refused");
+    await expect(refusal.getByRole("link", { name: "Open resolution" })).toBeVisible();
+    await expect(active).toContainText("Diagnosis");
+    const endpoint = `/api/recon-board/${fixture.target.id}/transition`;
+    const refused = await mobile.request.post(endpoint, { data: {
+      expectedVersion: initial.version, fromStage: initial.stage, toStage: "VEHICLE_HANDOVER_SHOP_EXIT", toColumn: "DONE",
+      idempotencyKey: randomUUID(), reason: "Synthetic invalid stage skip", returnTo: boardPath({ q: fixture.vehicle.stockNumber!, mine: "1" }),
+    } });
+    expect(refused.status()).toBe(400);
+    expect(await refused.text()).toMatch(/stage|step|transition|move/i);
+    const stale = await mobile.request.post(endpoint, { data: {
+      expectedVersion: initial.version - 1, fromStage: initial.stage, toStage: "FINDINGS_REPAIR_PLAN", toColumn: "APPROVAL",
+      idempotencyKey: randomUUID(), reason: "Synthetic stale version attempt",
+    } });
+    expect(stale.status()).toBe(409);
+    const inaccessible = await mobile.request.post(`/api/recon-board/${fixture.restricted.id}/transition`, { data: {
+      expectedVersion: 1, fromStage: "INSPECTION_CONCERN_VERIFICATION", toStage: "DIAGNOSIS", toColumn: "CHECK_IN",
+      idempotencyKey: randomUUID(), reason: "Synthetic denied-store mutation",
+    } });
+    expect([403, 404]).toContain(inaccessible.status());
+    expect(await prisma.shopReconLifecycle.findUnique({ where: { repairOrderId: fixture.restricted.id } })).toBeNull();
+    const missingEvidence = await mobile.request.post(`/api/recon-board/${fixture.otherOwner.id}/transition`, { data: {
+      expectedVersion: 1, fromStage: "INSPECTION_CONCERN_VERIFICATION", toStage: "DIAGNOSIS", toColumn: "CHECK_IN",
+      idempotencyKey: randomUUID(), reason: "Synthetic absent draft refusal",
+    } });
+    expect(missingEvidence.status()).toBe(409);
+    expect(await prisma.shopReconLifecycle.findUnique({ where: { repairOrderId: fixture.otherOwner.id } })).toBeNull();
+    expect(await prisma.shopReconLifecycle.findUniqueOrThrow({ where: { id: fixture.lifecycle.id } })).toEqual(initial);
+    expect(await prisma.shopReconLifecycleEvent.count({ where: { lifecycleId: fixture.lifecycle.id, eventType: "STAGE_COMPLETED" } })).toBe(0);
+    // Canonical action contract/body is captured directly from the UI request.
+    await mobile.setViewportSize({ width: 390, height: 844 });
+    await active.scrollIntoViewIfNeeded();
+    await mobile.screenshot({ path: testInfo.outputPath("m2-mobile-my-work.png") });
+    const advance = active.getByRole("button", { name: "Advance current step", exact: true });
+    await advance.focus();
+    await advance.press("Enter");
+    await mobile.getByLabel("Transition reason").fill("Synthetic M2 verified diagnosis completion");
+    await mobile.getByRole("form", { name: "Confirm repair stage transition" }).scrollIntoViewIfNeeded();
+    await mobile.screenshot({ path: testInfo.outputPath("m2-mobile-advance.png") });
+    const command = mobile.waitForResponse(response => response.request().method() === "POST" && response.url().includes("/api/") && response.url().includes("recon"));
+    await mobile.getByRole("button", { name: "Confirm advance", exact: true }).click();
+    const response = await command;
+    expect(response.ok(), await response.text()).toBe(true);
+    const body = response.request().postDataJSON();
+    expect(new URL(response.url()).pathname).toBe(endpoint);
+    await expect(active).toContainText("Findings & Repair Plan");
+    await active.scrollIntoViewIfNeeded();
+    await mobile.screenshot({ path: testInfo.outputPath("m2-mobile-transition-completed.png") });
+    const changed = await prisma.shopReconLifecycle.findUniqueOrThrow({ where: { id: fixture.lifecycle.id } });
+    expect(changed.stage).toBe("FINDINGS_REPAIR_PLAN");
+    expect(changed.version).toBe(initial.version + 1);
+    const events = await prisma.shopReconLifecycleEvent.findMany({ where: { lifecycleId: fixture.lifecycle.id, eventType: "STAGE_COMPLETED" } });
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ actorUserId: mechanic.id, fromStage: "DIAGNOSIS", toStage: "FINDINGS_REPAIR_PLAN" });
+    expect(events[0].reason).toContain("TMS Recon: Synthetic M2 verified diagnosis completion");
+    // An exact replay cannot create a second canonical event.
+    const replay = await mobile.request.post(endpoint, { data: body });
+    expect(replay.ok(), await replay.text()).toBe(true);
+    expect(await replay.json()).toMatchObject({ ok: true, duplicate: true, version: changed.version });
+    expect(await prisma.shopReconLifecycleEvent.count({ where: { lifecycleId: fixture.lifecycle.id, eventType: "STAGE_COMPLETED" } })).toBe(1);
+    expect(await prisma.shopReconLifecycle.findUniqueOrThrow({ where: { id: fixture.lifecycle.id } })).toEqual(changed);
+  } finally { await context.close(); }
+});
+
+test("M2 OFF flag prevents the new command even for a valid authorized synthetic lifecycle", async ({ page }) => {
+  test.skip(mode !== "OFF", "Requires independent OFF launch.");
+  assertIsolation();
+  const manager = await prisma.user.findUniqueOrThrow({ where: { email: "morgan.manager@local.test" } });
+  const mechanic = await prisma.user.findUniqueOrThrow({ where: { email: "casey.mechanic@local.test" } });
+  const fixture = await seedScope(manager.id, mechanic.id);
+  await login(page, mechanic.email);
+  const initial = await prisma.shopReconLifecycle.findUniqueOrThrow({ where: { id: fixture.lifecycle.id } });
+  const result = await page.request.post(`/api/recon-board/${fixture.target.id}/transition`, { data: {
+    expectedVersion: initial.version, fromStage: initial.stage, toStage: "FINDINGS_REPAIR_PLAN", toColumn: "APPROVAL",
+    idempotencyKey: randomUUID(), reason: "Synthetic OFF mutation refusal",
+  } });
+  expect(result.status()).toBe(403);
+  expect(await prisma.shopReconLifecycle.findUniqueOrThrow({ where: { id: fixture.lifecycle.id } })).toEqual(initial);
+  expect(await prisma.shopReconLifecycleEvent.count({ where: { lifecycleId: initial.id, eventType: "STAGE_COMPLETED" } })).toBe(0);
+});

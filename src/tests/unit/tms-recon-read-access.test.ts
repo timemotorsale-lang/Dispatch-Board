@@ -2,13 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import type { VehicleCapabilityGrantRecord } from "@/server/enterprise-command/vehicle-capabilities";
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
-const {listCapabilityGrants, locations, orders}=vi.hoisted(()=>({listCapabilityGrants:vi.fn(),locations:vi.fn(),orders:vi.fn()}));
+const {listCapabilityGrants, listFeatureFlags, locations, orders}=vi.hoisted(()=>({listCapabilityGrants:vi.fn(),listFeatureFlags:vi.fn(),locations:vi.fn(),orders:vi.fn()}));
 vi.mock("@/server/db/client",()=>({prisma:{location:{findMany:locations},repairOrder:{findMany:orders}}}));
-vi.mock("@/server/enterprise-command/repository",()=>({createEnterpriseCommandRepository:()=>({listCapabilityGrants})}));
-import { canReadTmsReconBoard, getTmsReconBoard, canViewReconEstimate } from "@/server/tms-recon/read-service";
+vi.mock("@/server/enterprise-command/repository",()=>({createEnterpriseCommandRepository:()=>({listCapabilityGrants,listFeatureFlags})}));
+import { canReadTmsReconBoard, getTmsReconBoard, canViewReconEstimate, hasConstrainedReconGrant } from "@/server/tms-recon/read-service";
 const actor: AuthenticatedUser={id:"employee",name:"Employee",email:"test@example.invalid",isActive:true,roles:["Mechanic"],duties:{direct:[],roleDefaults:[],all:[]}};
 const grant=(locationId:string,effect:"ALLOW"|"DENY"):VehicleCapabilityGrantRecord=>({locationId,effect,capability:"REPAIR_ORDER_VIEW",validFrom:new Date("2000-01-01"),validTo:null});
-beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("TMS_RECON_BOARD","LIVE");listCapabilityGrants.mockResolvedValue([]);locations.mockResolvedValue([{id:"one"},{id:"two"}]);orders.mockResolvedValue([]);});
+beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("TMS_RECON_BOARD","LIVE");listCapabilityGrants.mockResolvedValue([]);listFeatureFlags.mockResolvedValue([]);locations.mockResolvedValue([{id:"one"},{id:"two"}]);orders.mockResolvedValue([]);});
 afterEach(()=>vi.unstubAllEnvs());
 describe("TMS Recon read access",()=>{
   it("keeps feature off by default and does not query the database",async()=>{
@@ -63,6 +63,22 @@ describe("TMS Recon read access",()=>{
     expect(canViewReconEstimate(actor,[billing],big,new Date())).toBe(false);
     expect(canViewReconEstimate(actor,[billing],{...small,ownerUser:{id:"other",name:"Other"}},new Date())).toBe(false);
     expect(canViewReconEstimate(actor,[],small,new Date())).toBe(false);
+  });
+  it("only advertises create when both canonical manage authority and rollout allow it; TV ignores search and writes",async()=>{
+    const gm={...actor,roles:["General Manager"]};
+    expect((await getTmsReconBoard(gm)).canCreate).toBe(false);
+    listFeatureFlags.mockResolvedValue(["VEHICLE_OPERATIONS_MASTER","SHOP_OPERATIONS"].map(code=>({code,locationId:null,mode:"LIVE",targetAt:null,rolloutPercent:100,allowedUserIds:[]})));
+    expect((await getTmsReconBoard(gm)).canCreate).toBe(true);
+    expect((await getTmsReconBoard(actor)).canCreate).toBe(false);
+    const constrained={...grant("one","DENY"),capability:"REPAIR_ORDER_MANAGE",constraints:{ownResourcesOnly:true}};
+    expect(hasConstrainedReconGrant([constrained],"REPAIR_ORDER_MANAGE","one",new Date())).toBe(true);
+    expect(hasConstrainedReconGrant([constrained],"REPAIR_ORDER_MANAGE","two",new Date())).toBe(false);
+    listCapabilityGrants.mockResolvedValue([constrained,{...constrained,locationId:"two"}]);
+    expect((await getTmsReconBoard(gm)).canCreate).toBe(false);
+    listFeatureFlags.mockClear();
+    const tv=await getTmsReconBoard(gm,{tv:true,q:"Private name",mine:true});
+    expect(tv.query).toEqual({});expect(tv.canCreate).toBe(false);expect(listFeatureFlags).not.toHaveBeenCalled();
+    expect(orders).toHaveBeenLastCalledWith(expect.objectContaining({select:expect.objectContaining({customer:false})}));
   });
   it("rejects unauthorized or inactive readers without opening repair records",async()=>{
     const other={...actor,roles:[]};
