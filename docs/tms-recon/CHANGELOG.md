@@ -88,3 +88,7 @@ Created independent feature checkout, inventoried canonical lifecycle and read a
 - Add exact destination-confirmed customer publisher, durable attempt claims, safe throttle retry and early callback handling; fixed transactional templates and manual canonical delivery evidence preserved.
 - Add independently gated opted-in morning staff email and synthetic staff repeat-QC escalation policy. No actual external delivery.
 - Expand historical performance cohort coverage and exact drilldowns; add native Ubuntu disposable Recon CI matrix.
+
+### 2026-12-26 - Repair execution rollout recovery
+- Show location-specific rollout restrictions before dispatching labor requests, disable unavailable actions, provide authorized recovery link and recheck. Preserve backend authorization and repair progress.
+- Restore only the affected synthetic local location and add targeted browser and unit regression coverage.

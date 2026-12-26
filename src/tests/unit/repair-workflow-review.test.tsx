@@ -266,3 +266,16 @@ it("returns a revised estimate with earlier QC work to authorization, then relea
   expect(currentRepairWorkflowStep(approved)).toBe("parts");
   expect(currentRepairWorkflowStep({ ...approved, repairJobs: [{ status: "QC_PASSED", authorizationId: "new", authorizedLineKey: "labor" }] })).toBe("qc");
 });
+
+it("shows the exact repair rollout blocker and disables submission without giving staff settings authority", () => {
+  const job = {id:"repair-job",jobNumber:"J001",description:"Synthetic repair",status:"DISPATCHED",dispatches:[{technicianUserId:"tech",status:"ACTIVE"}],laborClocks:[]};
+  const reason = "Vehicle operations are paused or not configured. Ask a rollout administrator to enable the vehicle operations master setting in Settings > Vehicle Operations.";
+  const render = (allowed:boolean,canManageRollout:boolean) => renderToStaticMarkup(<RepairExecutionTool repairOrderId="ro" jobs={[job]} actorId="tech" manager={false} mutationAvailability={{allowed,reason:allowed?null:reason,canManageRollout}}/>);
+  const staff=render(false,false);
+  expect(staff).toContain("Repair changes unavailable");
+  expect(staff).toContain(reason.replace(">", "&gt;"));
+  expect(staff).toMatch(/<button disabled="" type="submit">Start repair/);
+  expect(staff).not.toContain("Review Vehicle Operations settings");
+  expect(render(false,true)).toContain("Review Vehicle Operations settings");
+  expect(render(true,false)).toMatch(/<button type="submit">Start repair/);
+});

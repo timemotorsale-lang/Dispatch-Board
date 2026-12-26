@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { RepairProcedureEvidenceFields } from "@/features/technician/repair-procedure-evidence-fields";
 import { repairProcedureEvidenceRequirements } from "@/lib/repair-procedure-evidence";
 import { useContext, useEffect, useRef, useState, type FormEvent } from "react";
@@ -16,7 +17,7 @@ const actions = {
   FINDING: "Report finding to advisor",
 };
 
-export function RepairExecutionTool({ repairOrderId, jobs, actorId, manager, initialJobId, openProgress, initialQuickAction, quickRequested = false, orderLocationId, recoveryHref }: {
+export function RepairExecutionTool({ repairOrderId, jobs, actorId, manager, initialJobId, openProgress, initialQuickAction, quickRequested = false, orderLocationId, recoveryHref, mutationAvailability }: {
   repairOrderId: string;
   jobs: TechnicianExecutionJob[];
   actorId: string;
@@ -27,7 +28,10 @@ export function RepairExecutionTool({ repairOrderId, jobs, actorId, manager, ini
   quickRequested?: boolean;
   orderLocationId?: string | null;
   recoveryHref?: string;
+  mutationAvailability?: { allowed: boolean; reason: string | null; canManageRollout: boolean };
 }) {
+  const router = useRouter();
+  const rolloutBlocked = mutationAvailability?.allowed === false;
   const [selected, setSelected] = useState(jobs.find(job => job.id === initialJobId)?.id ?? jobs.find(job => ["DISPATCHED", "IN_PROGRESS", "PAUSED"].includes(job.status))?.id);
   const [chosenAction, setChosenAction] = useState<RepairAction | null>(initialQuickAction ?? (openProgress ? "PROGRESS" : null));
   const [quickDone,setQuickDone]=useState(false);
@@ -70,7 +74,7 @@ export function RepairExecutionTool({ repairOrderId, jobs, actorId, manager, ini
 
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (saving.current || refreshingLabor || !job || !technician || !eventType) return;
+    if (rolloutBlocked || saving.current || refreshingLabor || !job || !technician || !eventType) return;
     if (eventType === "FINISH" && (!notes.trim() || !verification.trim())) {
       setNotice("Enter the work completed and verification performed.");
       setFailed(true);
@@ -139,7 +143,11 @@ export function RepairExecutionTool({ repairOrderId, jobs, actorId, manager, ini
       notifyRepairReviewSaved(repairOrderId, nextStep);
     } catch (error) {
       setFailed(true);
-      setNotice(error instanceof Error ? error.message : "Request interrupted. Retry unchanged to recover the saved action.");
+      const message = error instanceof Error ? error.message : "Request interrupted. Retry unchanged to recover the saved action.";
+      if (/Shop Operations mutations are not enabled/.test(message)) {
+        setNotice("Repair changes are paused at this location. Recheck repair access after a rollout administrator reviews the Vehicle Operations settings. Your entry is retained.");
+        router.refresh();
+      } else setNotice(message);
     } finally {
       saving.current = false;
       setBusy(false);
@@ -153,6 +161,11 @@ export function RepairExecutionTool({ repairOrderId, jobs, actorId, manager, ini
       <p><strong>Technician instructions</strong><br />{job.plannedCorrection || job.description}</p>
       <p role="status">{job.status.replaceAll("_", " ").toLowerCase()} · {job.laborClocks.reduce((total, item) => total + item.accumulatedMinutes, 0)} minutes recorded</p>
       {job.executionBlockerReason && <p>{job.executionBlockerReason}</p>}
+      {rolloutBlocked && <aside aria-label="Repair changes unavailable">
+        <p role="status"><strong>Repair changes unavailable.</strong> {mutationAvailability.reason} Saved repair details remain available.</p>
+        {mutationAvailability.canManageRollout && <Link href="/settings/vehicle-operations" target="_blank" rel="noopener noreferrer">Review Vehicle Operations settings (opens in a new tab)</Link>}
+        <button type="button" disabled={busy} onClick={() => router.refresh()}>Recheck repair access</button>
+      </aside>}
       {job.status === "QC_PASSED" ? <Link href={repairReviewHref(repairOrderId, "handoff")}>Continue to closeout</Link>
         : state.complete ? <Link href={repairReviewHref(repairOrderId, "qc")}>Open Quality Check</Link>
         : state.waitingForParts ? <p>Reserve the required parts for this job before assigning it. <Link href={repairReviewHref(repairOrderId, "parts")}>Open parts for this repair</Link></p>
@@ -177,6 +190,6 @@ export function RepairExecutionTool({ repairOrderId, jobs, actorId, manager, ini
       <details><summary>Add supporting references (optional)</summary><label>References, one per line<textarea rows={2} value={evidence} onChange={event => setEvidence(event.target.value)} /></label></details>
     </>}
     {notice && <p role={failed ? "alert" : "status"}>{notice}{refreshingLabor && <> <button type="button" onClick={() => notifyRepairReviewSaved(repairOrderId, "repair")}>Refresh repair status</button></>}</p>}
-    {eventType && <button disabled={busy || refreshingLabor} type="submit">{busy ? "Saving…" : refreshingLabor ? "Refreshing repair…" : actions[eventType]}</button>}
+    {eventType && <button disabled={rolloutBlocked || busy || refreshingLabor} type="submit">{busy ? "Saving…" : refreshingLabor ? "Refreshing repair…" : actions[eventType]}</button>}
   </form>;
 }

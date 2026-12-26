@@ -147,3 +147,8 @@ For each checkpoint record milestone, date, exact commit, files changed, test co
 - Customer publisher, scoped destination confirmation, durable claims, independent adapter gates, one confirmed-throttle retry and early signed-status retry implemented. No actual delivery or production configuration. Staff email morning summary implemented with separate controlled canary; urgent staff SMS remains fail closed pending verified enrollment and distinct provider integration.
 - M5 broader historical reporting: exact 51 prior closures and three current closures, independent cohort drilldown, exclusions and mobile view verified on synthetic records.
 - Native Ubuntu isolated integration matrix added for domain and four browser suites. Native execution requires draft PR; not a local pass. Management release approval and external canary still pending.
+
+### 2026-12-26 - Repair execution rollout recovery (review pending)
+- The reported synthetic RO belonged to a separate location without the master and Shop Operations rollout overrides. The server correctly refused labor mutations; the shared workbench did not explain the restriction before submission.
+- Activated only the affected synthetic review location through the authorized settings API. Organization-wide flags remain OFF; the original jobs remain DISPATCHED, with no labor started. Added location-aware preflight, clear read-only status, authorized settings access and recheck without bypassing mutation guards.
+- Ready for owner walkthrough on the isolated preview. No commit, production activation, or external communication. Native Linux CI and real communications canary remain separate release gates.

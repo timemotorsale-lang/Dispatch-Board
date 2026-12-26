@@ -13,6 +13,9 @@ test("manager configures compact internal alerts, expands evidence and acknowled
   const manager=await prisma.user.findUniqueOrThrow({where:{email:"morgan.manager@local.test"}}),role=await prisma.role.findUniqueOrThrow({where:{name:"Mechanic"}});
   const tag="M4-ALERT-VISUAL-"+randomUUID().slice(0,8),organizationId=location.organizationId;
   const site=await prisma.location.create({data:{...location,id:tag,code:tag,name:"ZZ Synthetic Alert Preferences "+tag}});
+  // Explicit location opt-in for this actionable synthetic fixture. This avoids
+  // relying on global defaults or modifying any other store's rollout settings.
+  await prisma.vehicleOperationsFeatureFlag.createMany({data:["VEHICLE_OPERATIONS_MASTER","SHOP_OPERATIONS"].map(code=>({organizationId,locationId:site.id,code,mode:"OFF" as const,rolloutPercent:0,allowedUserIds:[]}))});
   const tech=await prisma.user.create({data:{name:"Synthetic alert visual technician",email:tag.toLowerCase()+"@local.test",passwordHash:manager.passwordHash,userRoles:{create:{roleId:role.id}}}});
   const scope={organizationId,locationId:site.id},arrivedAt=new Date("2026-12-23T15:00:00Z"),observeAt=new Date("2026-12-23T16:00:00Z"),targetAt=new Date("2026-12-29T21:00:00Z");
   const customer=await prisma.customer.create({data:{organizationId,customerNumber:tag,displayName:"Synthetic internal alert customer"}});
@@ -53,4 +56,36 @@ test("manager configures compact internal alerts, expands evidence and acknowled
   await page.screenshot({path:test.info().outputPath("grouped-alert-mobile.png")});
   const acked=page.waitForResponse(r=>r.url().includes("/api/recon-board/alerts/")&&r.request().method()==="POST");await group.getByRole("button",{name:"Acknowledge"}).first().click();expect((await acked).ok()).toBe(true);
   await expect(group).toHaveCount(0);await expect(page.locator("article").filter({hasText:tag}).getByRole("button",{name:"Acknowledge"})).toHaveCount(1);
+
+  const globalBefore=await prisma.vehicleOperationsFeatureFlag.findMany({where:{organizationId,locationId:null,code:{in:["VEHICLE_OPERATIONS_MASTER","SHOP_OPERATIONS"]}},orderBy:{code:"asc"}});
+  const currentJob=await prisma.repairJob.findFirstOrThrow({where:{repairOrderId:order.id,jobNumber:tag+"-1"}});
+  await page.goto(`/vehicles/repair-workbench?repairOrderId=${order.id}&step=repair&repairJobId=${currentJob.id}`);
+  await expect(page.getByRole("complementary",{name:"Repair changes unavailable"})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Start repair",exact:true})).toBeDisabled();
+  const endpoint=`/api/repair-jobs/${currentJob.id}/labor`;
+  const body={eventType:"START",technicianUserId:tech.id,occurredAt:new Date().toISOString(),idempotencyKey:randomUUID(),evidence:[],reason:"Synthetic rollout denial check"};
+  const rejected=await page.request.post(endpoint,{data:body});
+  expect(rejected.status()).toBe(400);expect(await rejected.text()).toContain("MASTER_DISABLED");
+  expect(await prisma.repairJob.findUniqueOrThrow({where:{id:currentJob.id}})).toMatchObject({status:"DISPATCHED"});
+  expect(await prisma.repairJobLaborEvent.count({where:{repairJobId:currentJob.id}})).toBe(0);
+  for(const code of ["VEHICLE_OPERATIONS_MASTER","SHOP_OPERATIONS"]){
+    const enabled=await page.request.patch("/api/settings/vehicle-operations",{data:{code,locationId:site.id,mode:"GENERAL",rolloutPercent:100,allowedUserIds:[],expectedVersion:1,reason:"Synthetic repair rollout recovery test"}});
+    expect(enabled.ok(),await enabled.text()).toBe(true);
+  }
+  await page.getByRole("button",{name:"Recheck repair access"}).click();
+  await expect(page.getByRole("button",{name:"Start repair",exact:true})).toBeEnabled();
+  const started=page.waitForResponse(r=>r.url().endsWith(endpoint)&&r.request().method()==="POST");
+  await page.getByRole("button",{name:"Start repair",exact:true}).click();const accepted=await started;expect(accepted.ok(),await accepted.text()).toBe(true);
+  await expect(page.getByText(/Repair is in progress/)).toBeVisible();
+  await page.reload();await expect(page.getByText(/in progress ·/i)).toBeVisible();
+  expect(await prisma.repairJob.findUniqueOrThrow({where:{id:currentJob.id}})).toMatchObject({status:"IN_PROGRESS"});
+  const next=await prisma.repairJob.findFirstOrThrow({where:{repairOrderId:order.id,jobNumber:tag+"-2"}});
+  expect(next.status).toBe("DISPATCHED");
+  expect(await prisma.repairJobLaborClock.findMany({where:{repairJobId:currentJob.id}})).toEqual([expect.objectContaining({state:"RUNNING",technicianUserId:tech.id})]);
+  const retry=await page.request.post(endpoint,{data:accepted.request().postDataJSON()});expect(retry.ok(),await retry.text()).toBe(true);
+  expect(await retry.json()).toMatchObject({duplicate:true});
+  expect(await prisma.repairJobLaborEvent.count({where:{repairJobId:currentJob.id,eventType:"START"}})).toBe(1);
+  expect(await prisma.repairJobLaborEvent.count({where:{repairJobId:next.id}})).toBe(0);
+  expect(await prisma.vehicleOperationsFeatureFlag.findMany({where:{organizationId,locationId:null,code:{in:["VEHICLE_OPERATIONS_MASTER","SHOP_OPERATIONS"]}},orderBy:{code:"asc"}})).toEqual(globalBefore);
+  await prisma.$disconnect();
 });
