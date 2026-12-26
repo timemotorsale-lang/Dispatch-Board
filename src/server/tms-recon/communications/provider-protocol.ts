@@ -1,6 +1,6 @@
 import type {ProviderResult} from "./domain";
 
-/** Provider transport protocol boundary. Callers must supply a transport; the app deliberately has no live publisher wired. */
+/** Provider transport protocol boundary. Callers must supply a transport; the durable publisher owns authorization and claim state. */
 export type ReconTransport = (url:string, init:RequestInit)=>Promise<Response>;
 type SmsRequest={accountSid:string;authToken:string;from:string;to:string;body:string;statusCallback:string};
 type EmailRequest={apiKey:string;from:string;to:string;subject:string;text:string;eventKey:string};

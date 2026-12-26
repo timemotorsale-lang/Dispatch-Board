@@ -274,3 +274,84 @@ jobs:
         run: |
           free -h
           /usr/bin/time -v npm run build
+
+  recon-integration:
+    name: TMS Recon — ${{ matrix.suite }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        suite: [domain, browser-interactions, browser-journeys, browser-analytics, browser-off]
+    services:
+      postgres:
+        image: postgres:17-bookworm
+        env:
+          POSTGRES_DB: tms_recon_test
+          POSTGRES_USER: recon_ci
+          POSTGRES_PASSWORD: recon_ci_fixture
+        ports:
+          - 55617:5432
+        options: >-
+          --health-cmd "pg_isready -U recon_ci -d tms_recon_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+      NEXT_TELEMETRY_DISABLED: "1"
+      AUTH_EMAIL_PROVIDER: console
+      AUTH_PUBLIC_BASE_URL: http://127.0.0.1:55619
+      NEXT_PUBLIC_APP_URL: http://127.0.0.1:55619
+      CRON_SECRET: synthetic-recon-ci-not-production
+      TMS_RECON_SMS_SENDING: "OFF"
+      TMS_RECON_EMAIL_SENDING: "OFF"
+      TMS_RECON_SMS_CALLBACKS: "OFF"
+      TMS_RECON_EMAIL_CALLBACKS: "OFF"
+      TMS_RECON_SMS_ROUTING_VERIFIED: "NO"
+      TMS_RECON_EMAIL_ROUTING_VERIFIED: "NO"
+      TMS_RECON_SMS_PUBLISH_MODE: "OFF"
+      TMS_RECON_EMAIL_PUBLISH_MODE: "OFF"
+      TMS_RECON_SMS_LIVE_RELEASE_APPROVED: "NO"
+      TMS_RECON_EMAIL_LIVE_RELEASE_APPROVED: "NO"
+      TMS_RECON_STAFF_SUMMARY_EMAIL_LIVE_RELEASE_APPROVED: "NO"
+      TMS_RECON_STAFF_SUMMARY_EMAIL_MODE: "OFF"
+      TMS_RECON_STAFF_SUMMARY_EMAIL_ROUTING_VERIFIED: "NO"
+      COLLECTIONS_MODULE: "OFF"
+      COLLECTIONS_SMS_SENDING: "OFF"
+      COLLECTIONS_EMAIL_SENDING: "OFF"
+      NHTSA_PUBLIC_CATALOG_READ_ONLY: "1"
+      TZ: America/Chicago
+      PLAYWRIGHT_BROWSER_CHANNEL: bundled
+
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npm run db:generate
+        env:
+          DATABASE_URL: postgresql://recon_ci:recon_ci_fixture@127.0.0.1:55617/tms_recon_test?schema=dispatch_board_e2e_tms_recon_m3fresh
+      - if: matrix.suite != 'domain'
+        run: npx playwright install --with-deps chromium
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/recon-chromium
+      # Only installation above can access the internet. Tests, migrations, seed,
+      # dev server and Chromium run as a dedicated outbound-denied process group.
+      - name: Verify disposable Recon workflows
+        run: bash scripts/run-tms-recon-ci.sh "${{ matrix.suite }}"
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/recon-chromium
+          RECON_CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.suite != 'domain'
+        with:
+          name: recon-${{ matrix.suite }}-${{ github.sha }}
+          path: test-results/
+          if-no-files-found: warn

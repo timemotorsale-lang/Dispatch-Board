@@ -30,8 +30,13 @@ export function recipientEvidence(channel: ReconChannel, recipient: string, key:
   if (key.length < 32) throw new Error("Recon communication contact fingerprint key is not configured.");
   return { recipientHash: createHmac("sha256", key).update(`${channel}:${recipient}`).digest("hex"), recipientMasked: maskDestination(recipient) };
 }
+// Separate purpose and scope from the stored recipient fingerprint.
+export function reconRecipientConfirmation(scope:{organizationId:string;locationId:string;repairOrderId:string;customerId:string},channel:ReconChannel,recipient:string,key:string){
+  if(key.length<32)throw new Error("Recon communication contact fingerprint key is not configured.");
+  return createHmac("sha256",key).update(JSON.stringify(["recon-live-confirm-v1",scope.organizationId,scope.locationId,scope.repairOrderId,scope.customerId,channel,recipient])).digest("hex");
+}
 export type Consent = { status: string; effectiveFrom: Date; effectiveTo: Date | null; quietStartLocal: string | null; quietEndLocal: string | null; timezone: string };
-export function evaluateReconDelivery(input: { mode: ReconSendingMode; recipient: string | null; sameVerifiedRecipient: boolean; currentEvent: boolean; consent: Consent | null; stopped: boolean; priorProgressToday: boolean; kind: ReconEventKind; now: Date; calendar?: OperationalCalendar }) {
+export function evaluateReconDelivery(input: { mode: ReconSendingMode; recipient: string | null; sameVerifiedRecipient: boolean; currentEvent: boolean; consent: Consent | null; stopped: boolean; priorProgressToday: boolean; kind: ReconEventKind; now: Date; calendar?: OperationalCalendar; liveProviderVerified?: boolean }) {
   const result = (state: "BLOCKED" | "HELD" | "ELIGIBLE", reason: string) => ({ state, reason });
   if (input.mode === "OFF") return result("BLOCKED", "Channel is OFF.");
   if (!input.currentEvent) return result("BLOCKED", "The exact event or estimate revision is no longer current.");
@@ -46,7 +51,7 @@ export function evaluateReconDelivery(input: { mode: ReconSendingMode; recipient
   const calendar = input.calendar ?? createOperationalCalendar();
   if (!calendar.intervals(input.now, new Date(+input.now + 1)).length) return result("HELD", "Outside store business hours.");
   if (input.kind === "SERVICE_PROGRESS" && input.priorProgressToday) return result("HELD", "Routine progress is limited to one per business day.");
-  if (input.mode === "LIVE") return result("BLOCKED", externalReleaseBlocker);
+  if (input.mode === "LIVE") return input.liveProviderVerified === true ? result("ELIGIBLE", "Verified provider claim may be prepared.") : result("BLOCKED", externalReleaseBlocker);
   return result("ELIGIBLE", "Simulation only; no provider call or actual delivery.");
 }
 export function inboundKeyword(body: string): "STOP" | "START" | "HELP" | null {

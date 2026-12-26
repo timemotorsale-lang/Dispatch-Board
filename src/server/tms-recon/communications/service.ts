@@ -1,15 +1,19 @@
 import {createHash} from "node:crypto";
+import { maskDestination } from "@/server/customer-lifecycle/domain";
 import { Prisma } from "@prisma/client";
-import type { AuthenticatedUser } from "@/server/auth/store";
+import { createPrismaAuthStore, type AuthenticatedUser } from "@/server/auth/store";
 import { prisma } from "@/server/db/client";
 import { evaluateVehicleCapability, type VehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
 import { getTmsReconReadScope, hasConstrainedReconGrant } from "../read-service";
 import { createOperationalCalendar } from "../operations-intelligence";
 import { normalizeReconSettings } from "../settings";
-import { callbackTransition, evaluateReconDelivery, externalReleaseBlocker, inboundKeyword, matchInboundOrders, normalizeRecipient, recipientEvidence, reconChannels, reconEventKinds, reconSendingMode, type ReconChannel, type ReconEventKind } from "./domain";
+import { callbackTransition, evaluateReconDelivery, externalReleaseBlocker, inboundKeyword, matchInboundOrders, normalizeRecipient, recipientEvidence, reconRecipientConfirmation, reconChannels, reconEventKinds, reconSendingMode, type ReconChannel, type ReconEventKind } from "./domain";
 import type { ReconSmsBinding } from "./webhook";
 import type { ReconEmailBinding, ReconEmailStatusEvent } from "./email-webhook";
 import { prepareReconEstimateApprovalUrl } from "./approval-link";
+import { attemptBoundReconProvider, reconLivePublishReadiness, type ReconProviderClaim } from "./provider-adapter";
+import type { ReconTransport } from "./provider-protocol";
+import { providerAttemptResult } from "./domain";
 
 type Scope = Awaited<ReturnType<typeof getTmsReconReadScope>>;
 function allowed(scope: Scope, capability: VehicleCapability, locationId: string, now: Date) {
@@ -39,7 +43,7 @@ async function availableEvents(db: Prisma.TransactionClient, order: Order, scope
   if (order.closedAt || order.operatingState === "CLOSED" || order.stage === "CLOSED" || order.stage === "CANCELLED" || !order.customer || !order.customerId || order.customer.archivedAt || order.customer.mergedIntoCustomerId || order.customer.status !== "ACTIVE") return [];
   const events: { kind: ReconEventKind; id: string; label: string }[] = [];
   const estimate = order.estimateVersions[0], revision = estimate?.version;
-  // Only an exact current, undecided, expiring canonical approval request. No raw link can be recovered from its hash; simulation only.
+  // Only an exact current, undecided, expiring canonical approval request. No raw link can be recovered from its hash.
   if (includeApproval && estimate && estimate.status === "PRESENTED" && estimate.expiresAt > now && (!estimate.authorizations[0] || ["DEFERRED", "EXPIRED", "REVOKED"].includes(estimate.authorizations[0].disposition))) {
     const request = await db.customerEstimateApprovalRequest.findFirst({where:{organizationId:scope.organizationId,repairOrderId:order.id,customerId:order.customerId,estimateVersionId:estimate.id,estimateVersionNumber:revision,channel,status:"PENDING",expiresAt:{gt:now},deliveredAt:null},orderBy:[{createdAt:"desc"},{id:"desc"}],select:{id:true,tokenHashSha256:true}});
     const grant=request?await db.vehiclePortalGrant.findFirst({where:{organizationId:scope.organizationId,subjectType:"CUSTOMER",customerId:order.customerId,vehicleId:order.vehicleId,tokenHashSha256:request.tokenHashSha256,status:"ACTIVE",expiresAt:{gt:now}},select:{scopes:true}}):null;
@@ -65,11 +69,11 @@ function parse(value: unknown) {
   if (typeof data.repairOrderId !== "string" || !data.repairOrderId || data.repairOrderId.length>100 || typeof data.eventId!=="string" || !data.eventId || data.eventId.length>100 || !reconChannels.includes(data.channel as ReconChannel) || !reconEventKinds.includes(data.kind as ReconEventKind)) throw new Error("Exact repair order, event, kind and channel are required.");
   return {repairOrderId:data.repairOrderId,eventId:data.eventId,kind:data.kind as ReconEventKind,channel:data.channel as ReconChannel};
 }
-function publicHistory<T extends { id:string;channel:string;eventKind:string;state:string;stateReason:string;mode:string;recipientMasked:string;createdAt:Date;attemptedAt:Date|null;deliveredAt:Date|null }>(row:T) {
-  return {id:row.id,channel:row.channel,eventKind:row.eventKind,state:row.state,stateReason:row.stateReason,mode:row.mode,recipientMasked:row.recipientMasked,createdAt:row.createdAt.toISOString(),attemptedAt:row.attemptedAt?.toISOString()??null,deliveredAt:row.deliveredAt?.toISOString()??null};
+function publicHistory<T extends { id:string;channel:string;eventKind:string;eventId:string;state:string;stateReason:string;mode:string;recipientMasked:string;createdAt:Date;attemptedAt:Date|null;deliveredAt:Date|null;notBeforeAt:Date|null;attempts:number }>(row:T) {
+  return {id:row.id,channel:row.channel,eventKind:row.eventKind,eventId:row.eventId,state:row.state,stateReason:row.stateReason,mode:row.mode,recipientMasked:row.recipientMasked,createdAt:row.createdAt.toISOString(),attemptedAt:row.attemptedAt?.toISOString()??null,deliveredAt:row.deliveredAt?.toISOString()??null,attempts:row.attempts,notBeforeAt:row.notBeforeAt?.toISOString()??null};
 }
 
-async function preflight(tx:Prisma.TransactionClient,order:Order,scope:Scope,input:ReturnType<typeof parse>,existing:{id:string;recipientHash:string}|null,now:Date,hashKey:string,mode:"DRY_RUN"){
+async function preflight(tx:Prisma.TransactionClient,order:Order,scope:Scope,input:ReturnType<typeof parse>,existing:{id:string;recipientHash:string}|null,now:Date,hashKey:string,mode:"DRY_RUN"|"LIVE",liveProviderVerified=false){
     const events=await availableEvents(tx,order,scope,now,input.channel,input.kind==="ESTIMATE_APPROVAL");
     const raw=input.channel==="SMS"?order.customer!.phoneNumber:order.customer!.email;
     const recipient=normalizeRecipient(input.channel,raw);
@@ -85,16 +89,27 @@ async function preflight(tx:Prisma.TransactionClient,order:Order,scope:Scope,inp
     const settings=normalizeReconSettings((await tx.tmsReconSettings.findUnique({where:{organizationId_locationId:{organizationId:scope.organizationId,locationId:order.locationId}},select:{config:true}}))?.config??{});
     const calendar=createOperationalCalendar({timezone:settings.timezone,windows:settings.businessWindows,closedDates:settings.holidays});
     const day=calendar.localDate(now), lower=new Date(+now-36*60*60_000);
-    const prior=await tx.tmsReconCommunication.findMany({where:{organizationId:scope.organizationId,customerId:order.customerId!,eventKind:"SERVICE_PROGRESS",mode:"DRY_RUN",...(existing?{id:{not:existing.id}}:{}),state:{in:["DRY_RUN","SIMULATION_IN_FLIGHT","SIMULATION_RETRY_PENDING","SIMULATION_ACCEPTED","SIMULATION_UNCERTAIN","SIMULATION_FAILED","SIMULATION_BLOCKED","SIMULATION_HELD"]},attemptedAt:{gte:lower}},select:{attemptedAt:true}});
-    const eligibility=evaluateReconDelivery({mode,recipient,sameVerifiedRecipient:validContact&&unchanged,currentEvent:events.some(event=>event.id===input.eventId&&event.kind===input.kind),consent,stopped,priorProgressToday:prior.some(item=>item.attemptedAt&&calendar.localDate(item.attemptedAt)===day),kind:input.kind,now,calendar});
-    return {eligibility,evidence};
+    const prior=await tx.tmsReconCommunication.findMany({where:{organizationId:scope.organizationId,customerId:order.customerId!,eventKind:"SERVICE_PROGRESS",mode,...(existing?{id:{not:existing.id}}:{}),state:{in:mode==="DRY_RUN"?["DRY_RUN","SIMULATION_IN_FLIGHT","SIMULATION_RETRY_PENDING","SIMULATION_ACCEPTED","SIMULATION_UNCERTAIN","SIMULATION_FAILED","SIMULATION_BLOCKED","SIMULATION_HELD"]:["LIVE_IN_FLIGHT","SENT","DELIVERED","UNCERTAIN","FAILED","RETRY_PENDING"]},attemptedAt:{gte:lower}},select:{attemptedAt:true}});
+    const eligibility=evaluateReconDelivery({mode,recipient,sameVerifiedRecipient:validContact&&unchanged,currentEvent:events.some(event=>event.id===input.eventId&&event.kind===input.kind),consent,stopped,priorProgressToday:prior.some(item=>item.attemptedAt&&calendar.localDate(item.attemptedAt)===day),kind:input.kind,now,calendar,liveProviderVerified});
+    return {eligibility,evidence,recipient};
 }
 
 export async function getReconCommunications(actor: AuthenticatedUser|null, repairOrderId: string) {
   const now=new Date(), scope=await getTmsReconReadScope(actor,now);
   const order=await currentOrder(prisma,scope,repairOrderId,now,false);
   const [sms,email,history]=await Promise.all([availableEvents(prisma,order,scope,now,"SMS"),availableEvents(prisma,order,scope,now,"EMAIL"),prisma.tmsReconCommunication.findMany({where:{organizationId:scope.organizationId,locationId:order.locationId,repairOrderId:order.id,customerId:order.customerId??""},orderBy:{createdAt:"desc"},take:100})]);
-  return {repairOrderId:order.id,channels: [{channel:"SMS" as const,mode:reconSendingMode("SMS"),events:sms},{channel:"EMAIL" as const,mode:reconSendingMode("EMAIL"),events:email}],canQueue:allowed(scope,"REPAIR_ORDER_MANAGE",order.locationId,now)&&allowed(scope,"CUSTOMER_LIFECYCLE_MANAGE",order.locationId,now),history:history.map(publicHistory),liveBlocker:externalReleaseBlocker};
+  const canQueue=allowed(scope,"REPAIR_ORDER_MANAGE",order.locationId,now)&&allowed(scope,"CUSTOMER_LIFECYCLE_MANAGE",order.locationId,now);
+  const hashKey=process.env.TMS_RECON_CONTACT_HASH_KEY?.trim()??"";
+  const channels=reconChannels.map(channel=>{
+    const recipient=normalizeRecipient(channel,channel==="SMS"?order.customer?.phoneNumber:order.customer?.email);
+    const canPublish=reconLivePublishReadiness(channel,{organizationId:scope.organizationId,locationId:order.locationId},recipient,process.env);
+    const recipientProof=canQueue&&canPublish&&recipient&&order.customerId&&hashKey.length>=32?reconRecipientConfirmation({organizationId:scope.organizationId,locationId:order.locationId,repairOrderId:order.id,customerId:order.customerId},channel,recipient,hashKey):null;
+    return {channel,mode:reconSendingMode(channel),events:channel==="SMS"?sms:email,
+      recipientMasked:recipient?maskDestination(recipient):"Unverified contact",
+      canPublish,recipientProof,
+      canary:process.env[`TMS_RECON_${channel}_PUBLISH_MODE`]==="CANARY"};
+  });
+  return {repairOrderId:order.id,channels,canQueue,history:history.map(publicHistory),liveBlocker:externalReleaseBlocker};
 }
 export async function queueReconCommunication(actor: AuthenticatedUser|null, value: unknown, dependencies: {now?: Date; env?: NodeJS.ProcessEnv}={}) {
   const input=parse(value),env=dependencies.env??process.env,now=dependencies.now??new Date(),mode=reconSendingMode(input.channel,env);
@@ -143,7 +158,10 @@ export async function recordReconSmsStatus(binding:ReconSmsBinding,params:Record
   const evidence=recipientEvidence("SMS",recipient,binding.hashKey);
   await prisma.$transaction(async tx=>{
     const record=await tx.tmsReconCommunication.findFirst({where:{organizationId:binding.organizationId,locationId:binding.locationId,channel:"SMS",mode:"LIVE",providerMessageId:params.MessageSid,recipientHash:evidence.recipientHash}});
-    if(!record)return;
+    if(!record){
+      if(await tx.tmsReconCommunication.findFirst({where:{organizationId:binding.organizationId,locationId:binding.locationId,channel:"SMS",mode:"LIVE",state:"LIVE_IN_FLIGHT",providerMessageId:null,recipientHash:evidence.recipientHash},select:{id:true}}))throw new Error("Provider status arrived before claim finalization; retry.");
+      return;
+    }
     const state=callbackTransition(record.state,params.MessageStatus??params.SmsStatus??"");
     if(state!==record.state)await tx.tmsReconCommunication.updateMany({where:{id:record.id,state:record.state},data:{state,stateReason:"Verified provider status callback",...(state==="DELIVERED"?{deliveredAt:new Date()}: {})}});
   },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});
@@ -154,7 +172,10 @@ export async function recordReconEmailStatus(binding: ReconEmailBinding, event: 
   const evidence = recipientEvidence("EMAIL",event.recipient,binding.hashKey);
   await prisma.$transaction(async tx => {
     const record = await tx.tmsReconCommunication.findFirst({where:{organizationId:binding.organizationId,locationId:binding.locationId,channel:"EMAIL",mode:"LIVE",providerMessageId:event.providerMessageId,recipientHash:evidence.recipientHash}});
-    if (!record) return;
+    if(!record){
+      if(await tx.tmsReconCommunication.findFirst({where:{organizationId:binding.organizationId,locationId:binding.locationId,channel:"EMAIL",mode:"LIVE",state:"LIVE_IN_FLIGHT",providerMessageId:null,recipientHash:evidence.recipientHash},select:{id:true}}))throw new Error("Provider status arrived before claim finalization; retry.");
+      return;
+    }
     const state = callbackTransition(record.state,event.status);
     if (state !== record.state) await tx.tmsReconCommunication.updateMany({where:{id:record.id,state:record.state},data:{state,stateReason:"Verified Resend status callback",...(state === "DELIVERED" ? {deliveredAt:new Date()} : {})}});
   },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});
@@ -217,4 +238,113 @@ export async function dispatchSyntheticReconCommunication(actor:AuthenticatedUse
   // If a worker died or recovery already marked uncertainty, a stale completion cannot overwrite it.
   const finalized=await prisma.tmsReconCommunication.updateMany({where:{id,organizationId:scope.organizationId,locationId:{in:scope.locationIds},createdByUserId:scope.user.id,mode:"DRY_RUN",state:"SIMULATION_IN_FLIGHT",attempts:claim.request.attempt,attemptedAt:now},data:{state,stateReason:reasons[state],notBeforeAt:state==="SIMULATION_RETRY_PENDING"?new Date(+now+syntheticRetryDelayMs):null}});
   return {state:finalized.count===1?state:"SIMULATION_UNCERTAIN",attempted:true};
+}
+
+const liveClaimTimeoutMs=5*60_000, liveRetryDelayMs=60_000;
+function parseLive(value:unknown){
+  if(!value||typeof value!=="object"||Array.isArray(value))throw new Error("Invalid communication request.");
+  const {approvalToken,recipientProof,...event}=value as Record<string,unknown>;
+  const input=parse(event);
+  if(approvalToken!==undefined&&(input.kind!=="ESTIMATE_APPROVAL"||typeof approvalToken!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(approvalToken)))throw new Error("Invalid communication request.");
+  if(typeof recipientProof!=="string"||!/^[a-f0-9]{64}$/.test(recipientProof))throw new Error("Invalid communication request.");
+  return {input,approvalToken,recipientProof};
+}
+
+function customerMessage(kind:ReconEventKind,approvalUrl:string|null){
+  // Fixed transactional text. No staff-supplied content, financial amounts or sensitive vehicle details.
+  switch(kind){
+    case "ESTIMATE_APPROVAL": return {subject:"Time Motor Sales: estimate review",message:`Time Motor Sales: Please review your current repair estimate using this secure link: ${approvalUrl}. Contact your service advisor with questions.`};
+    case "SERVICE_PROGRESS": return {subject:"Time Motor Sales: repair update",message:"Time Motor Sales: Authorized repair work is in progress. Contact your service advisor for details."};
+    case "QC_COMPLETE": return {subject:"Time Motor Sales: quality check",message:"Time Motor Sales: Your vehicle has passed repair quality checks. Your service advisor will confirm the next step."};
+    case "READY_FOR_PICKUP": return {subject:"Time Motor Sales: pickup readiness",message:"Time Motor Sales: Your vehicle is ready for pickup. Contact your service advisor to confirm pickup arrangements."};
+  }
+}
+
+/** Explicit staff action. Claims and rechecks in a serializable transaction before the
+ * only provider call, outside the transaction. No background replay or raw token persistence.
+ * A dry-run event cannot be converted to live; a new verified event/request is required.
+ * An abandoned or ambiguous claim never becomes eligible for retry. */
+export async function publishReconCommunication(actor:AuthenticatedUser|null,value:unknown,dependencies:{transport:ReconTransport;env?:NodeJS.ProcessEnv;now?:Date}){
+  const {input,approvalToken,recipientProof}=parseLive(value), env=dependencies.env??process.env,now=dependencies.now??new Date();
+  if(env.TMS_RECON_BOARD!=="LIVE"||reconSendingMode(input.channel,env)!=="LIVE")throw new Error(externalReleaseBlocker);
+  const scope=await getTmsReconReadScope(actor,now), hashKey=env.TMS_RECON_CONTACT_HASH_KEY?.trim()??"";
+  if(hashKey.length<32)throw new Error(externalReleaseBlocker);
+  const claim=await prisma.$transaction(async tx=>{
+    const order=await currentOrder(tx,scope,input.repairOrderId,now,true);
+    if(!order.customer||!order.customerId)throw new Error("Current customer is unavailable.");
+    const existing=await tx.tmsReconCommunication.findUnique({where:{organizationId_eventKind_eventId_channel:{organizationId:scope.organizationId,eventKind:input.kind,eventId:input.eventId,channel:input.channel}}});
+    if(existing&&(existing.repairOrderId!==order.id||existing.locationId!==order.locationId||existing.customerId!==order.customerId))throw new Error("Communication scope changed.");
+    if(existing&&existing.mode!=="LIVE")throw new Error("Live Recon delivery requires a fresh canonical event; simulation history cannot be converted.");
+    const duplicate=(record:NonNullable<typeof existing>)=>({record,duplicate:true});
+    const mutate=async(data:Prisma.TmsReconCommunicationUpdateManyMutationInput)=>{
+      if(!existing)throw new Error("Communication scope changed.");
+      const changed=await tx.tmsReconCommunication.updateMany({where:{id:existing.id,state:existing.state,attempts:existing.attempts,updatedAt:existing.updatedAt,mode:"LIVE"},data});
+      if(changed.count!==1)throw new Error("Communication scope changed; refresh.");
+      return tx.tmsReconCommunication.findUniqueOrThrow({where:{id:existing.id}});
+    };
+    if(existing?.state==="LIVE_IN_FLIGHT"){
+      if(existing.attemptedAt&&+now-+existing.attemptedAt<liveClaimTimeoutMs)return duplicate(existing);
+      return duplicate(await mutate({state:"UNCERTAIN",stateReason:"Abandoned provider claim; reconcile before any further delivery.",notBeforeAt:null}));
+    }
+    if(existing&&!["HELD","RETRY_PENDING"].includes(existing.state))return duplicate(existing);
+    if(existing&&(existing.attempts<0||existing.attempts>=2||existing.providerMessageId!==null||(existing.state==="RETRY_PENDING"&&existing.attempts!==1)))throw new Error("Communication scope changed.");
+    if(existing?.notBeforeAt&&existing.notBeforeAt>now)return duplicate(existing);
+    const providerScope={organizationId:scope.organizationId,locationId:order.locationId};
+    const reviewedRecipient=normalizeRecipient(input.channel,input.channel==="SMS"?order.customer.phoneNumber:order.customer.email);
+    const verified=reconLivePublishReadiness(input.channel,providerScope,reviewedRecipient,env);
+    if(!verified)throw new Error(externalReleaseBlocker);
+    if(!reviewedRecipient||recipientProof!==reconRecipientConfirmation({...providerScope,repairOrderId:order.id,customerId:order.customerId},input.channel,reviewedRecipient,hashKey))throw new Error("Live Recon delivery requires the exact reviewed recipient; refresh.");
+    const {eligibility,evidence,recipient}=await preflight(tx,order,scope,input,existing,now,hashKey,"LIVE",verified);
+    let approvalUrl:string|null=null;
+    if(eligibility.state==="ELIGIBLE"&&input.kind==="ESTIMATE_APPROVAL"){
+      const proof=await tx.customerEstimateApprovalRequest.findFirst({where:{id:input.eventId,organizationId:scope.organizationId,repairOrderId:order.id,customerId:order.customerId,estimateVersionId:order.estimateVersions[0]?.id,channel:input.channel,status:"PENDING",expiresAt:{gt:now},deliveredAt:null},select:{tokenHashSha256:true}});
+      approvalUrl=proof?prepareReconEstimateApprovalUrl(approvalToken,proof.tokenHashSha256,env.TMS_RECON_PUBLIC_WEBHOOK_BASE_URL):null;
+      if(!approvalUrl)throw new Error("Live Recon delivery requires the original current approval token.");
+    }
+    const eligible=eligibility.state==="ELIGIBLE"&&recipient!==null;
+    const state=eligible?"LIVE_IN_FLIGHT":eligibility.state==="HELD"?"HELD":"BLOCKED";
+    const attempt=(existing?.attempts??0)+(eligible?1:0);
+    const data={state,stateReason:eligible?"Provider attempt claimed; delivery is not confirmed.":eligibility.reason,attempts:attempt,attemptedAt:eligible?now:existing?.attemptedAt??null,notBeforeAt:null};
+    const record=existing?await mutate(data):await tx.tmsReconCommunication.create({data:{...providerScope,repairOrderId:order.id,customerId:order.customerId,channel:input.channel,eventId:input.eventId,eventKind:input.kind,mode:"LIVE",createdByUserId:scope.user.id,...evidence,...data}});
+    if(!eligible||!recipient)return {record,duplicate:false};
+    const {subject,message}=customerMessage(input.kind,approvalUrl);
+    const request:ReconProviderClaim=input.channel==="SMS"?{...providerScope,channel:"SMS",recipient,message}:{...providerScope,channel:"EMAIL",recipient,subject,message,eventKey:createHash("sha256").update("recon-live:"+record.id).digest("hex")};
+    return {record,duplicate:false,request};
+  },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});
+  if(!("request" in claim)||!claim.request)return {duplicate:claim.duplicate,record:publicHistory(claim.record)};
+  // Independently reread the claim, staff authority and current canonical event/
+  // contact/consent against a fresh timestamp immediately before dispatch.
+  const sendNow=dependencies.now??new Date();
+  const request=claim.request;
+  let stillAuthorized=false;
+  try{
+    const freshActor=actor?await createPrismaAuthStore(prisma).findUserByEmail(actor.email):null;
+    if(!freshActor||freshActor.id!==actor?.id||!freshActor.isActive||freshActor.mustChangePassword)throw new Error("Current staff authority unavailable.");
+    const freshScope=await getTmsReconReadScope(freshActor,sendNow);
+    stillAuthorized=await prisma.$transaction(async tx=>{
+      const row=await tx.tmsReconCommunication.findFirst({where:{id:claim.record.id,organizationId:freshScope.organizationId,locationId:claim.record.locationId,mode:"LIVE",state:"LIVE_IN_FLIGHT",attempts:claim.record.attempts,attemptedAt:now,updatedAt:claim.record.updatedAt}});
+      if(!row)return false;
+      const order=await currentOrder(tx,freshScope,input.repairOrderId,sendNow,true);
+      if(!order.customer||order.customerId!==row.customerId||order.locationId!==row.locationId)return false;
+      const recipient=normalizeRecipient(input.channel,input.channel==="SMS"?order.customer.phoneNumber:order.customer.email);
+      if(!recipient||recipient!==request.recipient||!reconLivePublishReadiness(input.channel,request,recipient,env))return false;
+      if(recipientProof!==reconRecipientConfirmation({organizationId:row.organizationId,locationId:row.locationId,repairOrderId:row.repairOrderId,customerId:row.customerId},input.channel,recipient,hashKey))return false;
+      const checked=await preflight(tx,order,freshScope,input,row,sendNow,hashKey,"LIVE",true);
+      if(checked.eligibility.state!=="ELIGIBLE"||checked.recipient!==request.recipient)return false;
+      if(input.kind==="ESTIMATE_APPROVAL"){
+        const proof=await tx.customerEstimateApprovalRequest.findFirst({where:{id:input.eventId,organizationId:row.organizationId,repairOrderId:row.repairOrderId,customerId:row.customerId,estimateVersionId:order.estimateVersions[0]?.id,channel:input.channel,status:"PENDING",expiresAt:{gt:sendNow},deliveredAt:null},select:{tokenHashSha256:true}});
+        const url=proof?prepareReconEstimateApprovalUrl(approvalToken,proof.tokenHashSha256,env.TMS_RECON_PUBLIC_WEBHOOK_BASE_URL):null;
+        if(!url||request.message!==customerMessage(input.kind,url).message)return false;
+      }
+      return true;
+    },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead});
+  }catch{/* An unverifiable preflight must not send. */}
+  const result=stillAuthorized?await attemptBoundReconProvider(request,{env,transport:dependencies.transport}):{outcome:"BLOCKED" as const,reason:"CONFIGURATION" as const};
+  const transition=result.outcome==="BLOCKED"?{state:"BLOCKED",providerMessageId:null}:providerAttemptResult(claim.record.attempts,result);
+  const reasons:Record<string,string>={SENT:"Provider accepted the message; delivery is not yet confirmed.",RETRY_PENDING:"Provider explicitly throttled the request; one retry after delay.",UNCERTAIN:"Provider outcome is unknown; never retry without reconciliation.",BLOCKED:"Current authority, event, consent or configuration could not be verified; no transmission.",FAILED:"Provider refused; no retry."};
+  // A stale completion cannot overwrite a recovery transition. Provider IDs are never exposed in response.
+  const finalized=await prisma.tmsReconCommunication.updateMany({where:{id:claim.record.id,organizationId:scope.organizationId,locationId:claim.record.locationId,mode:"LIVE",state:"LIVE_IN_FLIGHT",attempts:claim.record.attempts,attemptedAt:now},data:{...transition,stateReason:reasons[transition.state],notBeforeAt:transition.state==="RETRY_PENDING"?new Date(+now+liveRetryDelayMs):null}});
+  const record=await prisma.tmsReconCommunication.findUniqueOrThrow({where:{id:claim.record.id}});
+  if(finalized.count!==1&&record.state==="LIVE_IN_FLIGHT")throw new Error("Communication outcome requires reconciliation.");
+  return {duplicate:false,record:publicHistory(record)};
 }

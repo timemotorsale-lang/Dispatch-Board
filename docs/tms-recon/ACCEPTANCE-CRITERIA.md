@@ -61,3 +61,8 @@ Do not treat local evidence as a release approval. See STATUS.md and VERIFICATIO
 - AC12: local synthetic backup/restore verified exact critical-record fingerprints, 421 tables and 236 completed migrations. Not a production recovery drill. Linux storage checks and exact release CI required.
 - AC11: production-mode local warm board load benchmark 1055 synthetic ROs, 18/18 across six independent same-role authenticated sessions, median 1036.5ms, p95/max 1136ms (target ~2000ms); canonical counts unchanged. Cold-start/production hosting and exact released revision remain unverified.
 - AC12: exact source full regression 8339 passed/306 skipped, lint passed, Webpack build passed including TypeScript and 553 static pages. Do not substitute Windows local verification for native Linux CI or owner release approval.
+
+### Latest AC08/09/12 evidence (2026-12-26)
+- AC08 broader populated history and prior/current denominator verified by isolated Chromium; explicit caps remain fail closed.
+- AC09 actual orchestration with injected transports now implemented and focused tests pass. Public ingress, real provider/recipient authorization and verified receipts, staff SMS enrollment/provider, configurable templates and production operations remain open.
+- AC12 native Linux matrix defined; must run and pass on exact candidate. CI-only authorization does not authorize merge, deployment or operational release.

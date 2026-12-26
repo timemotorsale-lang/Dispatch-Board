@@ -78,3 +78,80 @@ describe("TMS recon evidence performance",()=>{
     expect(metric(report,"open").value).toBe(2);expect(metric(report,"open").details.map(d=>d.targetId)).toEqual([reopened.id,legacy.id]);expect(metric(report,"completed").value).toBe(0);
   });
 });
+describe("M5 historical cohort reconciliation",()=>{
+  const closed=(id:string,openedAt:Date,closedAt:Date,overrides:Partial<PerformanceOrder>={}):PerformanceOrder=>row({id,reference:id,openedAt,closedAt,stage:"CLOSED",operatingState:"CLOSED",closure:{type:"CLOSED",resultingStage:"CLOSED",keysVerified:true,occurredAt:closedAt},...overrides});
+  const priorMetric=(report:ReturnType<typeof projectReconPerformance>,key:string)=>report.priorMetrics.find(m=>m.key===`prior-${key}`)!;
+  const plus=(at:Date,minutes:number)=>new Date(+at+minutes*60_000);
+  it("reconciles current and prior completion drilldowns, exact half-open boundaries and unverified closure",()=>{
+    const prior1=closed("prior-one",d("2026-11-02"),d("2026-11-03")),prior2=closed("prior-two",d("2026-11-21"),d("2026-11-25"));
+    const boundary=closed("boundary",d("2026-11-25"),from),current=closed("current",d("2026-12-01"),d("2026-12-04"));
+    const outdated=closed("before-prior",d("2026-10-01"),d("2026-10-25"));
+    const reopened=closed("reopened",d("2026-11-01"),exit,{closedAt:null,stage:"HANDOFF",operatingState:"ACTIVE",closure:{type:"REOPENED",resultingStage:"HANDOFF",keysVerified:false,occurredAt:exit}});
+    const unknown=closed("unknown",open,exit,{closure:null});
+    const cutoff=closed("cutoff",open,to);
+    const report=projectReconPerformance([prior1,prior2,boundary,current,current,outdated,reopened,unknown,cutoff],[],from,to,now);
+    expect(metric(report,"completed")).toMatchObject({value:2,previous:2,verified:2,eligible:2,previousVerified:2,previousEligible:2,comparisonKey:"prior-completed"});
+    expect(metric(report,"completed").details.map(d=>d.targetId)).toEqual(["boundary","current"]);
+    expect(priorMetric(report,"completed")).toMatchObject({value:2,recordCount:2,comparisonKey:"completed",isPrior:true});
+    expect(priorMetric(report,"completed").details.map(d=>d.targetId)).toEqual(["prior-one","prior-two"]);
+    expect(metric(report,"turnaround").value).toBe(2880);
+    expect(metric(report,"turnaround").previous).toBe(3600);
+    expect(priorMetric(report,"turnaround").details.map(d=>d.value)).toEqual([1440,5760]);
+    expect(metric(report,"open").details.map(d=>d.targetId)).toEqual(["reopened"]);
+    expect(metric(report,"unverified-closure").details.map(d=>d.targetId)).toEqual(["unknown"]);
+    for(const m of report.all.filter(m=>m.previous!==undefined)){
+      const prior=priorMetric(report,m.key);
+      expect([prior.value,prior.verified,prior.eligible,prior.comparisonKey]).toEqual([m.previous,m.previousVerified,m.previousEligible,m.key]);
+      expect(prior.details).toHaveLength(prior.recordCount);
+    }
+    expect(new Set(report.priorMetrics.map(m=>m.key)).size).toBe(report.priorMetrics.length);
+  });
+  it("reconciles a multi-cycle frontline sample, previous median and slowest rounded-up decile without counting missing evidence",()=>{
+    const cycles=(id:string,acquiredAt:Date,days:number,verified=true):PerformanceUnit=>{
+      const verifiedAt=plus(acquiredAt,days*1440),authorized=plus(verifiedAt,-60);
+      const assessed={...track,assessedAt:acquiredAt};
+      return unit({id,reference:id,acquiredAt,orders:[{openedAt:acquiredAt,track:assessed,lifecycleScopeVersion:1}],events:[
+        {version:1,commandType:"AUTHORIZE_RELEASE",toStage:"FRONTLINE_READY",toState:"ACTIVE",occurredAt:authorized,snapshot:{authorizedAt:authorized.toISOString()}},
+        ...(verified?[{version:2,commandType:"POST_RELEASE_VERIFY",toStage:"POST_RELEASE_VERIFICATION",toState:"COMPLETED",occurredAt:verifiedAt,snapshot:{observedAt:verifiedAt.toISOString(),physicalAvailable:true,internalAvailable:true,digitalAvailable:true}}]:[])
+      ]});
+    };
+    const current=Array.from({length:11},(_,i)=>cycles(`current-${i+1}`,open,i+1));
+    const prior=[cycles("prior-3",d("2026-11-01"),3),cycles("prior-5",d("2026-11-01"),5),cycles("prior-unknown",d("2026-11-01"),6,false)];
+    const unknown=cycles("current-unknown",open,1,false);
+    const report=projectReconPerformance([], [...current,current[10],unknown,...prior],from,to,now);
+    const currentMedian=metric(report,"t2l-RAPID"),previousMedian=priorMetric(report,"t2l-RAPID"),slow=metric(report,"slowest-RAPID");
+    expect(currentMedian).toMatchObject({value:6*1440,eligible:12,verified:11,recordCount:12,previous:4*1440,previousVerified:2,previousEligible:3});
+    expect(previousMedian).toMatchObject({value:4*1440,eligible:3,verified:2,recordCount:3});
+    expect(previousMedian.details.map(d=>[d.targetId,d.value])).toEqual([["prior-3",4320],["prior-5",7200],["prior-unknown",null]]);
+    expect(slow).toMatchObject({value:10.5*1440,eligible:12,verified:11,recordCount:2});
+    expect(slow.details.map(d=>d.targetId)).toEqual(["current-11","current-10"]);
+    expect(metric(report,"t2l-FULL").value).toBeNull();
+  });
+  it("reconciles complete elapsed stage history separately from active time, typed wait, and overlapping approval/vendor intervals",()=>{
+    const end=plus(open,600);
+    const lifecycle:NonNullable<PerformanceOrder["lifecycle"]>={id:"life",scopeVersion:1,stage:"VEHICLE_HANDOVER_SHOP_EXIT",operatingState:"CLOSED",stageStartedAt:end,events:[
+      {sequence:1,eventType:"INITIALIZED",fromStage:null,toStage:"SERVICE_RECON_JOB_INTAKE",fromOperatingState:null,toOperatingState:"ACTIVE",occurredAt:open},
+      {sequence:2,eventType:"STAGE_COMPLETED",fromStage:"SERVICE_RECON_JOB_INTAKE",toStage:"DIAGNOSIS",fromOperatingState:"ACTIVE",toOperatingState:"ACTIVE",occurredAt:plus(open,60)},
+      {sequence:3,eventType:"STAGE_MOVED",fromStage:"DIAGNOSIS",toStage:"PARTS_RESOURCE_READINESS",fromOperatingState:"ACTIVE",toOperatingState:"WAITING",occurredAt:plus(open,180),payload:{returnReason:"PARTS_NOT_READY"}},
+      {sequence:4,eventType:"STAGE_MOVED",fromStage:"PARTS_RESOURCE_READINESS",toStage:"TECHNICIAN_COMPLETION",fromOperatingState:"WAITING",toOperatingState:"ACTIVE",occurredAt:plus(open,360)},
+      {sequence:5,eventType:"STAGE_COMPLETED",fromStage:"TECHNICIAN_COMPLETION",toStage:"QUALITY_CONTROL_ROAD_TEST",fromOperatingState:"ACTIVE",toOperatingState:"ACTIVE",occurredAt:plus(open,540)},
+      {sequence:6,eventType:"RELEASED",fromStage:"QUALITY_CONTROL_ROAD_TEST",toStage:"VEHICLE_HANDOVER_SHOP_EXIT",fromOperatingState:"ACTIVE",toOperatingState:"CLOSED",occurredAt:end},
+    ]};
+    const r=closed("complete-timeline",open,end,{lifecycle,estimates:[
+      {id:"est1",presentedAt:plus(open,60),decisions:[{disposition:"PARTIAL",decidedAt:plus(open,150)}]},
+      {id:"est2",presentedAt:plus(open,120),decisions:[{disposition:"ACCEPTED",decidedAt:plus(open,180)}]},
+    ],vendors:[
+      {id:"vendor1",sentAt:plus(open,180),returnedAt:plus(open,300),status:"RETURNED",events:[{toStatus:"RETURNED",occurredAt:plus(open,300)}]},
+      {id:"vendor2",sentAt:plus(open,270),returnedAt:plus(open,390),status:"RETURNED",events:[{toStatus:"RETURNED",occurredAt:plus(open,390)}]},
+    ]});
+    const unverified=closed("gap",open,end,{lifecycle:{...lifecycle,events:lifecycle.events.filter(e=>e.sequence!==3)},estimates:[{id:"missing",presentedAt:open,decisions:[]}],vendors:[{id:"missing",sentAt:open,returnedAt:plus(open,300),status:"RETURNED",events:[]}]});
+    const report=projectReconPerformance([r,unverified],[],from,to,now);
+    const expected={"stage-intake":60,"stage-inspection":120,"stage-approval":0,"stage-repair":360,"stage-qc":60,"stage-release":0,"column-check-in":180,"approval-response":120,"parts-wait":180,"vendor-wait":210,"active-time":420};
+    for(const [key,value] of Object.entries(expected)){
+      const m=metric(report,key);
+      expect(m, key).toMatchObject({value,verified:1,eligible:2,recordCount:2});
+      expect(m.details.map(d=>[d.targetId,d.value]),key).toEqual([["complete-timeline",value],["gap",null]]);
+    }
+    expect(report.stageMetrics.slice(0,6).reduce((sum,m)=>sum+(m.value??0),0)).toBe(600);
+  });
+});

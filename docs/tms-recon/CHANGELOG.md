@@ -83,3 +83,8 @@ Created independent feature checkout, inventoried canonical lifecycle and read a
 - Verified assigned technician finding and scoped evidence upload through actual authenticated UI, including unauthorized stale URL/direct request rejection and persisted attachment bytes. Added combined complex approval, procurement, return, vendor and QC/rework browser/HTTP acceptance scenario and reusable service fixture.
 - Added dedicated fixture-injected provider boundary and exact ephemeral approval-link validation; external provider publishing and staff delivery remain disabled.
 - Verified local backup/restore against nine critical record fingerprints. See VERIFICATION-REPORT.md for exact current checks and residual gates. No production change.
+
+## 2026-12-26 — Controlled communications and release verification
+- Add exact destination-confirmed customer publisher, durable attempt claims, safe throttle retry and early callback handling; fixed transactional templates and manual canonical delivery evidence preserved.
+- Add independently gated opted-in morning staff email and synthetic staff repeat-QC escalation policy. No actual external delivery.
+- Expand historical performance cohort coverage and exact drilldowns; add native Ubuntu disposable Recon CI matrix.

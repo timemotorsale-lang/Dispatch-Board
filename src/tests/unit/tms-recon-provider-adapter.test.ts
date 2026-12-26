@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { attemptBoundReconProvider } from "@/server/tms-recon/communications/provider-adapter";
+import { attemptBoundReconProvider, reconLivePublishReadiness } from "@/server/tms-recon/communications/provider-adapter";
 import type { ReconTransport } from "@/server/tms-recon/communications/provider-protocol";
 
 const scope={organizationId:"synthetic-org",locationId:"synthetic-site"};
@@ -8,7 +8,7 @@ const email={...scope,channel:"EMAIL" as const,recipient:"customer@example.inval
 const origin="https://example.invalid",sid=`AC${"a".repeat(32)}`,messageSid=`SM${"b".repeat(32)}`,emailId="9cef28e6-4cde-40c1-817f-5b3f541bce1d";
 const env={TMS_RECON_BOARD:"LIVE",TMS_RECON_CONTACT_HASH_KEY:"x".repeat(32),TMS_RECON_PUBLIC_WEBHOOK_BASE_URL:origin,
   TMS_RECON_SMS_SENDING:"LIVE",TMS_RECON_SMS_CALLBACKS:"LIVE",TMS_RECON_SMS_ROUTING_VERIFIED:"YES",TMS_RECON_SMS_ORGANIZATION_ID:scope.organizationId,TMS_RECON_SMS_LOCATION_ID:scope.locationId,TMS_RECON_SMS_FROM:"+12025550124",TMS_RECON_SMS_ACCOUNT_SID:sid,TMS_RECON_SMS_AUTH_TOKEN:"synthetic-only-token",
-  TMS_RECON_EMAIL_SENDING:"LIVE",TMS_RECON_EMAIL_CALLBACKS:"LIVE",TMS_RECON_EMAIL_ROUTING_VERIFIED:"YES",TMS_RECON_EMAIL_ORGANIZATION_ID:scope.organizationId,TMS_RECON_EMAIL_LOCATION_ID:scope.locationId,TMS_RECON_EMAIL_FROM:"recon@example.invalid",TMS_RECON_EMAIL_WEBHOOK_SECRET:`whsec_${Buffer.alloc(32,8).toString("base64")}`,TMS_RECON_EMAIL_API_KEY:"re_synthetic_only"};
+  TMS_RECON_EMAIL_SENDING:"LIVE",TMS_RECON_EMAIL_CALLBACKS:"LIVE",TMS_RECON_EMAIL_ROUTING_VERIFIED:"YES",TMS_RECON_EMAIL_ORGANIZATION_ID:scope.organizationId,TMS_RECON_EMAIL_LOCATION_ID:scope.locationId,TMS_RECON_EMAIL_FROM:"recon@example.invalid",TMS_RECON_EMAIL_WEBHOOK_SECRET:`whsec_${Buffer.alloc(32,8).toString("base64")}`,TMS_RECON_EMAIL_API_KEY:"re_synthetic_only",TMS_RECON_SMS_PUBLISH_MODE:"CANARY",TMS_RECON_SMS_CANARY_RECIPIENT:sms.recipient,TMS_RECON_EMAIL_PUBLISH_MODE:"CANARY",TMS_RECON_EMAIL_CANARY_RECIPIENT:email.recipient};
 
 describe("Dedicated tenant-bound Recon provider with injected fixture fetch",()=>{
   it("constructs only exact provider hosts, dedicated callback/sender and idempotency header without redirect follow",async()=>{
@@ -47,4 +47,22 @@ describe("Dedicated tenant-bound Recon provider with injected fixture fetch",()=
     }
     expect(await attemptBoundReconProvider(email,{env,transport:async()=>new Response(JSON.stringify({id:email.recipient}))})).toEqual({outcome:"UNCERTAIN"});
   });
+});
+
+it("requires recipient-bound canary or separate explicit broader release",()=>{
+  expect(reconLivePublishReadiness("SMS",scope,sms.recipient,{...env,TMS_RECON_SMS_PUBLISH_MODE:"OFF"})).toBe(false);
+  const canary={...env,TMS_RECON_SMS_PUBLISH_MODE:"CANARY",TMS_RECON_SMS_CANARY_RECIPIENT:sms.recipient};
+  expect(reconLivePublishReadiness("SMS",scope,sms.recipient,canary)).toBe(true);
+  expect(reconLivePublishReadiness("SMS",scope,"+12025550125",canary)).toBe(false);
+  expect(reconLivePublishReadiness("SMS",{...scope,locationId:"wrong"},sms.recipient,canary)).toBe(false);
+  expect(reconLivePublishReadiness("SMS",scope,sms.recipient,{...canary,TMS_RECON_SMS_PUBLISH_MODE:"LIVE"})).toBe(false);
+  expect(reconLivePublishReadiness("SMS",scope,sms.recipient,{...canary,TMS_RECON_SMS_PUBLISH_MODE:"LIVE",TMS_RECON_SMS_LIVE_RELEASE_APPROVED:"YES"})).toBe(true);
+  expect(reconLivePublishReadiness("EMAIL",scope,email.recipient,{...env,TMS_RECON_EMAIL_PUBLISH_MODE:"CANARY",TMS_RECON_EMAIL_CANARY_RECIPIENT:email.recipient,TMS_RECON_STAFF_SUMMARY_EMAIL_API_KEY:env.TMS_RECON_EMAIL_API_KEY})).toBe(false);
+});
+it("cannot invoke transport without final-boundary canary or release permission",async()=>{
+  const transport=vi.fn<ReconTransport>();
+  for(const patch of [{TMS_RECON_SMS_PUBLISH_MODE:"OFF"},{TMS_RECON_SMS_CANARY_RECIPIENT:"+12025550125"},{TMS_RECON_SMS_PUBLISH_MODE:"LIVE",TMS_RECON_SMS_LIVE_RELEASE_APPROVED:"NO"}]){
+    expect(await attemptBoundReconProvider(sms,{env:{...env,...patch},transport})).toEqual({outcome:"BLOCKED",reason:"CONFIGURATION"});
+  }
+  expect(transport).not.toHaveBeenCalled();
 });

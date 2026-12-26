@@ -4,6 +4,7 @@ import { hashAccessToken } from "@/server/customer-lifecycle/domain";
 import { prepareReconEstimateApprovalUrl } from "@/server/tms-recon/communications/approval-link";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { INITIAL_MINNEAPOLIS_LOCATION as location } from "@/server/appointments/location-foundation";
+import { reconRecipientConfirmation } from "@/server/tms-recon/communications/domain";
 import type { SyntheticReconProvider } from "@/server/tms-recon/communications/service";
 
 const origin = "https://example.invalid";
@@ -47,7 +48,7 @@ describe.skipIf(process.env.TMS_RECON_COMMUNICATIONS_ISOLATED_TEST !== "YES")("R
       const order = await prisma.repairOrder.create({ data: { ...intake, serviceVisitId: visit.id, repairOrderNumber: tag, openedAt: before, stageStartedAt: before, ownerUserId: actor.id, targetAt: expiry, nextAction: "Synthetic estimate", stage: "AUTHORIZATION" } });
       const estimate = await prisma.repairEstimateVersion.create({ data: { organizationId: site.organizationId, repairOrderId: order.id, version: 1, lineItems: [{ key: "labor", type: "LABOR", quantity: 1, unitPriceCents: 1000, description: "Synthetic" }], laborSubtotalCents: 1000, partsSubtotalCents: 0, feeSubtotalCents: 0, discountCents: 0, taxCents: 0, totalCents: 1000, taxBoundary: "Synthetic", expiresAt: expiry, presentedAt: before, presentationChannel: "INTERNAL", authorUserId: actor.id } });
       await prisma.serviceDocument.create({ data: { organizationId: site.organizationId, repairOrderId: order.id, kind: "ESTIMATE", sourceId: estimate.id, sourceVersion: 1, templateVersion: "synthetic", content: { synthetic: true }, sha256: hashAccessToken(tag), createdByUserId: actor.id } });
-      async function createRequest() {
+      async function createRequest(simulate=true) {
         const action = { action: "CREATE_ESTIMATE_APPROVAL", repairOrderId: order.id, estimateVersionId: estimate.id, channel: "EMAIL", destination: email, expiresAt: expiry.toISOString(), idempotencyKey: randomUUID(), reason: "Synthetic link simulation" };
         // The disposable DB has customer-lifecycle rollout OFF. Use the canonical service fixture dependency, never modify any feature flag; real Recon claim checks remain enabled.
         const result = await executeCustomerLifecycleCommand(actor, action, {enforceRollout:false});
@@ -56,6 +57,7 @@ describe.skipIf(process.env.TMS_RECON_COMMUNICATIONS_ISOLATED_TEST !== "YES")("R
         expect("accessToken" in replay).toBe(false);
         const raw = result.accessToken;
         const approval = await prisma.customerEstimateApprovalRequest.findUniqueOrThrow({ where: { tokenHashSha256: hashAccessToken(raw) } });
+        if(!simulate)return {raw,approval,id:""};
         const saved = await queueReconCommunication(actor, { repairOrderId: order.id, eventId: approval.id, kind: "ESTIMATE_APPROVAL", channel: "EMAIL" }, { env, now });
         expect(saved.record.state, saved.record.stateReason).toBe("DRY_RUN");
         return { raw, approval, id: saved.record.id };
@@ -92,6 +94,62 @@ describe.skipIf(process.env.TMS_RECON_COMMUNICATIONS_ISOLATED_TEST !== "YES")("R
       expect(await prisma.customerEstimateApprovalRequest.findUnique({where:{id:first.approval.id}})).toMatchObject({status:"PENDING",deliveredAt:null});
       expect(await prisma.outboundMessage.count({where:{organizationId:site.organizationId,to:email}})).toBe(0);
       expect(await prisma.repairOrder.findUnique({where:{id:order.id}})).toEqual(order);
+      const {publishReconCommunication,recordReconEmailStatus}=await import("@/server/tms-recon/communications/service");
+      const liveEnv={...env,TMS_RECON_BOARD:"LIVE",TMS_RECON_EMAIL_SENDING:"LIVE",TMS_RECON_EMAIL_CALLBACKS:"LIVE",TMS_RECON_EMAIL_ROUTING_VERIFIED:"YES",TMS_RECON_EMAIL_ORGANIZATION_ID:site.organizationId,TMS_RECON_EMAIL_LOCATION_ID:site.locationId,TMS_RECON_EMAIL_FROM:"recon@example.invalid",TMS_RECON_EMAIL_WEBHOOK_SECRET:`whsec_${Buffer.alloc(32,7).toString("base64")}`,TMS_RECON_EMAIL_API_KEY:"re_synthetic_only",TMS_RECON_EMAIL_PUBLISH_MODE:"CANARY",TMS_RECON_EMAIL_CANARY_RECIPIENT:email};
+      const live=await createRequest(false);
+      const input={repairOrderId:order.id,eventId:live.approval.id,kind:"ESTIMATE_APPROVAL",channel:"EMAIL",approvalToken:live.raw,recipientProof:reconRecipientConfirmation({...site,repairOrderId:order.id,customerId:customer.id},"EMAIL",email,liveEnv.TMS_RECON_CONTACT_HASH_KEY)};
+      const providerId=randomUUID();
+      const binding=(await import("@/server/tms-recon/communications/email-webhook")).reconEmailBinding(liveEnv)!;
+      const transport=vi.fn(async (_url:string,init:RequestInit)=>{
+        // The durable claim MUST exist before transport sees the request.
+        const claimed=await prisma.tmsReconCommunication.findFirstOrThrow({where:{eventId:live.approval.id}});
+        expect(claimed.state).toBe("LIVE_IN_FLIGHT");
+        const body=JSON.parse(String(init.body));expect(body.to).toEqual([email]);expect(body.text).toContain(`${origin}/portal/estimate/${live.raw}`);
+        if(claimed.attempts===1)return new Response("{}",{status:429});
+        await expect(recordReconEmailStatus(binding,{providerMessageId:providerId,recipient:email,status:"delivered"})).rejects.toThrow("before claim finalization");
+        return new Response(JSON.stringify({id:providerId}),{status:200});
+      });
+      await expect(publishReconCommunication(null,input,{env:liveEnv,now,transport})).rejects.toThrow("Authentication required");
+      await expect(publishReconCommunication(actor,input,{env:{...liveEnv,TMS_RECON_EMAIL_PUBLISH_MODE:"OFF"},now,transport})).rejects.toThrow("Live Recon delivery requires");
+      await expect(publishReconCommunication(actor,input,{env:{...liveEnv,TMS_RECON_EMAIL_CANARY_RECIPIENT:"wrong@example.invalid"},now,transport})).rejects.toThrow("Live Recon delivery requires");
+      await expect(publishReconCommunication(actor,{...input,recipientProof:"0".repeat(64)},{env:liveEnv,now,transport})).rejects.toThrow("exact reviewed recipient");
+      await expect(publishReconCommunication(actor,{...input,approvalToken:token()},{env:liveEnv,now,transport})).rejects.toThrow("original current approval token");
+      await expect(publishReconCommunication(actor,{...input,eventId:first.approval.id,approvalToken:first.raw},{env:liveEnv,now,transport})).rejects.toThrow("simulation history");
+      expect(transport).not.toHaveBeenCalled();
+      const attempt=await publishReconCommunication(actor,input,{env:liveEnv,now,transport});expect(attempt.record.state).toBe("RETRY_PENDING");
+      expect((await publishReconCommunication(actor,input,{env:liveEnv,now,transport})).duplicate).toBe(true);
+      expect(transport).toHaveBeenCalledTimes(1);
+      expect((await publishReconCommunication(actor,input,{env:liveEnv,now:later,transport})).record.state).toBe("SENT");
+      expect(transport).toHaveBeenCalledTimes(2);
+      expect(new Headers(transport.mock.calls[0][1].headers).get("Idempotency-Key")).toBe(new Headers(transport.mock.calls[1][1].headers).get("Idempotency-Key"));
+      expect((await publishReconCommunication(actor,input,{env:liveEnv,now:later,transport})).duplicate).toBe(true);
+      const liveRecord=await prisma.tmsReconCommunication.findUniqueOrThrow({where:{id:attempt.record.id}});
+      expect(liveRecord).toMatchObject({mode:"LIVE",state:"SENT",attempts:2,deliveredAt:null});
+      expect(JSON.stringify(liveRecord)).not.toContain(live.raw);expect(JSON.stringify(liveRecord)).not.toContain(email);
+      await recordReconEmailStatus(binding,{providerMessageId:liveRecord.providerMessageId!,recipient:email,status:"delivered"});
+      expect(await prisma.tmsReconCommunication.findUnique({where:{id:liveRecord.id}})).toMatchObject({state:"DELIVERED"});
+      // Provider evidence does not silently bypass the canonical approval decision or delivery command.
+      expect(await prisma.customerEstimateApprovalRequest.findUnique({where:{id:live.approval.id}})).toMatchObject({status:"PENDING",deliveredAt:null});
+      const uncertain=await createRequest(false),uncertainInput={...input,eventId:uncertain.approval.id,approvalToken:uncertain.raw};
+      const fail=vi.fn(async()=>{throw new Error("fixture ambiguous outcome");});
+      expect((await publishReconCommunication(actor,uncertainInput,{env:liveEnv,now,transport:fail})).record.state).toBe("UNCERTAIN");
+      expect((await publishReconCommunication(actor,uncertainInput,{env:liveEnv,now:later,transport:fail})).duplicate).toBe(true);expect(fail).toHaveBeenCalledTimes(1);
+      const concurrent=await createRequest(false),concurrentInput={...input,eventId:concurrent.approval.id,approvalToken:concurrent.raw};
+      let entered!:()=>void,finish!:()=>void;
+      const firstEntered=new Promise<void>(resolve=>{entered=resolve;});
+      const finishCall=new Promise<void>(resolve=>{finish=resolve;});
+      const pending=vi.fn(async()=>{entered();await finishCall;return new Response(JSON.stringify({id:randomUUID()}),{status:200});});
+      const sending=publishReconCommunication(actor,concurrentInput,{env:liveEnv,now,transport:pending});
+      await Promise.race([firstEntered,sending.then(()=>{throw new Error("Transport never started.");})]);
+      try{
+        const duplicate=await publishReconCommunication(actor,concurrentInput,{env:liveEnv,now:later,transport:pending});
+        expect(duplicate).toMatchObject({duplicate:true,record:{state:"LIVE_IN_FLIGHT"}});
+        const recovery=await publishReconCommunication(actor,concurrentInput,{env:liveEnv,now:new Date(+now+301_000),transport:pending});
+        expect(recovery).toMatchObject({duplicate:true,record:{state:"UNCERTAIN"}});
+      }finally{finish();}
+      expect((await sending).record.state).toBe("UNCERTAIN");expect(pending).toHaveBeenCalledTimes(1);
+      expect(await prisma.outboundMessage.count({where:{organizationId:site.organizationId,to:email}})).toBe(0);
+      expect(await prisma.repairOrder.findUnique({where:{id:order.id}})).toEqual(order);
     } finally { vi.unstubAllEnvs(); }
-  },30_000);
+  },60_000);
 });

@@ -32,7 +32,7 @@ export type PerformanceUnit={id:string;reference:string;label:string;locationId:
   orders:Array<{openedAt:Date;track:TrackEvidence|null;lifecycleScopeVersion:number|null}>;
 };
 export type PerformanceDetail={id:string;targetId:string;kind:"ORDER"|"INVENTORY";reference:string;label:string;location:string;track:PerformanceTrack;when:string|null;value:number|null;note:string;weight?:number};
-export type PerformanceMetric={key:string;label:string;unit:"COUNT"|"MINUTES"|"RATE";value:number|null;eligible:number;verified:number;recordCount:number;description:string;details:PerformanceDetail[];previous?:number|null;previousVerified?:number;previousEligible?:number};
+export type PerformanceMetric={key:string;label:string;unit:"COUNT"|"MINUTES"|"RATE";value:number|null;eligible:number;verified:number;recordCount:number;description:string;details:PerformanceDetail[];previous?:number|null;previousVerified?:number;previousEligible?:number;comparisonKey?:string;isPrior?:boolean};
 const orderDetail=(row:PerformanceOrder,value:number|null,note:string,at:Date|null,key?:string):PerformanceDetail=>({id:key??row.id,targetId:row.id,kind:"ORDER",reference:row.reference,label:row.label,location:row.location,track:trackAt(row.track,row.lifecycle?.scopeVersion??null,at??row.openedAt,row.origin),when:valid(at)?at.toISOString():null,value,note});
 function metric(key:string,label:string,unit:PerformanceMetric["unit"],details:PerformanceDetail[],description:string,aggregation:"count"|"median"|"mean"|"sum"|"rate"|"weighted"|"slowest"="median"):PerformanceMetric {
   const known=details.filter(d=>d.value!==null&&Number.isFinite(d.value)&&d.value>=0).sort((a,b)=>a.value!-b.value!||a.id.localeCompare(b.id));
@@ -165,7 +165,14 @@ export function projectReconPerformance(orders:PerformanceOrder[],units:Performa
   const durationDetails=(cohort:typeof completed)=>cohort.map(({r,exit})=>orderDetail(r,elapsed(r.openedAt,exit.at),"RO open to verified exit",exit.at));
   const prevCount=metric("prev-count","Prior completions","COUNT",exitDetails(prior),"","count");
   const prevTurn=metric("prev-turn","Prior turnaround","MINUTES",durationDetails(prior),"");
-  const baseline=(current:PerformanceMetric,previous:PerformanceMetric)=>({...current,previous:previous.value,previousVerified:previous.verified,previousEligible:previous.eligible});
+  const priorMetrics:PerformanceMetric[]=[];
+  // Preserve the actual equal-length comparison cohort, so the numbers shown
+  // beside current results can be investigated without recomputing a different period.
+  const baseline=(current:PerformanceMetric,previous:PerformanceMetric):PerformanceMetric=>{
+    const comparisonKey=`prior-${current.key}`;
+    priorMetrics.push({...previous,key:comparisonKey,label:`Prior period: ${current.label}`,description:current.description,comparisonKey:current.key,isPrior:true});
+    return {...current,previous:previous.value,previousVerified:previous.verified,previousEligible:previous.eligible,comparisonKey};
+  };
   const metrics:PerformanceMetric[]=[
     metric("open","Open ROs now","COUNT",open.map(r=>orderDetail(r,1,"Currently open",now)),"Current open workload, not historical snapshot.","count"),
     baseline(metric("completed","Completed shop exits","COUNT",exitDetails(completed),"Verified exit in this period; re-opened ROs excluded.","count"),prevCount),
@@ -176,7 +183,7 @@ export function projectReconPerformance(orders:PerformanceOrder[],units:Performa
   const t2l=t2lDetails(distinctUnits,from,to,now),prevT2l=t2lDetails(distinctUnits,baselineFrom,from,now);
   const t2lMetrics=PERFORMANCE_TRACKS.flatMap(([track,label])=>{
     const list=t2l.filter(d=>d.track===track),previous=prevT2l.filter(d=>d.track===track);
-    return [baseline(metric(`t2l-${track}`,`${label}: median T2L`,"MINUTES",list,"Verified acquisition to first verified frontline availability; one unit per acquisition cycle."),metric("prev-t2l","Prior T2L","MINUTES",previous,"")),metric(`slowest-${track}`,`${label}: slowest 10% mean`,"MINUTES",list,"Mean of slowest ceiling(verified Ã— 10%); drilldown lists only that decile.","slowest")];
+    return [baseline(metric(`t2l-${track}`,`${label}: median T2L`,"MINUTES",list,"Verified acquisition to first verified frontline availability; one unit per acquisition cycle."),metric("prev-t2l","Prior T2L","MINUTES",previous,"")),metric(`slowest-${track}`,`${label}: slowest 10% mean`,"MINUTES",list,"Mean of the slowest 10% of verified records, rounded up to at least one; drilldown lists only that decile.","slowest")];
   });
   const completedClock=completed.map(({r,exit})=>({r,exit,history:historicalStageMinutes(r,exit.at)}));
   const priorClock=prior.map(({r,exit})=>({r,exit,history:historicalStageMinutes(r,exit.at)}));
@@ -245,7 +252,7 @@ export function projectReconPerformance(orders:PerformanceOrder[],units:Performa
   const revisedPromise=baseline(metric("on-time-revised","On-time vs revised promise","RATE",revisedPromiseDetails(completed),"Verified handover against latest customer commitment revision recorded before handover; excludes absent revision evidence. Intake measure is unchanged.","rate"),metric("prior-revised","Prior revised promise","RATE",revisedPromiseDetails(prior),"","rate"));
   const quality=[metric("first-pass","First-pass QC","RATE",qcDetails,"Passed first inspections / known first inspections (jobs).","rate"),metric("rework","QC failures","COUNT",reworkDetails,"Distinct jobs with a recorded failed QC inspection in the period.","count"),metric("comebacks","Reported comebacks","COUNT",comebacks,"Distinct linked comeback cases reported in the period; not an inferred recurrence rate.","count"),metric("on-time","On-time vs recorded intake promise","RATE",customerDetails,"Verified customer handover compared with the immutable intake promise. Internal scheduling targets are not customer commitments. Missing intake promise excluded.","rate"),originalPromise,revisedPromise,metric("labor","Recorded technician labor","MINUTES",laborDetails,"Sum of verified finished clock minutes on QC-passed jobs; incomplete clocked jobs excluded.","sum"),metric("efficiency","Team labor efficiency","RATE",efficiencyDetails,"Recorded guide minutes / actual clock minutes for verified positive-clock completed jobs; not an individual score.","weighted")];
   const columnMetrics=[checkInMetric,stageMetrics[2],stageMetrics[3],...milestoneMetrics,stageMetrics[4],stageMetrics[5]];
-  return {metrics,aging,t2lMetrics,stageMetrics:[...stageMetrics,...milestoneMetrics],columnMetrics,waitMetrics,quality,technicians,all:[...metrics,...aging,...t2lMetrics,...stageMetrics,checkInMetric,...milestoneMetrics,...waitMetrics,...quality,...technicians.flatMap(t=>[t.labor,t.efficiency])]};
+  return {metrics,aging,t2lMetrics,stageMetrics:[...stageMetrics,...milestoneMetrics],columnMetrics,waitMetrics,quality,technicians,all:[...metrics,...aging,...t2lMetrics,...stageMetrics,checkInMetric,...milestoneMetrics,...waitMetrics,...quality,...technicians.flatMap(t=>[t.labor,t.efficiency])],priorMetrics};
 }
 export const PERFORMANCE_MINUTE_MS=minute;
 export const PERFORMANCE_DAY_MS=day;
