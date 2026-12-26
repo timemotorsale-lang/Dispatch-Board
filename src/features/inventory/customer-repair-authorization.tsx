@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { diagnosticAuthorizationPrintHref, diagnosticAuthorizationScope, diagnosticFeeError, formatDiagnosticFee, parseDiagnosticFee } from "@/lib/diagnostic-authorization-form";
+import { forgetPrintedDiagnosticFee, readPrintedDiagnosticFee, rememberPrintedDiagnosticFee } from "./customer-repair-authorization-draft";
 import { DocumentApproval } from "./document-approval";
 import styles from "./customer-repair-authorization.module.css";
 
@@ -52,6 +53,7 @@ export function CustomerRepairAuthorization(props: Props) {
           </>
         ) : props.canAct ? (
           <InspectionPermissionForm
+            key={props.repairOrderId + ":" + props.version}
             repairOrderId={props.repairOrderId}
             version={props.version}
             customerName={props.customerName}
@@ -106,6 +108,25 @@ function InspectionPermissionForm({ repairOrderId, version, customerName, onSave
   const pending = useRef<string | null>(null);
   const inFlight = useRef(false);
   const feeInput = useRef<HTMLInputElement>(null);
+  const feeEdited = useRef(false);
+
+  useEffect(() => {
+    // Opening a print route may remount this client form. Recover the printed fee
+    // without restoring any decision, customer identity or confirmation.
+    try {
+      const printed = readPrintedDiagnosticFee(window.sessionStorage, repairOrderId, version);
+      let active = true;
+      if (printed !== null) queueMicrotask(() => {
+        if (active && !feeEdited.current) setFee(previous => previous || printed);
+      });
+      return () => { active = false; };
+    } catch { /* The fee can still be entered without browser storage. */ }
+  }, [repairOrderId, version]);
+
+  function clearPrintDraft() {
+    try { forgetPrintedDiagnosticFee(window.sessionStorage, repairOrderId); }
+    catch { /* Browser storage is optional. */ }
+  }
 
   function openPrintForm() {
     if (parseDiagnosticFee(fee) == null) {
@@ -115,6 +136,8 @@ function InspectionPermissionForm({ repairOrderId, version, customerName, onSave
     }
     setError("");
     const query = new URLSearchParams({ fee: fee.trim(), version: String(version) });
+    try { rememberPrintedDiagnosticFee(window.sessionStorage, repairOrderId, version, fee); }
+    catch { /* Continue printing even when browser storage is disabled. */ }
     window.open(`${diagnosticAuthorizationPrintHref(repairOrderId)}?${query}`, "_blank", "noopener");
   }
 
@@ -152,6 +175,7 @@ function InspectionPermissionForm({ repairOrderId, version, customerName, onSave
       if (!response.ok) throw new Error(data.error ?? "Inspection permission could not be saved.");
       if (data.result?.id !== repairOrderId || data.result?.consentStatus !== "DOCUMENTED" || typeof data.result?.diagnosticFeeCents !== "number") throw new Error("Confirmation was incomplete. Retry the same permission record.");
       pending.current = null;
+      clearPrintDraft();
       setRetry(false);
       onSaved(data.result.diagnosticFeeCents);
     } catch (failure) {
@@ -168,7 +192,7 @@ function InspectionPermissionForm({ repairOrderId, version, customerName, onSave
       <fieldset disabled={busy || retry}>
         <legend>Customer decision</legend>
         <label>Flat diagnostic fee ($)
-          <input ref={feeInput} required inputMode="decimal" maxLength={12} value={fee} onChange={event => { setFee(event.target.value); setConfirmed(false); }} placeholder="Enter 0 for no charge" />
+          <input ref={feeInput} required inputMode="decimal" maxLength={12} value={fee} onChange={event => { feeEdited.current = true; clearPrintDraft(); setFee(event.target.value); setConfirmed(false); }} placeholder="Enter 0 for no charge" />
         </label>
         <div className={styles.printAction}>
           <button className="pill" type="button" onClick={openPrintForm}>Print for signature</button>

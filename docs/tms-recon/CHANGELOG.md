@@ -9,3 +9,17 @@
 - Documentation only. No application, database, provider or deployment changes. Step 0 and M1–M6 remain unstarted.
 
 For subsequent entries include date, milestone, commit, change summary, evidence and any approved specification deviation.
+
+## 2026-12-26 — Development setup and audit (uncommitted)
+Created independent feature checkout, inventoried canonical lifecycle and read access, identified integration risks, and documented benchmark choices. No application code or production changes.
+
+## 2026-12-26 - Authorized narrow stabilization (uncommitted)
+- Preserved same-tab, revision-scoped printed diagnostic fee; added expiry, validation and draft tests. Consent requirements remain unchanged.
+- Updated obsolete stage-review assertions for existing Classic behavior, with stronger persisted-state and no-premature-finalization evidence. Independent review passed.
+- Typecheck passed. Browser and full baseline verification in progress; no milestone commit yet.
+
+## 2026-12-26 - D20 intake stabilization (uncommitted)
+- Introduced entry-concern provenance for browser drafts; reject mismatched drafts before applying any saved form/customer/custody fields; preserve same-request draft continuation and canonical RO records.
+- Added deterministic fixture and rejection feedback check. Retained version and idempotency checks in technician-note regression; wait for confirmed instruction save instead of reading a potentially stale revision.
+- Full baseline succeeded before D20; focused tests and TypeScript pass, unified browser pass, customer full browser retest pending.
+- Step 0 checkpoint verified: both Classic browser specs pass; full pre-D20 baseline and Webpack build succeeded, D20 focused regressions and lint/typecheck pass. No production change. M1 can begin.

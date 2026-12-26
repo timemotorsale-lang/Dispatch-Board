@@ -25,6 +25,7 @@ import {
 import Link from "next/link";
 import compact from "@/features/inventory/operations-compact.module.css";
 import { RepairOrderActions } from "./vehicle-work-actions";
+import { intakeDraftMatchesConcern } from "./service-intake-draft";
 import { repairLaborGuideHref, type RepairResume } from "@/lib/repair-resume";
 import { repairReviewHref } from "@/lib/repair-workflow-review";
 import { autobodyReturnHref, isAutobodyReturn } from "@/lib/autobody-estimating/navigation";
@@ -569,9 +570,14 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
           customerRecords: ServiceIntakeOptions["customers"];
           form: IntakeState;
           handoffAppointmentId: string;
+          incomingConcern: string;
           vehicleRecords: ServiceIntakeOptions["vehicles"];
         }>;
         const draftForm = draft.form;
+        if (!intakeDraftMatchesConcern(initialConcernSummary, draft)) {
+          setDraftFeedback({ error: false, message: "Previous draft not restored because this intake has a new concern." });
+          return;
+        }
         if (!draftForm || (sourceHandoff && ((initialCustomerId && draftForm.customerId !== initialCustomerId) ||
             (initialVehicleId && draftForm.vehicleId !== initialVehicleId)))) return;
         if (earlyReconPath && (draftForm?.vehicleId !== initialVehicleId || draftForm.vehicleRelationship !== "DEALERSHIP_INVENTORY")) return;
@@ -605,7 +611,7 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
       }
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [earlyReconPath, initialCustomerId, initialVehicleId, options.inventoryUnits, options.locations, options.users, serviceIntakeDraftKey, sourceHandoff]);
+  }, [earlyReconPath, initialConcernSummary, initialCustomerId, initialVehicleId, options.inventoryUnits, options.locations, options.users, serviceIntakeDraftKey, sourceHandoff]);
 
   useEffect(() => {
     if (form.vehicleRelationship !== "DEALERSHIP_INVENTORY" || !form.vehicleId || form.inventoryUnitId) return;
@@ -619,13 +625,13 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
     if (!key) return false;
     try {
       window.localStorage.setItem(key, JSON.stringify({
-        form, handoffAppointmentId,
+        form, handoffAppointmentId, incomingConcern: initialConcernSummary.trim().slice(0, 2000),
         customerRecords: customerRecords.filter(customer => customer.id === form.customerId),
         vehicleRecords: vehicleRecords.filter(vehicle => vehicle.id === form.vehicleId),
       }));
       return true;
     } catch { return false; }
-  }, [customerRecords, form, handoffAppointmentId, serviceIntakeDraftKey, vehicleRecords]);
+  }, [customerRecords, form, handoffAppointmentId, initialConcernSummary, serviceIntakeDraftKey, vehicleRecords]);
 
   function clearDraft() {
     if (!serviceIntakeDraftKey) return;

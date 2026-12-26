@@ -83,6 +83,7 @@ test("an advisor checks in a vehicle and resumes its existing order without repl
     const pdf = await PDFDocument.load(await printPage.pdf({ preferCSSPageSize: true }));
     expect(pdf.getPageCount()).toBe(1);
     await printPage.close();
+    await expect(diagnostic.getByLabel("Flat diagnostic fee ($)", { exact: true })).toHaveValue("125.07");
     expect(await prisma.enterpriseCommandLedger.count({
       where: { subjectId: order.id, commandType: "RECORD_INSPECTION_CONSENT" }
     })).toBe(0);
@@ -145,18 +146,29 @@ test("an advisor checks in a vehicle and resumes its existing order without repl
   await expect(page.getByRole("heading", { name: "Shop & Recon", exact: true })).toBeVisible({ timeout: 25_000 });
   await expect(switcher.locator('[aria-current="page"]')).toHaveText("Shop & Recon");
   await expect(switcher.getByText(customerNotice)).toBeVisible();
-  const shopStages = page.getByRole("navigation", { name: "Sixteen Shop and Recon stages" });
-  await expect(shopStages.getByRole("button")).toHaveCount(16);
+  // Classic consolidates the sixteen stages under Details (b386d7e1); stage review is not a transition.
+  const shopTools = page.getByRole("navigation", { name: "Repair order tools" });
   const shopPanel = page.locator("#shop-recon-stage-panel");
-  await expect(shopPanel).toBeHidden();
-  const shopExit = shopStages.getByRole("button", { name: /Vehicle Handover & Shop Exit/ });
-  await shopExit.click();
-  await expect(shopPanel).toBeVisible();
-  await expect(shopExit).toHaveAttribute("aria-expanded", "true");
+  await expect(shopPanel.getByRole("heading", { name: "Safety & Mobility Triage", level: 2 })).toBeVisible();
+  await expect(shopTools.getByRole("button", { name: "Current task" })).toHaveAttribute("aria-pressed", "true");
+  await shopTools.getByRole("button", { name: "Details" }).click();
+  const stageList = page.getByRole("region", { name: "Repair order details" });
+  await stageList.locator("summary").filter({ hasText: "Stage list and exceptions" }).click();
+  const reviewStage = stageList.getByLabel("Review a stage");
+  await expect(reviewStage.getByRole("option")).toHaveCount(16);
+  await reviewStage.selectOption("VEHICLE_HANDOVER_SHOP_EXIT");
+  await expect(shopPanel.getByText("Stage 16", { exact: true })).toBeVisible();
+  await expect(shopPanel.getByText("Review only", { exact: true })).toBeVisible();
   await expect(shopPanel.getByRole("button", { name: "Finalize RO" })).toHaveCount(0);
-  await shopExit.click();
-  await expect(shopPanel).toBeHidden();
+  await expect(shopPanel.getByRole("button", { name: "Finalize repair order" })).toHaveCount(0);
+  await expect(shopPanel.getByRole("button", { name: "Save stage work" })).toHaveCount(0);
+  await shopPanel.getByRole("button", { name: "Resume Safety & Mobility Triage" }).click();
+  await expect(shopPanel.getByRole("heading", { name: "Safety & Mobility Triage", level: 2 })).toBeVisible();
   expect(await prisma.shopReconLifecycle.findUnique({ where: { repairOrderId: order.id }, select: { stage: true, version: true } })).toEqual(shopStateBefore);
+  const shopReturn = page.getByRole("link", { name: "Back to source workspace" });
+  await expect(shopReturn).toHaveAttribute("href", `/vehicles/repair-workbench?repairOrderId=${order.id}`);
+  await shopReturn.click();
+  await expect(page.getByRole("heading", { name: "Repair Workbench" })).toBeVisible({ timeout: 25_000 });
   const repairStagesHref = `/vehicles/repair-workbench?repairOrderId=${order.id}&workflow=shop`;
   await page.goto(repairStagesHref);
   await expect(page.getByRole("heading", { name: "Repair stages", exact: true })).toBeVisible();
@@ -284,7 +296,15 @@ test("an advisor checks in a vehicle and resumes its existing order without repl
   expect(new URL(page.url()).searchParams.get("repairOrderId")).toBe(order.id);
 
   await page.setViewportSize({ width: 390, height: 844 });
+  // Seed a prior request in the same browser context, and wait for the actual
+  // rejection before checking the new concern (not just the first render).
+  await page.evaluate(({ advisorId, customerId, vehicleId, concern }) => {
+    const key = "service-intake-draft-v2:" + JSON.stringify([advisorId, customerId, vehicleId, "CUSTOMER_VEHICLE", "", "", ""]);
+    const previous = JSON.parse(localStorage.getItem(key) ?? "{}");
+    localStorage.setItem(key, JSON.stringify({ ...previous, incomingConcern: concern, form: { ...previous.form, customerId, vehicleId, vehicleRelationship: "CUSTOMER_VEHICLE", concernSummary: concern } }));
+  }, { advisorId: advisor.id, customerId: customer.id, vehicleId: vehicle.id, concern });
   await page.goto(intakeHref(newConcern));
+  await expect(footer.getByText("Previous draft not restored because this intake has a new concern.", { exact: true })).toBeVisible();
   await expect(page.getByText("Matched appointment", { exact: true })).toBeVisible();
   await expect(page.getByRole("textbox", { name: /What is the customer experiencing/ })).toHaveValue(newConcern);
   await expect(footer.getByRole("button", { name: "Continue existing repair order" })).toBeVisible();
@@ -352,14 +372,19 @@ test("an advisor checks in a vehicle and resumes its existing order without repl
   await expect(page.getByText("Verify the reported brake noise and provide findings.", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Edit instructions", exact: true }).click();
   await page.getByRole("textbox", { name: "Instructions for the technician" }).fill("Verify the brake noise and document the test results.");
+  const savedInstructions = page.waitForResponse(response => response.url().endsWith(diagnosisEndpoint) && response.request().method() === "POST" && response.request().postDataJSON()?.action === "instructions");
   await page.getByRole("button", { name: "Save instructions", exact: true }).click();
+  const instructionResponse = await savedInstructions;
+  expect(instructionResponse.status(), await instructionResponse.text()).toBe(201);
+  await expect(page.getByRole("button", { name: "Edit instructions", exact: true })).toBeVisible();
   await expect(page.getByText("Verify the brake noise and document the test results.", { exact: true })).toBeVisible();
   const afterEdit = await prisma.repairOrder.findUniqueOrThrow({ where: { id: order.id } });
   const techRequest = await playwright.request.newContext({ baseURL: new URL(page.url()).origin });
   try {
     expect((await techRequest.post("/api/auth/login", { data: { email: technician.email, password: "dispatch123!" } })).ok()).toBe(true);
     const note = { action: "update", expectedVersion: afterEdit.version, idempotencyKey: randomUUID(), text: "Brake noise reproduced. Continuing the inspection." };
-    expect((await techRequest.post(diagnosisEndpoint, { data: note })).status()).toBe(201);
+    const recorded = await techRequest.post(diagnosisEndpoint, { data: note });
+    expect(recorded.status(), await recorded.text()).toBe(201);
     expect((await techRequest.post(diagnosisEndpoint, { data: note })).status()).toBe(200);
   } finally {
     await techRequest.dispose();

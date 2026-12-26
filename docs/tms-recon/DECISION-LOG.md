@@ -28,3 +28,10 @@ The master specification is normative. Record management-approved material devia
 Date; ID; requirement; current evidence; conflict or options; recommended resolution; owner; decision (pending/approved/rejected); approval evidence; implementation/test impact; affected document version and commit.
 
 Pending technical determinations: actual stage mapping, existing model reuse, routing/sender readiness, migration compatibility, precise capacity calculation, and measured performance under representative conditions. Resolve during Step 0 or the applicable milestone, subject to STOP conditions.
+
+### D19 — Narrow Classic baseline stabilization (2026-12-26)
+Management explicitly authorized only the Step 0 corrections described in the preceding status report, then continuous M1–M6. Retain intended always-visible Classic inventory stage panel and replace the obsolete collapse assertion with stronger preview-only and canonical-state assertions. Investigate and restore the print authorization fee without bypassing any authorization or consent guard. No other Classic changes or test weakening. Local checkpoints only; no push/merge/deploy.
+
+### D20 - Newly discovered Classic intake draft incompatibility (pending)
+The clean browser run progressed beyond earlier failures and found that an existing localStorage draft can replace the explicitly supplied concern for a new intake of the same customer/vehicle. Source: service-intake-workspace.tsx draft restoration, which restores draft concern without validating incoming concern provenance. This is a separate Classic behavior issue. Proposed narrow fix rejects incompatible stale drafts while keeping explicit incoming concern and all existing database/authorization safeguards; management approval requested before altering this behavior. Unified parts test changes are synchronization only and preserve existing safety assertions.
+- D20 approved by management on 2026-12-26: narrowly fix incompatible browser intake drafts, without modifying saved RO records, authorization, consent, or transition rules. Continue M1-M6 under existing gate policy.
