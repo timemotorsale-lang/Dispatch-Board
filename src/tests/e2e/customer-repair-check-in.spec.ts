@@ -41,9 +41,13 @@ test("an advisor checks in a vehicle and resumes its existing order without repl
 
   await page.goto(intakeHref(concern));
   await expect(page.getByRole("link", { name: "Open Shop Dispatch" })).toHaveCount(0);
+  // Other isolated scenarios may create locations with deliberate technician denials.
+  await page.getByText("Authorization, ownership, promise & advanced custody", { exact: true }).click();
+  await page.getByRole("combobox", { name: "Location", exact: true }).selectOption(location.id);
   await footer.getByRole("button", { name: "Complete Check-In & Create Repair Order" }).click();
   await expect(page.getByRole("heading", { name: /Check-in saved/ })).toBeVisible({ timeout: 25_000 });
   const order = await prisma.repairOrder.findFirstOrThrow({ where: { vehicleId: vehicle.id }, include: { serviceVisit: true } });
+  expect(order.locationId).toBe(location.id);
   expect(order.serviceVisit.concernSummary).toBe(concern);
   const checkInActions = page.getByRole("navigation", { name: "Continue repair order" });
   const authorize = checkInActions.getByRole("link", { name: "Authorize diagnosis", exact: true });

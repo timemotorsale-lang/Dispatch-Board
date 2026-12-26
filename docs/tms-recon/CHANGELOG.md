@@ -44,3 +44,5 @@ Created independent feature checkout, inventoried canonical lifecycle and read a
 - Added audited dispatcher responsibility and job qualification/capacity fit, internal alerts, exact consent-bound communication history and simulations, signed SMS callbacks/unmatched messages, and historical Recon performance page.
 - Compact board links and separate scoped routes, blocker-readiness links, verified-source metrics with prior-period comparisons. Additive communication migration only; no canonical repair or Collections workflow replacement.
 - M6 verification started; measured 443 synthetic RO board latency and visual desktop/mobile coverage. Do not interpret this as approval to deploy or enable real external delivery.
+
+- Local checkpoint dc7a5c9f recorded. Strengthened Classic customer check-in browser fixture with explicit intended location selection and persisted location assertion for multi-location synthetic tests. Scenario passed without weakening authorization or changing application code.
