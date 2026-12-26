@@ -79,6 +79,23 @@ describe("TMS Recon read-only board projection",()=>{
     expect(board.cards[0]).toMatchObject({approvalStatus:"PARTIAL",approvalPending:false,blockers:["TITLE_NOT_READY"]});
     expect(board.totals.blocked).toBe(0);
   });
+  it("projects only evidenced current blocker age and omits it from the TV payload",()=>{
+    const holdAt=new Date(+now-120*60_000);
+    const source=row("blocker",{shopReconLifecycle:lifecycle("PARTS_RESOURCE_READINESS",{version:3,operatingState:"WAITING",blockerCodes:["BLK-WAITING_PARTS"],events:[{sequence:3,eventType:"STAGE_MOVED",fromStage:"REPAIR_EXECUTION",toStage:"PARTS_RESOURCE_READINESS",fromOperatingState:"ACTIVE",toOperatingState:"WAITING",occurredAt:holdAt,payload:{returnReason:"PARTS_NOT_READY"}}]}),partDemands:[{quantityRequired:2,quantityReserved:0,status:"OPEN"}]});
+    expect(projectReconBoard([source],now).cards[0].blockerAges).toEqual({"BLK-WAITING_PARTS":{minutes:120,source:"Current canonical hold"}});
+    expect(projectReconBoard([source],now,{tv:true}).cards[0]).not.toHaveProperty("blockerAges");
+  });
+  it("uses the canonical parts gate rather than stale WAITING_PARTS job status",()=>{
+    const job={status:"WAITING_PARTS",partsRequired:true,executionBlockerReason:null,qcFailedAt:null,qcPassedAt:null,dispatches:[],partDemands:[{partId:"part",status:"RESERVED",quantityRequired:1,quantityReserved:1}]};
+    const reserved=row("reserved",{repairJobs:[job]});
+    expect(projectReconBoard([reserved],now).cards[0]).toMatchObject({waitingParts:false,partsReadyForAssignment:true,blockers:["WAITING_ASSIGNMENT"]});
+    const installed=row("installed",{repairJobs:[{...job,partDemands:[{...job.partDemands[0],status:"RELEASED",quantityReserved:0}],partCustodyEvents:[{partId:"part",type:"INSTALL",quantity:1}]}]});
+    expect(projectReconBoard([installed],now).cards[0]).toMatchObject({waitingParts:false,partsReadyForAssignment:true});
+    const unsafe=row("unsafe",{repairJobs:[{...job,executionBlockerReason:"Additional issue"}]});
+    expect(projectReconBoard([unsafe],now).cards[0]).toMatchObject({waitingParts:true,partsReadyForAssignment:false});
+    const missing=row("missing",{repairJobs:[job],partDemands:[{quantityRequired:2,quantityReserved:0,status:"OPEN"}]});
+    expect(projectReconBoard([missing],now).cards[0]).toMatchObject({waitingParts:true,partsReadyForAssignment:false});
+  });
   it("reports missing exact legacy stage clock explicitly",()=>{
     expect(projectReconBoard([row()],now).cards[0].stageBusinessMinutes).toBeNull();
     expect(projectReconBoard([row("persisted",{shopReconLifecycle:lifecycle("DIAGNOSIS")})],now).cards[0].stageBusinessMinutes).toBe(720);

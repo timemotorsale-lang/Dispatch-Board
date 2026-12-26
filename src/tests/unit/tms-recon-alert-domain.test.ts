@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {deriveReconAlerts,reconAlertInBusinessHours,reconInternalAlertsEnabled,type ReconAlertSource} from "@/server/tms-recon/alert-domain";
+import {deriveReconAlerts,reconAlertInBusinessHours,reconInternalAlertsEnabled,reconAlertOpeningRoute,routineReconAlertGroups,type ReconAlertCandidate,type ReconAlertSource} from "@/server/tms-recon/alert-domain";
 import {DEFAULT_RECON_SETTINGS as settings} from "@/server/tms-recon/settings";
 const at=(s:string)=>new Date(s);
 const now=at("2026-12-23T23:00:00Z");
@@ -28,6 +28,7 @@ describe("Recon internal alerts",()=>{
     const qc=(inspections:ReturnType<typeof failure>[])=>({...base,qc:[{jobId:"job",inspections}]});
     expect(kinds(qc([failure(1),failure(2),failure(3)]))).toEqual(["QC_FAILED","QC_REPEAT_FAILURE"]);
     expect(kinds(qc([failure(1),failure(3)]))).toEqual(["QC_FAILED"]);
+    expect(kinds(qc([failure(1),{...failure(2),at:at("2026-12-23T15:59:00Z")}]))).toEqual(["QC_FAILED"]);
     expect(kinds(qc([failure(1),failure(2),{...failure(3),disposition:"PASSED"}]))).toEqual([]);
     expect(kinds(qc([failure(1),{...failure(2),disposition:"PASSED"},failure(3)]))).toEqual(["QC_FAILED"]);
   });
@@ -36,5 +37,29 @@ describe("Recon internal alerts",()=>{
     const order={...base,parts:[{id:"p",status:"NEEDED",requiredAt:at("2026-12-23T16:00:00Z"),required:1,reserved:0,actorId:"owner",receipts:[receipt,receipt]}]};
     expect(kinds(order)).toEqual(["PARTS_REQUIRED_LATE","PARTS_RECEIVED"]);
     expect(kinds({...order,closed:true})).toEqual([]);
+  });
+  it("allows only opt-in urgent repeat QC failure outside hours, without changing canonical identity",()=>{
+    const source={...base,qc:[{jobId:"j",inspections:[1,2].map(version=>({id:`i${version}`,at:new Date(+now-(3-version)*60_000),actorId:"owner",disposition:"FAILED",version}))}]};
+    const items=deriveReconAlerts(source,now,settings),urgent=items.find(a=>a.kind==="QC_REPEAT_FAILURE")!,routine=items.find(a=>a.kind==="QC_FAILED")!;
+    expect(reconAlertOpeningRoute(urgent,false,settings)).toBeNull();
+    expect(reconAlertOpeningRoute(urgent,false,{...settings,afterHoursQcEscalation:true})).toBe("GM");
+    expect(reconAlertOpeningRoute(routine,false,{...settings,afterHoursQcEscalation:true})).toBeNull();
+    expect(reconAlertOpeningRoute(urgent,true,{...settings,afterHoursQcEscalation:true})).toBe("DISPATCHER");
+    expect(urgent.route).toBe("DISPATCHER");
+  });
+  it("groups only open assigned routine events from one recipient, order, store and kind in an anchored 30 minute window",()=>{
+    type Item=ReconAlertCandidate&{state:string;recipientUserId:string|null};
+    const make=(key:string,minute:number,overrides:Partial<Item>={}):Item=>({key,kind:"PARTS_RECEIVED",repairOrderId:"ro",locationId:"loc",evidenceId:key,evidenceActorId:"owner",occurredAt:new Date(+now+minute*60_000).toISOString(),route:"OWNER",label:"receipt",preferredUserId:"owner",recipientUserId:"owner",state:"OPEN",...overrides});
+    const items=[make("c",30),make("b",29),make("a",0),make("d",40),make("other-store",1,{locationId:"other"}),make("other-order",1,{repairOrderId:"other"}),make("other-user",1,{recipientUserId:"other"}),make("unassigned",1,{recipientUserId:null}),make("ack",1,{state:"ACKNOWLEDGED"}),make("urgent",1,{kind:"QC_REPEAT_FAILURE"}),make("assignment",1,{kind:"ASSIGNMENT"})];
+    expect(routineReconAlertGroups(items,new Set())).toEqual(new Map());
+    expect(routineReconAlertGroups(items,new Set(["loc","other"]))).toEqual(new Map([["a","a"],["b","a"],["c","c"],["d","c"]]));
+    expect(items).toHaveLength(11);
+  });
+  it("reopened handoff uses canonical closure identity, not former repair evidence",()=>{
+    const source={...base,targetAt:new Date(+now-60_000),promisedAt:new Date(+now-60_000),reopenedHandoff:{id:"reopen",at:new Date(+now-1000),actorId:"owner"}};
+    const items=deriveReconAlerts(source,now,settings);
+    expect(items.map(a=>a.kind)).toEqual(["REOPENED_HANDOFF"]);
+    expect(items[0].evidenceId).toBe("reopen");
+    expect(deriveReconAlerts({...source,closed:true},now,settings)).toEqual([]);
   });
 });

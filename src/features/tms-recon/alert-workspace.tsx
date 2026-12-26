@@ -19,10 +19,13 @@ export function AlertWorkspace({alerts,includeAcknowledged}:{alerts:Alert[];incl
     }catch(error){setMessage(error instanceof Error?error.message:"Unable to acknowledge.");}
     finally{setBusy(null);}
   }
+  const groups=new Map<string,Alert[]>();
+  for(const alert of alerts){const key=alert.noiseGroupKey??alert.key;const members=groups.get(key)??[];members.push(alert);groups.set(key,members);}
+  const article=(alert:Alert)=><article className={styles.details} key={alert.key}><div className={styles.header}><div><strong>{alert.label}</strong><div className={styles.meta}>{alert.repairOrderNumber} · {format(alert.occurredAt)} · {alert.state==="ACKNOWLEDGED"?"Acknowledged":alert.assigned?alert.route==="GM"?"Assigned to GM":"Assigned":"Routing unverified"}</div></div><div className={styles.actions}><Link className={styles.button} href={"/recon-board?q="+encodeURIComponent(alert.repairOrderNumber)}>Open RO</Link>{alert.state==="OPEN"&&<button className={styles.button} disabled={busy!==null} onClick={()=>void acknowledge(alert)}>Acknowledge</button>}</div></div></article>;
   return <main className={styles.workspace}>
     <header className={styles.header}><div><h1>Internal alerts</h1><span className={styles.meta}>{alerts.filter(a=>a.state==="OPEN").length} open</span></div><div className={styles.actions}><Link className={styles.button} href="/recon-board">Back to board</Link><Link className={styles.button} href={includeAcknowledged?"/recon-board/alerts":"/recon-board/alerts?acknowledged=1"}>{includeAcknowledged?"Open only":"Include acknowledged"}</Link></div></header>
     {message&&<p role="alert">{message}</p>}
     {alerts.length===0&&<p>No alerts in this view.</p>}
-    {alerts.map(alert=><article className={styles.details} key={alert.key}><div className={styles.header}><div><strong>{alert.label}</strong><div className={styles.meta}>{alert.repairOrderNumber} · {format(alert.occurredAt)} · {alert.state==="ACKNOWLEDGED"?"Acknowledged":alert.assigned?"Assigned":"Routing unverified"}</div></div><div className={styles.actions}><Link className={styles.button} href={"/recon-board?q="+encodeURIComponent(alert.repairOrderNumber)}>Open RO</Link>{alert.state==="OPEN"&&<button className={styles.button} disabled={busy!==null} onClick={()=>void acknowledge(alert)}>Acknowledge</button>}</div></div></article>)}
+    {[...groups].map(([key,members])=>members.length===1?article(members[0]):<details className={styles.details} key={key}><summary style={{display:"list-item"}}><strong>{members.length} {members[0].kind==="ASSIGNMENT"?"repair assignments":"parts receipts"}</strong> · {members[0].repairOrderNumber} · within 30 minutes</summary>{members.map(article)}</details>)}
   </main>;
 }

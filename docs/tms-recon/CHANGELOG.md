@@ -54,3 +54,8 @@ Created independent feature checkout, inventoried canonical lifecycle and read a
 - Added original-promise performance and manager-only individual labor/solo guide efficiency, with verified evidence and coverage.
 - Corrected inbound communication matching for inactive or inconsistent canonical parties/orders; expanded signed callback, consent and Collections-isolation regression coverage.
 - Added dedicated Lot/Detail permissions and actual canonical reopening browser coverage, including duplicate and multi-order identity. Added original promise browser assertion. No schema, production, Classic mutation or external sending changes.
+
+## 2026-12-26 - Connected acceptance and evidence refinements
+- Reuse canonical parts readiness for correct card badge and assignment advisory after reservation or installation, retaining all actual dispatch gates.
+- Record-evidence-based individual current blocker ages, unknown when start is not proved. Populated performance and exact original/recorded intake promise labels, not internal targets.
+- Optional manager-controlled internal routine grouping and urgent repeat-QC escalation, independent default OFF; current recipient scope and reopened handoff correctness. New connected customer lifecycle and populated analytics acceptance tests.

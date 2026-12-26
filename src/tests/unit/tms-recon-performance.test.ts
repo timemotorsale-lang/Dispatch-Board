@@ -34,14 +34,16 @@ describe("TMS recon evidence performance",()=>{
     const l={id:"life",scopeVersion:1,stage:"VEHICLE_HANDOVER_SHOP_EXIT",operatingState:"CLOSED",stageStartedAt:exit,events:[{sequence:1,eventType:"INITIALIZED",fromStage:null,toStage:"SERVICE_RECON_JOB_INTAKE",fromOperatingState:null,toOperatingState:"ACTIVE",occurredAt:open},{sequence:2,eventType:"STAGE_COMPLETED",fromStage:"SERVICE_RECON_JOB_INTAKE",toStage:"VEHICLE_HANDOVER_SHOP_EXIT",fromOperatingState:"ACTIVE",toOperatingState:"CLOSED",occurredAt:exit}]};
     expect(historicalStageMinutes(row({lifecycle:l}),exit)?.totals.intake).toBe(2880);expect(historicalStageMinutes(row({lifecycle:{...l,events:l.events.map((e,i)=>i?{...e,sequence:3}:e)}}),exit)).toBeNull();
   });
-  it("uses original promise evidence separately from revised current promise and preserves coverage",()=>{
-    const closed=row({closedAt:exit,stage:"CLOSED",operatingState:"CLOSED",closure:{type:"CLOSED",resultingStage:"CLOSED",keysVerified:true,occurredAt:exit},promisedAt:exit,originalPromise:{at:d("2026-12-02"),recordedAt:open}});
+  it("corroborates immutable original promise evidence and excludes missing, late and conflicting records",()=>{
+    const closed=row({closedAt:exit,stage:"CLOSED",operatingState:"CLOSED",closure:{type:"CLOSED",resultingStage:"CLOSED",keysVerified:true,occurredAt:exit},promisedAt:d("2026-12-02"),originalPromise:{at:d("2026-12-02"),recordedAt:open}});
     const missing={...closed,id:"legacy",originalPromise:null};
-    const future={...closed,id:"future",originalPromise:{at:exit,recordedAt:d("2026-12-04")}};
-    const report=projectReconPerformance([closed,missing,future],[],from,to,now);
-    expect(metric(report,"on-time").value).toBe(100);
-    expect(metric(report,"on-time-original")).toMatchObject({value:0,eligible:3,verified:1,recordCount:3});
-    expect(metric(report,"on-time-original").details.map(x=>x.value)).toEqual([0,null,null]);
+    const future={...closed,id:"future",originalPromise:{at:d("2026-12-02"),recordedAt:d("2026-12-04")}};
+    const conflicting={...closed,id:"conflicting",promisedAt:exit};
+    const report=projectReconPerformance([closed,missing,future,conflicting],[],from,to,now);
+    expect(metric(report,"on-time").value).toBe(25);
+    expect(metric(report,"on-time-original")).toMatchObject({value:0,eligible:4,verified:1,recordCount:4});
+    expect(metric(report,"on-time-original").details.map(x=>x.value)).toEqual([0,null,null,null]);
+    expect(metric(report,"on-time-original").details[3].note).toContain("conflicts with recorded intake promise");
   });
   it("attributes recorded labor and solo guide efficiency but never duplicates shared guide minutes",()=>{
     const clock=(technicianUserId:string,accumulatedMinutes:number)=>({technicianUserId,state:"FINISHED",startedAt:open,finishedAt:exit,accumulatedMinutes});

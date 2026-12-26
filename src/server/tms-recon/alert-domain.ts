@@ -2,7 +2,7 @@ import {hashEnterpriseCommand} from "@/server/enterprise-command/domain";
 import {createOperationalCalendar} from "./operations-intelligence";
 import type {ReconSettings} from "./settings";
 
-export type ReconAlertKind="ASSIGNMENT"|"APPROVAL"|"APPROVAL_ESCALATION_1"|"APPROVAL_ESCALATION_2"|"PARTS_RECEIVED"|"PARTS_REQUIRED_LATE"|"PROMISE_TODAY"|"PROMISE_OVERDUE"|"STAGE_OVERDUE"|"QC_FAILED"|"QC_REPEAT_FAILURE"|"REWORK"|"READY";
+export type ReconAlertKind="ASSIGNMENT"|"APPROVAL"|"APPROVAL_ESCALATION_1"|"APPROVAL_ESCALATION_2"|"PARTS_RECEIVED"|"PARTS_REQUIRED_LATE"|"PROMISE_TODAY"|"PROMISE_OVERDUE"|"STAGE_OVERDUE"|"QC_FAILED"|"QC_REPEAT_FAILURE"|"REWORK"|"READY"|"REOPENED_HANDOFF";
 export type ReconAlertRoute="OWNER"|"TECHNICIAN"|"INVENTORY_MANAGER"|"GM"|"DISPATCHER";
 export type ReconAlertCandidate={key:string;kind:ReconAlertKind;repairOrderId:string;locationId:string;evidenceId:string;evidenceActorId:string;occurredAt:string;route:ReconAlertRoute;preferredUserId:string|null;label:string};
 type Timestamped={id:string;at:Date;actorId:string};
@@ -13,7 +13,7 @@ export type ReconAlertSource={
   dispatches:Array<Timestamped&{technicianId:string}>;
   parts:Array<{id:string;status:string;requiredAt:Date;required:number;reserved:number;actorId:string;receipts:Timestamped[]}>;
   qc:Array<{jobId:string;inspections:Array<Timestamped&{disposition:string;version:number}>}>;
-  rework:Timestamped|null;ready:Timestamped|null;
+  rework:Timestamped|null;ready:Timestamped|null;reopenedHandoff?:Timestamped|null;
 };
 export function reconInternalAlertsEnabled(env:NodeJS.ProcessEnv=process.env){
   return env.TMS_RECON_BOARD==="LIVE"&&env.TMS_RECON_INTERNAL_ALERTS==="LIVE";
@@ -33,6 +33,8 @@ export function deriveReconAlerts(order:ReconAlertSource,now:Date,settings:Recon
     items.push({key,kind,repairOrderId:order.id,locationId:order.locationId,evidenceId,evidenceActorId:actorId,occurredAt:at.toISOString(),route,label,preferredUserId});
   };
   const owner=order.ownerId;
+  // Reopening a completed handoff does not revive approval/parts/QC evidence from the former repair cycle.
+  if(order.reopenedHandoff){const e=order.reopenedHandoff;add("REOPENED_HANDOFF",e.id,e.at,e.actorId,"OWNER","Reopened handoff - review service closeout",owner);return items;}
   const e=order.estimate,d=e?.decision;
   if(e?.status==="PRESENTED"&&(!d||["DEFERRED","PARTIAL","EXPIRED","REVOKED"].includes(d.disposition))){
     // Each new exact revision or unresolved decision is its own cycle. Never escalate rejected/accepted work.
@@ -61,7 +63,7 @@ export function deriveReconAlerts(order:ReconAlertSource,now:Date,settings:Recon
     // A pass starts a new repair-cycle observation; require contiguous inspection versions for repeat failure.
     const passedIndex=inspections.findLastIndex(x=>x.disposition==="PASSED");
     const cycle=inspections.slice(passedIndex+1);
-    const contiguous=cycle.every((x,i)=>i===0?x.version===(passedIndex<0?1:inspections[passedIndex].version+1):x.version===cycle[i-1].version+1);
+    const contiguous=cycle.every((x,i)=>i===0?x.version===(passedIndex<0?1:inspections[passedIndex].version+1)&&(passedIndex<0||x.at>=inspections[passedIndex].at):x.version===cycle[i-1].version+1&&x.at>=cycle[i-1].at);
     const first=cycle[0];
     if(first?.disposition==="FAILED")add("QC_FAILED",job.jobId+":"+first.id,first.at,first.actorId,"OWNER","QC failed — rework required",owner);
     const second=cycle[1];
@@ -70,4 +72,27 @@ export function deriveReconAlerts(order:ReconAlertSource,now:Date,settings:Recon
   if(order.rework)add("REWORK",order.rework.id,order.rework.at,order.rework.actorId,"OWNER","Rework required",owner);
   if(order.ready)add("READY",order.ready.id,order.ready.at,order.ready.actorId,"OWNER","Release readiness recorded — review pickup/handoff",owner);
   return [...new Map(items.map(item=>[item.key,item])).values()];
+}
+
+/** Urgent outside-hours delivery is opt-in, internal only, and limited to verified repeat QC failure. */
+export function reconAlertOpeningRoute(item:ReconAlertCandidate,staffed:boolean,settings:ReconSettings):ReconAlertRoute|null{
+  if(staffed)return item.route;
+  return settings.afterHoursQcEscalation&&item.kind==="QC_REPEAT_FAILURE"?"GM":null;
+}
+
+/** A presentation-only noise group: every exact evidence event remains durable and independently acknowledgeable. */
+export function routineReconAlertGroups<T extends ReconAlertCandidate&{recipientUserId:string|null;state:string}>(items:T[],enabledLocations:ReadonlySet<string>):ReadonlyMap<string,string>{
+  const groups=new Map<string,string>(),buckets=new Map<string,T[]>();
+  for(const item of items){
+    if(!enabledLocations.has(item.locationId)||item.state!=="OPEN"||!item.recipientUserId||!["ASSIGNMENT","PARTS_RECEIVED"].includes(item.kind)||!Number.isFinite(Date.parse(item.occurredAt)))continue;
+    const bucket=JSON.stringify([item.locationId,item.repairOrderId,item.kind,item.route,item.recipientUserId]);
+    const members=buckets.get(bucket)??[];members.push(item);buckets.set(bucket,members);
+  }
+  for(const members of buckets.values()){
+    members.sort((a,b)=>a.occurredAt.localeCompare(b.occurredAt)||a.key.localeCompare(b.key));
+    let cohort:T[]=[];
+    const flush=()=>{if(cohort.length>1)for(const item of cohort)groups.set(item.key,cohort[0].key);};
+    for(const item of members){if(cohort.length&&Date.parse(item.occurredAt)-Date.parse(cohort[0].occurredAt)>=30*60_000){flush();cohort=[];}cohort.push(item);}flush();
+  }
+  return groups;
 }

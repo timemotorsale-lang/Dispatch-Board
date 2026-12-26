@@ -63,7 +63,7 @@ export async function getTmsReconBoard(actor: AuthenticatedUser | null, options:
   const settingsRowsByLocation=new Map(settingsRows.map(row=>[row.locationId,row]));
   const settingsByLocation=new Map(locationIds.map(id=>[id,normalizeReconSettings(settingsRowsByLocation.get(id)?.config??{})]));
   const retentionDays=Math.max(7,...Array.from(settingsByLocation.values(),s=>s.doneRetentionDays));
-  const partSelect = {quantityRequired:true,quantityReserved:true,status:true} as const;
+  const partSelect = {partId:true,quantityRequired:true,quantityReserved:true,status:true} as const;
   // One scoped query with narrow relations, no per-card workspace lookups. Compute totals
   // from the complete eligible set before the projection returns bounded visible cards.
   const rows = await prisma.repairOrder.findMany({
@@ -79,10 +79,10 @@ export async function getTmsReconBoard(actor: AuthenticatedUser | null, options:
       serviceVisit:{select:{arrivedAt:true,keysReceivedCount:true,promisedAt:true}},
       inspectionVersions:{where:{organizationId},take:1,select:{id:true}},
       diagnosisVersions:{where:{organizationId},take:1,select:{id:true}},
-      estimateVersions:{where:{organizationId},orderBy:{version:"desc"},take:1,select:{id:true,version:true,status:true,lineItems:true,totalCents:true,authorizations:{where:{organizationId},orderBy:[{decidedAt:"desc"},{id:"desc"}],take:1,select:{id:true,repairOrderId:true,disposition:true,authorizedLineKeys:true}}}},
+      estimateVersions:{where:{organizationId},orderBy:{version:"desc"},take:1,select:{id:true,version:true,status:true,presentedAt:true,lineItems:true,totalCents:true,authorizations:{where:{organizationId},orderBy:[{decidedAt:"desc"},{id:"desc"}],take:1,select:{id:true,repairOrderId:true,disposition:true,authorizedLineKeys:true}}}},
       releaseAuthorization:{select:{id:true,organizationId:true}},
       deliveryReadinessEvaluations:{where:{organizationId},orderBy:{version:"desc"},take:1,select:{disposition:true,releaseAuthorizationId:true}},
-      repairJobs:{where:{organizationId},select:{id:true,status:true,qcFailedAt:true,qcPassedAt:true,laborClocks:{where:{organizationId,startedAt:{not:null}},select:{state:true,accumulatedMinutes:true}},partDemands:{where:{organizationId},select:partSelect},dispatches:{where:{organizationId,locationId:{in:locationIds},status:{in:["STAGED","ACTIVE"]}},select:{status:true,technicianUserId:true,technicianUser:{select:{name:true}}}}}},
+      repairJobs:{where:{organizationId},select:{id:true,status:true,partsRequired:true,executionBlockerReason:true,partCustodyEvents:{where:{organizationId},select:{partId:true,type:true,quantity:true}},qcFailedAt:true,qcPassedAt:true,laborClocks:{where:{organizationId,startedAt:{not:null}},select:{state:true,accumulatedMinutes:true}},partDemands:{where:{organizationId},select:partSelect},dispatches:{where:{organizationId,locationId:{in:locationIds},status:{in:["STAGED","ACTIVE"]}},select:{status:true,technicianUserId:true,technicianUser:{select:{name:true}}}}}},
       partDemands:{where:{organizationId,repairJobId:null},select:partSelect},
       vendorWorks:{where:{organizationId},select:{id:true,workType:true,scope:true,status:true,approvalStatus:true}},
       inventoryUnit:{select:{organizationId:true,locationId:true,inventoryNumber:true,lifecycleStage:true,financialAcquiredAt:true,stateEvents:{where:{organizationId,locationId:{in:locationIds},toStage:"FRONTLINE_READY",occurredAt:{lte:now}},orderBy:{occurredAt:"asc"},take:1,select:{occurredAt:true}},titleReadiness:{where:{organizationId},orderBy:{version:"desc"},take:1,select:{status:true}},merchandisingPackage:{select:{organizationId:true,photoReferences:true}}}},

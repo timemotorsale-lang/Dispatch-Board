@@ -8,7 +8,7 @@ import {evaluateVehicleCapability,type VehicleCapabilityGrantRecord,type Vehicle
 import {isGeneralManager} from "@/server/policies/access";
 import {getTmsReconReadScope,hasConstrainedReconGrant} from "./read-service";
 import {normalizeReconSettings} from "./settings";
-import {deriveReconAlerts,reconAlertInBusinessHours,reconInternalAlertsEnabled,type ReconAlertCandidate,type ReconAlertSource} from "./alert-domain";
+import {deriveReconAlerts,reconAlertInBusinessHours,reconInternalAlertsEnabled,reconAlertOpeningRoute,routineReconAlertGroups,type ReconAlertCandidate,type ReconAlertSource} from "./alert-domain";
 import {getReconWorkload} from "./workload-service";
 import {readDispatcherConfirmation} from "./dispatcher-service";
 const DOMAIN="TMS_RECON",SUBJECT="INTERNAL_ALERT";
@@ -22,7 +22,8 @@ export function readAlertSnapshot(value:unknown):AlertSnapshot|null{
 const scopedOrder=(organizationId:string,locationIds?:string[]):Prisma.RepairOrderWhereInput=>({organizationId,...(locationIds?{locationId:{in:locationIds}}:{}),vehicle:{organizationId},serviceVisit:{organizationId,...(locationIds?{locationId:{in:locationIds}}:{})}});
 function alertSelect(organizationId:string){
   return {
-    id:true,locationId:true,repairOrderNumber:true,ownerUserId:true,origin:true,closedAt:true,stage:true,stageStartedAt:true,targetAt:true,
+    id:true,locationId:true,repairOrderNumber:true,ownerUserId:true,origin:true,closedAt:true,stage:true,operatingState:true,stageStartedAt:true,targetAt:true,
+    closureEvents:{where:{organizationId},orderBy:{version:"desc"},take:1,select:{id:true,type:true,resultingStage:true,occurredAt:true,actorUserId:true}},
     serviceVisit:{select:{locationId:true,promisedAt:true,createdByUserId:true}},
     shopReconLifecycle:{select:{organizationId:true,locationId:true,stage:true,operatingState:true,scopeVersion:true,stageStartedAt:true,targetAt:true,lastSavedByUserId:true,events:{where:{organizationId,eventType:{in:["QC_FAILED_REWORK","STAGE_COMPLETED","RELEASED"]}},orderBy:{sequence:"desc"},take:20,select:{id:true,eventType:true,fromStage:true,toStage:true,toOperatingState:true,scopeVersion:true,occurredAt:true,actorUserId:true}}}},
     estimateVersions:{where:{organizationId},orderBy:{version:"desc"},take:1,select:{id:true,version:true,status:true,presentedAt:true,authorUserId:true,authorizations:{where:{organizationId},orderBy:[{decidedAt:"desc"},{id:"desc"}],take:1,select:{id:true,repairOrderId:true,disposition:true,decidedAt:true,decidedByUserId:true}}}},
@@ -32,17 +33,20 @@ function alertSelect(organizationId:string){
 }
 type SourceRow=Prisma.RepairOrderGetPayload<{select:ReturnType<typeof alertSelect>}>;
 function toSource(row:SourceRow,organizationId:string):ReconAlertSource|null{
-  const lifecycle=row.shopReconLifecycle;
-  if(row.serviceVisit.locationId!==row.locationId||lifecycle&&(lifecycle.organizationId!==organizationId||lifecycle.locationId!==row.locationId))return null;
+  const persistedLifecycle=row.shopReconLifecycle;
+  if(row.serviceVisit.locationId!==row.locationId||persistedLifecycle&&(persistedLifecycle.organizationId!==organizationId||persistedLifecycle.locationId!==row.locationId))return null;
+  const closure=row.closureEvents[0];
+  const reopenedHandoff=!row.closedAt&&row.stage==="HANDOFF"&&row.operatingState==="ACTIVE"&&closure?.type==="REOPENED"&&closure.resultingStage==="HANDOFF"&&(!persistedLifecycle||persistedLifecycle.operatingState==="CLOSED");
+  const lifecycle=reopenedHandoff?null:persistedLifecycle;
   const estimate=row.estimateVersions[0],d=estimate?.authorizations.find(a=>a.repairOrderId===row.id);
   const rework=lifecycle?.operatingState==="REWORK"?lifecycle.events.find(e=>e.eventType==="QC_FAILED_REWORK"&&e.scopeVersion===lifecycle.scopeVersion):undefined;
   const ready=lifecycle?.stage==="VEHICLE_HANDOVER_SHOP_EXIT"&&lifecycle.operatingState!=="CLOSED"?lifecycle.events.find(e=>e.eventType==="STAGE_COMPLETED"&&e.fromStage==="RELEASE_HANDOVER_READINESS"&&e.toStage==="VEHICLE_HANDOVER_SHOP_EXIT"&&e.scopeVersion===lifecycle.scopeVersion):undefined;
-  return {id:row.id,locationId:row.locationId,ownerId:row.ownerUserId,origin:row.origin,closed:Boolean(row.closedAt)||["CLOSED","CANCELLED"].includes(lifecycle?.operatingState??""),stage:lifecycle?.stage??row.stage,stageStartedAt:lifecycle?.stageStartedAt??row.stageStartedAt,scopeVersion:lifecycle?.scopeVersion??0,targetAt:lifecycle?.targetAt??row.targetAt,stageActorId:lifecycle?.lastSavedByUserId??row.ownerUserId,promisedAt:row.origin==="CUSTOMER_REPAIR"?row.serviceVisit.promisedAt:null,promiseActorId:row.serviceVisit.createdByUserId,
+  return {id:row.id,locationId:row.locationId,ownerId:row.ownerUserId,origin:row.origin,closed:Boolean(row.closedAt)||["CLOSED","CANCELLED"].includes(lifecycle?.operatingState??row.operatingState),stage:lifecycle?.stage??row.stage,stageStartedAt:lifecycle?.stageStartedAt??row.stageStartedAt,scopeVersion:lifecycle?.scopeVersion??0,targetAt:lifecycle?.targetAt??row.targetAt,stageActorId:lifecycle?.lastSavedByUserId??row.ownerUserId,promisedAt:row.origin==="CUSTOMER_REPAIR"?row.serviceVisit.promisedAt:null,promiseActorId:row.serviceVisit.createdByUserId,
     estimate:estimate?{id:estimate.id,version:estimate.version,status:estimate.status,presentedAt:estimate.presentedAt,authorId:estimate.authorUserId,decision:d?{id:d.id,disposition:d.disposition,at:d.decidedAt,actorId:d.decidedByUserId}:null}:null,
     dispatches:row.repairJobs.filter(j=>j.status!=="QC_PASSED").flatMap(j=>j.dispatches.filter(x=>x.locationId===row.locationId).map(x=>({id:x.id,at:x.createdAt,actorId:x.assignedByUserId,technicianId:x.technicianUserId}))),
     parts:row.partDemands.map(p=>({id:p.id,status:p.status,requiredAt:p.requiredAt,required:p.quantityRequired,reserved:p.quantityReserved,actorId:p.createdByUserId,receipts:p.requisitions.flatMap(r=>r.purchaseOrders.filter(po=>po.locationId===row.locationId).flatMap(po=>po.receipts.map(x=>({id:x.id,at:x.receivedAt,actorId:x.receivedByUserId}))))})),
     qc:row.repairJobs.map(j=>({jobId:j.id,inspections:j.qualityInspections.filter(x=>x.repairOrderId===row.id).map(x=>({id:x.id,version:x.version,disposition:x.disposition,at:x.inspectedAt,actorId:x.inspectorUserId}))})),
-    rework:rework?{id:rework.id,at:rework.occurredAt,actorId:rework.actorUserId}:null,ready:ready?{id:ready.id,at:ready.occurredAt,actorId:ready.actorUserId}:null};
+    rework:rework?{id:rework.id,at:rework.occurredAt,actorId:rework.actorUserId}:null,ready:ready?{id:ready.id,at:ready.occurredAt,actorId:ready.actorUserId}:null,reopenedHandoff:reopenedHandoff?{id:closure.id,at:closure.occurredAt,actorId:closure.actorUserId}:null};
 }
 const userSelect={id:true,name:true,email:true,isActive:true,userRoles:{select:{role:{select:{name:true,roleDuties:{select:{duty:{select:{name:true}}}}}}}},userDuties:{select:{duty:{select:{name:true}}}}} as const;
 type AlertUser=Prisma.UserGetPayload<{select:typeof userSelect}>;
@@ -64,7 +68,9 @@ async function routeRecipient(tx:Prisma.TransactionClient,organizationId:string,
     const dispatcher=work[0]?.dispatcher;
     if(!dispatcher)return null;
     const {confirmation}=await readDispatcherConfirmation(tx,organizationId,candidate.locationId,dispatcher,now);
-    return confirmation?.dispatcherUserId??null;
+    if(!confirmation)return null;
+    // Dispatch authority alone is not unrestricted permission to read this location.
+    users=await tx.user.findMany({where:{id:confirmation.dispatcherUserId,isActive:true},select:userSelect});
   }
   if(!users.length)return null;
   const grants=await tx.vehicleCapabilityGrant.findMany({where:{organizationId,userId:{in:users.map(u=>u.id)},OR:[{locationId:null},{locationId:candidate.locationId}]},select:{userId:true,capability:true,constraints:true,effect:true,locationId:true,validFrom:true,validTo:true}});
@@ -105,12 +111,17 @@ export async function reconcileReconOrderAlerts(repairOrderId:string,organizatio
     for(const item of current){
       const before=byKey.get(item.key);
       // Do not reopen previously resolved exact events. New work has new canonical cycle evidence.
-      if(before?.state==="RESOLVED"||!staffed)continue;
-      const recipientUserId=await routeRecipient(tx,organizationId,item,now,settings);
+      // Existing alerts are not re-assigned outside hours. Only a new, opted-in verified
+      // repeat-QC event can open urgently; require an unambiguous authorized GM.
+      const route=reconAlertOpeningRoute(item,staffed,settings);
+      if(before?.state==="RESOLVED"||!route||before&&!staffed)continue;
+      const routed={...item,route};
+      const recipientUserId=await routeRecipient(tx,organizationId,routed,now,settings);
+      if(!staffed&&!recipientUserId)continue;
       if(!before){
-        await change(tx,organizationId,item.evidenceActorId,null,{...item,recipientUserId,state:"OPEN",observedAt:now.toISOString()},"OPEN_RECON_ALERT","Canonical evidence observed; system alert only.","open:"+item.key);opened++;
-      }else if(before.recipientUserId!==recipientUserId){
-        await change(tx,organizationId,item.evidenceActorId,before,{...before,...item,recipientUserId,state:"OPEN",acknowledgedAt:undefined},"REROUTE_RECON_ALERT","Current authorized responsibility changed.","reroute:"+hashEnterpriseCommand({key:item.key,version:before.version,recipientUserId}));rerouted++;
+        await change(tx,organizationId,item.evidenceActorId,null,{...routed,recipientUserId,state:"OPEN",observedAt:now.toISOString()},"OPEN_RECON_ALERT",staffed?"Canonical evidence observed; system alert only.":"Authorized store setting: urgent repeat QC failure routed to GM internally outside staffed hours.","open:"+item.key);opened++;
+      }else if(before.recipientUserId!==recipientUserId||before.route!==route){
+        await change(tx,organizationId,item.evidenceActorId,before,{...before,...routed,recipientUserId,state:"OPEN",acknowledgedAt:undefined},"REROUTE_RECON_ALERT","Current authorized responsibility changed.","reroute:"+hashEnterpriseCommand({key:item.key,version:before.version,recipientUserId,route}));rerouted++;
       }
     }
     for(const before of prior){
@@ -137,9 +148,14 @@ export async function reconcileReconAlerts(){
 export async function listReconAlerts(actor:AuthenticatedUser|null,includeAcknowledged=false){
   if(!reconInternalAlertsEnabled())throw new Error("Recon alerts are disabled.");
   const scope=await getTmsReconReadScope(actor),alerts=(await latest(prisma,scope.organizationId,undefined,scope.locationIds)).filter(a=>(a.state==="OPEN"||includeAcknowledged&&a.state==="ACKNOWLEDGED")&&(a.recipientUserId===scope.user.id||isGeneralManager(scope.user)));
-  const orders=await prisma.repairOrder.findMany({where:{...scopedOrder(scope.organizationId,scope.locationIds),id:{in:alerts.map(a=>a.repairOrderId)}},select:{id:true,locationId:true,repairOrderNumber:true}});
-  const byId=new Map(orders.map(o=>[o.id,o]));
-  return alerts.flatMap(a=>{const order=byId.get(a.repairOrderId);return order?.locationId===a.locationId?[{key:a.key,version:a.version,state:a.state,kind:a.kind,label:a.label,repairOrderId:a.repairOrderId,repairOrderNumber:order.repairOrderNumber,occurredAt:a.occurredAt,observedAt:a.observedAt,route:a.route,assigned:a.recipientUserId!==null}]:[];}).sort((a,b)=>b.observedAt.localeCompare(a.observedAt));
+  const [orders,settings]=await Promise.all([
+    prisma.repairOrder.findMany({where:{...scopedOrder(scope.organizationId,scope.locationIds),id:{in:alerts.map(a=>a.repairOrderId)}},select:{id:true,locationId:true,repairOrderNumber:true,serviceVisit:{select:{locationId:true}}}}),
+    prisma.tmsReconSettings.findMany({where:{organizationId:scope.organizationId,locationId:{in:scope.locationIds}},select:{locationId:true,config:true}}),
+  ]);
+  const byId=new Map(orders.filter(o=>o.locationId===o.serviceVisit.locationId).map(o=>[o.id,o]));
+  const visible=alerts.filter(a=>byId.get(a.repairOrderId)?.locationId===a.locationId);
+  const groups=routineReconAlertGroups(visible,new Set(settings.filter(s=>normalizeReconSettings(s.config).groupRoutineAlerts).map(s=>s.locationId)));
+  return visible.map(a=>({key:a.key,version:a.version,state:a.state,kind:a.kind,label:a.label,repairOrderId:a.repairOrderId,repairOrderNumber:byId.get(a.repairOrderId)!.repairOrderNumber,occurredAt:a.occurredAt,observedAt:a.observedAt,route:a.route,assigned:a.recipientUserId!==null,noiseGroupKey:groups.get(a.key)??null})).sort((a,b)=>b.observedAt.localeCompare(a.observedAt));
 }
 export async function acknowledgeReconAlert(actor:AuthenticatedUser|null,key:string,value:unknown){
   if(!reconInternalAlertsEnabled())throw new Error("Recon alerts are disabled.");
