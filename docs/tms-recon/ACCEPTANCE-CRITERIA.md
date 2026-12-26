@@ -48,3 +48,8 @@ Relevant lint, typecheck, build, unit, integration and Playwright tests at check
 | AC12 | Step 0, previous full local regression/build, additive migrations on disposable schemas, local checkpoints | Final local Webpack build passed; corrected-temp regression green with final additions separately verified. Exact clean CI and recovery drill; separately authorized release |
 
 Do not treat local evidence as a release approval. See STATUS.md and VERIFICATION-REPORT.md for exact results, dates and caveats.
+
+
+### Colored card and movement acceptance (2026-12-26)
+- AC01/03/10: verify semantic tone and label combinations including critical and aging precedence, true desktop drag with one exact eligible stage, invalid drop and canonical refusal, keyboard/mobile alternative, refresh persistence and deduplicated event. Verify light and dark computed color and four appearance/viewport captures; see exact result in VERIFICATION-REPORT.md.
+- AC02/04/06/08/09/11/12 are not automatically closed by this slice. See FINAL-ACCEPTANCE-AUDIT.md for outstanding acceptance requirements, independently gated integrations and no-production boundary.

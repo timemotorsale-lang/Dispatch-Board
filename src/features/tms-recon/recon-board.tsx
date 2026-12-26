@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
-import { LayoutGrid, List, Monitor, RefreshCw, ChevronDown } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { LayoutGrid, List, Monitor, RefreshCw, ChevronDown, GripVertical } from "lucide-react";
 import type { getReconWorkload } from "@/server/tms-recon/workload-service";
 import type { ReconBoardProjection, ReconCard, ReconBoardQuery } from "@/server/tms-recon/projection";
 import { getShopReconStageHref } from "@/features/inventory/shop-recon-navigation";
@@ -13,6 +13,7 @@ import { ReconCommunicationsPanel } from "./communications-panel";
 import { DispatcherControls } from "./dispatcher-controls";
 import { TrackAssessment } from "./track-assessment";
 import styles from "./recon-board.module.css";
+import { cardPresentation, canMoveCard, isNextDropTarget, CARD_TONES } from "./card-presentation";
 
 function duration(minutes: number | null) {
   if (minutes === null) return "Not recorded";
@@ -27,12 +28,15 @@ function cardClockRows(card: ReconCard): Array<[string, number | null]> {
   const c=card.clocks;
   return c?[["Active",c.activeOperationalMinutes],["Parts wait",c.partsWaitMinutes],["Approval wait",c.approvalWaitMinutes],["Vendor wait",c.vendorWaitMinutes],["Paused",c.pausedMinutes],["Recorded labor",c.laborMinutes],...(card.lane!=="CUSTOMER_REPAIR"?[["Time to frontline",c.t2lMinutes] as [string,number|null]]:[])]:[];
 }
-function Card({ card, tv, returnTo, onAdvance }: { card: ReconCard; tv: boolean; returnTo: string; onAdvance: (card: ReconCard) => void }) {
+function Card({ card, tv, returnTo, onAdvance, dragEnabled, dragging, onDragChange }: { card: ReconCard; tv: boolean; returnTo: string; onAdvance: (card: ReconCard) => void; dragEnabled: boolean; dragging: boolean; onDragChange: (id: string | null) => void }) {
   const [communications,setCommunications]=useState(false);
   const completed = Boolean(card.exitAt);
-  const tone = completed ? "success" : card.overdue ? "danger" : card.blockers.length ? "warning" : "active";
+  const { tone, label } = cardPresentation(card);
+  const movable = !tv && canMoveCard(card);
+  const draggable = movable && dragEnabled;
   const href = `/vehicles/repair-workbench?${new URLSearchParams({ repairOrderId: card.id, returnTo, returnLabel: "Back to TMS Recon" })}`;
-  return <article className={styles.card} data-tone={tone} data-testid={`recon-card-${card.id}`} draggable={!tv && card.canComplete && Boolean(card.nextStage)} onDragStart={event => { event.dataTransfer.setData("text/plain", card.id); event.dataTransfer.effectAllowed = "move"; }}>
+  return <article className={styles.card} data-tone={tone} data-recon-card-surface data-dragging={dragging || undefined} data-testid={`recon-card-${card.id}`} draggable={draggable} onDragStart={event => { if (!draggable || (event.target instanceof Element && event.target.closest("a,button,input,select,textarea,summary"))) { event.preventDefault(); return; } event.dataTransfer.setData("text/plain", card.id); event.dataTransfer.effectAllowed = "move"; onDragChange(card.id); }} onDragEnd={() => onDragChange(null)}>
+    <div className={styles.cardTop}><span className={styles.toneLabel}>{label}</span>{draggable && <GripVertical className={styles.dragGrip} size={18} aria-label="Drag to next step" />}</div>
     <div className={styles.cardTitle}><strong>{card.vehicle}</strong><span>{card.stockOrVin}</span></div>
     <div className={styles.meta}>{card.repairOrderNumber}{!tv && card.owner ? ` · ${card.owner}` : ""}</div>
     <div className={styles.stage}>{card.completionLabel ?? card.stageLabel}</div>
@@ -63,7 +67,7 @@ function Card({ card, tv, returnTo, onAdvance }: { card: ReconCard; tv: boolean;
       {card.priority && <p className={styles.meta}>{card.priority.reason}</p>}
       {card.nextAction && <p>{card.nextAction}</p>}
       <div className={styles.actions}>{(card.approvalPending||card.approvalStatus==="PARTIAL")&&<Link className={styles.cardLink} href={getShopReconStageHref(card.id,"AUTHORIZATION",returnTo,true)}>Review approval{card.approvalRevision?` v${card.approvalRevision}`:""}</Link>}<Link className={styles.cardLink} href={getShopReconStageHref(card.id, card.stage, returnTo, true)}>Open current step</Link>{card.canViewParts && <Link className={styles.cardLink} href={`/vehicles/repair-workbench?${new URLSearchParams({ repairOrderId: card.id, step: "parts", tool: "partsOperations", returnTo, returnLabel: "Back to TMS Recon" })}`}>Parts Operations</Link>}{card.canViewVehicle && <Link className={styles.cardLink} href={`/vehicles/360/${encodeURIComponent(card.vehicleId)}?${new URLSearchParams({ returnTo })}`}>Vehicle 360</Link>}</div>
-    </details>{card.canViewCommunications&&<details className={styles.details} onToggle={event=>setCommunications(event.currentTarget.open)}><summary>Communications</summary>{communications&&<ReconCommunicationsPanel repairOrderId={card.id}/>}</details>}{card.canOverride&&<PriorityOverride key={`priority:${card.id}:${card.priorityOverrideVersion}`} id={card.id} version={card.priorityOverrideVersion??0}/>} {card.canOpenMilestones&&<MilestoneControls id={card.id}/>} {card.canAssess && <TrackAssessment key={`track:${card.id}:${card.trackVersion}`} id={card.id} version={card.trackVersion??0} stale={card.trackStale??false} />}{card.canComplete && card.nextStage && <button className={styles.button} type="button" onClick={() => onAdvance(card)}>Advance current step</button>}<Link className={styles.cardLink} href={href}>Open in Classic</Link></>}
+    </details>{card.canViewCommunications&&<details className={styles.details} onToggle={event=>setCommunications(event.currentTarget.open)}><summary>Communications</summary>{communications&&<ReconCommunicationsPanel repairOrderId={card.id}/>}</details>}{card.canOverride&&<PriorityOverride key={`priority:${card.id}:${card.priorityOverrideVersion}`} id={card.id} version={card.priorityOverrideVersion??0}/>} {card.canOpenMilestones&&<MilestoneControls id={card.id}/>} {card.canAssess && <TrackAssessment key={`track:${card.id}:${card.trackVersion}`} id={card.id} version={card.trackVersion??0} stale={card.trackStale??false} />}{movable && <button className={styles.button} type="button" onClick={() => onAdvance(card)}>Advance current step</button>}<Link className={styles.cardLink} href={href}>Open in Classic</Link></>}
   </article>;
 }
 
@@ -81,22 +85,34 @@ export function ReconBoard({ board, tv = false, initialView = "board", workload,
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [advance, setAdvance] = useState<{ card: ReconCard; key: string; reason: string; uncertain?: boolean; milestoneAcknowledgements?:{kind:"COSMETIC"|"DETAIL";version:number}[]; acknowledged?:boolean } | null>(null);
   const [sending, setSending] = useState(false);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [hoveredCell, setHoveredCell] = useState<string | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const confirmationRef = useRef<HTMLFormElement>(null);
+  const noticeRef = useRef<HTMLDivElement>(null);
+  const dragCard = board.cards.find(card => card.id === draggingId);
+  const canDrag = !tv && view === "board" && !advance && !preparing && !sending;
+  function changeDrag(id: string | null) { setDraggingId(id); setHoveredCell(null); }
   const [notice, setNotice] = useState<{ text: string; href?: string; error?: boolean } | null>(null);
   useEffect(() => {
-    const refresh = () => { if (document.visibilityState === "visible" && !advance && !document.querySelector("details[open] form")) router.refresh(); };
+    const refresh = () => { if (document.visibilityState === "visible" && !advance && !draggingId && !preparing && !document.querySelector("details[open] form")) router.refresh(); };
     const timer = window.setInterval(refresh, 15_000);
     document.addEventListener("visibilitychange", refresh);
     return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", refresh); };
-  }, [router, advance]);
+  }, [router, advance, draggingId, preparing]);
+  const advanceKey = advance?.key;
+  useEffect(() => { if (advanceKey) { confirmationRef.current?.scrollIntoView({block:"center"}); confirmationRef.current?.querySelector("input")?.focus({preventScroll:true}); } }, [advanceKey]);
+  useEffect(() => { if (notice) noticeRef.current?.scrollIntoView({block:"nearest"}); }, [notice]);
   const path = tv ? "/recon-board/tv" : "/recon-board";
   const returnTo = boardUrl(path, board.query, board.page, view);
   const query = board.query;
   const lastPage = Math.max(1, Math.ceil(board.total / board.pageSize));
   async function chooseAdvance(card: ReconCard) {
-    if (tv || !card.canComplete || !card.nextStage || !card.nextColumn || card.lifecycleVersion === null) return;
+    if (tv || advance || preparing || sending || !canMoveCard(card)) return;
     setNotice(null);
     if(card.lane!=="CUSTOMER_REPAIR"&&card.nextStage==="QUALITY_CONTROL_ROAD_TEST"){
-      try{const response=await fetch(`/api/recon-board/${encodeURIComponent(card.id)}/milestones`,{cache:"no-store"});const data=await response.json();if(!response.ok||data.canAcknowledgeQc!==true||!Array.isArray(data.qcAcknowledgements))throw new Error("Unable to review milestones.");const milestoneAcknowledgements=data.qcAcknowledgements as {kind:"COSMETIC"|"DETAIL";version:number}[];setAdvance({card,key:crypto.randomUUID(),reason:"",milestoneAcknowledgements,acknowledged:milestoneAcknowledgements.length===0});}catch{setNotice({text:"Unable to confirm open milestones. Review Cosmetic & detail first.",error:true});}
+      setPreparing(true);
+      try{const response=await fetch(`/api/recon-board/${encodeURIComponent(card.id)}/milestones`,{cache:"no-store"});const data=await response.json();if(!response.ok||data.canAcknowledgeQc!==true||!Array.isArray(data.qcAcknowledgements))throw new Error("Unable to review milestones.");const milestoneAcknowledgements=data.qcAcknowledgements as {kind:"COSMETIC"|"DETAIL";version:number}[];setAdvance({card,key:crypto.randomUUID(),reason:"",milestoneAcknowledgements,acknowledged:milestoneAcknowledgements.length===0});}catch{setNotice({text:"Unable to confirm open milestones. Review Cosmetic & detail first.",error:true});}finally{setPreparing(false);}
       return;
     }
     setAdvance({ card, key: crypto.randomUUID(), reason: "" });
@@ -158,14 +174,16 @@ export function ReconBoard({ board, tv = false, initialView = "board", workload,
       </div></details>
     </form>}
     {!tv && <div className={styles.actions}><Link className={styles.button} href={boardUrl(path, { ...query, mine: !query.mine }, 1, view)} aria-current={query.mine ? "page" : undefined}>{query.mine ? "All work" : "My Work"}</Link><span className={styles.meta}>{board.total} of {board.scopeTotal} scoped orders</span></div>}
-    {!tv && notice && <div className={styles.notice} role={notice.error ? "alert" : "status"}>{notice.text}{notice.href && <Link href={notice.href}>Open resolution</Link>}</div>}
-    {!tv && advance && <form className={styles.advance} aria-label="Confirm repair stage transition" onSubmit={event => { event.preventDefault(); void submitAdvance(); }}>
+    {!tv && notice && <div ref={noticeRef} className={styles.notice} role={notice.error ? "alert" : "status"}>{notice.text}{notice.href && <Link href={notice.href}>Open resolution</Link>}</div>}
+    {!tv && advance && <form ref={confirmationRef} className={styles.advance} aria-label="Confirm repair stage transition" onSubmit={event => { event.preventDefault(); void submitAdvance(); }}>
       <strong>{advance.card.repairOrderNumber}: {advance.card.stageLabel} → {readable(advance.card.nextStage ?? "")}</strong>
       <label>Transition reason<input required maxLength={450} value={advance.reason} disabled={sending || advance.uncertain} onChange={event => setAdvance(previous => previous ? { ...previous, reason: event.target.value } : null)} /></label>
       {!!advance.milestoneAcknowledgements?.length&&<label><input type="checkbox" checked={advance.acknowledged??false} disabled={sending||advance.uncertain} onChange={e=>setAdvance(prev=>prev?{...prev,acknowledged:e.target.checked}:null)}/> Continue to QC with open {advance.milestoneAcknowledgements.map(m=>readable(m.kind)).join(" and ")} work; this does not complete those activities.</label>}
       <button type="submit" className={styles.button} disabled={sending || !advance.reason.trim() || Boolean(advance.milestoneAcknowledgements?.length&&!advance.acknowledged)}>{sending ? "Saving…" : "Confirm advance"}</button>
       <button type="button" className={styles.button} disabled={sending} onClick={() => setAdvance(null)}>Cancel</button>
     </form>}
+    {!tv && view === "board" && <div className={styles.dragHint} role="status">{dragCard ? `Move ${dragCard.repairOrderNumber} to ${board.columns.find(c => c.key === dragCard.nextColumn)?.label ?? "the next step"} (confirmation required)` : preparing ? "Checking transition requirements…" : "Drag an enabled card to the highlighted next stage, or use Advance current step."}</div>}
+    {!tv && <div className={styles.legend} aria-label="Card statuses">{CARD_TONES.map(([tone,label]) => <span key={tone} data-tone={tone}><i aria-hidden="true" />{label}</span>)}</div>}
     <div className={styles.scroll} data-view={view}>
       <div className={styles.grid}>
         <div className={styles.columnHeader}>{board.columns.map(column => <h2 key={column.key} aria-label={column.label}>{column.label}<span>{column.count}</span></h2>)}</div>
@@ -176,7 +194,19 @@ export function ReconBoard({ board, tv = false, initialView = "board", workload,
           {!isCollapsed && <div className={styles.cells}>{board.columns.map(column => {
             const cards = board.cards.filter(card => card.column === column.key && card.lane === lane.key);
             const count = board.cells.find(cell => cell.lane === lane.key && cell.column === column.key)?.count ?? 0;
-            return <div className={styles.cell} key={column.key} aria-label={`${lane.label} · ${column.label}`} onDragOver={event => { if (!tv) event.preventDefault(); }} onDrop={event => { if (tv) return; event.preventDefault(); const card = board.cards.find(item => item.id === event.dataTransfer.getData("text/plain")); if (!card) return; if (card.lane !== lane.key || card.nextColumn !== column.key || !card.canComplete) { setNotice({ text: "Move refused: complete the exact next canonical repair step in its current lane.", error: true, href: `/vehicles/repair-workbench?${new URLSearchParams({ repairOrderId: card.id, returnTo, returnLabel: "Back to TMS Recon" })}` }); return; } chooseAdvance(card); }}><div className={styles.cellCount}>{column.label} · {count}</div>{cards.map(card => <Card key={card.id} card={card} tv={tv} returnTo={returnTo} onAdvance={chooseAdvance} />)}{!cards.length && <span className={styles.empty}>{count ? "On another page" : "—"}</span>}</div>;
+            const cellKey = lane.key + ":" + column.key;
+            const eligible = Boolean(dragCard && isNextDropTarget(dragCard, lane.key, column.key));
+            return <div className={styles.cell} key={column.key} aria-label={`${lane.label} · ${column.label}`} data-drop-target={dragCard ? (eligible ? "eligible" : "unavailable") : undefined} data-drop-hover={hoveredCell === cellKey || undefined}
+              onDragOver={event => { if (!canDrag || !draggingId) return; event.preventDefault(); event.dataTransfer.dropEffect = "move"; setHoveredCell(cellKey); }}
+              onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setHoveredCell(previous => previous === cellKey ? null : previous); }}
+              onDrop={event => {
+                if (!canDrag) return; event.preventDefault();
+                const card = board.cards.find(item => item.id === draggingId && item.id === event.dataTransfer.getData("text/plain"));
+                changeDrag(null);
+                if (!card) return;
+                if (!isNextDropTarget(card, lane.key, column.key)) { setNotice({ text: "Move refused: complete the exact next canonical repair step in its current lane.", error: true, href: `/vehicles/repair-workbench?${new URLSearchParams({ repairOrderId: card.id, returnTo, returnLabel: "Back to TMS Recon" })}` }); return; }
+                void chooseAdvance(card);
+              }}><div className={styles.cellCount}>{column.label} · {count}{eligible && <span className={styles.dropLabel}>Drop here</span>}</div>{cards.map(card => <Card key={card.id} card={card} tv={tv} returnTo={returnTo} onAdvance={chooseAdvance} dragEnabled={canDrag} dragging={draggingId === card.id} onDragChange={changeDrag} />)}{!cards.length && <span className={styles.empty}>{count ? "On another page" : "-"}</span>}</div>;
           })}</div>}
         </section>; })}
       </div>

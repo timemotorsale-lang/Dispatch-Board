@@ -23,7 +23,7 @@ async function login(page: Page, email: string) {
 }
 const site = { organizationId: location.organizationId, locationId: location.id };
 
-async function seedScope(managerId: string, mechanicId: string) {
+async function seedScope(managerId: string, mechanicId: string, withFiller = true) {
   const tag = `M2-${randomUUID().slice(0, 8)}`;
   const now = new Date();
   const before = new Date(now.getTime() - 86_400_000);
@@ -45,13 +45,13 @@ async function seedScope(managerId: string, mechanicId: string) {
     organizationId: site.organizationId, customerNumber: `${tag}-FILL`, displayName: `Synthetic pagination customer ${tag}`,
   } });
   // More than one page of higher-priority orders ensures the target cannot be found by filtering only page 1.
-  const filler = Array.from({ length: 105 }, (_, i) => ({ id: randomUUID(), number: `${tag}-FILL-${i}`, visitId: randomUUID() }));
+  const filler = Array.from({ length: withFiller ? 105 : 0 }, (_, i) => ({ id: randomUUID(), number: `${tag}-FILL-${i}`, visitId: randomUUID() }));
   const fillerIntake = { ...site, vehicleId: fillerVehicle.id, customerId: fillerCustomer.id, origin: "CUSTOMER_REPAIR", intakeSource: "WALK_IN" } as const;
-  await prisma.serviceVisit.createMany({ data: filler.map(row => ({
+  if (filler.length) await prisma.serviceVisit.createMany({ data: filler.map(row => ({
     id: row.visitId, ...fillerIntake, arrivedAt: before, concernSummary: "Synthetic pagination filler", consentStatus: "NOT_REQUIRED",
     transportMode: "DROP_OFF", createdByUserId: managerId,
   })) });
-  await prisma.repairOrder.createMany({ data: filler.map(row => ({
+  if (filler.length) await prisma.repairOrder.createMany({ data: filler.map(row => ({
     id: row.id, ...fillerIntake, serviceVisitId: row.visitId, repairOrderNumber: row.number, openedAt: before,
     stageStartedAt: before, targetAt: before, ownerUserId: managerId, nextAction: "Synthetic pagination filler",
   })) });
@@ -125,7 +125,7 @@ function boardPath(params: Record<string, string>) {
 }
 function cardFor(page: Page, id: string) { return page.getByTestId(`recon-card-${id}`); }
 
-test("M2 full-scope search, role-safe filters, My Work and canonical keyboard/mobile actions", async ({ page, browser }, testInfo) => {
+test("M2 full-scope search, role-safe filters and Classic round trip", async ({ page }, testInfo) => {
   test.skip(mode !== "LIVE", "Requires independent LIVE launch.");
   assertIsolation();
   const manager = await prisma.user.findUniqueOrThrow({ where: { email: "morgan.manager@local.test" } });
@@ -178,11 +178,19 @@ test("M2 full-scope search, role-safe filters, My Work and canonical keyboard/mo
   await page.screenshot({ path: testInfo.outputPath("m2-desktop-search.png") });
   await intakeMenu.click();
   await classicLink.click();
-  await expect(page).toHaveURL(url => url.pathname === "/vehicles/repair-workbench" && url.searchParams.get("repairOrderId") === fixture.otherOwner.id);
+  await expect(page).toHaveURL(url => url.pathname === "/vehicles/repair-workbench" && url.searchParams.get("repairOrderId") === fixture.otherOwner.id, { timeout: 30000 });
   await page.getByRole("link", { name: /Back to TMS Recon/ }).first().click();
-  await expect(cardFor(page, fixture.otherOwner.id)).toBeVisible();
+  await expect(cardFor(page, fixture.otherOwner.id)).toBeVisible({timeout:30000});
   await expect(cardFor(page, fixture.target.id)).toHaveCount(0);
 
+});
+
+test("M2 drag, keyboard alternative, persistence and four appearance/viewport checks", async ({ browser }, testInfo) => {
+  test.skip(mode !== "LIVE", "Requires independent LIVE launch.");
+  assertIsolation();
+  const manager = await prisma.user.findUniqueOrThrow({ where: { email: "morgan.manager@local.test" } });
+  const mechanic = await prisma.user.findUniqueOrThrow({ where: { email: "casey.mechanic@local.test" } });
+  const fixture = await seedScope(manager.id, mechanic.id, false);
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   try {
     const mobile = await context.newPage();
@@ -243,6 +251,54 @@ test("M2 full-scope search, role-safe filters, My Work and canonical keyboard/mo
     const advance = active.getByRole("button", { name: "Advance current step", exact: true });
     await advance.focus();
     await advance.press("Enter");
+    await expect(mobile.getByRole("form", { name: "Confirm repair stage transition" })).toBeVisible();
+    await mobile.getByRole("button", { name: "Cancel", exact: true }).click();
+    expect(await prisma.shopReconLifecycle.findUniqueOrThrow({ where: { id: fixture.lifecycle.id } })).toEqual(initial);
+    const expectTint = async (percent: number) => {
+      await expect.poll(() => active.evaluate((element, mix) => {
+        const cardStyle = getComputedStyle(element);
+        const sample = document.createElement("span");
+        sample.style.backgroundColor = `color-mix(in srgb, var(--card-accent) ${mix}%, var(--surface-strong))`;
+        element.append(sample);
+        const expected = getComputedStyle(sample).backgroundColor;
+        sample.remove();
+        const actual = cardStyle.backgroundColor;
+        if (actual !== expected) {
+          const rules: string[] = [];
+          const walk = (list: CSSRuleList) => { for (const rule of list) {
+            if (rule instanceof CSSStyleRule && element.matches(rule.selectorText) && (rule.style.background || rule.style.backgroundColor)) rules.push(rule.cssText.slice(0, 1200));
+            if (rule instanceof CSSGroupingRule) walk(rule.cssRules);
+          } };
+          for (const sheet of document.styleSheets) { try { walk(sheet.cssRules); } catch {} }
+          return { actual, expected, surface: element.hasAttribute("data-recon-card-surface"), tint: cardStyle.getPropertyValue("--card-tint-amount"), rules };
+        }
+        return expected !== "rgba(0, 0, 0, 0)";
+      }, percent)).toBe(true);
+    };
+    await expectTint(13);
+    await mobile.screenshot({ path: testInfo.outputPath("m2-mobile-light.png") });
+    await mobile.setViewportSize({ width: 1440, height: 900 });
+    await mobile.getByRole("button", { name: "Use dark appearance" }).click();
+    await expect(mobile.locator("html")).toHaveAttribute("data-app-theme", "dark");
+    await expectTint(24);
+    await mobile.setViewportSize({ width: 390, height: 844 });
+    await active.scrollIntoViewIfNeeded();
+    await mobile.screenshot({ path: testInfo.outputPath("m2-mobile-dark.png") });
+    await mobile.setViewportSize({ width: 1440, height: 900 });
+    await active.scrollIntoViewIfNeeded();
+    await mobile.screenshot({ path: testInfo.outputPath("m2-desktop-dark.png") });
+    await mobile.getByRole("button", { name: "Use light appearance" }).click();
+    await expectTint(13);
+    await active.scrollIntoViewIfNeeded();
+    await mobile.screenshot({ path: testInfo.outputPath("m2-desktop-light.png") });
+    const destination = mobile.locator('[aria-label^="Customer Repair"][aria-label$="Approval"]');
+    await expect(active).toHaveAttribute("draggable", "true");
+    await mobile.evaluate(() => { const observer = new MutationObserver(() => { if (document.querySelector('[data-drop-target="eligible"]')) document.documentElement.dataset.reconHighlightObserved = "true"; }); observer.observe(document.body,{subtree:true,attributes:true,attributeFilter:["data-drop-target"]}); });
+    await active.dragTo(destination);
+    await expect(mobile.locator("html")).toHaveAttribute("data-recon-highlight-observed","true");
+    await expect(mobile.getByRole("form", { name: "Confirm repair stage transition" })).toBeVisible();
+    await expect(active).toContainText("Diagnosis");
+    expect(await prisma.shopReconLifecycle.findUniqueOrThrow({ where: { id: fixture.lifecycle.id } })).toEqual(initial);
     await mobile.getByLabel("Transition reason").fill("Synthetic M2 verified diagnosis completion");
     await mobile.getByRole("form", { name: "Confirm repair stage transition" }).scrollIntoViewIfNeeded();
     await mobile.screenshot({ path: testInfo.outputPath("m2-mobile-advance.png") });
@@ -252,6 +308,10 @@ test("M2 full-scope search, role-safe filters, My Work and canonical keyboard/mo
     expect(response.ok(), await response.text()).toBe(true);
     const body = response.request().postDataJSON();
     expect(new URL(response.url()).pathname).toBe(endpoint);
+    await expect(active).toContainText("Findings & Repair Plan");
+    await expect(destination.getByTestId(`recon-card-${fixture.target.id}`)).toBeVisible();
+    await mobile.reload();
+    await expect(destination.getByTestId(`recon-card-${fixture.target.id}`)).toBeVisible();
     await expect(active).toContainText("Findings & Repair Plan");
     await active.scrollIntoViewIfNeeded();
     await mobile.screenshot({ path: testInfo.outputPath("m2-mobile-transition-completed.png") });

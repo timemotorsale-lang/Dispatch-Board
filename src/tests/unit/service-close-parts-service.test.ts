@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { AuthenticatedUser } from "@/server/auth/store";
 import type { EnterpriseCommandRepository } from "@/server/enterprise-command/repository";
-import { executeServiceClosePartsCommand } from "@/server/service-close-parts/service";
+import { executeServiceClosePartsCommand, getServiceClosePartsWorkspace } from "@/server/service-close-parts/service";
 import type { PrismaClient } from "@prisma/client";
 import { createServiceClosePartsRepository, type ServiceClosePartsRepository } from "@/server/service-close-parts/repository";
 
@@ -87,6 +87,26 @@ describe("service close parts service", () => {
     vendors: [],
   };
 
+  it("scopes an explicit older repair by organization and location before reading records", async () => {
+    const repository = {
+      repairOrderSite: vi.fn().mockResolvedValue({ locationId: "loc-1" }),
+      overview: vi.fn().mockResolvedValue({ ...overview, repairOrders: [{ id: "old-ro" }] }),
+      purchaseApprovalRequired: vi.fn().mockResolvedValue(true),
+    } as unknown as ServiceClosePartsRepository;
+    const deps = { organizationId: "org-test", enforceRollout: false, foundationRepository: foundation(), repository, repairOrderId: "old-ro" };
+    await expect(getServiceClosePartsWorkspace(manager, deps)).resolves.toMatchObject({ repairOrders: [{ id: "old-ro" }], purchaseApprovalRequired: true });
+    expect(repository.repairOrderSite).toHaveBeenCalledWith("org-test", "old-ro");
+    expect(repository.overview).toHaveBeenCalledWith("org-test", "old-ro");
+    vi.mocked(repository.overview).mockClear();
+    const denied = foundation();
+    denied.listCapabilityGrants = vi.fn().mockResolvedValue([{ capability: "PARTS_VIEW", effect: "DENY", locationId: "loc-1", validFrom: new Date(0), validTo: null }]);
+    await expect(getServiceClosePartsWorkspace(manager, { ...deps, foundationRepository: denied })).rejects.toThrow("PARTS_VIEW");
+    expect(repository.overview).not.toHaveBeenCalled();
+    vi.mocked(repository.repairOrderSite).mockResolvedValue(null);
+    await expect(getServiceClosePartsWorkspace(manager, deps)).rejects.toThrow("Repair order was not found.");
+    expect(repository.overview).not.toHaveBeenCalled();
+  });
+
   it("creates a fresh receipt id while keeping purchase-order aggregate versioning", async () => {
     const receivePurchaseOrder = vi.fn().mockResolvedValue({ result: { id: "receipt-1" } });
     const repository = {
@@ -123,6 +143,24 @@ describe("service close parts service", () => {
     stockLocationId: "stock-1", reason: "Received parts note.",
     lines: [{ damagedQuantity: 0, partId: "part-1", quantity: 1, unitCostCents: 100 }],
   };
+
+  it("receives an exact older purchase missing from the recent workspace queue", async () => {
+    const purchaseOrderById = vi.fn().mockResolvedValue(overview.purchaseOrders[0]);
+    const receivePurchaseOrder = vi.fn().mockResolvedValue({ result: { id: "receipt-1" } });
+    const repository = {
+      overview: vi.fn().mockResolvedValue({ ...overview, purchaseOrders: [] }),
+      purchaseOrderById, receivePurchaseOrder, aggregateVersion: vi.fn().mockResolvedValue(2),
+    } as unknown as ServiceClosePartsRepository;
+    const deps = { organizationId: "org-test", enforceRollout: false, foundationRepository: foundation(), repository };
+    await executeServiceClosePartsCommand(manager, receiptRequest, deps);
+    expect(purchaseOrderById).toHaveBeenCalledWith("org-test", "po-1");
+    expect(receivePurchaseOrder).toHaveBeenCalledWith(expect.objectContaining({ locationId: "loc-1", expectedVersion: 2 }), "po-1", expect.anything());
+    const denied = foundation();
+    denied.listCapabilityGrants = vi.fn().mockResolvedValue([{ capability: "PARTS_MANAGE", effect: "DENY", locationId: "loc-1", validFrom: new Date(0), validTo: null }]);
+    receivePurchaseOrder.mockClear();
+    await expect(executeServiceClosePartsCommand(manager, receiptRequest, { ...deps, foundationRepository: denied })).rejects.toThrow("PARTS_MANAGE");
+    expect(receivePurchaseOrder).not.toHaveBeenCalled();
+  });
 
   it("preserves the original zero version and request hash when retrying a completed receipt", async () => {
     const commandReceipt = vi.fn().mockResolvedValueOnce(null).mockResolvedValue({ expectedVersion: 0 });

@@ -68,3 +68,12 @@ Created independent feature checkout, inventoried canonical lifecycle and read a
 ## 2026-12-26 - Extended local acceptance
 - Expanded Rapid browser through independent inventory frontline release and Full browser through failed QC/rework; added real isolated partial authorization/revision and vendor supplement lifecycle regression.
 - Added auditable simulated non-approval dispatch claim, one temporary-failure retry and no ambiguous-outcome retries; no live network path. Tightened collapsed alert grouping visuals and test assertion.
+
+
+## 2026-12-26 - Master compliance audit and colored-card/drag acceptance
+- Six semantic card tones with readable status text, full light/dark surfaces and critical/aging precedence. Scoped dark-theme exceptions preserve the defined Recon palette without changing unrelated surfaces.
+- Exact next-stage, same-lane drag affordance, valid destination highlighting, explicit invalid-drop resolution, confirmation and canonical idempotent transition; mobile/keyboard advance remains available. No new lifecycle or server write route. Pause background refresh during drag/confirmation.
+- Added focused presentation and authenticated real-gesture acceptance coverage; see FINAL-ACCEPTANCE-AUDIT.md and VERIFICATION-REPORT.md for actual results and remaining gates. No commit or release approval assumed.
+
+### 2026-12-26 - Correct older repair parts access
+- Repair-specific parts operations resolve exact authorized RO and related records independently of the recent queue limits, preserving context on reload and recovery. Older purchase receipt/transition/revision commands resolve exact purchases. Added authenticated synthetic regression and authorization tests.

@@ -470,7 +470,7 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
           work={pendingLabor.map(line => ({ ...line, plannedCorrection: line.plannedCorrection || line.description,
             partsRequired: allocations?.get(line.key)?.partsRequired ?? catalogJobRequirements(line.key).partsRequired }))} />;
       } else {
-        const parts = await getServiceClosePartsWorkspace(user).catch(() => null);
+        const parts = await getServiceClosePartsWorkspace(user, { repairOrderId: order.id }).catch(() => null);
         const missing = (waitingVendor ? order.partDemands : waitingJobs.flatMap(job => job.partDemands))
           .filter(demand => !["CANCELLED", "RELEASED"].includes(demand.status) && demand.quantityReserved < demand.quantityRequired);
         tool = <>

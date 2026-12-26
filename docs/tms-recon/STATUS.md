@@ -115,3 +115,15 @@ For each checkpoint record milestone, date, exact commit, files changed, test co
 
 - Corrected-temp full regression green (8308 passed, 303 skipped, zero failures); final additions independently verified with isolated PG tests and integrated TypeScript. Final compact grouped-alert browser 1/1, desktop/mobile reviewed. Exact clean CI and released runtime verification remain separate.
 - Final Webpack production-mode build passed (553 static pages, TypeScript and traces complete). This verifies final local application source, not production activation.
+
+
+## 2026-12-26 - Master compliance and front-board refinement
+- Recorded Step 0–M6 review in FINAL-ACCEPTANCE-AUDIT.md. New full-card semantic colors, drag feedback, same-lane canonical next-step confirmation, and accessible mobile/keyboard path are local on feature/tms-recon-board, baseline 8415b994. No production data or external send.
+- Outstanding: saved views/position restore and dedicated My Work action shortcuts, combined complex journey, broader historical reporting cohorts, exact release CI/build, realistic production concurrency and recovery rehearsal. Live provider publishing, secure approval-link transport and reviewed ingress require separate verified integration. Do not declare M6 accepted solely from prior checkpoint results.
+- Owner approved committing this local slice on 2026-12-26; Classic remains available and authoritative.
+
+## 2026-12-26 - Older repair parts-workspace correction
+- Reproduced the exact unavailable-parts screen through the shared Repair Workbench → Buy & receive on a synthetic order outside the latest 100. Fixed exact organization/repair lookup before queue limits and retained exact context on initial load, refresh and saved-entry recovery.
+- Scoped linked procurement/receiving records and preserved existing site-level permission checks and approval policy; missing repair returns 404 instead of a broad lookup. Added older purchase exact lookup for receipt and purchase transitions/revisions.
+- Authenticated Chromium regression passed both read-only and extended purchase/receipt runs; synthetic two-unit, $12.50-per-unit purchase and one receipt persisted across refresh with no duplicate purchase. 103/103 focused tests and scoped ESLint passed. No production changes; owner approved committing with the prior local acceptance slice.
+- Integrated TypeScript passed with 8 GB Node heap.

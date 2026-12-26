@@ -34,7 +34,7 @@ import {
 } from "./domain";
 import { createServiceClosePartsRepository, type ServiceClosePartsRepository } from "./repository";
 
-type Dependencies = { enforceRollout?: boolean; foundationRepository?: EnterpriseCommandRepository; now?: () => Date; organizationId?: string; repository?: ServiceClosePartsRepository };
+type Dependencies = { repairOrderId?: string; enforceRollout?: boolean; foundationRepository?: EnterpriseCommandRepository; now?: () => Date; organizationId?: string; repository?: ServiceClosePartsRepository };
 type Domain = "SHOP_OPERATIONS" | "PARTS_OPERATIONS";
 
 function dependencies(input: Dependencies) {
@@ -89,10 +89,17 @@ export async function getServiceClosePartsWorkspace(actor: AuthenticatedUser | n
   const context = dependencies(input);
   await authorize(actor, "SHOP_OPERATIONS", false, null, context);
   await authorize(actor, "PARTS_OPERATIONS", false, null, context);
+  if (input.repairOrderId) {
+    const order = await context.repository.repairOrderSite(context.organizationId, input.repairOrderId);
+    if (!order) throw new Error("Repair order was not found.");
+    await authorize(actor, "SHOP_OPERATIONS", false, order.locationId, context);
+    await authorize(actor, "PARTS_OPERATIONS", false, order.locationId, context);
+  }
   const [overview, purchaseApprovalRequired] = await Promise.all([
-    context.repository.overview(context.organizationId),
+    context.repository.overview(context.organizationId, input.repairOrderId),
     context.repository.purchaseApprovalRequired(context.organizationId),
   ]);
+  if (input.repairOrderId && !overview.repairOrders.some(order => order.id === input.repairOrderId)) throw new Error("Repair order was not found.");
   return { ...overview, purchaseApprovalRequired, canSetPurchaseApproval: Boolean(actor && isManager(actor)) };
 }
 
@@ -139,12 +146,18 @@ export async function executeServiceClosePartsCommand(actor: AuthenticatedUser |
     }), data);
   }
 
-  const view = await context.repository.overview(context.organizationId);
   const shop = ["GENERATE_INVOICE_PACKAGE", "TRANSITION_INVOICE_HANDOFF", "CLOSE_REPAIR_ORDER", "REOPEN_REPAIR_ORDER"].includes(action);
   const subjectId = typeof raw.subjectId === "string" ? raw.subjectId.trim() : "";
+  // Resolve exact older repair or purchase independently of the recent operational queue.
+  const budgetAction = ["REQUEST_RECON_BUDGET_EXCEPTION", "DENY_RECON_BUDGET_EXCEPTION", "APPROVE_RECON_BUDGET_EXCEPTION"].includes(action);
+  const sourcingId = ["CREATE_VENDOR", "CREATE_VENDOR_OFFER"].includes(action) && typeof raw.repairOrderId === "string" ? raw.repairOrderId : undefined;
+  const exactRepairId = (budgetAction || (shop && action !== "TRANSITION_INVOICE_HANDOFF")) ? subjectId : sourcingId;
+  const view = await context.repository.overview(context.organizationId, exactRepairId || undefined);
   const order = shop ? view.repairOrders.find((item) => item.id === (action === "TRANSITION_INVOICE_HANDOFF" ? itemInvoiceOrder(view.repairOrders, subjectId) : subjectId)) : null;
-  const receivePurchaseOrder = action === "RECEIVE_PURCHASE_ORDER" ? view.purchaseOrders.find((item) => item.id === subjectId) ?? null : null;
-  const purchaseOrder = ["TRANSITION_PURCHASE_ORDER", "REVISE_PURCHASE_ORDER"].includes(action) ? view.purchaseOrders.find(item => item.id === subjectId) : null;
+  const exactPurchase = ["RECEIVE_PURCHASE_ORDER", "TRANSITION_PURCHASE_ORDER", "REVISE_PURCHASE_ORDER"].includes(action)
+    ? view.purchaseOrders.find(item => item.id === subjectId) ?? await context.repository.purchaseOrderById(context.organizationId, subjectId) : null;
+  const receivePurchaseOrder = action === "RECEIVE_PURCHASE_ORDER" ? exactPurchase : null;
+  const purchaseOrder = ["TRANSITION_PURCHASE_ORDER", "REVISE_PURCHASE_ORDER"].includes(action) ? exactPurchase : null;
   const newPurchase = action === "CREATE_PURCHASE_ORDER" ? normalizePurchaseOrder(raw) : null;
   const requisitionId = action === "SELECT_REQUISITION_OFFER" ? subjectId : newPurchase?.requisitionId;
   const requisition = requisitionId ? await context.repository.requisitionSite(context.organizationId, requisitionId) : null;
@@ -160,7 +173,6 @@ export async function executeServiceClosePartsCommand(actor: AuthenticatedUser |
   const sourcingOrder = ["CREATE_VENDOR", "CREATE_VENDOR_OFFER"].includes(action) && typeof raw.repairOrderId === "string"
     ? view.repairOrders.find(item => item.id === raw.repairOrderId && !item.closedAt) : undefined;
   if (["CREATE_VENDOR", "CREATE_VENDOR_OFFER"].includes(action) && raw.repairOrderId && !sourcingOrder) throw new Error("Select an open repair order before recording a supplier.");
-  const budgetAction = ["REQUEST_RECON_BUDGET_EXCEPTION", "DENY_RECON_BUDGET_EXCEPTION", "APPROVE_RECON_BUDGET_EXCEPTION"].includes(action);
   const budgetOrder = budgetAction ? view.repairOrders.find(item => item.id === subjectId) : null;
   const locationId = receivePurchaseOrder?.locationId ?? purchaseOrder?.locationId ?? order?.locationId
     ?? requisitionLocation ?? demand?.repairOrder.locationId ?? newPurchase?.locationId ?? sourcingOrder?.locationId ?? budgetOrder?.locationId ?? null;
@@ -217,11 +229,11 @@ export async function executeServiceClosePartsCommand(actor: AuthenticatedUser |
     const data = normalizePurchaseOrder(raw); return context.repository.createPurchaseOrder(command({ actorUserId: user.id, commandType: action, domain: "PARTS_OPERATIONS", idempotencyKey: data.idempotencyKey, locationId: data.locationId, organizationId: context.organizationId, payload: payload(data), reason: data.reason, subjectId: id, subjectType: "PART_PURCHASE_ORDER" }), { ...data, createdByUserId: user.id });
   }
   if (action === "TRANSITION_PURCHASE_ORDER") {
-    const record = view.purchaseOrders.find((item) => item.id === subjectId); if (!record) throw new Error("Purchase order was not found."); const data = normalizePurchaseTransition(raw, record.status), version = await context.repository.aggregateVersion(context.organizationId, "PARTS_OPERATIONS", "PART_PURCHASE_ORDER", record.id);
+    const record = purchaseOrder; if (!record) throw new Error("Purchase order was not found."); const data = normalizePurchaseTransition(raw, record.status), version = await context.repository.aggregateVersion(context.organizationId, "PARTS_OPERATIONS", "PART_PURCHASE_ORDER", record.id);
     return context.repository.transitionPurchaseOrder(command({ actorUserId: user.id, commandType: action, domain: "PARTS_OPERATIONS", expectedVersion: version, idempotencyKey: data.idempotencyKey, locationId: record.locationId, organizationId: context.organizationId, payload: payload(data), reason: data.reason, subjectId: record.id, subjectType: "PART_PURCHASE_ORDER" }), record.id, { ...data, allowFinalAuthoritySelfApproval: data.toStatus === "APPROVED" && isManager(user) });
   }
   if (action === "REVISE_PURCHASE_ORDER") {
-    const record = view.purchaseOrders.find((item) => item.id === subjectId); if (!record) throw new Error("Purchase order was not found."); const data = normalizePurchaseRevision(raw, record.status), version = await context.repository.aggregateVersion(context.organizationId, "PARTS_OPERATIONS", "PART_PURCHASE_ORDER", record.id);
+    const record = purchaseOrder; if (!record) throw new Error("Purchase order was not found."); const data = normalizePurchaseRevision(raw, record.status), version = await context.repository.aggregateVersion(context.organizationId, "PARTS_OPERATIONS", "PART_PURCHASE_ORDER", record.id);
     return context.repository.revisePurchaseOrder(command({ actorUserId: user.id, commandType: action, domain: "PARTS_OPERATIONS", expectedVersion: version, idempotencyKey: data.idempotencyKey, locationId: record.locationId, organizationId: context.organizationId, payload: payload(data), reason: data.reason, subjectId: record.id, subjectType: "PART_PURCHASE_ORDER" }), record.id, data);
   }
   if (budgetAction) {

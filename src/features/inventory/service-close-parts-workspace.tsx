@@ -272,8 +272,9 @@ function partNumberFrom(description: string) {
   return description.toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48) || `PART-${Date.now()}`;
 }
 
-async function request(body?: Record<string, unknown>) {
-  const response = await fetch("/api/service-close-parts", body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ idempotencyKey: crypto.randomUUID(), ...body }) } : undefined);
+async function request(body?: Record<string, unknown>, repairOrderId?: string) {
+  const path = !body && repairOrderId ? `/api/service-close-parts?${new URLSearchParams({ repairOrderId })}` : "/api/service-close-parts";
+  const response = await fetch(path, body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ idempotencyKey: crypto.randomUUID(), ...body }) } : undefined);
   const result = await response.json();
   if (!response.ok) throw new Error(result.error ?? "Request failed.");
   return result;
@@ -384,7 +385,7 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
     compactSending.current = true;
     setBusy(true);
     try {
-      const current: Model = scopedRepairOrders(await request(), reviewOrderId);
+      const current: Model = scopedRepairOrders(await request(undefined, reviewOrderId), reviewOrderId);
       const options = compactPurchaseOptions(current, orderId).filter(option => option.id === purchaseOrderId && (!partId || option.partId === partId));
       if (options.length !== 1) throw new Error("Review this purchase order's current remaining lines before selecting an exact part.");
       if (saved) {
@@ -477,7 +478,7 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
     const recoveryBase = recoveryBinId ? restored : undefined;
     try {
       if (restored || fresh) {
-        workingModel = scopedRepairOrders(await request(), reviewOrderId);
+        workingModel = scopedRepairOrders(await request(undefined, reviewOrderId), reviewOrderId);
         setModel(workingModel);
         order = workingModel.repairOrders.find(item => item.id === entry.repairOrderId);
         if (!order || order.closedAt) return { status: "error", message: "This repair order is unavailable or closed. Review the saved parts records." };
@@ -671,7 +672,7 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
   };
 
   async function refresh() {
-    setModel(scopedRepairOrders(await request(), reviewOrderId));
+    setModel(scopedRepairOrders(await request(undefined, reviewOrderId), reviewOrderId));
   }
 
   async function run(action: () => Promise<unknown>, success: string, keepPartsOpen = false) {

@@ -94,3 +94,8 @@ Both successful inventory pathways now pass real isolated workflow tests. The Fu
 ### Remaining final gate
 All three successful connected pathways (Rapid, Full, Customer) and the important exception segments now have local evidence. The final combined complex browser variants and exact release CI/build/recovery remain, and real external integration requires separately approved secure configuration. Keep Classic as the authoritative record and all external sending OFF until the external release gate is met.
 - Final local production-mode Webpack build and corrected-temp regression passed; exact clean CI, realistic production-mode load/concurrency, integrated complex browser and recovery evidence remain release gates.
+
+
+## Master compliance and final acceptance follow-through
+- Implemented local visual and movement slice: six full-card tones, priority semantics, exact valid destination, confirmation and unchanged canonical authorization. Full Step 0–M6 gap inventory: FINAL-ACCEPTANCE-AUDIT.md.
+- Continue with remaining My Work shortcuts, saved views/position, combined complex browser journey and remaining reporting/production readiness checks before final release decision. Outbound provider integration and actual delivery remain separately gated; do not switch production or retire Classic.

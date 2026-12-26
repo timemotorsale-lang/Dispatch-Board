@@ -96,12 +96,31 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
       return row?.version ?? 0;
     },
 
-    async overview(organizationId: string) {
+    repairOrderSite(organizationId: string, id: string) {
+      return database.repairOrder.findFirst({ where: { organizationId, id }, select: { id: true, locationId: true } });
+    },
+    purchaseOrderById(organizationId: string, id: string) {
+      return database.partPurchaseOrder.findFirst({ where: { organizationId, id } });
+    },
+    async overview(organizationId: string, repairOrderId?: string) {
+      // Queue limits are for aggregate browsing only, never for an explicit repair's records.
+      const purchaseScope = repairOrderId ? { requisition: { demand: { repairOrderId } } } : {};
+      const receiptScope = repairOrderId ? { purchaseOrder: purchaseScope } : {};
+      const receiptIds = repairOrderId ? (await database.partReceipt.findMany({ where: { organizationId, ...receiptScope }, select: { id: true } })).map(receipt => receipt.id) : [];
+      const custodyScope = repairOrderId ? { OR: [
+        { repairJob: { repairOrderId } },
+        { sourceId: { startsWith: `RO:${repairOrderId}|` } },
+        ...receiptIds.map(id => ({ sourceType: { in: ["PART_RECEIPT_LINE", "PART_CUSTODY"] }, sourceId: { startsWith: `${id}:` } })),
+      ] } : {};
+      const recoveryScope = repairOrderId ? { OR: [
+        { sourceReference: { contains: `RO:${repairOrderId}|` } },
+        ...receiptIds.map(id => ({ sourceReference: { startsWith: `${id}:` } })),
+      ] } : {};
       const [repairOrders, vendors, offers, interchanges, requisitions, purchaseOrders, receipts, discrepancies, custodyEvents, transfers, recoveries, parts, stockLocations, locations, demands] = await Promise.all([
         database.repairOrder.findMany({
-          where: { organizationId },
+          where: { organizationId, ...(repairOrderId ? { id: repairOrderId } : {}) },
           orderBy: { updatedAt: "desc" },
-          take: 100,
+          take: repairOrderId ? undefined : 100,
           include: {
             vehicle: { select: { color: true, make: true, model: true, stockNumber: true, vehicleNumber: true, vin: true, year: true } },
             customer: { select: { displayName: true } },
@@ -131,9 +150,9 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
         database.partVendorOffer.findMany({ where: { organizationId }, orderBy: { createdAt: "desc" }, take: 200, include: { vendor: { select: { code: true, name: true } }, part: { select: { partNumber: true, description: true } } } }),
         database.partInterchange.findMany({ where: { organizationId }, orderBy: { createdAt: "desc" }, take: 200, include: { primaryPart: { select: { partNumber: true } }, alternatePart: { select: { partNumber: true } } } }),
         database.partRequisition.findMany({
-          where: { organizationId },
+          where: { organizationId, ...(repairOrderId ? { demand: { repairOrderId } } : {}) },
           orderBy: { requiredAt: "asc" },
-          take: 200,
+          take: repairOrderId ? undefined : 200,
           include: {
             demand: {
               include: {
@@ -145,9 +164,9 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
           },
         }),
         database.partPurchaseOrder.findMany({
-          where: { organizationId },
+          where: { organizationId, ...purchaseScope },
           orderBy: { createdAt: "desc" },
-          take: 200,
+          take: repairOrderId ? undefined : 200,
           include: {
             vendor: { select: { name: true } },
             location: { select: { name: true } },
@@ -164,9 +183,9 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
           },
         }),
         database.partReceipt.findMany({
-          where: { organizationId },
+          where: { organizationId, ...receiptScope },
           orderBy: { receivedAt: "desc" },
-          take: 200,
+          take: repairOrderId ? undefined : 200,
           include: {
             purchaseOrder: {
               select: {
@@ -185,14 +204,14 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
             stockLocation: { select: { code: true, name: true, type: true } },
           },
         }),
-        database.partReceivingDiscrepancy.findMany({ where: { organizationId }, orderBy: { createdAt: "desc" }, take: 200, include: { receipt: { select: { purchaseOrder: { select: { locationId: true, requisition: { select: { demand: { select: { repairOrder: { select: { id: true, repairOrderNumber: true } } } } } } } } } } } }),
-        database.partCustodyEvent.findMany({ where: { organizationId }, orderBy: { occurredAt: "desc" }, take: 250, include: { part: { select: { partNumber: true } }, repairJob: { select: { jobNumber: true, repairOrder: { select: { id: true, repairOrderNumber: true } } } } } }),
+        database.partReceivingDiscrepancy.findMany({ where: { organizationId, ...(repairOrderId ? { receipt: receiptScope } : {}) }, orderBy: { createdAt: "desc" }, take: repairOrderId ? undefined : 200, include: { receipt: { select: { purchaseOrder: { select: { locationId: true, requisition: { select: { demand: { select: { repairOrder: { select: { id: true, repairOrderNumber: true } } } } } } } } } } } }),
+        database.partCustodyEvent.findMany({ where: { organizationId, ...custodyScope }, orderBy: { occurredAt: "desc" }, take: repairOrderId ? undefined : 250, include: { part: { select: { partNumber: true } }, repairJob: { select: { jobNumber: true, repairOrder: { select: { id: true, repairOrderNumber: true } } } } } }),
         database.partTransfer.findMany({ where: { organizationId }, orderBy: { createdAt: "desc" }, take: 200 }),
-        database.partRecoveryCase.findMany({ where: { organizationId }, orderBy: { deadlineAt: "asc" }, take: 200, include: { part: { select: { partNumber: true } }, vendor: { select: { name: true } } } }),
+        database.partRecoveryCase.findMany({ where: { organizationId, ...recoveryScope }, orderBy: { deadlineAt: "asc" }, take: repairOrderId ? undefined : 200, include: { part: { select: { partNumber: true } }, vendor: { select: { name: true } } } }),
         database.part.findMany({ where: { organizationId, status: "ACTIVE" }, orderBy: { partNumber: "asc" }, select: { id: true, partNumber: true, description: true, standardCostCents: true } }),
         database.partStockLocation.findMany({ where: { organizationId, isActive: true }, orderBy: { name: "asc" }, select: { id: true, code: true, name: true, locationId: true } }),
         database.location.findMany({ where: { organizationId }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
-        database.repairPartDemand.findMany({ where: { organizationId, status: { in: ["OPEN", "PARTIALLY_RESERVED"] } }, orderBy: { requiredAt: "asc" }, take: 200, include: { part: { select: { partNumber: true, description: true } }, repairOrder: { select: { locationId: true, repairOrderNumber: true } } } }),
+        database.repairPartDemand.findMany({ where: { organizationId, ...(repairOrderId ? { repairOrderId } : {}), status: { in: ["OPEN", "PARTIALLY_RESERVED"] } }, orderBy: { requiredAt: "asc" }, take: repairOrderId ? undefined : 200, include: { part: { select: { partNumber: true, description: true } }, repairOrder: { select: { locationId: true, repairOrderNumber: true } } } }),
       ]);
       return { custodyEvents, demands, discrepancies, interchanges, locations, offers, parts, purchaseOrders, receipts, recoveries, repairOrders, requisitions, stockLocations, transfers, vendors };
     },

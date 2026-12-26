@@ -115,3 +115,30 @@
 
 /* Keep collapsed alert assignments out of layout and keyboard navigation. */
 details.alertGroup:not([open]) > :not(summary) { display: none; }
+/* Semantic full-card surfaces: use theme-aware tokens and text, not color alone. */
+.card[data-tone] { --card-accent: var(--brand-strong); background: color-mix(in srgb, var(--card-accent) var(--card-tint-amount, 13%), var(--surface-strong)); border-color: color-mix(in srgb, var(--card-accent) 40%, var(--line-strong)); border-inline-start: 4px solid var(--card-accent); }
+:global(html[data-app-theme="dark"]) .card[data-tone] { --card-tint-amount: 24%; }
+.card[data-tone="success"] { --card-accent: var(--success); }
+.card[data-tone="warning"] { --card-accent: var(--warning); }
+.card[data-tone="danger"] { --card-accent: var(--danger); }
+.card[data-tone="pending"] { --card-accent: var(--muted); }
+.card[data-tone="vendor"] { --card-accent: var(--review); }
+
+.cardTop { display:flex; align-items:center; justify-content:space-between; gap:4px; min-height:18px; }
+.toneLabel { color:var(--ink); font-size:.7rem; font-weight:700; line-height:1.2; }
+.dragGrip { flex-shrink:0; color:var(--card-accent); cursor:grab; }
+.card[data-dragging="true"] { opacity:.65; cursor:grabbing; }
+.dragHint { color:var(--muted); font-size:.8rem; min-height:1.2em; }
+.cell[data-drop-target="eligible"] { outline:2px dashed var(--brand); outline-offset:-2px; background:var(--brand-soft); min-height:70px; }
+.cell[data-drop-target="eligible"][data-drop-hover="true"] { outline:3px solid var(--brand); outline-offset:-3px; }
+.cell[data-drop-target="unavailable"][data-drop-hover="true"] { outline:2px dashed var(--danger); outline-offset:-2px; }
+.dropLabel { display:block; color:var(--brand-strong); font-weight:700; }
+@media (max-width:740px) { .dragGrip, .dragHint { display:none; } }
+.legend { display:flex; flex-wrap:wrap; gap:4px 12px; font-size:.73rem; color:var(--muted); }
+.legend span { display:inline-flex; align-items:center; gap:5px; }
+.legend i { width:9px; height:9px; border-radius:2px; background:var(--brand); }
+.legend [data-tone="success"] i { background:var(--success); }
+.legend [data-tone="warning"] i { background:var(--warning); }
+.legend [data-tone="danger"] i { background:var(--danger); }
+.legend [data-tone="pending"] i { background:var(--muted); }
+.legend [data-tone="vendor"] i { background:var(--review); }

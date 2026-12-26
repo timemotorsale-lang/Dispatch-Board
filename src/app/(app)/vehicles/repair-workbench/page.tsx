@@ -220,7 +220,7 @@ export default async function RepairWorkbenchPage({ searchParams }: PageProps) {
       ? await getTaskCompletionReadiness(user, linkedTask.id).catch(() => null)
       : null;
     const partsWorkspace = (activeVendorWork(order) || order.partDemands?.length)
-      ? await getServiceClosePartsWorkspace(user).catch(() => null)
+      ? await getServiceClosePartsWorkspace(user, { repairOrderId: order.id }).catch(() => null)
       : null;
     const relatedPurchaseOrders = (partsWorkspace?.purchaseOrders ?? []).filter((item) =>
       item.requisition?.demand?.repairOrder?.id === order.id,
