@@ -12,10 +12,10 @@
 | M3 Operational intelligence | Implemented core workflow, dispatcher accountability, job-fit and advisory capacity; acceptance gaps remain |
 | M4 Approvals and communication | Durable internal alerts, exact-token approvals and simulated communications integrated; external provider integration pending |
 | M5 Performance | Historical metrics, coverage, comparative cohorts and drilldowns integrated and locally verified; historical promise/individual productivity limitations |
-| M6 Hardening and verification | In progress: local production-mode build, focused tests, desktop/mobile and parts lifecycle passed; full acceptance gate open |
+| M6 Hardening and verification | Local full unit regression, Webpack build, Classic intake/parts and six-role rendering passed; full scenario/role/integration/CI acceptance gate open |
 | Production deployment / operational activation | Not authorized / not started |
 
-Next action: complete the M6 Classic intake retry, exact full-suite rerun, all-role/scenario acceptance and outstanding integration/analytics gaps; preserve the local checkpoints. Read PLAN.md, STATUS.md, CHANGELOG.md and VERIFICATION-REPORT.md when resuming.
+Next action: complete the remaining all-role/scenario acceptance, outstanding integration/analytics gaps and exact release CI; do not deploy until authorized. Read PLAN.md, STATUS.md, CHANGELOG.md and VERIFICATION-REPORT.md when resuming.
 
 ## Checkpoint log
 
@@ -80,3 +80,5 @@ For each checkpoint record milestone, date, exact commit, files changed, test co
 - Second local checkpoint dc7a5c9f committed. Final Classic customer intake test passed with explicit selection of the intended location (2.1m), preserving all preexisting checks and adding the location assertion. Exact corrected full regression running. No additional production authorization; M6 release gate still open.
 
 - M6 deployment-readiness gap fixed: base Compose and Portainer app containers forward all 13 independent Recon settings; defaults OFF/NO/blank, no change to existing Collections settings. Static regression 3/3, both YAMLs parse with 13 settings, scoped lint passed. Docker runtime unavailable locally; actual container configuration and activation remain release tasks. Added RELEASE-AND-COMMUNICATIONS-PLAN.md for controlled internal rollout, rollback and external exposure gate. No deployment or sending.
+
+- Corrected TEMP/TMP full regression completed successfully: 1382 files passed, 103 skipped; 8276 tests passed, 299 skipped, zero failures (320.61s). Deployment-boundary tests added after the full runner collected files separately passed 3/3. Full local unit regression green; required all-role action and A-F scenario combinations, paper/communications integration, actual runtime deployment validation and CI remain open. Current implementation checkpoint 6ecd1594 includes deployment flags; no production activation.
