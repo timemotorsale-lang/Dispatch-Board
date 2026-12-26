@@ -1,0 +1,37 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+const defaults = {
+  TMS_RECON_BOARD: "OFF",
+  TMS_RECON_INTERNAL_ALERTS: "OFF",
+  TMS_RECON_SMS_SENDING: "OFF",
+  TMS_RECON_EMAIL_SENDING: "OFF",
+  TMS_RECON_CONTACT_HASH_KEY: "",
+  TMS_RECON_SMS_CALLBACKS: "OFF",
+  TMS_RECON_SMS_ROUTING_VERIFIED: "NO",
+  TMS_RECON_SMS_ORGANIZATION_ID: "",
+  TMS_RECON_SMS_LOCATION_ID: "",
+  TMS_RECON_SMS_FROM: "",
+  TMS_RECON_SMS_ACCOUNT_SID: "",
+  TMS_RECON_SMS_AUTH_TOKEN: "",
+  TMS_RECON_PUBLIC_WEBHOOK_BASE_URL: "",
+};
+
+describe("Recon deployment boundary", () => {
+  it.each(["deploy/docker/compose.yaml", "deploy/docker/portainer-stack.tailscale.yaml"])("passes independent settings to the app only: %s", path => {
+    const source = readFileSync(path, "utf8").replace(/\r/g, "");
+    const app = source.match(/^  app:\n[\s\S]*?(?=^  [\w-]+:|(?![\s\S]))/m)?.[0];
+    expect(app).toBeDefined();
+    for (const [key, value] of Object.entries(defaults)) {
+      const mapping = `      ${key}: \${${key}:-${value}}`;
+      expect(app).toContain(mapping);
+      expect(source.split(mapping)).toHaveLength(2);
+    }
+    expect(app).toContain("COLLECTIONS_MODULE: ${COLLECTIONS_MODULE:-OFF}");
+  });
+  it("ships disabled channels and blank credentials, with the existing internal scheduler route", () => {
+    const env = readFileSync("deploy/docker/.env.example", "utf8").split(/\r?\n/);
+    for (const [key, value] of Object.entries(defaults)) expect(env).toContain(`${key}=${value}`);
+    expect(readFileSync("deploy/docker/scripts/run-production-scheduler.mjs", "utf8")).toContain('"/api/cron/tms-recon"');
+  });
+});

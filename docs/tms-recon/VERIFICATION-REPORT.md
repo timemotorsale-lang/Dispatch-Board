@@ -103,3 +103,5 @@ Additional provenance: `57b0d47d` (Improve stage review and add Rapid Shop Repai
 
 - Final Classic customer intake browser PASS (2.1m) on the synthetic multi-location database after test-only explicit intended location selection and persisted location assertion. All existing assertions, including technician authorization/diagnosis update and repeated idempotency, passed. Prior getByLabel selector did not resolve the implicit select; used accessible combobox role, no application change. No weakened policy or grant changes.
 - Local implementation checkpoint dc7a5c9f (51 files); prior checkpoint ba678c79. Full corrected TEMP run still in progress at this checkpoint.
+
+- Deployment config static regression: 3/3, app-only environment mapping, all OFF/NO/blank defaults, existing Collections module untouched and scheduler route present. Parsed both YAMLs locally with js-yaml, each app has all 13 Recon keys; scoped lint passed. Initial test regex captured only first line, fixed test matcher; no Docker runtime available. No actual runtime/production environment changed.

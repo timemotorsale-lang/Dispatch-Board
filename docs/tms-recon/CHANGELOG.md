@@ -46,3 +46,5 @@ Created independent feature checkout, inventoried canonical lifecycle and read a
 - M6 verification started; measured 443 synthetic RO board latency and visual desktop/mobile coverage. Do not interpret this as approval to deploy or enable real external delivery.
 
 - Local checkpoint dc7a5c9f recorded. Strengthened Classic customer check-in browser fixture with explicit intended location selection and persisted location assertion for multi-location synthetic tests. Scenario passed without weakening authorization or changing application code.
+
+- Forwarded independent TMS Recon environment settings to Compose and Portainer app containers with safe defaults. Added proposed release/rollback and public communications exposure review plan; no public exposure or provider activation.
