@@ -5,7 +5,7 @@ import { pipeline } from "node:stream/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { crc32, createInflateRaw, inflateRawSync } from "node:zlib";
-import { importNhtsaPublicCatalog, type NhtsaCatalogKind } from "./nhtsa-public-catalog";
+import { importNhtsaPublicCatalog, isNhtsaCatalogReadOnly, type NhtsaCatalogKind } from "./nhtsa-public-catalog";
 
 const LISTING_URL = "https://www.nhtsa.gov/nhtsa-datasets-and-apis";
 const BASE = "https://static.nhtsa.gov/odi/ffdd";
@@ -164,6 +164,7 @@ export async function extractNhtsaFlatFileToPath(archive: Buffer, destination: s
 }
 
 export async function synchronizeNhtsaCatalog(kind: NhtsaCatalogKind, directory: string, options: { fetcher?: typeof fetch; now?: () => Date } = {}) {
+  if (isNhtsaCatalogReadOnly()) throw new Error("NHTSA catalog is read-only in this review environment.");
   const fetcher = options.fetcher ?? fetch;
   const now = options.now ?? (() => new Date());
   const listing = await fetchBounded(fetcher, LISTING_URL, MAX_LISTING, "text/html");

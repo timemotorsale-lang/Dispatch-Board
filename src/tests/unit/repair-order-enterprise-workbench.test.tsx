@@ -16,6 +16,23 @@ const order = {
 };
 
 describe("enterprise repair-order workbench", () => {
+  it("preserves distinct progress events with the same stage and displayed timestamp", () => {
+    const event = {
+      actorUser: { id: "advisor-1", name: "Alex Advisor" },
+      occurredAt: "2026-07-20T15:00:00Z", reason: "", toStage: "DIAGNOSIS", toOperatingState: "ACTIVE", version: 1,
+    };
+    const html = renderToStaticMarkup(<RepairOrderEnterpriseWorkbench
+      recordTool="recon"
+      order={{ ...order, stateEvents: [
+        { ...event, id: "state-one", nextAction: "First progress event" },
+        { ...event, id: "state-two", nextAction: "Second progress event" },
+      ] }}
+      options={{ users: [] }}
+    />);
+    expect(html).toContain("First progress event");
+    expect(html).toContain("Second progress event");
+  });
+
   it.each([
     [[], "Record approval", "authorization"],
     [[{ id: "approved", disposition: "ACCEPTED" }], "Release approved jobs", "parts"],

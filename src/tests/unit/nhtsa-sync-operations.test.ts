@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getNhtsaSyncOverview, queueNhtsaSync, runNhtsaSyncWorker, setNhtsaSyncSchedule } from "@/server/vehicle-identification/nhtsa-sync-operations";
+import { synchronizeNhtsaCatalog } from "@/server/vehicle-identification/nhtsa-sync-download";
 import { importNhtsaPublicCatalog } from "@/server/vehicle-identification/nhtsa-public-catalog";
 
 const dirs: string[] = [];
@@ -13,6 +14,7 @@ const runner = vi.fn(async () => ({
   sourceAsOf: "2026-12-22", importedAt: "2026-12-23T15:00:00Z", generation: "12345678-1234-1234-1234-123456789abc", uniqueRecords: 42, totalRows: 45, skippedRows: 3,
 }));
 afterEach(async () => {
+  vi.unstubAllEnvs();
   runner.mockClear();
   // Resolve and check the exact mkdtemp roots before deleting their fixture contents.
   for (const directory of dirs.splice(0)) {
@@ -33,6 +35,24 @@ describe("NHTSA synchronization center", () => {
     expect(await getNhtsaSyncOverview("", clock())).toMatchObject({ configured: false });
     await expect(queueNhtsaSync({ kind: "all", actorId: manager, directory: "" })).rejects.toMatchObject({ status: 409 });
     await expect(queueNhtsaSync({ kind: "all", actorId: "", directory: dir })).rejects.toMatchObject({ status: 400 });
+  });
+  it("keeps a shared public snapshot readable while rejecting all mutations and ignoring worker state", async () => {
+    const directory = await fixture(), now = clock();
+    await queueNhtsaSync({ kind: "all", actorId: manager, directory, now });
+    const state = join(directory, ".sync", "state.json");
+    const before = await readFile(state, "utf8");
+    vi.stubEnv("NHTSA_PUBLIC_CATALOG_READ_ONLY", "1");
+    const overview = await getNhtsaSyncOverview(directory, now);
+    expect(overview).toMatchObject({ readOnly: true, jobs: [], schedule: { enabled: false }, worker: { status: "NOT_OBSERVED" } });
+    await expect(queueNhtsaSync({ kind: "all", actorId: manager, directory, now })).rejects.toMatchObject({ status: 409 });
+    await expect(setNhtsaSyncSchedule({ enabled: true, actorId: manager, directory, now })).rejects.toMatchObject({ status: 409 });
+    await expect(runNhtsaSyncWorker({ directory, now, runner })).rejects.toMatchObject({ status: 409 });
+    expect(runner).not.toHaveBeenCalled();
+    const fetcher = vi.fn();
+    await expect(synchronizeNhtsaCatalog("communications", directory, { fetcher, now })).rejects.toThrow("read-only");
+    expect(fetcher).not.toHaveBeenCalled();
+    await expect(importNhtsaPublicCatalog({ kind: "communications", directory, files: ["missing.tsv"], sourceAsOf: "2026-12-22", now })).rejects.toThrow("read-only");
+    expect(await readFile(state, "utf8")).toBe(before);
   });
   it("persists and deduplicates concurrent manual requests; processes both through an explicit worker", async () => {
     const directory = await fixture(); const now = clock();

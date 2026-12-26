@@ -1166,28 +1166,30 @@ export function RepairOrderEnterpriseWorkbench({
   ];
   const reportEvents = [
     ...(order.stateEvents ?? []).slice(0, 4).map((event) => ({
+      id: `state:${event.id}`,
       detail: event.nextAction || event.reason,
       label: `${format(event.toStage)} - ${format(event.toOperatingState)}`,
       when: date(event.occurredAt)
     })),
     ...(order.advisorUpdates ?? []).slice(0, 4).map((update) => ({
+      id: `advisor:${update.id}`,
       detail: update.internalNotes || update.customerVisibleSummary,
       label: update.contactOutcome || format(update.statusCode),
       when: date(update.occurredAt)
     })),
     latestVendorEvents[0]
-      ? { label: "Last vendor update", detail: latestVendorEvents[0].summary, when: date(latestVendorEvents[0].occurredAt) }
+      ? { id: "vendor-event:latest", label: "Last vendor update", detail: latestVendorEvents[0].summary, when: date(latestVendorEvents[0].occurredAt) }
       : null,
     latestVendorWork
-      ? { label: activeVendorWork ? "Vendor status" : "Latest vendor history", detail: `${latestVendorWork.vendorName} - ${format(latestVendorWork.status)}`, when: date(latestVendorWork.sentAt) }
+      ? { id: `vendor:${latestVendorWork.id}`, label: activeVendorWork ? "Vendor status" : "Latest vendor history", detail: `${latestVendorWork.vendorName} - ${format(latestVendorWork.status)}`, when: date(latestVendorWork.sentAt) }
       : null,
     diagnosis
-      ? { label: "Diagnosis recorded", detail: diagnosis.recommendation, when: date(diagnosis.diagnosedAt) }
+      ? { id: `diagnosis:${diagnosis.id}`, label: "Diagnosis recorded", detail: diagnosis.recommendation, when: date(diagnosis.diagnosedAt) }
       : null,
     estimate
-      ? { label: "Estimate prepared", detail: `${money(estimate.totalCents)} - ${format(estimate.status)}`, when: `Version ${estimate.version}` }
+      ? { id: `estimate:${estimate.id}`, label: "Estimate prepared", detail: `${money(estimate.totalCents)} - ${format(estimate.status)}`, when: `Version ${estimate.version}` }
       : null,
-  ].filter(Boolean) as Array<{ detail: string; label: string; when: string }>;
+  ].filter(Boolean) as Array<{ id: string; detail: string; label: string; when: string }>;
   const summaryChecklist = [
     { complete: intakeReady, detail: `${readyCount}/${intakeChecks.length} intake facts complete`, label: "Intake facts" },
     { complete: Boolean(diagnosis || directBodyPath || hasOffsiteVendorWithoutDiagnosis), detail: hasOffsiteVendorWithoutDiagnosis ? "Outside vendor path is active" : diagnosis?.recommendation ?? "Technician evidence or direct scope needed", label: "Diagnosis / scope" },
@@ -1302,7 +1304,7 @@ export function RepairOrderEnterpriseWorkbench({
       <div className="rowb-report-events">
         <strong>Recent progress</strong>
         {reportEvents.length ? reportEvents.map((event) => (
-          <p key={`${event.label}-${event.when}`}><span>{event.label}</span><b>{event.when}</b>{event.detail}</p>
+          <p key={event.id}><span>{event.label}</span><b>{event.when}</b>{event.detail}</p>
         )) : <p><span>Current record</span><b>Now</b>{stageSummary}</p>}
       </div>
     </section>
@@ -1590,7 +1592,7 @@ export function RepairOrderEnterpriseWorkbench({
                 <div className="rowb-summary-drawer-list">
                   <strong>Progress / Updates</strong>
                   {reportEvents.length ? reportEvents.map((event) => (
-                    <p key={`${event.label}-${event.when}`}><span>{event.label}</span><b>{event.when}</b>{event.detail}</p>
+                    <p key={event.id}><span>{event.label}</span><b>{event.when}</b>{event.detail}</p>
                   )) : <p><span>Current record</span><b>Now</b>{stageSummary}</p>}
                   {linkedTask ? (
                     <p><span>Linked task</span><b>{format(linkedTask.status)}</b>{linkedTask.title}</p>

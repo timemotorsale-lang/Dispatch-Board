@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join, resolve } from "node:path";
-import { getNhtsaCatalogManifestStatus, type NhtsaCatalogKind } from "./nhtsa-public-catalog";
+import { getNhtsaCatalogManifestStatus, isNhtsaCatalogReadOnly, type NhtsaCatalogKind } from "./nhtsa-public-catalog";
 import { synchronizeNhtsaCatalog } from "./nhtsa-sync-download";
 
 export const NHTSA_SYNC_INTERVAL_MS = 60_000;
@@ -41,6 +41,7 @@ function configuredRoot(directory?: string) {
   return value?.trim() ? resolve(value) : null;
 }
 function requireRoot(directory?: string): string {
+  if (isNhtsaCatalogReadOnly()) throw new NhtsaSyncError("NHTSA catalog is read-only in this review environment.", 409);
   const root = configuredRoot(directory);
   if (!root) throw new NhtsaSyncError("Configure NHTSA_PUBLIC_CATALOG_DIR in both application and worker environments.", 409);
   return root;
@@ -173,8 +174,9 @@ function chicagoDate(time: Date) {
 
 export async function getNhtsaSyncOverview(directory?: string, now: Clock = realClock) {
   const root = configuredRoot(directory);
-  const state = root ? await readState(root) : initial();
-  const lock = root ? await readWorkerLock(root) : null;
+  const readOnly = isNhtsaCatalogReadOnly();
+  const state = root && !readOnly ? await readState(root) : initial();
+  const lock = root && !readOnly ? await readWorkerLock(root) : null;
   const time = now();
   const workerStatus = needsRecovery(state, lock, time) ? "RECOVERY_REQUIRED"
     : lock && state.jobs.some(job => job.status === "RUNNING") ? "RUNNING"
@@ -185,7 +187,7 @@ export async function getNhtsaSyncOverview(directory?: string, now: Clock = real
     latestJob: state.jobs.find(job => job.kind === kind) ?? null,
   })));
   return {
-    configured: Boolean(root), schedule: state.schedule,
+    configured: Boolean(root), readOnly, schedule: state.schedule,
     worker: { status: workerStatus as "NOT_OBSERVED" | "HEALTHY" | "STALE" | "RUNNING" | "RECOVERY_REQUIRED", heartbeatAt: state.heartbeatAt },
     sources, jobs: state.jobs,
   };
