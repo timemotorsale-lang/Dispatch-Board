@@ -1,0 +1,30 @@
+# TMS Recon decision register
+
+The master specification is normative. Record management-approved material deviations here before changing it. Technical implementation details may be resolved conservatively within the contract; record evidence and rationale. Do not use this register as authorization to activate production.
+
+| ID | Baseline decision |
+|---|---|
+| D1 | Separate technical completion, shop completion, actual customer handover and inventory frontline readiness; T2L stops only at verified frontline readiness. |
+| D2 | Detail is shop-owned. |
+| D3 | Inventory QC confirmation for open cosmetic/detail milestones in Recon only; no new Classic transition block. Record outstanding/skipped/waived distinctly. |
+| D4 | Qualifying active-stage pauses; elapsed/T2L never paused; verified customer SLA. |
+| D5 | Plan secure portal/webhook exposure, no network changes without authorization. |
+| D6 | No automatic repair, purchasing, customer or financial approvals. |
+| D7 | All authorized staff from first approved operational activation; no selected-staff-only pilot. |
+| D8 | Interchangeable shared business records, not a second lifecycle. |
+| D9 | Classic remains unchanged and available indefinitely; no automatic retirement. |
+| D10 | Exactly one card per eligible RO; complete authorized totals, multiple ROs per vehicle distinct. |
+| D11 | Same Dispatch Board login; existing roles and store scopes. |
+| D12 | Communications triggered by verified canonical events across Classic and TMS Recon, not visual card movements. |
+| D13 | Dedicated codex/vehicle-repair-refinement branch; base verified GitHub main 892aca980ce697679040b8a961fa3094832b7c4f. Optional subordinate branch only if needed. |
+| D14 | Detail for inventory and requested customer work; cosmetic when approved scope calls for it. Parallel activities visible on one card. |
+| D15 | TV displays vehicle operations only. |
+| D16 | Post-shop expansion, Classic retirement, new intelligence/profitability databases out of scope. |
+| D17 | SMS/email included in first approved release when integrated, verified and independently authorized; workspace, alerts, SMS, email controls separated; Collections unaffected. |
+| D18 | One implementation run after authorization, quality checkpoints with local commits; no push, merge or deploy without separate authorization. |
+
+## Decision/change entry template
+
+Date; ID; requirement; current evidence; conflict or options; recommended resolution; owner; decision (pending/approved/rejected); approval evidence; implementation/test impact; affected document version and commit.
+
+Pending technical determinations: actual stage mapping, existing model reuse, routing/sender readiness, migration compatibility, precise capacity calculation, and measured performance under representative conditions. Resolve during Step 0 or the applicable milestone, subject to STOP conditions.
