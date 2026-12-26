@@ -4,8 +4,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { LayoutGrid, List, Monitor, RefreshCw, ChevronDown } from "lucide-react";
+import type { getReconWorkload } from "@/server/tms-recon/workload-service";
 import type { ReconBoardProjection, ReconCard, ReconBoardQuery } from "@/server/tms-recon/projection";
 import { getShopReconStageHref } from "@/features/inventory/shop-recon-navigation";
+import { MilestoneControls } from "./milestone-controls";
+import { PriorityOverride } from "./priority-override";
+import { TrackAssessment } from "./track-assessment";
 import styles from "./recon-board.module.css";
 
 function duration(minutes: number | null) {
@@ -29,21 +33,25 @@ function Card({ card, tv, returnTo, onAdvance }: { card: ReconCard; tv: boolean;
       {card.blockers.length > 0 && <span className={styles.warning}>{card.blockers.length} {card.blockers.length === 1 ? "blocker" : "blockers"}</span>}
       {card.waitingParts && <span className={styles.warning}>Parts wait</span>}
       {(card.approvalPending || card.approvalStatus === "PARTIAL") && <span className={styles.warning}>{card.approvalStatus === "PARTIAL" ? "Partial approval" : "Approval pending"}</span>}
+      {!tv && card.milestones?.map(m=><span key={m.kind} className={m.status==="DONE"?styles.success:styles.warning}>{readable(m.kind)}: {m.version===0?"Review required":readable(m.status)}{!completed&&m.scopeChanged?" · review scope":""}</span>)}
+      {!tv && card.trackStale && <span className={styles.warning}>Track review needed</span>}
+      {!tv && card.priority?.aging === "RED" && <span className={styles.danger}>Aging</span>}
       {completed && <span className={styles.success}>Exit confirmed</span>}
       {!completed && !card.overdue && !card.blockers.length && <span>{readable(card.operatingState)}</span>}
     </div>
     <div className={styles.meta}>Stage: {duration(card.stageElapsedMinutes)}{!tv && card.stageBusinessMinutes !== null ? ` · ${duration(card.stageBusinessMinutes)} business` : ""}</div>
     {!tv && <>{card.estimateCents !== null && <div className={styles.meta}>Estimate {new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(card.estimateCents / 100)}</div>}<details className={styles.details}><summary>Details <ChevronDown size={14} /></summary>
-      <dl><dt>Total age</dt><dd>{duration(card.totalElapsedMinutes)}</dd>
+      <dl><dt>Total age</dt><dd>{duration(card.totalElapsedMinutes)}</dd>{card.clocks&&<><dt>Active</dt><dd>{duration(card.clocks.activeOperationalMinutes)}</dd><dt>Parts wait</dt><dd>{duration(card.clocks.partsWaitMinutes)}</dd><dt>Approval wait</dt><dd>{duration(card.clocks.approvalWaitMinutes)}</dd><dt>Vendor wait</dt><dd>{duration(card.clocks.vendorWaitMinutes)}</dd><dt>Paused</dt><dd>{duration(card.clocks.pausedMinutes)}</dd><dt>Recorded labor</dt><dd>{duration(card.clocks.laborMinutes)}</dd>{card.lane!=="CUSTOMER_REPAIR"&&<><dt>Time to frontline</dt><dd>{duration(card.clocks.t2lMinutes)}</dd></>}</>}
         {card.location && <><dt>Location</dt><dd>{card.location}</dd></>}
 
         {card.qcStatus && <><dt>QC</dt><dd>{readable(card.qcStatus)}</dd></>}{card.photoStatus && <><dt>Photos</dt><dd>{card.photoStatus}</dd></>}
         {card.promisedAt && <><dt>Promise</dt><dd>{new Date(card.promisedAt).toLocaleString("en-US", { timeZone: "America/Chicago", dateStyle: "short", timeStyle: "short" })}</dd></>}
       </dl>
       {card.blockers.length > 0 && <ul>{card.blockers.map(blocker => <li key={blocker}>{readable(blocker)}</li>)}</ul>}
+      {card.priority && <p className={styles.meta}>{card.priority.reason}</p>}
       {card.nextAction && <p>{card.nextAction}</p>}
-      <div className={styles.actions}><Link className={styles.cardLink} href={getShopReconStageHref(card.id, card.stage, returnTo, true)}>Open current step</Link>{card.canViewParts && <Link className={styles.cardLink} href={`/vehicles/repair-workbench?${new URLSearchParams({ repairOrderId: card.id, step: "parts", tool: "partsOperations", returnTo, returnLabel: "Back to TMS Recon" })}`}>Parts Operations</Link>}{card.canViewVehicle && <Link className={styles.cardLink} href={`/vehicles/360/${encodeURIComponent(card.vehicleId)}?${new URLSearchParams({ returnTo })}`}>Vehicle 360</Link>}</div>
-    </details>{card.canComplete && card.nextStage && <button className={styles.button} type="button" onClick={() => onAdvance(card)}>Advance current step</button>}<Link className={styles.cardLink} href={href}>Open in Classic</Link></>}
+      <div className={styles.actions}>{(card.approvalPending||card.approvalStatus==="PARTIAL")&&<Link className={styles.cardLink} href={getShopReconStageHref(card.id,"AUTHORIZATION",returnTo,true)}>Review approval{card.approvalRevision?` v${card.approvalRevision}`:""}</Link>}<Link className={styles.cardLink} href={getShopReconStageHref(card.id, card.stage, returnTo, true)}>Open current step</Link>{card.canViewParts && <Link className={styles.cardLink} href={`/vehicles/repair-workbench?${new URLSearchParams({ repairOrderId: card.id, step: "parts", tool: "partsOperations", returnTo, returnLabel: "Back to TMS Recon" })}`}>Parts Operations</Link>}{card.canViewVehicle && <Link className={styles.cardLink} href={`/vehicles/360/${encodeURIComponent(card.vehicleId)}?${new URLSearchParams({ returnTo })}`}>Vehicle 360</Link>}</div>
+    </details>{card.canOverride&&<PriorityOverride key={`priority:${card.id}:${card.priorityOverrideVersion}`} id={card.id} version={card.priorityOverrideVersion??0}/>} {card.canOpenMilestones&&<MilestoneControls id={card.id}/>} {card.canAssess && <TrackAssessment key={`track:${card.id}:${card.trackVersion}`} id={card.id} version={card.trackVersion??0} stale={card.trackStale??false} />}{card.canComplete && card.nextStage && <button className={styles.button} type="button" onClick={() => onAdvance(card)}>Advance current step</button>}<Link className={styles.cardLink} href={href}>Open in Classic</Link></>}
   </article>;
 }
 
@@ -55,15 +63,15 @@ function boardUrl(path: string, query: ReconBoardQuery, page: number, view: "boa
   return `${path}?${params}`;
 }
 
-export function ReconBoard({ board, tv = false, initialView = "board" }: { board: ReconBoardProjection; tv?: boolean; initialView?: "board" | "list" }) {
+export function ReconBoard({ board, tv = false, initialView = "board", workload }: { board: ReconBoardProjection; tv?: boolean; initialView?: "board" | "list"; workload?:Awaited<ReturnType<typeof getReconWorkload>> }) {
   const router = useRouter();
   const view = initialView;
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const [advance, setAdvance] = useState<{ card: ReconCard; key: string; reason: string; uncertain?: boolean } | null>(null);
+  const [advance, setAdvance] = useState<{ card: ReconCard; key: string; reason: string; uncertain?: boolean; milestoneAcknowledgements?:{kind:"COSMETIC"|"DETAIL";version:number}[]; acknowledged?:boolean } | null>(null);
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState<{ text: string; href?: string; error?: boolean } | null>(null);
   useEffect(() => {
-    const refresh = () => { if (document.visibilityState === "visible" && !advance) router.refresh(); };
+    const refresh = () => { if (document.visibilityState === "visible" && !advance && !document.querySelector("details[open] form")) router.refresh(); };
     const timer = window.setInterval(refresh, 15_000);
     document.addEventListener("visibilitychange", refresh);
     return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", refresh); };
@@ -72,20 +80,24 @@ export function ReconBoard({ board, tv = false, initialView = "board" }: { board
   const returnTo = boardUrl(path, board.query, board.page, view);
   const query = board.query;
   const lastPage = Math.max(1, Math.ceil(board.total / board.pageSize));
-  function chooseAdvance(card: ReconCard) {
+  async function chooseAdvance(card: ReconCard) {
     if (tv || !card.canComplete || !card.nextStage || !card.nextColumn || card.lifecycleVersion === null) return;
     setNotice(null);
+    if(card.lane!=="CUSTOMER_REPAIR"&&card.nextStage==="QUALITY_CONTROL_ROAD_TEST"){
+      try{const response=await fetch(`/api/recon-board/${encodeURIComponent(card.id)}/milestones`,{cache:"no-store"});const data=await response.json();if(!response.ok||data.canAcknowledgeQc!==true||!Array.isArray(data.qcAcknowledgements))throw new Error("Unable to review milestones.");const milestoneAcknowledgements=data.qcAcknowledgements as {kind:"COSMETIC"|"DETAIL";version:number}[];setAdvance({card,key:crypto.randomUUID(),reason:"",milestoneAcknowledgements,acknowledged:milestoneAcknowledgements.length===0});}catch{setNotice({text:"Unable to confirm open milestones. Review Cosmetic & detail first.",error:true});}
+      return;
+    }
     setAdvance({ card, key: crypto.randomUUID(), reason: "" });
   }
   async function submitAdvance() {
-    if (!advance || sending || !advance.reason.trim()) return;
+    if (!advance || sending || !advance.reason.trim() || (advance.milestoneAcknowledgements?.length&&!advance.acknowledged)) return;
     const { card, key, reason } = advance;
     setSending(true);
     setNotice(null);
     try {
       const response = await fetch(`/api/recon-board/${encodeURIComponent(card.id)}/transition`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ expectedVersion: card.lifecycleVersion, fromStage: card.stage, toStage: card.nextStage, toColumn: card.nextColumn, idempotencyKey: key, reason: reason.trim(), returnTo }),
+        body: JSON.stringify({ expectedVersion: card.lifecycleVersion, fromStage: card.stage, toStage: card.nextStage, toColumn: card.nextColumn, idempotencyKey: key, reason: reason.trim(), returnTo, ...(advance.milestoneAcknowledgements?{milestoneAcknowledgements:advance.milestoneAcknowledgements}:{}) }),
       });
       const result = await response.json() as { ok?: boolean; error?: string; resolutionHref?: string };
       if (response.status >= 500 || (response.ok && result.ok !== true)) throw new Error("Unconfirmed transition response");
@@ -109,19 +121,23 @@ export function ReconBoard({ board, tv = false, initialView = "board" }: { board
     <header className={styles.header}>
       <div><h1>TMS Recon{tv ? " · TV" : ""}</h1><span className={styles.meta}>{tv ? "Read-only display" : "Repair & reconditioning"} · refreshed {new Date(board.generatedAt).toLocaleTimeString("en-US", { timeZone: "America/Chicago", hour: "numeric", minute: "2-digit" })} CT</span></div>
       <div className={styles.actions}>
-        {!tv && <>{board.canCreate && <details className={styles.intakeMenu}><summary className={styles.button}>New repair order <ChevronDown size={14} /></summary><div className={styles.intakeOptions}><Link className={styles.button} href={`/vehicles/repair-orders?${new URLSearchParams({ intakeSource: "WALK_IN", returnTo })}`}>Customer intake</Link><Link className={styles.button} href={`/vehicles/repair-orders?${new URLSearchParams({ intakeSource: "INVENTORY_RECON", returnTo })}`}>Inventory intake</Link></div></details>}<Link href="/vehicles/recon-repair-advisor" className={styles.button}>Classic</Link><Link href="/recon-board/tv" className={styles.button}><Monitor size={16} /> TV mode</Link></>}
+        {!tv && <>{board.canCreate && <details className={styles.intakeMenu}><summary className={styles.button}>New repair order <ChevronDown size={14} /></summary><div className={styles.intakeOptions}><Link className={styles.button} href={`/vehicles/repair-orders?${new URLSearchParams({ intakeSource: "WALK_IN", returnTo })}`}>Customer intake</Link><Link className={styles.button} href={`/vehicles/repair-orders?${new URLSearchParams({ intakeSource: "INVENTORY_RECON", returnTo })}`}>Inventory intake</Link></div></details>}<Link href="/vehicles/recon-repair-advisor" className={styles.button}>Classic</Link>{board.canManageSettings&&<Link href="/recon-board/settings" className={styles.button}>Settings</Link>}<Link href="/recon-board/tv" className={styles.button}><Monitor size={16} /> TV mode</Link></>}
         {tv && <Link href="/recon-board" className={styles.button}>Exit TV mode</Link>}
         <button type="button" className={styles.button} onClick={() => router.refresh()}><RefreshCw size={16} /> Refresh</button>
       </div>
     </header>
     <div className={styles.strip} data-testid="recon-totals">{metrics.map(([label, count]) => <div key={label} data-metric={label}><span>{label}</span><strong>{count}</strong></div>)}</div>
+    {!tv&&<nav aria-label="Exception queues" className={styles.actions}><Link className={styles.button} href={boardUrl(path,{approval:true},1,"list")}>Approvals ({board.exceptions?.approvals??0})</Link><Link className={styles.button} href={boardUrl(path,{qc:true},1,"list")}>QC review ({board.exceptions?.qcExceptions??0})</Link></nav>}
+    {!tv&&board.performance&&<details className={styles.details}><summary>Open order aging · {board.performance.openCount}</summary><div className={styles.agingChart}>{board.performance.openAging.map(band=><Link key={band.key} className={styles.agingRow} href={boardUrl(path,{age:band.key},1,"list")}><span>{band.label}</span><span className={styles.agingTrack}><span data-band={band.key} style={{width:`${board.performance!.openCount?band.count/board.performance!.openCount*100:0}%`}}/></span><strong>{band.count}</strong></Link>)}</div><p className={styles.meta}>All authorized open repair orders · Central calendar days since opening.</p></details>}
+    {!tv&&workload&&workload.length>0&&<details className={styles.details}><summary>Staffing & dispatcher</summary>{workload.map(store=><div key={store.locationId} className={styles.actions}><strong>{store.locationName}</strong><span>Dispatcher: {store.dispatcher.dispatcher?.name??"Unassigned"}</span><span>Active ROs: {store.capacity.activeDistinctOrders}</span><span>Available slots: {store.capacity.freeSlots??"Unverified"}</span>{store.capacity.suggestCustomerWork&&<span className={styles.warning}>Customer work opportunity</span>}<span className={styles.meta}>{store.rosterNote}</span>{store.capacity.workforce.map(worker=><span key={worker.userId} className={styles.meta}>{worker.name}: {worker.committedOrders} orders · {worker.estimatedRemainingMinutes===null?"Guide time unverified":`${duration(worker.estimatedRemainingMinutes)} guide remaining`}</span>)}</div>)}</details>}
     {!tv && <div className={styles.toolbar}><div className={styles.actions}><button type="button" className={styles.button} aria-pressed={view === "board"} onClick={() => router.push(boardUrl(path, query, board.page, "board"))}><LayoutGrid size={16} /> Board</button><button type="button" className={styles.button} aria-pressed={view === "list"} onClick={() => router.push(boardUrl(path, query, board.page, "list"))}><List size={16} /> List</button></div><span className={styles.meta}><span data-testid="recon-total-count">{board.total}</span> repair orders · showing {board.cards.length}</span></div>}
     {!tv && <form className={styles.filters} action="/recon-board" method="GET" key={JSON.stringify(query)}>
-      {view === "list" && <input type="hidden" name="view" value="list" />}
+      {view === "list" && <input type="hidden" name="view" value="list" />}{query.age&&<span className={styles.meta}>Aging filter: {board.performance?.openAging.find(b=>b.key===query.age)?.label}<input type="hidden" name="age" value={query.age}/></span>}
       <label className={styles.searchLabel}>Search<input name="q" defaultValue={query.q ?? ""} placeholder="Vehicle, VIN, RO, customer, staff" /></label>
       <label>Lane<select name="lane" defaultValue={query.lane ?? ""}><option value="">All lanes</option>{board.lanes.map(l => <option key={l.key} value={l.key}>{l.label}</option>)}</select></label>
       <label>Stage<select name="column" defaultValue={query.column ?? ""}><option value="">All stages</option>{board.columns.map(c => <option key={c.key} value={c.key}>{c.label}</option>)}</select></label>
       <label>Owner<select name="owner" defaultValue={query.owner ?? ""}><option value="">All owners</option>{board.ownerOptions.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}</select></label>
+      <label>Shop focus<select name="focus" defaultValue={query.focus??""}><option value="">All work</option>{[["PROMISES","Customer promises"],["QUICK_TURN","Quick turn"],["PARTS_READY","Parts ready"],["APPROVALS","Approvals"],["NEAR_COMPLETION","Near completion"],["CRITICAL","Critical"]].map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
       <button className={styles.button} type="submit">Search</button>
       <Link href="/recon-board" className={styles.button}>Clear</Link>
       <details className={styles.filterDetails}><summary>More filters</summary><div className={styles.filterChecks}>
@@ -134,7 +150,8 @@ export function ReconBoard({ board, tv = false, initialView = "board" }: { board
     {!tv && advance && <form className={styles.advance} aria-label="Confirm repair stage transition" onSubmit={event => { event.preventDefault(); void submitAdvance(); }}>
       <strong>{advance.card.repairOrderNumber}: {advance.card.stageLabel} → {readable(advance.card.nextStage ?? "")}</strong>
       <label>Transition reason<input required maxLength={450} value={advance.reason} disabled={sending || advance.uncertain} onChange={event => setAdvance(previous => previous ? { ...previous, reason: event.target.value } : null)} /></label>
-      <button type="submit" className={styles.button} disabled={sending || !advance.reason.trim()}>{sending ? "Saving…" : "Confirm advance"}</button>
+      {!!advance.milestoneAcknowledgements?.length&&<label><input type="checkbox" checked={advance.acknowledged??false} disabled={sending||advance.uncertain} onChange={e=>setAdvance(prev=>prev?{...prev,acknowledged:e.target.checked}:null)}/> Continue to QC with open {advance.milestoneAcknowledgements.map(m=>readable(m.kind)).join(" and ")} work; this does not complete those activities.</label>}
+      <button type="submit" className={styles.button} disabled={sending || !advance.reason.trim() || Boolean(advance.milestoneAcknowledgements?.length&&!advance.acknowledged)}>{sending ? "Saving…" : "Confirm advance"}</button>
       <button type="button" className={styles.button} disabled={sending} onClick={() => setAdvance(null)}>Cancel</button>
     </form>}
     <div className={styles.scroll} data-view={view}>

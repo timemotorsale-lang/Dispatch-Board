@@ -33,3 +33,8 @@ Created independent feature checkout, inventoried canonical lifecycle and read a
 - Full authorized dataset search and filter before pagination, My Work based on real owner/assignments, compact list, customer and inventory intake shortcuts; exact filtered URL return from Classic.
 - Board action/drag and keyboard alternative use only canonical next-stage completion, expected version and stable idempotency. Refusals preserve stage and provide resolution; uncertain responses keep the same action key. Separate authenticated TV remains read-only.
 - Scoped unit and browser verification passed; no production changes, deployment or outbound messages.
+
+## 2026-12-26 - M3/M4 working tree (not a release checkpoint)
+- Integrated evidence-bound classification and escalation, milestones and QC protection, Classic exit reconciliation, operational clocks, priority, settings and staffing with canonical repair data. Added scoped expiring priority overrides.
+- Started M4 exact-token approval safeguards, canonical approval/QC exception queues and isolated communication policy. No provider calls or production flag changes. See STATUS and VERIFICATION-REPORT for incomplete gates.
+- Independent M5 open-order aging snapshot with scoped drilldown, calendar-day bands and TV exclusion; historical performance remains pending.

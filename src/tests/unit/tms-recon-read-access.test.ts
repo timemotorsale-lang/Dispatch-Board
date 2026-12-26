@@ -2,13 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import type { VehicleCapabilityGrantRecord } from "@/server/enterprise-command/vehicle-capabilities";
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
-const {listCapabilityGrants, listFeatureFlags, locations, orders}=vi.hoisted(()=>({listCapabilityGrants:vi.fn(),listFeatureFlags:vi.fn(),locations:vi.fn(),orders:vi.fn()}));
-vi.mock("@/server/db/client",()=>({prisma:{location:{findMany:locations},repairOrder:{findMany:orders}}}));
+const {listCapabilityGrants, listFeatureFlags, locations, orders, settings}=vi.hoisted(()=>({listCapabilityGrants:vi.fn(),listFeatureFlags:vi.fn(),locations:vi.fn(),orders:vi.fn(),settings:vi.fn()}));
+vi.mock("@/server/db/client",()=>({prisma:{location:{findMany:locations},repairOrder:{findMany:orders},tmsReconSettings:{findMany:settings},enterpriseCommandLedger:{findMany:async()=>[]}}}));
 vi.mock("@/server/enterprise-command/repository",()=>({createEnterpriseCommandRepository:()=>({listCapabilityGrants,listFeatureFlags})}));
 import { canReadTmsReconBoard, getTmsReconBoard, canViewReconEstimate, hasConstrainedReconGrant } from "@/server/tms-recon/read-service";
 const actor: AuthenticatedUser={id:"employee",name:"Employee",email:"test@example.invalid",isActive:true,roles:["Mechanic"],duties:{direct:[],roleDefaults:[],all:[]}};
 const grant=(locationId:string,effect:"ALLOW"|"DENY"):VehicleCapabilityGrantRecord=>({locationId,effect,capability:"REPAIR_ORDER_VIEW",validFrom:new Date("2000-01-01"),validTo:null});
-beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("TMS_RECON_BOARD","LIVE");listCapabilityGrants.mockResolvedValue([]);listFeatureFlags.mockResolvedValue([]);locations.mockResolvedValue([{id:"one"},{id:"two"}]);orders.mockResolvedValue([]);});
+beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("TMS_RECON_BOARD","LIVE");listCapabilityGrants.mockResolvedValue([]);listFeatureFlags.mockResolvedValue([]);locations.mockResolvedValue([{id:"one"},{id:"two"}]);orders.mockResolvedValue([]);settings.mockResolvedValue([]);});
 afterEach(()=>vi.unstubAllEnvs());
 describe("TMS Recon read access",()=>{
   it("keeps feature off by default and does not query the database",async()=>{

@@ -1,4 +1,4 @@
-.workspace { color: var(--ink); display: flex; flex-direction: column; min-width: 0; gap: 10px; }
+.workspace { color: var(--ink); display: flex; flex-direction: column; min-width: 0; gap: 10px; padding-top: 20px; }
 .header, .toolbar, .footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .header h1 { font-size: 1.65rem; margin: 0 0 3px; line-height: 1.15; }
 .meta { color: var(--muted); font-size: .8rem; line-height: 1.35; overflow-wrap: anywhere; }
@@ -95,3 +95,20 @@
 .intakeMenu summary { list-style: none; }
 .intakeMenu summary::-webkit-details-marker { display: none; }
 .intakeOptions { position: absolute; z-index: 3; inset-inline-start: 0; top: calc(100% + 3px); padding: 5px; min-width: 172px; display: flex; flex-direction: column; gap: 5px; border: 1px solid var(--line-strong); background: var(--surface-strong); border-radius: 7px; box-shadow: var(--shadow-md); }
+.settings { border:1px solid var(--line-strong); border-radius:8px; background:var(--surface-strong); padding:12px; display:grid; gap:8px; }
+.settings h2 { margin:0; font-size:1rem; }
+.settings label { display:flex; flex-direction:column; gap:4px; font-size:.82rem; }
+.settings input { min-height:40px; border:1px solid var(--line-strong); background:var(--surface-strong); color:var(--ink); border-radius:6px; padding:8px; }
+.settingsFields { display:grid; gap:8px; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); }
+.assessmentFields { min-width:0; padding:0; margin:0; border:0; display:grid; gap:6px; }
+.assessmentFields label { display:grid; gap:3px; font-size:.75rem; }
+.assessmentFields input:not([type=checkbox]), .assessmentFields select { width:100%; min-width:0; border:1px solid var(--border, #b8c0ce); border-radius:4px; padding:5px; background:var(--surface, #fff); color:inherit; }
+.agingChart { display:grid; gap:4px; max-width:600px; padding:6px 0; }
+.agingRow { display:grid; grid-template-columns:100px minmax(60px,1fr) 40px; align-items:center; gap:8px; color:var(--ink); text-decoration:none; font-size:.8rem; min-height:28px; }
+.agingRow:hover { text-decoration:underline; }
+.agingTrack { display:flex; height:12px; border-radius:4px; overflow:hidden; background:var(--surface-soft); }
+.agingTrack > span { display:block; background:var(--brand); border-radius:4px; }
+.agingTrack > span[data-band="SAME_DAY"] { background:var(--success); }
+.agingTrack > span[data-band="D6_10"],.agingTrack > span[data-band="D11_15"] { background:var(--warning); }
+.agingTrack > span[data-band="D16_30"],.agingTrack > span[data-band="OVER_30"] { background:var(--danger); }
+.agingRow strong { text-align:right; font-variant-numeric:tabular-nums; }

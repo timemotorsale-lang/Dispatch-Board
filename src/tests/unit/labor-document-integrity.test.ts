@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { hashAccessToken } from "@/server/customer-lifecycle/domain";
 import { createCustomerLifecycleRepository } from "@/server/customer-lifecycle/repository";
 import { getShopPlanningDetail, getShopPlanningWorkspace } from "@/server/shop-planning/service";
 import { assertCurrentInvoicePackage } from "@/server/service-close-parts/invoice-candidate";
@@ -6,7 +7,7 @@ import { assertCurrentInvoicePackage } from "@/server/service-close-parts/invoic
 const actor = { id: "manager", name: "Synthetic manager", email: "manager@example.test", isActive: true, roles: ["General Manager"], duties: { all: [], direct: [], roleDefaults: [] } };
 const now = new Date("2026-10-18T12:00:00Z");
 function fixture() {
-  const request = { id: "request", organizationId: "org", repairOrderId: "order", customerId: "customer", estimateVersionId: "estimate", estimateVersionNumber: 1, channel: "EMAIL", status: "PENDING", decisionEvidence: {}, expiresAt: new Date("2026-10-20"), createdByUserId: actor.id };
+  const request = { id: "request", organizationId: "org", repairOrderId: "order", customerId: "customer", estimateVersionId: "estimate", estimateVersionNumber: 1, tokenHashSha256:hashAccessToken("token"), channel: "EMAIL", status: "PENDING", decisionEvidence: {}, expiresAt: new Date("2026-10-20"), createdByUserId: actor.id };
   const estimate = { id: "estimate", organizationId: "org", repairOrderId: "order", version: 1, status: "PRESENTED", expiresAt: new Date("2026-10-20"), lineItems: [{ key: "labor", type: "LABOR", description: "Repair", quantity: 1, unitPriceCents: 10000, taxable: false }, { key: "part", type: "PART", description: "Part", quantity: 2, unitPriceCents: 1000, taxable: true }], laborSubtotalCents: 10000, partsSubtotalCents: 2000, feeSubtotalCents: 0, taxCents: 160, discountCents: 0, totalCents: 12160 };
   const tx = {
     repairJob: { findFirst: vi.fn().mockResolvedValue(null) },
@@ -39,6 +40,11 @@ describe("labor document integrity regressions", () => {
     await expect(context.repository.decideEstimate("token", "request", input, now)).rejects.toThrow("current presented");
     context.estimate.status = "PRESENTED"; context.estimate.expiresAt = new Date("2026-10-01");
     await expect(context.repository.decideEstimate("token", "request", input, now)).rejects.toThrow("expired or superseded");
+    expect(context.tx.repairAuthorization.create).not.toHaveBeenCalled();
+  });
+  it("rejects a different estimate token even for the same customer and vehicle", async () => {
+    const context=fixture();context.request.tokenHashSha256=hashAccessToken("different-request-token");
+    await expect(context.repository.decideEstimate("token","request",{approvedLineKeys:["labor"],declinedLineKeys:[],decisionName:"Synthetic",requestHash:"proof"},now)).rejects.toThrow("Scoped");
     expect(context.tx.repairAuthorization.create).not.toHaveBeenCalled();
   });
   it("requires staff approval for a revised estimate with repair jobs even when an older portal request is pending", async () => {

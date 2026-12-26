@@ -7,6 +7,9 @@ import { evaluateVehicleCapability } from "@/server/enterprise-command/vehicle-c
 import { SHOP_RECON_STAGES, type ShopReconStageCode } from "@/server/shop-recon/foundation";
 import { canCompleteShopReconStage, inventoryShopStageCapability, normalizeShopReconTransition } from "@/server/shop-recon/policy";
 import { completeShopReconStage } from "@/server/shop-recon/service";
+import { createShopReconLifecycleRepository } from "@/server/shop-recon/repository";
+import { exactQcAcknowledgements, requiredQcAcknowledgements, resolveMilestoneScope, type MilestoneAcknowledgement } from "./milestone-service";
+export { exactQcAcknowledgements, requiredQcAcknowledgements } from "./milestone-service";
 import { columnForStage, normalizeReconBoardQuery } from "./projection";
 import { getTmsReconReadScope, hasConstrainedReconGrant, tmsReconBoardEnabled } from "./read-service";
 
@@ -31,7 +34,7 @@ export function normalizeReconTransition(value: unknown) {
   const invalid = (message: string): never => { throw new ReconTransitionError(message, 400); };
   if (!value || typeof value !== "object" || Array.isArray(value)) return invalid("A stage transition request is required.");
   const raw = value as Record<string,unknown>;
-  if (Object.keys(raw).some(key => !["expectedVersion","fromStage","toStage","toColumn","idempotencyKey","reason","returnTo"].includes(key))) return invalid("Unexpected transition fields. Evidence and overrides must be handled in the Classic workflow.");
+  if (Object.keys(raw).some(key => !["expectedVersion","fromStage","toStage","toColumn","idempotencyKey","reason","returnTo","milestoneAcknowledgements"].includes(key))) return invalid("Unexpected transition fields. Evidence and overrides must be handled in the Classic workflow.");
   const fromIndex = SHOP_RECON_STAGES.findIndex(stage => stage.code === raw.fromStage);
   const fromStage = SHOP_RECON_STAGES[fromIndex]?.code;
   const toStage = SHOP_RECON_STAGES[Math.min(fromIndex + 1, SHOP_RECON_STAGES.length - 1)]?.code;
@@ -40,7 +43,17 @@ export function normalizeReconTransition(value: unknown) {
   if (typeof expectedVersion !== "number" || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1) return invalid("A current lifecycle version is required.");
   if (typeof raw.idempotencyKey !== "string" || !/^[A-Za-z0-9_-]{1,120}$/.test(raw.idempotencyKey)) return invalid("A valid action idempotency key is required.");
   if (raw.reason !== undefined && (typeof raw.reason !== "string" || raw.reason.length > 450)) return invalid("Reason must be text of at most 450 characters.");
-  return {expectedVersion,fromStage,toStage,toColumn:columnForStage(toStage),idempotencyKey:`tms-recon:${raw.idempotencyKey}`,reason:`TMS Recon: ${typeof raw.reason === "string" && raw.reason.trim() ? raw.reason.trim() : "Complete current stage."}`,returnTo:safeReturnTo(raw.returnTo)};
+  const acks=raw.milestoneAcknowledgements??[];
+  if(!Array.isArray(acks)||acks.length>2||acks.some(item=>!item||typeof item!=="object"||Array.isArray(item)||Object.keys(item).some(key=>!["kind","version"].includes(key))||!["COSMETIC","DETAIL"].includes(item.kind)||typeof item.version!=="number"||!Number.isSafeInteger(item.version)||item.version<0)||new Set(acks.map(item=>item.kind)).size!==acks.length)return invalid("Valid exact milestone versions are required for QC acknowledgement.");
+  const milestoneAcknowledgements=(acks as MilestoneAcknowledgement[]).map(item=>({kind:item.kind,version:item.version})).sort((a,b)=>a.kind.localeCompare(b.kind));
+  if(milestoneAcknowledgements.length&&(fromStage!=="TECHNICIAN_COMPLETION"||toStage!=="QUALITY_CONTROL_ROAD_TEST"))return invalid("Milestone acknowledgements are only accepted when moving into QC.");
+  const reason=typeof raw.reason==="string"&&raw.reason.trim()?raw.reason.trim():"Complete current stage.";
+  if(reason.includes("[QC open:"))return invalid("Reason contains a reserved acknowledgement marker.");
+  if(milestoneAcknowledgements.length&&(!(typeof raw.reason==="string"&&raw.reason.trim())||reason.length>400))return invalid("QC acknowledgement requires an explicit reason of at most 400 characters.");
+  // Include the exact acknowledgement in the existing canonical reason envelope, so the
+  // durable request hash and audit distinguish a changed acknowledgement on a replay.
+  const acknowledgementSuffix=milestoneAcknowledgements.length?` [QC open: ${milestoneAcknowledgements.map(item=>`${item.kind}@${item.version}`).join(",")}]`:"";
+  return {expectedVersion,fromStage,toStage,toColumn:columnForStage(toStage),idempotencyKey:`tms-recon:${raw.idempotencyKey}`,reason:`TMS Recon: ${reason}${acknowledgementSuffix}`,returnTo:safeReturnTo(raw.returnTo),milestoneAcknowledgements};
 }
 
 function stageCapability(origin:string,stage:ShopReconStageCode) {
@@ -81,6 +94,7 @@ export async function transitionTmsReconCard(actor:AuthenticatedUser|null, repai
   const flags=await createEnterpriseCommandRepository().listFeatureFlags(organizationId);
   if (!evaluateVehicleOperationsFeature(flags,"SHOP_OPERATIONS",user.id,order.locationId).executable) throw new ReconTransitionError("Shop Operations mutations are not enabled.",403);
   const resolutionHref=`/vehicles/shop-recon/${encodeURIComponent(order.id)}?${new URLSearchParams({view:"lifecycle",returnTo:data.returnTo,returnLabel:"Back to TMS Recon"})}`;
+  if(data.milestoneAcknowledgements.length&&order.origin!=="INVENTORY_RECON")throw new ReconTransitionError("QC milestone acknowledgements apply only to inventory recon.",400,resolutionHref);
   const canonicalInput=normalizeShopReconTransition({toStage:data.toStage,expectedVersion:data.expectedVersion,idempotencyKey:data.idempotencyKey,reason:data.reason,facts:{},overrideId:null});
   // Canonical ledger uniquely identifies the command. Replaying an already committed action
   // does not require authority for the *new* stage and never invokes a second mutation.
@@ -96,7 +110,19 @@ export async function transitionTmsReconCard(actor:AuthenticatedUser|null, repai
   if (order.closedAt || !lifecycle || ["CANCELLED","CLOSED"].includes(lifecycle.operatingState)) throw new ReconTransitionError("This order has no active saved lifecycle stage to complete.",409,resolutionHref);
   if (lifecycle.version!==data.expectedVersion || lifecycle.stage!==data.fromStage) throw new ReconTransitionError("The card has changed. Refresh and review the current stage before trying again.",409,resolutionHref);
   try {
-    const completed=await completeShopReconStage(user,order.id,canonicalInput);
+    const repository=createShopReconLifecycleRepository(undefined,async(tx,context)=>{
+      const metadata={source:"RECON_BOARD",milestoneAcknowledgements:data.milestoneAcknowledgements};
+      if(context.origin!=="INVENTORY_RECON"||context.toStage!=="QUALITY_CONTROL_ROAD_TEST"||context.fromStage!=="TECHNICIAN_COMPLETION")return metadata;
+      const milestones=await tx.tmsReconMilestone.findMany({where:{lifecycleId:context.lifecycleId},select:{kind:true,status:true,version:true,organizationId:true,locationId:true,repairOrderId:true,scopeVersion:true,evidenceReferences:true}});
+      if(context.organizationId!==organizationId||context.locationId!==order.locationId||context.repairOrderId!==order.id||milestones.some(row=>row.organizationId!==organizationId||row.locationId!==order.locationId||row.repairOrderId!==order.id))throw new ReconTransitionError("Milestone scope is not verified. Refresh and reconcile before moving into QC.",409,resolutionHref);
+      const estimate=await tx.repairEstimateVersion.findFirst({where:{organizationId,repairOrderId:order.id},orderBy:{version:"desc"},select:{id:true,version:true,status:true,lineItems:true,authorizations:{where:{organizationId,repairOrderId:order.id},orderBy:[{decidedAt:"desc"},{id:"desc"}],take:1,select:{id:true,disposition:true,authorizedLineKeys:true}}}});
+      const vendors=await tx.repairVendorWork.findMany({where:{organizationId,repairOrderId:order.id,status:{not:"CANCELLED"}},select:{id:true,workType:true,scope:true,status:true,approvalStatus:true}});
+      const sourceInput={origin:context.origin,scopeVersion:context.scopeVersion,estimate:estimate??undefined,vendors,reviewedNotRequired:false,priorNotRequired:false};
+      const required=requiredQcAcknowledgements({milestones,scopeVersion:context.scopeVersion,scopes:{COSMETIC:resolveMilestoneScope({...sourceInput,kind:"COSMETIC"}),DETAIL:resolveMilestoneScope({...sourceInput,kind:"DETAIL"})}});
+      if(!exactQcAcknowledgements(required,data.milestoneAcknowledgements))throw new ReconTransitionError(`Open milestones changed or require acknowledgement: ${required.map(item=>`${item.kind} v${item.version}`).join(", ")||"none"}. Refresh and review before moving into QC.`,409,resolutionHref);
+      return metadata;
+    });
+    const completed=await completeShopReconStage(user,order.id,canonicalInput,{repository});
     return {ok:true as const,duplicate:completed.duplicate,version:completed.version,result:resultOf(completed.result)};
   } catch (error) { return knownGateFailure(error,resolutionHref); }
 }

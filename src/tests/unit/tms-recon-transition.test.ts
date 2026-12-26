@@ -2,10 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
 import { EnterpriseCommandConflictError, normalizeEnterpriseCommand } from "@/server/enterprise-command/domain";
-const mocks=vi.hoisted(()=>({locations:vi.fn(),order:vi.fn(),prior:vi.fn(),grants:vi.fn(),flags:vi.fn(),complete:vi.fn(),actor:vi.fn()}));
+const mocks=vi.hoisted(()=>({locations:vi.fn(),order:vi.fn(),prior:vi.fn(),grants:vi.fn(),flags:vi.fn(),complete:vi.fn(),actor:vi.fn(),repositoryFactory:vi.fn()}));
 vi.mock("@/server/db/client",()=>({prisma:{location:{findMany:mocks.locations},repairOrder:{findFirst:mocks.order},enterpriseCommandLedger:{findUnique:mocks.prior}}}));
 vi.mock("@/server/enterprise-command/repository",()=>({createEnterpriseCommandRepository:()=>({listCapabilityGrants:mocks.grants,listFeatureFlags:mocks.flags})}));
 vi.mock("@/server/shop-recon/service",()=>({completeShopReconStage:mocks.complete}));
+vi.mock("@/server/shop-recon/repository",()=>({createShopReconLifecycleRepository:mocks.repositoryFactory}));
 vi.mock("@/server/auth/current-user",()=>({getCurrentUser:mocks.actor}));
 import { transitionTmsReconCard, normalizeReconTransition } from "@/server/tms-recon/transition-service";
 import { POST } from "@/app/api/recon-board/[repairOrderId]/transition/route";
@@ -21,14 +22,14 @@ beforeEach(()=>{
   vi.resetAllMocks();vi.stubEnv("TMS_RECON_BOARD","LIVE");mocks.actor.mockResolvedValue(actor);mocks.grants.mockResolvedValue([]);
   mocks.locations.mockResolvedValue([{id:"one"},{id:"two"}]);mocks.order.mockResolvedValue(order);mocks.prior.mockResolvedValue(null);
   mocks.flags.mockResolvedValue(["VEHICLE_OPERATIONS_MASTER","SHOP_OPERATIONS"].map(code=>({code,mode:"GENERAL",locationId:null,rolloutPercent:100,allowedUserIds:[]})));
-  mocks.complete.mockResolvedValue({duplicate:false,version:3,result});
+  mocks.complete.mockResolvedValue({duplicate:false,version:3,result});mocks.repositoryFactory.mockReturnValue({transition:()=>undefined});
 });
 afterEach(()=>vi.unstubAllEnvs());
 describe("TMS Recon canonical transition",()=>{
   it("passes only canonical command fields and attributes the source, never stage facts or override",async()=>{
     expect(await invoke()).toEqual({ok:true,duplicate:false,version:3,result});
     expect(mocks.complete).toHaveBeenCalledTimes(1);
-    expect(mocks.complete).toHaveBeenCalledWith(actor,"ro",commandInput);
+    expect(mocks.complete).toHaveBeenCalledWith(actor,"ro",commandInput,{repository:expect.objectContaining({transition:expect.any(Function)})});
     expect(mocks.order).toHaveBeenCalledWith(expect.objectContaining({where:{id:"ro",organizationId,locationId:{in:["one","two"]},vehicle:{organizationId},serviceVisit:{organizationId,locationId:{in:["one","two"]}}}}));
   });
   it.each([{toStage:"DIAGNOSIS"},{fromStage:"QUALITY_CONTROL_ROAD_TEST"},{toColumn:"DONE"},{facts:{inspectionPassed:true}},{overrideId:"override"},{expectedVersion:"2"},{expectedVersion:0},{idempotencyKey:"bad key"}])("rejects malformed or forbidden input %j with no command",async patch=>{
@@ -82,5 +83,26 @@ describe("TMS Recon canonical transition",()=>{
     const response=await POST(request(),route);expect(response.status).toBe(200);expect(await response.json()).toMatchObject({ok:true});
     mocks.actor.mockResolvedValue(null);expect((await POST(request(),route)).status).toBe(401);
     mocks.actor.mockResolvedValue(actor);vi.stubEnv("TMS_RECON_BOARD","OFF");const off=await POST(request(),route);expect(off.status).toBe(403);expect(await off.json()).toMatchObject({ok:false});
+  });
+});
+
+
+describe("TMS-only QC transaction hook",()=>{
+  it("refuses missing acknowledgements inside canonical callback, accepts exact scope and persists source metadata",async()=>{
+    const technician:AuthenticatedUser={...actor,roles:["Mechanic"],id:"tech",name:"Synthetic Technician"};
+    mocks.grants.mockResolvedValue([{capability:"REPAIR_ORDER_MANAGE",effect:"ALLOW",locationId:"one",validFrom:new Date("2020-01-01"),validTo:null}]);
+    mocks.order.mockResolvedValue({...order,origin:"INVENTORY_RECON",shopReconLifecycle:{...initialLifecycle,stage:"TECHNICIAN_COMPLETION"}});
+    const context={organizationId,locationId:"one",repairOrderId:"ro",lifecycleId:"life",scopeVersion:1,origin:"INVENTORY_RECON",fromStage:"TECHNICIAN_COMPLETION",toStage:"QUALITY_CONTROL_ROAD_TEST"};
+    const tx={tmsReconMilestone:{findMany:vi.fn().mockResolvedValue([])},repairEstimateVersion:{findFirst:vi.fn().mockResolvedValue(null)},repairVendorWork:{findMany:vi.fn().mockResolvedValue([])}};
+    const qcResult={...result,fromStage:context.fromStage,toStage:context.toStage};
+    let metadata:unknown;
+    mocks.complete.mockImplementation(async()=>{const hook=mocks.repositoryFactory.mock.calls.at(-1)![1];metadata=await hook(tx,context);return {duplicate:false,version:3,result:qcResult};});
+    const payload={...input,fromStage:context.fromStage,toStage:context.toStage,toColumn:"QC_PHOTOS",reason:"Review open inventory detail"};
+    await expect(invoke(payload,technician)).rejects.toMatchObject({status:409,message:expect.stringContaining("DETAIL v0")});
+    expect(await invoke({...payload,milestoneAcknowledgements:[{kind:"DETAIL",version:0}]},technician)).toMatchObject({ok:true,version:3});
+    expect(metadata).toEqual({source:"RECON_BOARD",milestoneAcknowledgements:[{kind:"DETAIL",version:0}]});
+    expect(tx.tmsReconMilestone.findMany).toHaveBeenCalledWith(expect.objectContaining({where:{lifecycleId:"life"}}));
+    tx.tmsReconMilestone.findMany.mockResolvedValue([{kind:"DETAIL",status:"IN_PROGRESS",version:1,organizationId,locationId:"other",repairOrderId:"ro",scopeVersion:1,evidenceReferences:[]}]);
+    await expect(invoke({...payload,milestoneAcknowledgements:[{kind:"DETAIL",version:1}]},technician)).rejects.toMatchObject({status:409,message:expect.stringContaining("scope is not verified")});
   });
 });

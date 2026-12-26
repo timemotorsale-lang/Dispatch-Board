@@ -60,7 +60,8 @@ function authoritativeFacts(order: FactOrder, lifecycle: FactLifecycle) {
   };
 }
 
-export function createShopReconLifecycleRepository(database: PrismaClient = prisma) {
+type ShopReconTransitionHook = (tx: Prisma.TransactionClient, context: { organizationId: string; locationId: string; repairOrderId: string; lifecycleId: string; scopeVersion: number; origin: "INVENTORY_RECON"|"CUSTOMER_REPAIR"; fromStage: ShopReconStageCode; toStage: ShopReconStageCode }) => Promise<Record<string, unknown>>;
+export function createShopReconLifecycleRepository(database: PrismaClient = prisma, beforeTransition?: ShopReconTransitionHook) {
   return {
     async aggregateVersion(organizationId: string, repairOrderId: string) {
       const row = await database.enterpriseAggregateVersion.findUnique({ where: { organizationId_domain_subjectType_subjectId: { organizationId, domain: "SHOP_RECON", subjectType: "SHOP_RECON_LIFECYCLE", subjectId: repairOrderId } }, select: { version: true } });
@@ -298,9 +299,12 @@ export function createShopReconLifecycleRepository(database: PrismaClient = pris
           const exitEvidence = lifecycle.stageEvidence.find(item => item.stage === "VEHICLE_HANDOVER_SHOP_EXIT" && item.scopeVersion === lifecycle.scopeVersion), exitPayload = draftRecord(exitEvidence?.payload);
           if (exitPayload.shopExitRecorded !== true && exitPayload.finalLocationExitRecorded !== true) throw new Error("Shop exit cannot close until the physical custody handoff is published.");
         }
+        // Optional server-only callback runs inside the same Serializable command transaction.
+        // Classic callers supply no callback and keep their current gates and event payload.
+        const transitionMetadata = beforeTransition ? await beforeTransition(tx,{organizationId:command.organizationId,locationId:order.locationId,repairOrderId:order.id,lifecycleId:lifecycle.id,scopeVersion:lifecycle.scopeVersion,origin:order.origin,fromStage:lifecycle.stage,toStage:data.toStage}) : undefined;
         const state = final ? "CLOSED" : "ACTIVE", next = await tx.shopReconLifecycle.update({ where: { id: lifecycle.id }, data: { stage: data.toStage, operatingState: state, stageStartedAt: now, zoneCode: SHOP_RECON_ZONE_BY_STAGE[data.toStage], targetAt: targetAt(data.toStage, now, order.targetAt), nextAction: final ? "Shop custody handoff complete; continue the receiving Inventory or customer close workflow." : nextAction(data.toStage), blockerCodes: toJson([]), version } });
         if (data.toStage === "REPAIR_EXECUTION") await tx.shopReconScopeChange.updateMany({ where: { lifecycleId: lifecycle.id, status: "SUBMITTED" }, data: { status: "RESOLVED", resolvedByUserId: actor.id, resolvedAt: now, resolutionReference: `Lifecycle transition v${version}; current plan and authorization gates passed.` } });
-        await tx.shopReconLifecycleEvent.create({ data: { organizationId: command.organizationId, lifecycleId: lifecycle.id, repairOrderId: order.id, sequence: version, eventType: "STAGE_COMPLETED", fromStage: lifecycle.stage, toStage: data.toStage, fromOperatingState: lifecycle.operatingState, toOperatingState: state, scopeVersion: lifecycle.scopeVersion, actorUserId: actor.id, overrideAuthorizedById: override?.authorizedByUserId, reason: data.reason, payload: toJson({ draftId: draft.id, draftRevision: draft.revision, decision }), correlationId: command.correlationId, occurredAt: now } });
+        await tx.shopReconLifecycleEvent.create({ data: { organizationId: command.organizationId, lifecycleId: lifecycle.id, repairOrderId: order.id, sequence: version, eventType: "STAGE_COMPLETED", fromStage: lifecycle.stage, toStage: data.toStage, fromOperatingState: lifecycle.operatingState, toOperatingState: state, scopeVersion: lifecycle.scopeVersion, actorUserId: actor.id, overrideAuthorizedById: override?.authorizedByUserId, reason: data.reason, payload: toJson({ draftId: draft.id, draftRevision: draft.revision, decision, ...(transitionMetadata ? { transitionMetadata } : {}) }), correlationId: command.correlationId, occurredAt: now } });
         return { previous: lifecycle, result: { lifecycleVersion: version, fromStage: lifecycle.stage, toStage: next.stage, operatingState: next.operatingState, targetAt: next.targetAt.toISOString() } };
       });
     },

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SHOP_RECON_STAGES } from "@/server/shop-recon/foundation";
-import { columnForStage, normalizeReconBoardQuery, projectReconBoard, staffedMinutes, type ReconSource } from "@/server/tms-recon/projection";
+import { columnForStage, normalizeReconBoardQuery, projectReconBoard, staffedMinutes, reconAgeBand, type ReconSource } from "@/server/tms-recon/projection";
 const now = new Date("2026-12-23T20:00:00Z");
 const start = new Date("2026-12-22T17:00:00Z");
 function row(id="one",patch:Partial<ReconSource>={}):ReconSource {
@@ -122,4 +122,62 @@ describe("TMS Recon read-only board projection",()=>{
     expect(staffedMinutes(new Date("2026-10-30T14:00:00Z"),new Date("2026-11-02T23:00:00Z"))).toBe(1020);
     expect(staffedMinutes(new Date("2026-12-26T15:00:00Z"),new Date("2026-12-27T23:59:00Z"))).toBe(0);
   });
+});
+
+describe("M3 track classification projection",()=>{
+  it("projects current Rapid, flags stale Rapid without silently retaining it, and preserves conservative Full",()=>{
+    const board=projectReconBoard([row("rapid",{trackOverlay:{track:"RAPID",version:1,stale:false}}),row("stale",{trackOverlay:{track:"RAPID",version:2,stale:true}}),row("full",{trackOverlay:{track:"FULL",version:1,stale:true}})],now,{canAssess:()=>true});
+    const cards=new Map(board.cards.map(card=>[card.id,card]));
+    expect(cards.get("rapid")).toMatchObject({lane:"RAPID",trackVersion:1,canAssess:true});
+    expect(cards.get("stale")).toMatchObject({lane:"UNCLASSIFIED",trackStale:true});
+    expect(cards.get("full")).toMatchObject({lane:"FULL",trackStale:true});
+    expect(board.lanes.map(l=>l.count)).toEqual([1,1,0,1]);
+  });
+});
+
+describe("verified inventory signals",()=>{
+ it("prioritizes reserved inventory and calculates frontline time from recorded events, not shop exit",()=>{
+   const acquired=new Date("2026-12-20T12:00:00Z"), released=new Date("2026-12-23T12:00:00Z");
+   const inventoryUnit={lifecycleStage:"RESERVED_DEAL_PENDING",financialAcquiredAt:acquired,stateEvents:[{occurredAt:released}],titleReadiness:[],merchandisingPackage:null};
+   const open=projectReconBoard([row("reserved",{inventoryUnit})],now).cards[0];
+   expect(open.priority?.tier).toBe(3);expect(open.clocks?.t2lMinutes).toBe(4320);
+   const closed=projectReconBoard([row("closed",{inventoryUnit,shopReconLifecycle:lifecycle("VEHICLE_HANDOVER_SHOP_EXIT",{operatingState:"CLOSED",events:[{eventType:"STAGE_COMPLETED",occurredAt:start,fromStage:"VEHICLE_HANDOVER_SHOP_EXIT",toOperatingState:"CLOSED"}]})})],now).cards[0];
+   expect(closed.clocks?.t2lMinutes).toBe(4320);
+   expect(projectReconBoard([row("missing",{inventoryUnit:{...inventoryUnit,stateEvents:[]}})],now).cards[0].clocks?.t2lMinutes).toBeNull();
+ });
+});
+
+describe("M4 exception queue foundation",()=>{
+ it("counts scoped approval and QC review queues independent of the current page, and hides them on TV",()=>{
+  const approval=row("pending",{shopReconLifecycle:lifecycle("AUTHORIZATION"),estimateVersions:[{version:3,status:"PRESENTED",totalCents:20000,authorizations:[]}]});
+  const partial=row("partial",{estimateVersions:[{version:2,status:"PRESENTED",totalCents:20000,authorizations:[{disposition:"PARTIAL"}]}]});
+  const qc=row("qc",{shopReconLifecycle:lifecycle("QUALITY_CONTROL_ROAD_TEST")});
+  const board=projectReconBoard([approval,partial,qc],now,{query:{q:"qc"},pageSize:1});
+  expect(board.exceptions).toMatchObject({approvals:2,qcExceptions:1});
+  const queue=projectReconBoard([approval,partial,qc],now,{query:{approval:true}});
+  expect(queue.total).toBe(2);expect(queue.cards.find(c=>c.id==="pending")?.approvalRevision).toBe(3);
+  const tv=projectReconBoard([approval,partial,qc],now,{tv:true});expect(tv.exceptions).toBeUndefined();expect(tv.cards.every(c=>c.approvalRevision===undefined)).toBe(true);
+ });
+});
+
+describe("M5 independent open aging snapshot",()=>{
+ it("uses Central calendar day boundaries and exact bands with unknown future evidence",()=>{
+  const anchor=new Date("2026-12-23T06:01:00Z");
+  expect(reconAgeBand(new Date("2026-12-23T05:59:00Z"),anchor)).toBe("D1_2");
+  expect(reconAgeBand(new Date("2026-12-23T06:00:00Z"),anchor)).toBe("SAME_DAY");
+  expect([2,3,5,6,10,11,15,16,30,31].map(days=>reconAgeBand(new Date(+anchor-days*86400000),anchor))).toEqual(["D1_2","D3_5","D3_5","D6_10","D6_10","D11_15","D11_15","D16_30","D16_30","OVER_30"]);
+  expect(reconAgeBand(new Date(+anchor+1),anchor)).toBe("UNKNOWN");
+ });
+ it("reconciles scoped open counts to actual matching rows before pagination and excludes closed records and TV",()=>{
+  const rows=[row("today",{openedAt:now}),row("older",{openedAt:new Date(+now-31*86400000)}),row("recent",{closedAt:start,closureEvents:[{type:"CLOSED",occurredAt:start,resultingStage:"CLOSED",keysVerified:true}]})];
+  const board=projectReconBoard(rows,now,{query:{q:"today"},pageSize:1});
+  expect(board.performance?.openCount).toBe(2);expect(board.performance?.openAging.reduce((n,b)=>n+b.count,0)).toBe(2);
+  const drill=projectReconBoard(rows,now,{query:{age:"OVER_30"}});expect(drill.cards.map(c=>c.id)).toEqual(["older"]);expect(drill.total).toBe(1);
+  expect(projectReconBoard(rows,now,{tv:true}).performance).toBeUndefined();
+ });
+});
+
+it("does not reclassify a verified completed Rapid order after later settings changes",()=>{
+ const order=row("done",{trackOverlay:{track:"RAPID",version:1,stale:true},closedAt:start,closureEvents:[{type:"CLOSED",occurredAt:start,resultingStage:"CLOSED",keysVerified:true}]});
+ const card=projectReconBoard([order],now).cards[0];expect(card).toMatchObject({lane:"RAPID",column:"DONE",trackStale:false,canAssess:false});
 });
