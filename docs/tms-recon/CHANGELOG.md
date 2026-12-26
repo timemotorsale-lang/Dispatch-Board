@@ -64,3 +64,7 @@ Created independent feature checkout, inventoried canonical lifecycle and read a
 - Added real connected Rapid and Full synthetic inventory browser coverage, including explicit parts/approval guards, parallel milestone evidence and physical shop handoff distinct from frontline readiness.
 - Added shared, audited customer promise revision and separate original/current/target evidence, exact alerts and revised performance; historical blocker episodes require contiguous typed canonical event evidence.
 - Added signed Resend email delivery status callback and separately gated dry-run management morning summary with recipient opt-in, no real sending; default OFF.
+
+## 2026-12-26 - Extended local acceptance
+- Expanded Rapid browser through independent inventory frontline release and Full browser through failed QC/rework; added real isolated partial authorization/revision and vendor supplement lifecycle regression.
+- Added auditable simulated non-approval dispatch claim, one temporary-failure retry and no ambiguous-outcome retries; no live network path. Tightened collapsed alert grouping visuals and test assertion.

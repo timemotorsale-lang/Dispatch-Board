@@ -112,3 +112,6 @@
 .agingTrack > span[data-band="D6_10"],.agingTrack > span[data-band="D11_15"] { background:var(--warning); }
 .agingTrack > span[data-band="D16_30"],.agingTrack > span[data-band="OVER_30"] { background:var(--danger); }
 .agingRow strong { text-align:right; font-variant-numeric:tabular-nums; }
+
+/* Keep collapsed alert assignments out of layout and keyboard navigation. */
+details.alertGroup:not([open]) > :not(summary) { display: none; }

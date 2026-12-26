@@ -45,7 +45,7 @@ test("manager configures compact internal alerts, expands evidence and acknowled
   await expect(form.getByText(/Saved configuration v1/)).toBeVisible();
   await page.setViewportSize({width:1440,height:900});await page.goto("/recon-board/alerts");
   const group=page.locator("details").filter({has:page.getByText("2 repair assignments",{exact:true})}).filter({hasText:tag});
-  await expect(group).toBeVisible();await group.locator("summary").click();
+  await expect(group).toBeVisible();await expect(group.locator("article").first()).not.toBeVisible();await group.locator("summary").click();
   await expect(group.getByRole("button",{name:"Acknowledge"})).toHaveCount(2);await group.scrollIntoViewIfNeeded();
   await page.screenshot({path:test.info().outputPath("grouped-alert-desktop.png")});
   await page.setViewportSize({width:390,height:844});await expect(group).toBeVisible();await group.scrollIntoViewIfNeeded();

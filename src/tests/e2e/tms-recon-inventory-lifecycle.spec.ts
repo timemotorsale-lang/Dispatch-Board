@@ -10,7 +10,7 @@ import { prepareIsolatedRepairWorkday } from "./helpers/synthetic-workday";
 const expect = playwrightExpect.configure({ timeout: 30_000 });
 
 test.skip(process.env.TMS_RECON_TEST_MODE !== "LIVE", "Requires isolated TMS Recon LIVE preview.");
-test.setTimeout(240_000);
+test.setTimeout(420_000);
 
 async function command(page: Page, url: string, data: Record<string, unknown>) {
   const response = await page.request.post(url, { data });
@@ -122,6 +122,18 @@ for (const complex of [false, true]) test(`a newly checked-in inventory repair f
   if (!priorLifecycle) await command(page, `${shop}/draft`, { stage: "QUALITY_CONTROL_ROAD_TEST", expectedVersion: 0, checklist: {}, formData: {}, evidence: [], ...metadata("initialize-qc") });
   else expect(priorLifecycle.stage).toBe("QUALITY_CONTROL_ROAD_TEST");
   const qcChecks = repairChecklistItems(null).map(check => ({ ...check, result: "PASS", evidence: ["Synthetic verified completion"] }));
+  if (complex) {
+    const failedChecks = qcChecks.map(check => check.code === "FIT_FINISH" ? { ...check, result: "FAIL", evidence: ["Synthetic unacceptable fit"], notes: "Bracket needs adjustment" } : check);
+    await command(page, `/api/repair-jobs/${job.id}/quality-inspection`, { templateCode: FINAL_REPAIR_QC_TEMPLATE, templateVersion: 1, checks: failedChecks, completionEvidence: ["Synthetic original installation"], inspectedAt: time(), peerVerificationPassed: false, roadTestRequired: false, roadTestOutcome: "NOT_REQUIRED", roadTestEvidence: [], reworkInstructions: "Re-adjust bracket fit and submit fresh independent QC", ...metadata("qc-fail") });
+    expect(await prisma.repairJob.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({ status: "READY_FOR_REPAIR" });
+    expect(await prisma.shopReconLifecycle.findUniqueOrThrow({ where: { repairOrderId: order.id } })).toMatchObject({ stage: "REPAIR_EXECUTION", operatingState: "REWORK" });
+    const failedRelease = await page.request.post(`/api/repair-orders/${order.id}/release-authorization`, { data: { authorizedAt: time(), keysVerified: true, openExceptions: [], releaseEvidence: ["Synthetic premature attempt"], ...metadata("release-rework-denied") } });
+    expect(failedRelease.ok()).toBe(false);
+    await command(page, `/api/repair-jobs/${job.id}/dispatch`, { position: "CURRENT", scheduledStartAt: time(), scheduledEndAt: new Date(Date.now() + 3_600_000).toISOString(), technicianUserId: technician.id, resourceIds: [], ...metadata("rework-dispatch") });
+    await command(page, `/api/repair-jobs/${job.id}/labor`, { eventType: "START", occurredAt: time(), technicianUserId: technician.id, ...metadata("rework-start") });
+    await command(page, `/api/repair-jobs/${job.id}/labor`, { eventType: "FINISH", occurredAt: time(), technicianUserId: technician.id, evidence: ["Synthetic bracket re-adjusted, original part retained"], qcHandoffNotes: "Synthetic bracket fit corrected", ...metadata("rework-finish") });
+    expect((await prisma.repairJob.findUniqueOrThrow({ where: { id: job.id } })).status).toBe("READY_FOR_QC");
+  }
   await command(page, `/api/repair-jobs/${job.id}/quality-inspection`, { templateCode: FINAL_REPAIR_QC_TEMPLATE, templateVersion: 1, checks: qcChecks, completionEvidence: ["Synthetic verified completion"], inspectedAt: time(), peerVerificationPassed: false, roadTestRequired: false, roadTestOutcome: "NOT_REQUIRED", roadTestEvidence: [], ...metadata("qc") });
   expect((await prisma.repairJob.findUniqueOrThrow({ where: { id: job.id } })).status).toBe("QC_PASSED");
   await board();
@@ -162,7 +174,8 @@ for (const complex of [false, true]) test(`a newly checked-in inventory repair f
     await command(page, `${shop}/evidence`, { expectedVersion: (await lifecycle()).version, ...metadata(`${current}-publish`) });
     await command(page, `/api/recon-board/${order.id}/transition`, { expectedVersion: (await lifecycle()).version, fromStage: current, toStage: next, toColumn: columnForStage(next), returnTo: boardPath, milestoneAcknowledgements: [], ...metadata(`${current}-transition`) });
   }
-  const qc = await prisma.repairQualityInspection.findFirstOrThrow({ where: { repairJobId: job.id } });
+  const qc = await prisma.repairQualityInspection.findFirstOrThrow({ where: { repairJobId: job.id }, orderBy: { version: "desc" } });
+  expect(qc).toMatchObject({ disposition: "PASSED", version: complex ? 2 : 1 });
   await stage("QUALITY_CONTROL_ROAD_TEST", "RELEASE_HANDOVER_READINESS", { qcDisposition: "Pass", roadTest: "Not required", qcNotes: "Synthetic independent QC passed" }, [qc.id, "Synthetic independent inspection recorded road test not required"]);
   await stage("RELEASE_HANDOVER_READINESS", "VEHICLE_HANDOVER_SHOP_EXIT", { releaseDestination: "Inventory lifecycle", finalCost: invoicePackage.installedPartsCostCents / 100, keyCountReady: order.serviceVisit.keysReceivedCount ?? 0, readinessNotes: "Synthetic receiving staff and keys verified" }, [invoicePackage.id, "Synthetic governed release readiness and key count reconciled"]);
   await board();
@@ -177,4 +190,68 @@ for (const complex of [false, true]) test(`a newly checked-in inventory repair f
   // Shop exit cannot silently imply frontline readiness.
   expect((await prisma.inventoryUnit.findUniqueOrThrow({ where: { id: unit.id } })).lifecycleStage).not.toBe("FRONTLINE_READY");
   expect(await prisma.repairOrder.count({ where: { vehicleId: vehicle.id } })).toBe(1);
+
+  if (!complex) {
+    // Exercise the existing Inventory-to-Frontline workflow with the actual
+    // repair order, cost and handoff. Existing inventory uses the governed legacy
+    // acquisition-provenance bridge, not a fabricated new acquisition history.
+    const workflowStart = await command(page, "/api/frontline-workflows", { inventoryUnitId: unit.id, ownerUserId: technician.id, policyVersion: "INV-ITF/1.0.0", targetAt: new Date(Date.now() + 86_400_000).toISOString(), ...metadata("frontline-start") });
+    const workflowId = workflowStart.result.id as string;
+    const endpoint = `/api/frontline-workflows/${workflowId}/commands`;
+    const workflow = () => prisma.inventoryFrontlineWorkflow.findUniqueOrThrow({ where: { id: workflowId } });
+    const step = async (action: string, payload: Record<string, unknown>, expectedStage: string, suffix = action) => {
+      await command(page, endpoint, { action, expectedVersion: (await workflow()).version, ...payload, ...metadata(`frontline-${suffix}`) });
+      expect((await workflow()).stage).toBe(expectedStage);
+    };
+    const deny = async (action: string, payload: Record<string, unknown>, suffix: string) => {
+      const before = await workflow();
+      const reply = await page.request.post(endpoint, { data: { action, expectedVersion: before.version, ...payload, ...metadata(`frontline-denied-${suffix}`) } });
+      expect(reply.ok(), await reply.text()).toBe(false);
+      expect((await workflow()).version).toBe(before.version);
+      expect((await prisma.inventoryUnit.findUniqueOrThrow({ where: { id: unit.id } })).lifecycleStage).not.toBe("FRONTLINE_READY");
+    };
+    async function evidence(name: string, category: "PHOTO" | "INSPECTION" | "TITLE", content: Buffer, contentType = "text/plain") {
+      const fileName = `${tag}-${name}.${category === "PHOTO" ? "png" : "txt"}`;
+      const object = await prisma.vehicleEvidenceObject.create({ data: { organizationId: site.organizationId, uploadedByUserId: manager.id, fileName, contentType, byteSize: content.length, checksumSha256: createHash("sha256").update(content).digest("hex"), storageKey: `synthetic/${tag}/${fileName}`, content, malwareStatus: "CLEAN", malwareScanner: "SYNTHETIC_E2E", malwareScannedAt: new Date(), retentionUntil: new Date(Date.now() + 86_400_000) } });
+      await prisma.vehicleEvidenceLink.create({ data: { organizationId: site.organizationId, evidenceObjectId: object.id, vehicleId: vehicle.id, category, subjectType: "INVENTORY_UNIT", subjectId: unit.id, relationship: "SYNTHETIC_FRONTLINE_EVIDENCE", createdByUserId: manager.id } });
+      return object.id;
+    }
+    const receiptEvidence = await evidence("receipt", "INSPECTION", Buffer.from(`Synthetic accepted intake ${order.serviceVisitId}`));
+    const inspectionEvidence = await evidence("inspection", "INSPECTION", Buffer.from(`Synthetic verified concern, ${order.id}`));
+    const qualityEvidence = await evidence("quality", "INSPECTION", Buffer.from(`Synthetic independent QC inspection ${qc.id}`));
+    const titleEvidence = await evidence("title", "TITLE", Buffer.from("Synthetic title/document acceptance for a disposable inventory fixture"));
+    // Five distinct linked media records represent synthetic photo fixtures. Their
+    // contents are a tiny valid PNG, not actual imagery of a customer's vehicle.
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jU+kAAAAASUVORK5CYII=", "base64");
+    const photoReferences: string[] = [];
+    for (const view of ["front", "rear", "left", "right", "interior"]) photoReferences.push(await evidence(view, "PHOTO", png, "image/png"));
+    expect(await prisma.inventoryAcquisitionCase.count({ where: { inventoryUnitId: unit.id } })).toBe(1);
+    await deny("AUTHORIZE_RELEASE", {}, "before-gates");
+    await step("PLAN_TRANSPORT", { transportRequired: false, method: "Existing vehicle already at dealership", expectedAt: new Date(Date.now() + 3_600_000).toISOString(), estimatedCostCents: 0 }, "RECEIPT_AND_CUSTODY");
+    await step("RECORD_RECEIPT", { arrivedAt: order.serviceVisit.arrivedAt.toISOString(), conditionSummary: concern, custodyAccepted: true, identityMatch: true, keyCount: order.serviceVisit.keysReceivedCount, mileage: 100000, evidenceObjectIds: [receiptEvidence] }, "INSPECTION_AND_TRIAGE");
+    await step("RECORD_INSPECTION", { templateCode: "INV-INSPECTION", templateVersion: 1, templateComplete: true, checklistResults: [{ code: "BRACKET", label: "Synthetic bracket inspected", status: "CONCERN" }], evidenceObjectIds: [inspectionEvidence], findings: [concern], identityConflict: false, safetyCriticalFail: false, titleConcern: false, diagnosticRequired: false }, "RECON_PLAN_AND_APPROVAL");
+    await step("APPROVE_RECON_PLAN", { approved: true, approvedAmountCents: authorization.authorizedAmountCents, repairOrderId: order.id, planVersion: estimate.version, evidenceObjectIds: [inspectionEvidence] }, "PARTS_AND_REPAIR_EXECUTION");
+    await step("VERIFY_EXECUTION", {}, "QUALITY_AND_SAFETY_VERIFICATION");
+    expect((await workflow()).executionSnapshot).toMatchObject({ repairOrderId: order.id, jobCount: 1, partDemandCount: 1 });
+    await deny("VERIFY_QUALITY", { safetyPass: false, legalPass: true, qcPass: true, roadTestApplicable: false, evidenceObjectIds: [qualityEvidence] }, "failed-safety");
+    await step("VERIFY_QUALITY", { safetyPass: true, legalPass: true, qcPass: true, roadTestApplicable: false, evidenceObjectIds: [qualityEvidence] }, "TITLE_DOCUMENT_READINESS");
+    await deny("RECORD_TITLE_READY", { allRequirementsAccepted: true, externalDependencyClear: false, evidenceObjectIds: [titleEvidence], requirementPolicyVersion: "TITLE/1.0.0" }, "title-dependency");
+    await step("RECORD_TITLE_READY", { allRequirementsAccepted: true, externalDependencyClear: true, evidenceObjectIds: [titleEvidence], requirementPolicyVersion: "TITLE/1.0.0" }, "MERCHANDISING_AND_PRICING");
+    const merchandise = { factsVerified: true, mediaApproved: true, contentApproved: true, priceApproved: true, description: `Synthetic ${vehicle.year} ${vehicle.make} ${vehicle.model}`, priceCents: 450000, priceApprovedByUserId: manager.id, listingChannels: ["INTERNAL_MANUAL"], channelReconciled: false };
+    await deny("VERIFY_MERCHANDISING", { ...merchandise, photoReferences: photoReferences.slice(0, 4) }, "four-photos");
+    await step("VERIFY_MERCHANDISING", { ...merchandise, photoReferences }, "MERCHANDISING_AND_PRICING", "publication-pending");
+    await deny("AUTHORIZE_RELEASE", {}, "publication-unreconciled");
+    await step("VERIFY_MERCHANDISING", { ...merchandise, photoReferences, channelReconciled: true }, "FRONTLINE_RELEASE_REVIEW", "publication-reconciled");
+    expect((await prisma.inventoryUnit.findUniqueOrThrow({ where: { id: unit.id } })).lifecycleStage).toBe("PHOTOGRAPHY_MERCHANDISING");
+    await step("AUTHORIZE_RELEASE", {}, "FRONTLINE_READY");
+    expect(await prisma.inventoryUnit.findUniqueOrThrow({ where: { id: unit.id } })).toMatchObject({ lifecycleStage: "FRONTLINE_READY" });
+    expect(await prisma.inventoryMerchandisingPackage.findUniqueOrThrow({ where: { inventoryUnitId: unit.id } })).toMatchObject({ frontlineReady: true });
+    expect(await prisma.inventoryUnitStateEvent.count({ where: { inventoryUnitId: unit.id, toStage: "FRONTLINE_READY", actorUserId: manager.id } })).toBe(1);
+    await step("POST_RELEASE_VERIFY", { physicalAvailable: true, internalAvailable: true, digitalAvailable: true }, "POST_RELEASE_VERIFICATION");
+    expect(await workflow()).toMatchObject({ operatingState: "COMPLETED", ownerUserId: technician.id });
+    expect(await prisma.repairOrder.count({ where: { vehicleId: vehicle.id } })).toBe(1);
+    await page.goto(`${boardPath}&recent=1`);
+    await expect(card.getByText("Exit confirmed", { exact: true })).toBeVisible();
+    expect(await prisma.vehicleCustodyEvent.count({ where: { vehicleId: vehicle.id, sourceCode: "SHOP_RECON_STAGE_16", sourceReference: order.id } })).toBe(1);
+  }
 });

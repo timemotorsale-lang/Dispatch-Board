@@ -90,3 +90,7 @@ The connected C path now covers canonical intake to actual handover and replay-s
 
 ### Next release verification after recorded history checkpoint
 Both successful inventory pathways now pass real isolated workflow tests. The Full path is not yet the complete complex exception scenario: partial approval/revision, sublet, parts return and failed QC/rework remain to exercise together, plus actual frontline readiness via the existing inventory lifecycle. Verify the all-role action matrix, promise UI, exact revision regression/build and external integration/recovery gates before claiming M6 acceptance. No real external channels may be enabled without approved and verified secure provider integration.
+
+### Remaining final gate
+All three successful connected pathways (Rapid, Full, Customer) and the important exception segments now have local evidence. The final combined complex browser variants and exact release CI/build/recovery remain, and real external integration requires separately approved secure configuration. Keep Classic as the authoritative record and all external sending OFF until the external release gate is met.
+- Final local production-mode Webpack build and corrected-temp regression passed; exact clean CI, realistic production-mode load/concurrency, integrated complex browser and recovery evidence remain release gates.

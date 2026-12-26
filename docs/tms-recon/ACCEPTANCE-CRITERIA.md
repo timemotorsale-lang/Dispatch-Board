@@ -29,3 +29,22 @@ All requirements are planned, not verified. Trace tests and evidence to these ID
 ## Required checks
 
 Relevant lint, typecheck, build, unit, integration and Playwright tests at checkpoints; baseline and full regression before release. Existing tests must protect original Classic behavior. Authenticated desktop and phone review as GM, Service Department Manager, Advisor, Mechanic, Parts, QC, Lot/Detail. Record exact commands, environment, synthetic fixtures, observed results, errors and artifacts. Independent implementation review is mandatory. A required failed or unexecuted check is not a pass.
+
+## Current checkpoint evidence (cafc92b2, 2026-12-26)
+
+| Gate | Local evidence at checkpoint | Remaining release evidence |
+|---|---|---|
+| AC01 | Board and TV projection, multiple/reopened/recent orders, scoped counts, read-only regression | Exact release-revision CI |
+| AC02 | Connected customer, Rapid and Full inventory workflows and separate reopen test | Combined partial approval/revised active work and governed sublet service test passed; separate rework browser passed; exact combined browser remains |
+| AC03 | Six-role fresh browser matrix, Lot/Detail duty, scoped DENY, stale and missing evidence guards | Exact release-revision CI and final independent review |
+| AC04 | Parallel detail/cosmetic evidence, classification, QC acknowledgment, separate Classic skip/waiver tests | Complex partial/revised approval and sublet service plus separate Full rework browser passed; exact combined browser remains |
+| AC05 | Evidence-bound current/history blocker clocks, staffing/dispatch, priority, business hours and alert grouping | Connected Full failed QC/rework passed; final independent review |
+| AC06 | Compact parts full separate browser regression, reserve/issue/install connected journeys | Connected complex sourcing/receiving/returns with revisions remains; separate full parts browser previously passed |
+| AC07 | Technician, final QC, internal-cost release, actual shop handoff and customer handover | Actual separate frontline transition passed in extended Rapid browser journey; exact release CI |
+| AC08 | Populated individual/team analytics and drilldowns, verified intake/current promise revision, original preserved | Exact revision regression plus broader populated history checks |
+| AC09 | Independent controls, simulated send, portal request evidence, signed SMS/email status and STOP; durable summary simulation | Durable injected non-approval simulation also passed; real provider publisher and approval link handling, live staff delivery, reviewed ingress remain separately gated |
+| AC10 | Desktop/mobile/TV, board/list filters, keyboard move alternative, contextual return, role matrix | Final release visual review |
+| AC11 | 443 synthetic ROs, warm authenticated dev median 1877 ms (not production SLA) | Exact production-mode benchmark and realistic concurrency |
+| AC12 | Step 0, previous full local regression/build, additive migrations on disposable schemas, local checkpoints | Final local Webpack build passed; corrected-temp regression green with final additions separately verified. Exact clean CI and recovery drill; separately authorized release |
+
+Do not treat local evidence as a release approval. See STATUS.md and VERIFICATION-REPORT.md for exact results, dates and caveats.
