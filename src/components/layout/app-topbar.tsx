@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Bell, Building2, CalendarDays, Columns3, Store, House, Moon, Search, Sun } from "lucide-react";
+import { ArrowLeft, Bell, Building2, CalendarDays, Columns3, Wrench, Store, House, Moon, Search, Sun } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -11,6 +11,7 @@ import {
   getPermittedWorkspaces,
   getWorkspaceDefinition,
   isTechnicianOnlyUser,
+  isTmsReconBoardPath,
   resolveWorkspaceForPath,
   type WorkspaceKey
 } from "@/server/auth/navigation";
@@ -39,6 +40,7 @@ type AppTopbarProps = {
   navigationExpanded?: boolean;
   preferredWorkspace?: WorkspaceKey | null;
   retailDmsNavigation?: boolean;
+  tmsReconNavigation?: boolean;
   showNavigationMenu: boolean;
   user: AuthenticatedUser;
 };
@@ -100,7 +102,7 @@ function formatBusinessDate() {
   }).format(new Date());
 }
 
-export function AppTopbar({ collectionsNavigation = false, commandCenterHome, containedWorkspace = false, onMenuOpen, navigationId, navigationExpanded = false, preferredWorkspace, retailDmsNavigation = false, showNavigationMenu, user }: AppTopbarProps) {
+export function AppTopbar({ collectionsNavigation = false, commandCenterHome, containedWorkspace = false, onMenuOpen, navigationId, navigationExpanded = false, preferredWorkspace, retailDmsNavigation = false, tmsReconNavigation = false, showNavigationMenu, user }: AppTopbarProps) {
   const { appearance, setAppearance } = useAppearance();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -120,6 +122,7 @@ export function AppTopbar({ collectionsNavigation = false, commandCenterHome, co
               ? "more"
               : "home";
   const technicianOnly = isTechnicianOnlyUser(user);
+  const tmsReconBoard = isTmsReconBoardPath(pathname);
   const cooWorkbook = pathname === "/vehicles/coo-workbook" || pathname.startsWith("/vehicles/coo-workbook/");
   const showCrmModeSwitch = pathname === "/crm-next" || pathname.startsWith("/crm-next/")
     || pathname === "/customers" || pathname.startsWith("/customers/")
@@ -145,6 +148,7 @@ export function AppTopbar({ collectionsNavigation = false, commandCenterHome, co
   const advisorWorkspaceAwayFromHome =
     !containedWorkspace &&
     activeWorkspace === "ADVISOR" &&
+    !tmsReconBoard &&
     pathname !== "/vehicles/advisor" &&
     !cooWorkbook &&
     pathname !== "/vehicles/recon-repair-advisor";
@@ -163,13 +167,14 @@ export function AppTopbar({ collectionsNavigation = false, commandCenterHome, co
   const roleNavigationItems = getNavigationItemsForPath(user, pathname, preferredWorkspace);
   const navigationItems = [
     ...getNavigationGroups(user, { collections: collectionsNavigation }).flatMap((group) => group.items),
-    ...roleNavigationItems
+    ...roleNavigationItems,
+    ...(tmsReconNavigation ? [{ title: "TMS Recon", description: "Repair and reconditioning board", href: "/recon-board", icon: Wrench, disabled: false }] : [])
   ].filter((item) => !item.disabled);
   const activeNavigationItem = roleNavigationItems.find((item) => {
     const baseHref = item.href.split(/[?#]/, 1)[0];
     return pathname === baseHref || pathname.startsWith(`${baseHref}/`);
   });
-  const breadcrumb = roleWorkspace && !technicianOnly
+  const breadcrumb = roleWorkspace && !technicianOnly && !tmsReconBoard
     ? [activeWorkspaceDefinition.label, activeNavigationItem?.title ?? "Workspace"]
     : getAppBreadcrumb(pathname, dispatchView, technicianOnly, crmView);
   const firstBreadcrumb = typeof breadcrumb[0] === "string" ? { label: breadcrumb[0] } : breadcrumb[0];
@@ -300,6 +305,12 @@ export function AppTopbar({ collectionsNavigation = false, commandCenterHome, co
     </Link>
   );
 
+  const reconLink = tmsReconNavigation && (
+    <Link aria-label="TMS Recon" className={"ccc-home-link " + retailLinkStyles.desktop} href="/recon-board" aria-current={tmsReconBoard ? "page" : undefined} prefetch={false}>
+      <Wrench size={15} aria-hidden="true" /><span>TMS Recon</span>
+    </Link>
+  );
+
   return (
     <header className={`app-topbar ccc-topbar${compactDispatch ? " ccc-topbar-dispatch" : ""}${showInventoryStatus ? ` ${inventoryStatusStyles.inventoryHeader}` : ""}${showCrmModeSwitch ? ` ${crmHeaderStyles.header}` : ""}`}>
       {showNavigationMenu ? (
@@ -312,7 +323,8 @@ export function AppTopbar({ collectionsNavigation = false, commandCenterHome, co
           </Link>
         ) : null}
         {retailLink}
-        <Link aria-label="Back to My Workspace" title="Back to My Workspace" className="ccc-home-link" href={dispatchBoardReturnHref(user, sourceReturnTo, preferredWorkspace)}>
+        {reconLink}
+        <Link aria-label="Back to My Workspace" title="Back to My Workspace" className="ccc-home-link" href={dispatchBoardReturnHref(user, sourceReturnTo, preferredWorkspace, tmsReconNavigation)}>
           <ArrowLeft size={16} aria-hidden="true" /><span>My Workspace</span>
         </Link>
         <WorkspaceSwitcher preferredWorkspace={preferredWorkspace} user={user} compact />
@@ -332,8 +344,9 @@ export function AppTopbar({ collectionsNavigation = false, commandCenterHome, co
         </Link>
       ) : null}
       {retailLink}
+      {reconLink}
       {showDispatchBoardSwitch ? (
-        <Link aria-label="Open Dispatch Board console" className="ccc-home-link ccc-dispatch-link ccc-global-exit-link" href={withDispatchBoardReturn("/board", roleWorkspace ? workspaceHome : null)}>
+        <Link aria-label="Open Dispatch Board console" className="ccc-home-link ccc-dispatch-link ccc-global-exit-link" href={withDispatchBoardReturn("/board", tmsReconBoard ? pathname + (searchParams.size ? "?" + searchParams : "") : roleWorkspace ? workspaceHome : null)}>
           <Columns3 size={15} /><span>Dispatch Board</span>
         </Link>
       ) : null}
@@ -369,7 +382,7 @@ export function AppTopbar({ collectionsNavigation = false, commandCenterHome, co
 
       {showCrmModeSwitch ? <CrmModeSwitch /> : null}
 
-      <MobileToolsNavigation key={pathname} retailDmsNavigation={retailDmsNavigation} showHome={!compactDispatch} />
+      <MobileToolsNavigation key={pathname} retailDmsNavigation={retailDmsNavigation} tmsReconNavigation={tmsReconNavigation} showHome={!compactDispatch} />
       <div className="topbar-actions" ref={actionsRef}>
         <div aria-label="Application appearance" className="app-appearance-switch" role="group">
           <button aria-label="Use light appearance" aria-pressed={appearance === "light"} className={appearance === "light" ? "active" : ""} onClick={() => setAppearance("light")} title="Light appearance" type="button"><Sun size={14} /><span>Light</span></button>

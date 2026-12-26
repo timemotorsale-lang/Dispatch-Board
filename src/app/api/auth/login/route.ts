@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 
 import { AUTH_PASSWORD_CHANGE_REQUIRED_ROUTE, loginWithPassword } from "@/server/auth/service";
 import { resolvePostLoginRoute } from "@/server/auth/navigation";
+import { canReturnToTmsRecon } from "@/server/auth/tms-recon-return";
 import { buildSessionCookie } from "@/server/auth/session";
 import { createPrismaAuthStore } from "@/server/auth/store";
 import {
@@ -70,10 +71,11 @@ export async function POST(request: Request) {
 
   cookieStore.set(sessionCookie.name, sessionCookie.value, sessionCookie.options);
 
+  const returnTo = typeof payload.returnTo === "string" ? payload.returnTo : null;
   return NextResponse.json({
     redirectTo: result.requiresPasswordChange
       ? AUTH_PASSWORD_CHANGE_REQUIRED_ROUTE
-      : resolvePostLoginRoute(result.user, typeof payload.returnTo === "string" ? payload.returnTo : null, preferredWorkspace),
+      : resolvePostLoginRoute(result.user, returnTo, preferredWorkspace, await canReturnToTmsRecon(result.user, returnTo)),
     requiresPasswordChange: result.requiresPasswordChange,
     user: result.user
   });

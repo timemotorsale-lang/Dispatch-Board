@@ -3,12 +3,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthenticatedUser } from "@/server/auth/store";
 
 vi.mock("@/server/auth/current-user", () => ({ getCurrentUser: vi.fn().mockResolvedValue({ id: "manager-1", name: "Test Manager", isActive: true, roles: ["General Manager"], duties: { direct: [], roleDefaults: [], all: [] } }) }));
+vi.mock("@/server/tms-recon/read-service", () => ({ canReadTmsReconBoard: vi.fn() }));
+import { canReadTmsReconBoard } from "@/server/tms-recon/read-service";
 import HomePage from "@/app/page";
 import { getCurrentUser } from "@/server/auth/current-user";
 
 const manager: AuthenticatedUser = { id: "manager-1", name: "Test Manager", email: "manager@example.test", isActive: true, roles: ["General Manager"], duties: { direct: [], roleDefaults: [], all: [] } };
 
-beforeEach(() => { vi.mocked(getCurrentUser).mockResolvedValue(manager); });
+beforeEach(() => { vi.mocked(getCurrentUser).mockResolvedValue(manager); vi.mocked(canReadTmsReconBoard).mockResolvedValue(false); });
 
 describe("explicit mobile icon home", () => {
   it("preserves the mobile destination when sign-in is needed again", async () => {
@@ -39,6 +41,15 @@ describe("explicit mobile icon home", () => {
     expect(markup).not.toContain("Scan ID");
     expect(markup).toContain('aria-label="Open scan and capture tools"');
     expect(markup).toContain("Manager Review");
+  });
+  it("offers TMS Recon from the mobile and desktop launcher only with server-verified access", async () => {
+    expect(renderToStaticMarkup(await HomePage())).not.toContain('href="/recon-board"');
+    const technician = { ...manager, roles: ["Mechanic"] };
+    vi.mocked(getCurrentUser).mockResolvedValue(technician);
+    vi.mocked(canReadTmsReconBoard).mockResolvedValue(true);
+    const markup = renderToStaticMarkup(await HomePage({ searchParams: Promise.resolve({ view: "mobile" }) }));
+    expect(markup.match(/href="\/recon-board"/g)).toHaveLength(2);
+    expect(vi.mocked(canReadTmsReconBoard)).toHaveBeenCalledWith(technician);
   });
   it("keeps the normal responsive home when no explicit mobile view is requested", async () => {
     const markup = renderToStaticMarkup(await HomePage());

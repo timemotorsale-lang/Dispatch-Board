@@ -213,6 +213,10 @@ function normalizedPath(value: string) {
   return value.split(/[?#]/, 1)[0] || "/";
 }
 
+export function isTmsReconBoardPath(pathname: string) {
+  return pathname === "/recon-board" || pathname.startsWith("/recon-board/");
+}
+
 function hasRoutePrefix(pathname: string, prefix: string) {
   return pathname === prefix || pathname.startsWith(`${prefix}/`) || (
     prefix.endsWith("s") && pathname.startsWith(prefix)
@@ -352,6 +356,8 @@ export function resolveWorkspaceForPath(
   ) {
     return "ADVISOR";
   }
+  // The independent board retains the existing role workspace rather than becoming a Classic console.
+  if (isTmsReconBoardPath(pathname)) return getWorkspaceKey(user, preferredWorkspace);
   const matchingContract = ROUTE_WORKSPACES.find((contract) => hasRoutePrefix(pathname, contract.prefix));
   if (preferredWorkspace &&
       permitted.some((workspace) => workspace.key === preferredWorkspace) &&
@@ -362,10 +368,12 @@ export function resolveWorkspaceForPath(
     getWorkspaceKey(user, preferredWorkspace);
 }
 
-export function isRoutePermittedForUser(user: AuthenticatedUser, route: string) {
+export function isRoutePermittedForUser(user: AuthenticatedUser, route: string, tmsReconNavigation = false) {
   const safe = getSafePostLoginRedirect(route, "");
   if (!safe) return false;
   const pathname = normalizedPath(safe);
+  // Only the server-verified optional grant can allow these routes; pages enforce their own permissions.
+  if (isTmsReconBoardPath(pathname)) return tmsReconNavigation && (pathname === "/recon-board" || pathname === "/recon-board/tv");
   if (hasRoutePrefix(pathname, "/documents")) {
     return canOpenDocumentLibrary(user);
   }
@@ -408,13 +416,16 @@ export function getSafePostLoginRedirect(
 export function resolvePostLoginRoute(
   user: AuthenticatedUser,
   returnTo: string | null | undefined,
-  preferredWorkspace?: WorkspaceKey | null
+  preferredWorkspace?: WorkspaceKey | null,
+  tmsReconNavigation = false
 ) {
   if (user.mustChangePassword) {
     return "/settings/password";
   }
 
   if (returnTo === MOBILE_HOME_HREF) return MOBILE_HOME_HREF;
+  // Explicit entry from a verified board link; do not change any default landing.
+  if (returnTo && isTmsReconBoardPath(normalizedPath(returnTo)) && isRoutePermittedForUser(user, returnTo, tmsReconNavigation)) return returnTo;
   if (isOperationsCoordinatorDefaultUser(user)) return getPostLoginLandingRoute(user);
 
   const fallback = getPostLoginLandingRoute(user, preferredWorkspace);

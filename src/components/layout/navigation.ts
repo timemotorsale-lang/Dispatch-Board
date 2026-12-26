@@ -657,9 +657,9 @@ export function getFullDispatchBoardNavigation(user: AuthenticatedUser) {
   });
 }
 
-export function dispatchBoardReturnHref(user: AuthenticatedUser, returnTo: string | null, preferred?: WorkspaceKey | null) {
+export function dispatchBoardReturnHref(user: AuthenticatedUser, returnTo: string | null, preferred?: WorkspaceKey | null, tmsReconNavigation = false) {
   const safe = getSafePostLoginRedirect(returnTo, "");
-  return safe && !isDispatchBoardSurface(safe.split(/[?#]/, 1)[0]) && isRoutePermittedForUser(user, safe)
+  return safe && !isDispatchBoardSurface(safe.split(/[?#]/, 1)[0]) && isRoutePermittedForUser(user, safe, tmsReconNavigation)
     ? safe : getDefaultLandingRoute(user, preferred);
 }
 

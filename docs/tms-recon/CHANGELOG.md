@@ -23,3 +23,8 @@ Created independent feature checkout, inventoried canonical lifecycle and read a
 - Added deterministic fixture and rejection feedback check. Retained version and idempotency checks in technician-note regression; wait for confirmed instruction save instead of reading a potentially stale revision.
 - Full baseline succeeded before D20; focused tests and TypeScript pass, unified browser pass, customer full browser retest pending.
 - Step 0 checkpoint verified: both Classic browser specs pass; full pre-D20 baseline and Webpack build succeeded, D20 focused regressions and lint/typecheck pass. No production change. M1 can begin.
+
+## 2026-12-26 — M1 board foundation
+- Independent default-off TMS Recon route and TV display, seven columns/four lanes, scoped full counts, paginated canonical RO cards, verified exit/evidence-safe indicators and efficient staffed clock; compact mobile/list view, visible-only 15s refresh, Classic links with return context.
+- Server-verified navigation and exact safe post-login return; constrained access fails closed, billing permission evaluated against current estimate, no PII or financial amount sent to TV.
+- Verified 98 unit tests, lint, project TypeScript and isolated LIVE/OFF browser runs; independent review passed after security corrections. Local checkpoint only; no production changes.
