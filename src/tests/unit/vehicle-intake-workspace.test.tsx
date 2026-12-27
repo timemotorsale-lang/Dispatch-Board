@@ -6,7 +6,7 @@ import type { VehicleCostModel } from "@/features/inventory/vehicle-cost-workspa
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }) }));
 const model: VehicleIntakeModel = {
-  vehicle: { id: "vehicle-1", vehicleNumber: "V1", stockNumber: null, vin: null, year: 2020, make: "Test", model: "Car" },
+  vehicle: { id: "vehicle-1", vehicleNumber: "V1", stockNumber: null, color: "Blue", vin: null, year: 2020, make: "Test", model: "Car" },
   unit: { id: "unit-1", inventoryNumber: "I1", version: 2, operatingState: "BLOCKED", stateReason: "Title evidence hold" },
   version: 1, status: "DRAFT", canPrice: true, canManageInventory: true, pendingItems: [], purchaseRecords: [],
   details: { source: "AUCTION", seller: "Seller", boughtFrom: "Auction", buyer: "Buyer", acquiredOn: "2026-10-01", reference: "INV1", priceStatus: "INCURRED", purchaseCents: 1000000, proposedPriceCents: 1500000, whereabouts: "Receiving", odometer: 10000, odometerUnit: "MILES", condition: "Runs and drives", keys: 2, titleStatus: "PENDING", documents: "", pendingNotes: "Collect title" },
@@ -27,6 +27,22 @@ describe("unified intake workspace", () => {
     expect(html).not.toContain("Record / revision reason");
     expect(html).toContain("<footer");
     expect(html).not.toContain("Confirm intake &amp; continue to recon");
+  });
+  it("keeps a decoded vehicle locked in one focused acquisition step", () => {
+    const returnTo = "/vehicles/repair-orders?intakeSource=INVENTORY_RECON&vehicleId=vehicle-1";
+    const html = renderToStaticMarkup(<VehicleIntakeWorkspace model={{ ...model, vehicle: { ...model.vehicle, vin: "JTMBFREV0ED123456", color: "Blue" }, unit: null }} reconReturnTo={returnTo} establishmentOptions={{ locations: [{ id: "location-1", name: "Main" }], users: [{ id: "manager-1", name: "Manager" }] }} currentUserId="manager-1" />);
+    expect(html).toContain("Establish inventory &amp; return to check-in");
+    expect(html).toContain("JTMBFREV0ED123456");
+    expect(html).toContain("Blue");
+    expect(html).toContain("Confirm dealership-controlled acquisition (not vehicle arrival)");
+    expect(html).not.toContain("Choose a vehicle");
+    expect(html).not.toContain("Save &amp; open inventory cycle");
+    expect(html).toContain("Return to vehicle check-in");
+  });
+  it("does not offer focused establishment to a draft-only editor", () => {
+    const html = renderToStaticMarkup(<VehicleIntakeWorkspace model={{ ...model, unit: null, canManageInventory: false }} reconReturnTo="/vehicles/repair-orders?intakeSource=INVENTORY_RECON&vehicleId=vehicle-1" />);
+    expect(html).toContain("Ask a manager with acquisition authority");
+    expect(html).not.toContain("Establish inventory &amp; return to check-in");
   });
   it("offers vehicle details after confirmation when the inventory cycle exists", () => {
     const html = renderToStaticMarkup(<VehicleIntakeWorkspace model={model}/>);

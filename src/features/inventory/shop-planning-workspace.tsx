@@ -54,7 +54,7 @@ type Order = {
     targetAt: string | null;
     version: number;
   } | null;
-  serviceVisit: { arrivedAt: string; concernSummary: string };
+  serviceVisit: { arrivedAt: string | null; concernSummary: string };
   advisorUpdates: AdvisorUpdate[];
   vendorWorks: RepairVendorWork[];
   inspectionVersions: Array<{ id: string; version: number; summary: string; completedAt: string }>;
@@ -1126,7 +1126,7 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
       const vendor = activeVendorWork(order);
       setVendorWork((value) => ({ ...value, expectedReturnAt: "", nextFollowUpAt: "", scope: order.serviceVisit.concernSummary, sentAt: time, vendorName: vendor?.vendorName ?? "" }));
       setVendorProgress(seedVendorProgress(vendor, order));
-      setInspection((value) => ({ ...value, startedAt: local(order.serviceVisit.arrivedAt), completedAt: time }));
+      setInspection((value) => ({ ...value, startedAt: local(order.serviceVisit.arrivedAt ?? order.updatedAt), completedAt: time }));
       setEstimate((value) => ({ ...value, presentedAt: time }));
       setAuthorization((value) => ({ ...value, decidedAt: time, confirmJobReplacement: false }));
       setRepairProgress((value) => ({ ...value, customerVisibleSummary: "", internalNotes: "", nextContactAt: time, promiseAt: order.inventoryUnit?.targetAt ? local(order.inventoryUnit.targetAt) : "", nextAction: order.inventoryUnit?.nextAction ?? "Continue repair and record the next progress update." }));
@@ -1207,7 +1207,7 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
 
     <section className={styles.orderBar}>
       <label><span>Active repair order</span><select value={selected?.id ?? ""} onChange={(event) => choose(event.target.value)}>{model.repairOrders.map((order) => <option key={order.id} value={order.id}>{order.repairOrderNumber} · {order.vehicle.vehicleNumber} · {format(order.stage)}</option>)}</select></label>
-      {selected ? <><div className={styles.vehicleIcon}><CarFront /></div><div className={styles.orderIdentity}><span>{orderPathLabel}</span><h2>{vehicleLabel(selected)}</h2><p>{selected.vehicle.vin ? `VIN ${selected.vehicle.vin}` : selected.vehicle.vehicleNumber} · {selected.repairOrderNumber} · version {selected.version}</p></div><dl><div><dt>Current gate</dt><dd>{format(selected.stage)}</dd></div><div><dt>Responsible party</dt><dd>{selected.customer?.displayName ?? selected.inventoryUnit?.inventoryNumber ?? "Internal inventory"}</dd></div><div><dt>Arrival</dt><dd>{new Date(selected.serviceVisit.arrivedAt).toLocaleString()}</dd></div></dl></> : null}
+      {selected ? <><div className={styles.vehicleIcon}><CarFront /></div><div className={styles.orderIdentity}><span>{orderPathLabel}</span><h2>{vehicleLabel(selected)}</h2><p>{selected.vehicle.vin ? `VIN ${selected.vehicle.vin}` : selected.vehicle.vehicleNumber} · {selected.repairOrderNumber} · version {selected.version}</p></div><dl><div><dt>Current gate</dt><dd>{format(selected.stage)}</dd></div><div><dt>Responsible party</dt><dd>{selected.customer?.displayName ?? selected.inventoryUnit?.inventoryNumber ?? "Internal inventory"}</dd></div><div><dt>Arrival</dt><dd>{selected.serviceVisit.arrivedAt ? new Date(selected.serviceVisit.arrivedAt).toLocaleString() : "Not yet received"}</dd></div></dl></> : null}
     </section>
 
     {selected ? <>

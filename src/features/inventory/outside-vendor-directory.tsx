@@ -40,7 +40,7 @@ type VendorWork = {
   };
   returnedAt: string | null;
   scope: string;
-  sentAt: string;
+  sentAt: string | null;
   status: string;
   supplementalAmountCents: number | null;
   vendorId: string | null;

@@ -32,7 +32,7 @@ if [[ ${2:-} == --isolated ]]; then
     browser-interactions)
       npm run test:e2e -- src/tests/e2e/tms-recon-board.spec.ts src/tests/e2e/tms-recon-board-m2.spec.ts src/tests/e2e/tms-recon-board-m3.spec.ts src/tests/e2e/tms-recon-lot-detail.spec.ts src/tests/e2e/tms-recon-reopen.spec.ts src/tests/e2e/tms-recon-role-action-matrix.spec.ts src/tests/e2e/tms-recon-vin-tab.spec.ts --workers=1 --retries=0 --trace=retain-on-failure ;;
     browser-journeys)
-      npm run test:e2e -- src/tests/e2e/tms-recon-complex-exception.spec.ts src/tests/e2e/tms-recon-integrated-lifecycle.spec.ts src/tests/e2e/tms-recon-inventory-lifecycle.spec.ts src/tests/e2e/tms-recon-older-parts.spec.ts --workers=1 --retries=0 --max-failures=1 --trace=retain-on-failure ;;
+      npm run test:e2e -- src/tests/e2e/tms-recon-complex-exception.spec.ts src/tests/e2e/tms-recon-integrated-lifecycle.spec.ts src/tests/e2e/tms-recon-inventory-lifecycle.spec.ts src/tests/e2e/tms-recon-older-parts.spec.ts src/tests/e2e/planned-outside-vendor.spec.ts src/tests/e2e/recon-focused-inventory-establishment.spec.ts --workers=1 --retries=0 --max-failures=1 --trace=retain-on-failure ;;
     browser-analytics)
       npm run test:e2e -- src/tests/e2e/tms-recon-alert-preferences.spec.ts src/tests/e2e/tms-recon-blocker-evidence.spec.ts src/tests/e2e/tms-recon-board-m4-m5.spec.ts src/tests/e2e/tms-recon-populated-performance.spec.ts --workers=1 --retries=0 --max-failures=1 --trace=retain-on-failure ;;
     browser-off)

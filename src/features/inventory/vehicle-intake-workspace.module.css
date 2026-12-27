@@ -102,3 +102,6 @@
   .context { gap: 8px; }
   .dialog { width: calc(100vw - 24px); }
 }
+
+.workspace .ownership { display: flex; align-items: center; gap: 8px; margin: 4px 0 10px; }
+.workspace .ownership input { width: 18px; height: 18px; flex: 0 0 auto; }

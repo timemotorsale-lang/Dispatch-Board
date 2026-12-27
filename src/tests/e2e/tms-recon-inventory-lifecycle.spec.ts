@@ -228,7 +228,7 @@ for (const complex of [false, true]) test(`a newly checked-in inventory repair f
     expect(await prisma.inventoryAcquisitionCase.count({ where: { inventoryUnitId: unit.id } })).toBe(1);
     await deny("AUTHORIZE_RELEASE", {}, "before-gates");
     await step("PLAN_TRANSPORT", { transportRequired: false, method: "Existing vehicle already at dealership", expectedAt: new Date(Date.now() + 3_600_000).toISOString(), estimatedCostCents: 0 }, "RECEIPT_AND_CUSTODY");
-    await step("RECORD_RECEIPT", { arrivedAt: order.serviceVisit.arrivedAt.toISOString(), conditionSummary: concern, custodyAccepted: true, identityMatch: true, keyCount: order.serviceVisit.keysReceivedCount, mileage: 100000, evidenceObjectIds: [receiptEvidence] }, "INSPECTION_AND_TRIAGE");
+    await step("RECORD_RECEIPT", { arrivedAt: order.serviceVisit.arrivedAt!.toISOString(), conditionSummary: concern, custodyAccepted: true, identityMatch: true, keyCount: order.serviceVisit.keysReceivedCount, mileage: 100000, evidenceObjectIds: [receiptEvidence] }, "INSPECTION_AND_TRIAGE");
     await step("RECORD_INSPECTION", { templateCode: "INV-INSPECTION", templateVersion: 1, templateComplete: true, checklistResults: [{ code: "BRACKET", label: "Synthetic bracket inspected", status: "CONCERN" }], evidenceObjectIds: [inspectionEvidence], findings: [concern], identityConflict: false, safetyCriticalFail: false, titleConcern: false, diagnosticRequired: false }, "RECON_PLAN_AND_APPROVAL");
     await step("APPROVE_RECON_PLAN", { approved: true, approvedAmountCents: authorization.authorizedAmountCents, repairOrderId: order.id, planVersion: estimate.version, evidenceObjectIds: [inspectionEvidence] }, "PARTS_AND_REPAIR_EXECUTION");
     await step("VERIFY_EXECUTION", {}, "QUALITY_AND_SAFETY_VERIFICATION");

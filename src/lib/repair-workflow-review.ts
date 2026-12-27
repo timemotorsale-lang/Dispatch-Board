@@ -47,7 +47,7 @@ export function currentRepairWorkflowStep(order: {
   inspectionVersions: unknown[]; diagnosisVersions: unknown[];
   estimateVersions: Parameters<typeof pendingApprovedLabor>[0][];
   repairJobs: ({ status: string } & Parameters<typeof waitingJobPartsReady>[0] & Parameters<typeof pendingApprovedLabor>[1][number])[];
-  vendorWorks?: { status: string; approvalStatus: string }[];
+  vendorWorks?: { status: string; approvalStatus: string; plannedOutsideVendor?: boolean }[];
 }): RepairWorkflowStep {
   const jobs = order.repairJobs.filter(job => !["CANCELLED", "CANCELED"].includes(job.status));
   if (order.closedAt || ["CLOSED", "HANDOFF"].includes(order.stage) || order.releaseAuthorization) return "handoff";
@@ -60,6 +60,7 @@ export function currentRepairWorkflowStep(order: {
   if (jobs.length) return "assignment";
   const vendor = order.vendorWorks?.find(work => !["CANCELLED", "COMPLETED"].includes(work.status));
   if (vendor) {
+    if (vendor.plannedOutsideVendor && vendor.status === "SCHEDULED") return "inspection";
     if (["RETURNED", "QC_REQUIRED"].includes(vendor.status)) return "qc";
     if (vendor.status === "WAITING_PARTS") return "parts";
     if (["ESTIMATE_NEEDED", "SUPPLEMENT_NEEDED"].includes(vendor.status)) return "estimate";

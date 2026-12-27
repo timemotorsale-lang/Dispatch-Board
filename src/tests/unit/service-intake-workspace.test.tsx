@@ -51,10 +51,10 @@ describe("enterprise service intake workspace", () => {
   it("links inventory establishment and acquisition review to the existing canonical vehicle", () => {
     const html = renderToStaticMarkup(<ServiceIntakeWorkspace initialTimestamp="2026-08-02T07:00:00.000Z" initialVehicleId="vehicle-1" initialVehicleRelationship="DEALERSHIP_INVENTORY" options={options} />);
     expect(html).toContain('href="/vehicles/acquisition-appraisal?vehicleId=vehicle-1&amp;returnTo=%2Fvehicles%2Frepair-orders%3FintakeSource%3DINVENTORY_RECON%26vehicleId%3Dvehicle-1"');
-    expect(html).toContain('href="/vehicles/inventory/units?vehicleId=vehicle-1&amp;returnTo=%2Fvehicles%2Frepair-orders%3FintakeSource%3DINVENTORY_RECON%26vehicleId%3Dvehicle-1"');
-    expect(html).toContain("open its canonical inventory cycle and confirm acquisition");
-    expect(html).toContain("Use this existing vehicle; do not add a duplicate.");
-    expect(html).toContain("An existing inventory unit for this vehicle is required.");
+    expect(html).toContain('href="/vehicles/vehicle-1/intake?returnTo=%2Fvehicles%2Frepair-orders%3FintakeSource%3DINVENTORY_RECON%26vehicleId%3Dvehicle-1"');
+    expect(html).toContain("Confirm acquisition for this selected vehicle");
+    expect(html).toContain("without selecting the vehicle again");
+    expect(html).toContain("Establish inventory before creating recon work");
   });
 
   it("does not accept another vehicle's inventory unit for recon readiness", () => {

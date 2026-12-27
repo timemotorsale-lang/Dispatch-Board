@@ -10,6 +10,11 @@ function lifecycle(stage:NonNullable<ReconSource["shopReconLifecycle"]>["stage"]
  return {stage,stageStartedAt:start,targetAt:new Date("2026-12-24T20:00:00Z"),operatingState:"ACTIVE",nextAction:"staff-only",zoneCode:"DEMO",blockerCodes:[],events:[],...patch};
 }
 describe("TMS Recon read-only board projection",()=>{
+  it("keeps a scheduled outside vendor order visible before actual vehicle receipt",()=>{
+    const projected=projectReconBoard([row("vendor-planned",{serviceVisit:{arrivedAt:null,keysReceivedCount:0,promisedAt:null},vendorWorks:[{status:"SCHEDULED"}],nextAction:"Arrange transport and confirm vendor receipt"})],now,{});
+    expect(projected.cards).toHaveLength(1);
+    expect(projected.cards[0]).toMatchObject({vendorPending:true,nextAction:"Arrange transport and confirm vendor receipt"});
+  });
   it("maps all canonical stages to exactly one board column without inventing cosmetic or detail states",()=>{
     expect(SHOP_RECON_STAGES.map(stage=>columnForStage(stage.code))).toEqual(["CHECK_IN","CHECK_IN","CHECK_IN","CHECK_IN","CHECK_IN","CHECK_IN","CHECK_IN","APPROVAL","APPROVAL","REPAIR","REPAIR","REPAIR","REPAIR","QC_PHOTOS","DONE","DONE"]);
   });

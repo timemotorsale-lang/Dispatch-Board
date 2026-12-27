@@ -86,7 +86,7 @@ export type ReconSource = {
   priorityOverride?:{version:number;override:ReconPriorityOverride|undefined};
   trackOverlay?:{track:"RAPID"|"FULL"|"UNCLASSIFIED";version:number;stale:boolean};
   vehicle: { year: number | null; make: string | null; model: string | null; stockNumber: string | null; vin: string | null };
-  serviceVisit: { arrivedAt: Date; keysReceivedCount: number; promisedAt: Date | null };
+  serviceVisit: { arrivedAt: Date | null; keysReceivedCount: number; promisedAt: Date | null };
   inspectionVersions: unknown[]; diagnosisVersions: unknown[];
   estimateVersions: Array<CurrentEstimate>; releaseAuthorization: { id: string } | null;
   deliveryReadinessEvaluations: Array<{ disposition: string; releaseAuthorizationId: string | null }>;

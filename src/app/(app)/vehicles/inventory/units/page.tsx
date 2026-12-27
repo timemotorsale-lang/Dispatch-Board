@@ -1,3 +1,5 @@
+import { redirect } from "next/navigation";
+import { reconIntakeReturn, reconEstablishmentHref } from "@/lib/recon-intake-return";
 import { InventoryUnitLifecycleStage } from "@prisma/client";
 import { InventoryUnitFoundationWorkspace } from "@/features/inventory/inventory-unit-foundation-workspace";
 import { inventoryWorklistScope, inventoryWorklistSearch } from "@/lib/inventory-worklist";
@@ -14,6 +16,8 @@ export default async function InventoryUnitsPage({ searchParams }: PageProps) {
   const vehicleId = typeof query.vehicleId === "string" ? query.vehicleId : undefined;
   const returnTo = typeof query.returnTo === "string" && query.returnTo.startsWith("/vehicles/repair-orders?") ? query.returnTo : undefined;
   const user = await requireCurrentUser();
+  const focusedReturn = vehicleId ? reconIntakeReturn(returnTo, vehicleId) : undefined;
+  if (vehicleId && focusedReturn) redirect(reconEstablishmentHref(vehicleId, focusedReturn));
   const [initial, options, initialSelected] = await Promise.all([
     listInventoryUnits(user, { ...filters, scope: inventoryWorklistScope(view), page, pageSize, sort }),
     getInventoryUnitCreateOptions(user),

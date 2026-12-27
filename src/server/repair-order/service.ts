@@ -64,7 +64,7 @@ export async function createRepairOrder(actor:AuthenticatedUser|null,value:unkno
   await context.repository.validateReadinessSnapshot(context.organizationId,normalized,now);
   const id=randomUUID();
   const repairOrderNumber=`RO-${id.slice(0,8).toUpperCase()}`;
-  const payload={...normalized, ...(claim ? { sourceTaskId: claim.taskId, handoffRequestToken: claim.requestToken } : {}), arrivedAt:normalized.arrivedAt.toISOString(),consentedAt:normalized.consentedAt?.toISOString()??null,promisedAt:normalized.promisedAt?.toISOString()??null,targetAt:normalized.targetAt.toISOString()};
+  const payload={...normalized, ...(claim ? { sourceTaskId: claim.taskId, handoffRequestToken: claim.requestToken } : {}), arrivedAt:normalized.arrivedAt?.toISOString()??null,consentedAt:normalized.consentedAt?.toISOString()??null,promisedAt:normalized.promisedAt?.toISOString()??null,targetAt:normalized.targetAt.toISOString()};
   const result=await context.repository.create(command({actorUserId:user.id,commandType:"CREATE_REPAIR_ORDER",expectedVersion:0,idempotencyKey:normalized.idempotencyKey,locationId:normalized.locationId,organizationId:context.organizationId,payload,reason:normalized.reason,subjectId:id}),{...normalized,actorUserId:user.id,repairOrderNumber, ...(claim ? { handoffClaim: claim } : {})});
   if (!claim) await context.taskBridge.reconcileOwner(context.organizationId,id,user.id);
   return result;

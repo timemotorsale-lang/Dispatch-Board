@@ -14,6 +14,7 @@ const approval = (value?: string) => value ? ({ ACCEPTED: "Approved", PARTIAL: "
 export function RepairRecordedWork({ order, awaitingDiagnosis = false, canEditEstimate = false, returnTo }: { order: Order; awaitingDiagnosis?: boolean; canEditEstimate?: boolean; returnTo?: string }) {
   const estimates = [...order.estimateVersions].sort((left, right) => right.version - left.version);
   const latest = estimates[0], decision = latest?.authorizations[0];
+  const plannedVendor = order.vendorWorks.find(work => work.plannedOutsideVendor && work.status !== "CANCELLED");
   const jobs = order.repairJobs.filter(job => job.status !== "CANCELLED");
   const passed = jobs.filter(job => job.status === "QC_PASSED").length;
   const awaitingQc = jobs.filter(job => job.status === "READY_FOR_QC").length;
@@ -21,10 +22,10 @@ export function RepairRecordedWork({ order, awaitingDiagnosis = false, canEditEs
   return <section className={styles.recorded} aria-label="Already recorded">
     <h2>Already recorded</h2>
     <dl className={styles.recordedStrip}>
-      <div><dt>Received</dt><dd><time dateTime={order.serviceVisit.arrivedAt.toISOString()}>{date(order.serviceVisit.arrivedAt)}</time><small>RO owner: {order.ownerUser.name}</small></dd></div>
-      <div><dt>Estimate</dt><dd>{latest ? <><strong>v{latest.version} · {money(latest.totalCents)}</strong><small>{readableRepairStatus(latest.status)}</small><Link href={estimateHref(order.id, latest.id)}>View / Print estimate</Link>{canEditEstimate && !order.closedAt && <Link href={`/prototype/repair-explorer?${new URLSearchParams({ repairOrderId: order.id, editEstimate: "1", returnTo: returnTo ?? repairReviewHref(order.id) })}`}>Edit estimate</Link>}</> : awaitingDiagnosis ? "Awaiting diagnosis findings" : <>No saved estimate<small>Browser-only drafts are not saved RO estimates.</small> <Link href={repairReviewHref(order.id, "estimate")}>Build estimate</Link></>}</dd></div>
-      <div><dt>Authorization</dt><dd>{latest ? <>{approval(decision?.disposition)} · v{latest.version}{decision && <small>{decision.decisionActorName} · {date(decision.decidedAt)}</small>}<Link href={repairReviewHref(order.id, "authorization")}>Review decision</Link></> : "No estimate to authorize"}</dd></div>
-      <div><dt>Repair work</dt><dd>{jobs.length ? <>{passed}/{jobs.length} jobs QC passed<small>{awaitingQc} awaiting QC · {jobs.length - passed - awaitingQc} unfinished</small></> : "No repair jobs recorded"}</dd></div>
+      <div><dt>Received</dt><dd>{order.serviceVisit.arrivedAt ? <time dateTime={order.serviceVisit.arrivedAt.toISOString()}>{date(order.serviceVisit.arrivedAt)}</time> : "Actual receipt not recorded"}<small>RO owner: {order.ownerUser.name}</small></dd></div>
+      <div><dt>Estimate</dt><dd>{plannedVendor ? plannedVendor.estimateAmountCents == null ? "Vendor estimate not recorded" : money(plannedVendor.estimateAmountCents) : latest ? <><strong>v{latest.version} · {money(latest.totalCents)}</strong><small>{readableRepairStatus(latest.status)}</small><Link href={estimateHref(order.id, latest.id)}>View / Print estimate</Link>{canEditEstimate && !order.closedAt && <Link href={`/prototype/repair-explorer?${new URLSearchParams({ repairOrderId: order.id, editEstimate: "1", returnTo: returnTo ?? repairReviewHref(order.id) })}`}>Edit estimate</Link>}</> : awaitingDiagnosis ? "Awaiting diagnosis findings" : <>No saved estimate<small>Browser-only drafts are not saved RO estimates.</small> <Link href={repairReviewHref(order.id, "estimate")}>Build estimate</Link></>}</dd></div>
+      <div><dt>Authorization</dt><dd>{plannedVendor ? readableRepairStatus(plannedVendor.approvalStatus) : latest ? <>{approval(decision?.disposition)} · v{latest.version}{decision && <small>{decision.decisionActorName} · {date(decision.decidedAt)}</small>}<Link href={repairReviewHref(order.id, "authorization")}>Review decision</Link></> : "No estimate to authorize"}</dd></div>
+      <div><dt>Repair work</dt><dd>{plannedVendor ? readableRepairStatus(plannedVendor.status) : jobs.length ? <>{passed}/{jobs.length} jobs QC passed<small>{awaitingQc} awaiting QC · {jobs.length - passed - awaitingQc} unfinished</small></> : "No repair jobs recorded"}</dd></div>
     </dl>
     <p><strong>Concern:</strong> {order.serviceVisit.concernSummary}</p>
     <p><strong>Next action:</strong> {order.nextAction || "Review recorded work and continue the current task."}{order.stateReason && <small className={styles.blocker}>Recorded hold / reason: {order.stateReason}</small>}</p>

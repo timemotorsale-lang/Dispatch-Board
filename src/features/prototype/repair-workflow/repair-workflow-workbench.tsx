@@ -1,3 +1,4 @@
+import { PlannedOutsideVendor } from "./planned-outside-vendor";
 import { RepairPartsInvoice } from "./repair-parts-invoice";
 import { canViewRepairPartsInvoice, getRepairPartsInvoice } from "@/server/repair-parts-invoice/service";
 import Link from "next/link";
@@ -221,7 +222,10 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
   const openRouting = (label: string, detail: string) => { nextAction = { label, detail, href: "#recon-path-options" }; };
   if (!closed && inventoryRecon) {
     if (activeVendor) {
-      if (vendorFollowUp && correctiveVendorPassed) {
+      if (activeVendor.plannedOutsideVendor && !vendorFollowUp) {
+        repairPath = `Outside vendor · ${activeVendor.vendorName} · ${activeVendor.sentAt ? "receipt confirmed" : "planning"}`;
+        nextAction = { label: activeVendor.sentAt ? "Continue vendor workflow" : "Arrange transport / confirm vendor receipt", detail: activeVendor.nextAction, href: repairReviewHref(order.id, current, context) + "#repair-workflow-action" };
+      } else if (vendorFollowUp && correctiveVendorPassed) {
         repairPath = "Corrective vendor repair passed QC";
         nextAction = { label: "Resolve vendor QC exception", detail: "Link the verified follow-up repair and clear the vehicle for inventory handoff.", href: clearanceHref };
       } else if (vendorFollowUp) {
@@ -315,6 +319,7 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
   const customerAuthorization = selected === "authorization" && !closed && order.origin === "CUSTOMER_REPAIR";
   const renderTool = async () => {
     if (supportingTool) return supportingTool;
+    if (!closed && activeVendor?.plannedOutsideVendor && !vendorFollowUp) return <PlannedOutsideVendor key={`${activeVendor.id}:${activeVendor.version}`} orderId={order.id} work={activeVendor} canApprove={isManager(user)} partsHref={repairReviewHref(order.id, undefined, { ...context, tool: "partsOperations" })} />;
     if (diagnosticPending && !customerAuthorization) {
       return <section aria-label="Diagnostic authorization required">
         <p role="status">{diagnosticAuthorizationMessage}</p>

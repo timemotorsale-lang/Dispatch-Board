@@ -9,11 +9,17 @@ type Evidence = {
   estimateVersions: { version: number; authorizations: { disposition: string }[] }[];
   repairJobs: { status: string; partsRequired: boolean }[];
   partDemands: { quantityRequired: number; quantityReserved: number }[];
+  vendorWorks?: {plannedOutsideVendor?: boolean; status: string; sentAt?: Date|string|null; estimateAmountCents?:number|null; approvalStatus:string; plannedPartsRequired?:boolean|null}[];
 };
 
 export const readableRepairStatus = (value: string) => value.replaceAll("_", " ").toLowerCase().replace(/^./, letter => letter.toUpperCase());
 
 export function repairWorkflowEvidence(order: Evidence): Record<RepairWorkflowStep, string> {
+  const planned=order.vendorWorks?.find(work=>work.plannedOutsideVendor&&work.status!=="CANCELLED");
+  if(planned) {
+    const finished=["READY_FOR_PICKUP","RETURN_TRANSPORT","RETURNED","QC_REQUIRED","COMPLETED"].includes(planned.status);
+    return {inspection:planned.sentAt?"Actual receipt recorded":"Transport / receipt pending",diagnosis:planned.estimateAmountCents!=null?"Vendor findings recorded":"Vendor inspection pending",estimate:planned.estimateAmountCents!=null?"Vendor estimate saved":"Awaiting vendor estimate",authorization:readableRepairStatus(planned.approvalStatus),parts:planned.plannedPartsRequired===false?"No dealer-supplied parts":planned.status==="WAITING_PARTS"?"Parts delivery pending":planned.plannedPartsRequired&&planned.approvalStatus==="APPROVED"?"Parts delivered / release recorded":"Parts needs pending review",assignment:"Outside vendor assigned",repair:finished?"Vendor reports complete":planned.status==="AT_VENDOR"?"Approved repair active":"Not started",qc:planned.status==="COMPLETED"?"Dealership QC passed":planned.status==="QC_REQUIRED"?"QC review pending":"Awaiting physical return",handoff:order.closedAt?"Closed":order.releaseAuthorization?"Release recorded":"Not released"};
+  }
   const estimate = [...order.estimateVersions].sort((left, right) => right.version - left.version)[0];
   const decision = estimate?.authorizations[0]?.disposition;
   const jobs = order.repairJobs.filter(job => !["CANCELLED", "CANCELED"].includes(job.status));

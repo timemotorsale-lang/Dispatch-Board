@@ -23,7 +23,7 @@ type Job={id:string;jobNumber:string;status:string;laborGuideMinutes:number;qcPa
 export type PerformanceOrder={id:string;reference:string;label:string;locationId:string;location:string;origin:string;stage:string;operatingState:string;openedAt:Date;closedAt:Date|null;promisedAt:Date|null;originalPromise?:{at:Date;recordedAt:Date}|null;customerPromiseHistory?:CustomerPromiseHistory;
   track:TrackEvidence|null;lifecycle:Lifecycle|null;closure:{type:string;resultingStage:string;keysVerified:boolean;occurredAt:Date}|null;
   jobs:Job[];estimates:Array<{id:string;presentedAt:Date;decisions:Array<{disposition:string;decidedAt:Date}>}>;
-  vendors:Array<{id:string;sentAt:Date;returnedAt:Date|null;status:string;events:Array<{toStatus:string;occurredAt:Date}>}>;
+  vendors:Array<{id:string;sentAt:Date|null;returnedAt:Date|null;status:string;events:Array<{toStatus:string;occurredAt:Date}>}>;
   milestones:Array<{kind:string;status:string;scopeVersion:number;startedAt:Date|null;finishedAt:Date|null;evidenceReferences:unknown}>;
   comebackCases:Array<{id:string;caseNumber:string;originalRepairJobId:string;reportedAt:Date}>;
 };
@@ -124,7 +124,7 @@ function recordedVendorMinutes(row:PerformanceOrder,end:Date){
   if(!row.vendors.length||row.vendors.length>200)return null;
   const spans:OperationalSpan[]=[];
   for(const v of row.vendors){
-    if(v.events.length>200||!between(v.sentAt,row.openedAt,end)||!between(v.returnedAt,v.sentAt,end)||!v.events.some(e=>e.toStatus==="RETURNED"&&+e.occurredAt===+v.returnedAt!))return null;
+    if(!v.sentAt||v.events.length>200||!between(v.sentAt,row.openedAt,end)||!between(v.returnedAt,v.sentAt,end)||!v.events.some(e=>e.toStatus==="RETURNED"&&+e.occurredAt===+v.returnedAt!))return null;
     spans.push({start:v.sentAt,end:v.returnedAt});
   }
   return minutesOf(spans);

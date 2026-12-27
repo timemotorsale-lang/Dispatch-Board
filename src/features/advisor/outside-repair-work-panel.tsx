@@ -26,7 +26,7 @@ export type OutsideWork = {
   nextAction: string;
   nextFollowUpAt: string | Date | null;
   scope: string;
-  sentAt: string | Date;
+  sentAt: string | Date | null;
   sentFrom: string;
   status: string;
   supplementalAmountCents: number | null;
