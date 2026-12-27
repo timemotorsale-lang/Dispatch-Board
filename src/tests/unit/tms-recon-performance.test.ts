@@ -1,3 +1,4 @@
+import {normalizeReconSettings} from "@/server/tms-recon/settings";
 import {hashEnterpriseCommand} from "@/server/enterprise-command/domain";
 import { describe,it,expect } from "vitest";
 import { projectReconPerformance,verifiedFrontline,trackAt,historicalStageMinutes,type PerformanceOrder,type PerformanceUnit } from "@/server/tms-recon/performance-domain";
@@ -206,5 +207,19 @@ describe("Enterprise recon production intelligence",()=>{
     const report=projectReconPerformance([row({vendors:[{...assignment,id:"good"},{...assignment,id:"unknown",events:[]} ]})],[],from,to,now);
     expect(metric(report,"vendor-duration-v")).toMatchObject({value:2880,eligible:2,verified:1});
     expect(metric(report,"vendor-duration-v").details.map(d=>d.value)).toEqual([2880,null]);
+  });
+});
+describe("Current stage reporting clocks",()=>{
+  it("separates staffed versus elapsed stage snapshots and counts configured advisory exceptions",()=>{
+    const fromStage=new Date("2026-12-22T15:00:00Z"),asOf=new Date("2026-12-23T20:00:00Z"),target=new Date("2026-12-23T22:00:00Z");
+    const valid=row({id:"valid",lifecycle:{id:"life",scopeVersion:1,stage:"DIAGNOSIS",operatingState:"ACTIVE",stageStartedAt:fromStage,targetAt:target,events:[]}});
+    const unknown=row({id:"unknown"});
+    const report=projectReconPerformance([valid,unknown],[],from,to,asOf,new Map(),new Map([["a",normalizeReconSettings({})]]));
+    expect(metric(report,"open-stage-calendar-age")).toMatchObject({value:1740,eligible:2,verified:1});
+    expect(metric(report,"open-stage-business-age")).toMatchObject({value:840,eligible:2,verified:1});
+    expect(metric(report,"stalled").value).toBe(1);
+    expect(metric(report,"at-risk").value).toBe(1);
+    const disabled=projectReconPerformance([valid],[],from,to,asOf,new Map(),new Map([["a",normalizeReconSettings({stallBusinessMinutes:null})]]));
+    expect(metric(disabled,"stalled").value).toBe(0);
   });
 });

@@ -180,6 +180,19 @@ test("M2 full-scope search, role-safe filters and Classic round trip", async ({ 
   await expect(page.getByTestId("recon-total-count")).toHaveText("3");
   const resultCard=cardFor(page,fixture.target.id);
   await expect(resultCard).toContainText(fixture.vin.slice(-6));
+  // Personal presentation preference persists after reload, never hides identity/action.
+  await page.locator("summary").filter({hasText:/^Columns$/}).click();
+  await page.getByRole("checkbox",{name:"Owner",exact:true}).uncheck();
+  await expect(resultCard.locator('[data-list-column="owner"]')).toHaveCount(0);
+  await expect(resultCard).toContainText(fixture.vin.slice(-6));
+  await page.reload();
+  await expect(resultCard.locator('[data-list-column="owner"]')).toHaveCount(0);
+  await page.locator("summary").filter({hasText:/^Columns$/}).click();
+  await expect(page.getByRole("checkbox",{name:"Owner",exact:true})).not.toBeChecked();
+  await page.getByRole("button",{name:"Reset columns",exact:true}).click();
+  await expect(resultCard.locator('[data-list-column="owner"]')).toBeVisible();
+  await page.locator("summary").filter({hasText:/^Columns$/}).click();
+
   await resultCard.getByRole("link",{name:"Open RO",exact:true}).click();
   await expect(page).toHaveURL(url=>url.pathname==="/vehicles/repair-workbench"&&url.searchParams.get("repairOrderId")===fixture.target.id);
   await page.getByRole("link",{name:/Back to TMS Recon/}).first().click();

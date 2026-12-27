@@ -2,13 +2,13 @@ import { CARD_TONES, cardPresentation } from "@/features/tms-recon/card-presenta
 import { SHOP_RECON_STAGES, SHOP_RECON_BLOCKERS, type ShopReconStageCode } from "@/server/shop-recon/foundation";
 import { deriveShopReconStage, SHOP_RECON_REQUIRED_FACTS } from "@/server/shop-recon/workflow";
 
-import { createOperationalCalendar, rankReconPriority, compareReconPriority, lifecycleActivity, deriveOperationalClocks, RECON_SAFETY_CODES, type LifecycleClockEvent, type ReconFocus, type ReconPriority, type ReconPriorityOverride } from "./operations-intelligence";
+import { createOperationalCalendar, assessReconStagePolicy, rankReconPriority, compareReconPriority, lifecycleActivity, deriveOperationalClocks, RECON_SAFETY_CODES, type LifecycleClockEvent, type ReconFocus, type ReconPriority, type ReconPriorityOverride } from "./operations-intelligence";
 import type { TmsReconMilestoneKind,TmsReconMilestoneStatus } from "@prisma/client";
 import { waitingJobPartsReady } from "@/lib/repair-job-parts-readiness";
 import { currentReconBlockerAges, verifiedHistoricalBlockerEpisodes, type HistoricalBlockerEpisode, type BlockerAge } from "./blocker-evidence";
 import { isOpenReconMilestone } from "./milestones";
 import { technicianExecutionState, type RepairAction } from "@/features/prototype/repair-workflow/technician-execution-state";
-import type { ReconSettings } from "./settings";
+import type { ReconSettings, ReconStageClock } from "./settings";
 
 export const RECON_COLUMNS = [
   { key: "CHECK_IN", label: "Check-in" }, { key: "APPROVAL", label: "Approval" },
@@ -30,7 +30,7 @@ export function columnForStage(stage: ShopReconStageCode): ReconColumn {
 
 export const RECON_AGE_BANDS = [["SAME_DAY","Same day"],["D1_2","1–2 days"],["D3_5","3–5 days"],["D6_10","6–10 days"],["D11_15","11–15 days"],["D16_30","16–30 days"],["OVER_30","Over 30 days"],["UNKNOWN","Unknown"]] as const;
 export type ReconAgeBand = typeof RECON_AGE_BANDS[number][0];
-export const RECON_WORK_QUEUES = ["open", "blocked", "overdue", "completed", "approvals", "qc-review", "needs-attention", "ready-to-assign", "ready-for-qc", "stage-overdue", "promise-overdue", "promise-due-today", "safety-qc", "waiting-parts", "delayed-vendor"] as const;
+export const RECON_WORK_QUEUES = ["open", "blocked", "overdue", "completed", "approvals", "qc-review", "needs-attention", "ready-to-assign", "ready-for-qc", "stage-overdue", "promise-overdue", "promise-due-today", "safety-qc", "waiting-parts", "delayed-vendor", "stalled", "at-risk"] as const;
 export type ReconQueue = typeof RECON_WORK_QUEUES[number] | `stage:${ReconColumn}` | `tone:${typeof CARD_TONES[number][0]}`;
 export const RECON_SORTS = ["priority", "vehicle", "stage-age", "due", "owner"] as const;
 export type ReconSort = typeof RECON_SORTS[number];
@@ -66,7 +66,7 @@ export function normalizeReconBoardQuery(input:Record<string,unknown>):ReconBoar
 type CustomerPromiseSummary={state:"ORIGINAL"|"REVISED"|"UNAVAILABLE";version:number;currentPromiseAt:string|null;originalPromiseAt:string|null;canView:boolean};
 export type ReconCard = {
   id: string; vehicleId: string; vehicle: string; stockOrVin: string | null; vinSuffix?: string | null; vehicleType?: ReconVehicleGroup; repairOrderNumber: string;
-  vin?:string|null; color?:string|null; actualLocation?:string|null; plannedDestination?:string|null; stageOverdue?:boolean; promiseOverdue?:boolean; promiseDueToday?:boolean; readyForAssignment?:boolean; readyForQc?:boolean; vendorDelayed?:boolean; vendorApprovalPending?:boolean; vendorWaitingParts?:boolean; safetyQc?:boolean; bestNextAction?:ReconNextAction;
+  vin?:string|null; color?:string|null; customerName?:string|null; stalled?:boolean; atRisk?:boolean; lastProgressAt?:string|null; stallMinutes?:number|null; stallThresholdMinutes?:number|null; stageClock?:ReconStageClock; stagePolicyMinutes?:number|null; actualLocation?:string|null; plannedDestination?:string|null; stageOverdue?:boolean; promiseOverdue?:boolean; promiseDueToday?:boolean; readyForAssignment?:boolean; readyForQc?:boolean; vendorDelayed?:boolean; vendorApprovalPending?:boolean; vendorWaitingParts?:boolean; safetyQc?:boolean; bestNextAction?:ReconNextAction;
   lane: ReconLane; column: ReconColumn; stage: ShopReconStageCode; stageLabel: string;
   owner: string | null; ownerId: string | null; location: string | null; operatingState: string;
   stageElapsedMinutes: number | null; stageBusinessMinutes: number | null; totalElapsedMinutes: number | null;
@@ -114,7 +114,7 @@ export type ReconSource = {
   vendorWorks: Array<{status:string; vendorName?:string; sentAt?:Date|null; returnedAt?:Date|null; expectedReturnAt?:Date|null; plannedOutsideVendor?:boolean; plannedPartsRequired?:boolean|null; approvalStatus?:string; currentLocation?:string; events?:Array<{id:string}>}>;
   inventoryUnit: { lifecycleStage: string; financialAcquiredAt?:Date; stateEvents?:Array<{occurredAt:Date}>; titleReadiness: Array<{ status: string }>; merchandisingPackage: { photoReferences: unknown } | null } | null;
   closureEvents: Array<{ type: string; occurredAt: Date; resultingStage:string; keysVerified: boolean }>;
-  shopReconLifecycle: { version?:number; stage: ShopReconStageCode; operatingState: string; stageStartedAt: Date; targetAt: Date; nextAction: string; zoneCode: string; blockerCodes: unknown; events: Array<{ eventType: string; fromStage:string|null; toOperatingState:string|null; occurredAt: Date } & Partial<LifecycleClockEvent>> } | null;
+  shopReconLifecycle: { version?:number; locationId?:string; stage: ShopReconStageCode; operatingState: string; stageStartedAt: Date; targetAt: Date; nextAction: string; zoneCode: string; blockerCodes: unknown; events: Array<{ eventType: string; fromStage:string|null; toOperatingState:string|null; occurredAt: Date } & Partial<LifecycleClockEvent>> } | null;
 };
 
 const minute = 60_000;
@@ -156,10 +156,15 @@ const tvSafeBlockers = new Set<string>([...SHOP_RECON_BLOCKERS.filter(([x])=>x!=
 const canonicalBlockers = new Set<string>([...SHOP_RECON_BLOCKERS.map(([code])=>code),"BLK-WAITING_PARTS","BLK-WORKFLOW-TRANSITION_INVALID",...Object.values(SHOP_RECON_REQUIRED_FACTS).flatMap(facts=>facts.map(fact=>"BLK-GATE-"+fact))]);
 function blockerList(value:unknown) { return Array.isArray(value) ? value.filter((x):x is string => typeof x === "string" && canonicalBlockers.has(x)) : []; }
 
-function matchesSearch(row:ReconSource, query:string|undefined) {
+function safeStock(value:string|null|undefined,vin:string|null,canViewVin:boolean) {
+  if(!value)return null;
+  if(canViewVin)return value;
+  return vin&&value.toUpperCase().includes(vin.toUpperCase())?vin.slice(-6):/^[A-HJ-NPR-Z0-9]{17}$/i.test(value.trim())?value.trim().slice(-6):value;
+}
+function matchesSearch(row:ReconSource,card:ReconCard, query:string|undefined) {
   const tokens = query?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
   if (!tokens.length) return true;
-  const fields=[String(row.vehicle.year??""),row.vehicle.make,row.vehicle.model,row.vehicle.stockNumber,row.inventoryNumber,row.vehicle.vin,row.repairOrderNumber,row.customerName,row.ownerUser?.name,...row.repairJobs.flatMap(job=>job.dispatches.map(dispatch=>dispatch.technicianUser?.name))]
+  const fields=[String(row.vehicle.year??""),row.vehicle.make,row.vehicle.model,row.vehicle.color,card.stockOrVin,safeStock(row.vehicle.stockNumber,row.vehicle.vin,Boolean(card.vin)),safeStock(row.inventoryNumber,row.vehicle.vin,Boolean(card.vin)),card.vin,card.vinSuffix,row.repairOrderNumber,card.customerName,row.ownerUser?.name,...row.repairJobs.flatMap(job=>job.dispatches.map(dispatch=>dispatch.technicianUser?.name))]
     .filter((item):item is string=>typeof item==="string").map(field=>field.toLowerCase());
   // A year token means an exact model year where the token matches year;
   // it can still be an exact/partial identifier, as staff may search without context.
@@ -329,8 +334,14 @@ export function projectReconBoard(rows: ReconSource[], now: Date, options: {page
     const activity=lifecycle&&lifecycle.events.length<501&&lifecycle.events.every(event=>typeof event.sequence==="number")?lifecycleActivity({start:row.openedAt,end,events:lifecycle.events as LifecycleClockEvent[],currentStage:stage,currentState:lifecycle.operatingState}):undefined;
     const clocks=deriveOperationalClocks({start:row.openedAt,end,stageStart:start??null,calendar,activity,acquiredAt:row.origin==="INVENTORY_RECON"?row.inventoryUnit?.financialAcquiredAt:null,frontlineAt:row.origin==="INVENTORY_RECON"?row.inventoryUnit?.stateEvents?.[0]?.occurredAt:null,asOf:now,laborMinutes:row.repairJobs.some(j=>Boolean(j.laborClocks?.length))?row.repairJobs.flatMap(j=>j.laborClocks??[]).reduce((sum,clock)=>sum+clock.accumulatedMinutes,0):null});
     const blockerAges=!tv&&blockers.size?currentReconBlockerAges({openedAt:row.openedAt,now,codes:[...blockers],lifecycle,estimate,jobs}):undefined;
+    // A lifecycle from another location is only a legacy read-only display, not authoritative for this store's stage advisory clock.
+    const policyStart=lifecycle?.locationId&&lifecycle.locationId!==row.locationId?null:start??null;
+    const stagePolicy=assessReconStagePolicy({stage,stageStart:policyStart,targetAt:target,now:end,calendar,events:lifecycle?.events??[],stageClock:settings?.stageClock??"BUSINESS",stallBusinessMinutes:settings?.stallBusinessMinutes===null?null:settings?.stallBusinessMinutes??540,atRiskPercent:settings?.atRiskPercent??80,completed:Boolean(exitAt)||operatingState==="CLOSED"||operatingState==="CANCELLED"});
     const priority=rankReconPriority({id:row.id,now,calendar,lane,completed:Boolean(exitAt),safetyCritical:[...blockers].some(code=>RECON_SAFETY_CODES.has(code)),promisedAt,inventoryReservedOrSold:row.origin==="INVENTORY_RECON"&&["RESERVED_DEAL_PENDING","SOLD"].includes(row.inventoryUnit?.lifecycleStage??""),rework:operatingState==="REWORK"||qcFailed,stageBusinessMinutes,targetBusinessMinutes:settings?.targetsBusinessMinutes[`${lane}:${column}`]??null,overdue,ready:!blockers.size,openedAt:row.openedAt,partsReady:!waitingParts&&jobs.some(job=>job.status==="READY_FOR_REPAIR"||job.status==="WAITING_PARTS"&&waitingReady.has(job)),approvalPending:approvalPending||disposition==="PARTIAL",nearCompletion:stageOrder>=14,override:row.priorityOverride?.override,amberPercent:settings?.amberPercent,redPercent:settings?.redPercent});
-    const card:ReconCard={id:row.id,vehicleId:row.vehicleId,vehicle:[row.vehicle.year,row.vehicle.make,row.vehicle.model].filter(Boolean).join(" ")||"Vehicle not identified",vehicleType:row.origin==="CUSTOMER_REPAIR"?"CUSTOMER_REPAIR":"INVENTORY_RECON",vinSuffix:row.vehicle.vin?.slice(-6)??null,stockOrVin:row.vehicle.stockNumber ?? row.inventoryNumber ?? row.vehicle.vin?.slice(-6) ?? null,repairOrderNumber:row.repairOrderNumber,lane,column,stage,stageLabel:SHOP_RECON_STAGES.find(x=>x.code===stage)!.label,owner:tv ? null : row.ownerUser?.name??null,ownerId:tv?null:row.ownerUser?.id??null,location:tv?null:row.location?.name??null,operatingState,stageElapsedMinutes:elapsed(start,end),stageBusinessMinutes,totalElapsedMinutes:elapsed(row.openedAt,end),targetAt:iso(target),promisedAt:iso(promisedAt),overdue,blockers:[...blockers].filter(x=>!tv||tvSafeBlockers.has(x)),estimateCents:!tv&&options.canViewEstimate?.(row)&&estimate?estimate.totalCents:null,...(!tv&&estimate?.version?{approvalRevision:estimate.version}:{}),approvalPending,approvalStatus:disposition??(approvalPending?"PENDING":null),waitingParts,partsReadyForAssignment,qcStatus,photoStatus,completionLabel,nextAction:tv?null:lifecycle?.nextAction??row.nextAction,exitAt:iso(exitAt),lifecycleVersion,nextStage,nextColumn:nextStage?columnForStage(nextStage):null,canComplete:!tv&&nextStage!==null&&Boolean(options.canComplete?.(row,stage)),vendorPending,assignedToMe,...(!tv&&assignedToMe?{myWorkJobs,canUploadPhoto:!exitAt&&!row.closedAt&&Boolean(options.canUploadPhoto?.(row))}:{}),canViewParts:!tv&&Boolean(options.canViewParts?.(row)),canViewVehicle:!tv&&Boolean(options.canViewVehicle?.(row)),canViewCommunications:!tv&&row.origin==="CUSTOMER_REPAIR"&&Boolean(options.canViewCommunications?.(row)),...(!tv?{vin:options.canViewIdentity?.(row)?row.vehicle.vin:null,color:row.vehicle.color??null,actualLocation:row.actualLocation??null,plannedDestination,stageOverdue,promiseOverdue,promiseDueToday,readyForAssignment,readyForQc,vendorDelayed,vendorApprovalPending,vendorWaitingParts,safetyQc,ageBand:!exitAt?reconAgeBand(row.openedAt,now):undefined,clocks,blockerAges,blockerHistory:lifecycle?verifiedHistoricalBlockerEpisodes(lifecycle.events,row.openedAt,end):undefined,customerPromise:row.customerPromise,milestones,canOpenMilestones:Boolean(lifecycle&&!exitAt),trackVersion:row.trackOverlay?.version??0,trackStale:!exitAt&&(row.trackOverlay?.stale??false),canAssess:!exitAt&&row.origin==="INVENTORY_RECON"&&Boolean(options.canAssess?.(row)),priority,canOverride:!exitAt&&priority.tier>=4&&priority.tier<=7&&Boolean(options.canOverride?.(row)),priorityOverrideVersion:row.priorityOverride?.version??0}:{})};
+    const canViewVin=!tv&&Boolean(options.canViewIdentity?.(row));
+    const recordedStock=row.vehicle.stockNumber??row.inventoryNumber??null;
+    const stockOrVin=safeStock(recordedStock,row.vehicle.vin,canViewVin)??row.vehicle.vin?.slice(-6)??null;
+    const card:ReconCard={id:row.id,vehicleId:row.vehicleId,vehicle:[row.vehicle.year,row.vehicle.make,row.vehicle.model].filter(Boolean).join(" ")||"Vehicle not identified",vehicleType:row.origin==="CUSTOMER_REPAIR"?"CUSTOMER_REPAIR":"INVENTORY_RECON",vinSuffix:row.vehicle.vin?.slice(-6)??null,stockOrVin,repairOrderNumber:row.repairOrderNumber,lane,column,stage,stageLabel:SHOP_RECON_STAGES.find(x=>x.code===stage)!.label,owner:tv ? null : row.ownerUser?.name??null,ownerId:tv?null:row.ownerUser?.id??null,location:tv?null:row.location?.name??null,operatingState,stageElapsedMinutes:elapsed(start,end),stageBusinessMinutes,totalElapsedMinutes:elapsed(row.openedAt,end),targetAt:iso(target),promisedAt:iso(promisedAt),overdue,blockers:[...blockers].filter(x=>!tv||tvSafeBlockers.has(x)),estimateCents:!tv&&options.canViewEstimate?.(row)&&estimate?estimate.totalCents:null,...(!tv&&estimate?.version?{approvalRevision:estimate.version}:{}),approvalPending,approvalStatus:disposition??(approvalPending?"PENDING":null),waitingParts,partsReadyForAssignment,qcStatus,photoStatus,completionLabel,nextAction:tv?null:lifecycle?.nextAction??row.nextAction,exitAt:iso(exitAt),lifecycleVersion,nextStage,nextColumn:nextStage?columnForStage(nextStage):null,canComplete:!tv&&nextStage!==null&&Boolean(options.canComplete?.(row,stage)),vendorPending,assignedToMe,...(!tv&&assignedToMe?{myWorkJobs,canUploadPhoto:!exitAt&&!row.closedAt&&Boolean(options.canUploadPhoto?.(row))}:{}),canViewParts:!tv&&Boolean(options.canViewParts?.(row)),canViewVehicle:!tv&&Boolean(options.canViewVehicle?.(row)),canViewCommunications:!tv&&row.origin==="CUSTOMER_REPAIR"&&Boolean(options.canViewCommunications?.(row)),...(!tv?{vin:canViewVin?row.vehicle.vin:null,color:row.vehicle.color??null,customerName:row.origin==="CUSTOMER_REPAIR"?row.customerName??null:null,...stagePolicy,actualLocation:row.actualLocation??null,plannedDestination,stageOverdue,promiseOverdue,promiseDueToday,readyForAssignment,readyForQc,vendorDelayed,vendorApprovalPending,vendorWaitingParts,safetyQc,ageBand:!exitAt?reconAgeBand(row.openedAt,now):undefined,clocks,blockerAges,blockerHistory:lifecycle?verifiedHistoricalBlockerEpisodes(lifecycle.events,row.openedAt,end):undefined,customerPromise:row.customerPromise,milestones,canOpenMilestones:Boolean(lifecycle&&!exitAt),trackVersion:row.trackOverlay?.version??0,trackStale:!exitAt&&(row.trackOverlay?.stale??false),canAssess:!exitAt&&row.origin==="INVENTORY_RECON"&&Boolean(options.canAssess?.(row)),priority,canOverride:!exitAt&&priority.tier>=4&&priority.tier<=7&&Boolean(options.canOverride?.(row)),priorityOverrideVersion:row.priorityOverride?.version??0}:{})};
     if(!tv)card.bestNextAction=deriveBestAction(card,row,stage=>Boolean(options.canComplete?.(row,stage)));
     completeCards.push(card);
   }
@@ -353,15 +364,17 @@ export function projectReconBoard(rows: ReconSource[], now: Date, options: {page
       case "safety-qc":return Boolean(card.safetyQc);
       case "waiting-parts":return card.waitingParts||Boolean(card.vendorWaitingParts);
       case "delayed-vendor":return Boolean(card.vendorDelayed);
+      case "stalled":return Boolean(card.stalled);
+      case "at-risk":return Boolean(card.atRisk);
       // Union of current exceptions; count each RO once (not a sum of badges).
-      case "needs-attention":return !card.exitAt&&(blockedOrderIds.has(card.id)||card.overdue||card.approvalStatus==="PARTIAL"||Boolean(card.promiseDueToday||card.vendorDelayed||card.safetyQc||card.readyForAssignment||card.readyForQc)||card.blockers.includes("TITLE_NOT_READY"));
+      case "needs-attention":return !card.exitAt&&(blockedOrderIds.has(card.id)||card.overdue||card.approvalStatus==="PARTIAL"||Boolean(card.promiseDueToday||card.vendorDelayed||card.safetyQc||card.readyForAssignment||card.readyForQc||card.stalled||card.atRisk)||card.blockers.includes("TITLE_NOT_READY"));
       default:return !queue || (queue.startsWith("stage:") ? queue===`stage:${card.column}` : queue===`tone:${cardPresentation(card).tone}`);
     }
   };
   // Apply every non-queue filter once; drilling into another queue replaces the
   // currently selected queue but retains identical search/scope/filter criteria.
   const filtered=completeCards.filter(card=>{
-    if(!matchesSearch(sourceById.get(card.id)!,query.q))return false;
+    if(!matchesSearch(sourceById.get(card.id)!,card,query.q))return false;
     if(query.lane&&card.lane!==query.lane)return false;
     if(query.vehicleType&&card.vehicleType!==query.vehicleType)return false;
     if(query.focus&&!card.priority?.focus.includes(query.focus))return false;
@@ -394,7 +407,7 @@ export function projectReconBoard(rows: ReconSource[], now: Date, options: {page
   const compareSort=(a:ReconCard,b:ReconCard)=>{
     switch(query.sort) {
       case "vehicle":return a.vehicle.localeCompare(b.vehicle)||compareOptional(a.stockOrVin,b.stockOrVin);
-      case "stage-age":return a.stageElapsedMinutes===null?(b.stageElapsedMinutes===null?0:1):b.stageElapsedMinutes===null?-1:b.stageElapsedMinutes-a.stageElapsedMinutes;
+      case "stage-age":{const aa=a.stagePolicyMinutes??null,bb=b.stagePolicyMinutes??null;return aa===null?(bb===null?0:1):bb===null?-1:bb-aa;}
       case "due":return compareOptional(due(a),due(b));
       case "owner":return compareOptional(a.owner,b.owner);
       default:return 0;

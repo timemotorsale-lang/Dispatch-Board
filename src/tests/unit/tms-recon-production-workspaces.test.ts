@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dispatchQueue, vendorQueue, receiptLabel, matchesWorkspaceSearch, workspaceQuery, dispatchQueues, vendorQueues } from "@/server/tms-recon/production-workspace-domain";
+import { dispatchQueue, vendorQueue, receiptLabel, matchesWorkspaceSearch, projectWorkspaceIdentity, identitySearch, workspaceQuery, dispatchQueues, vendorQueues } from "@/server/tms-recon/production-workspace-domain";
 import { repairReviewHref } from "@/lib/repair-workflow-review";
 
 const job={status:"READY_FOR_REPAIR",repairOrder:{locationId:"site-a"},dispatches:[],_count:{dispatches:0}};
@@ -36,6 +36,36 @@ describe("Recon production queues",()=>{
     expect(workspaceQuery({queue:"repair",location:"site-a",page:"2",mine:"1"},vendorQueues,["site-a"])).toMatchObject({queue:"repair",location:"site-a",page:2,mine:true});
     expect(matchesWorkspaceSearch("toyota 019842",["Toyota","2T36CRAV7TC019842"])).toBe(true);
     expect(matchesWorkspaceSearch("toyota 007509",["Toyota","2T36CRAV7TC019842"])).toBe(false);
+  });
+  it("shows customer name and full vehicle identity only from the verified scoped repair association",()=>{
+    const order={repairOrderNumber:"RO-1",origin:"CUSTOMER_REPAIR",locationId:"site-a",vehicleId:"v",customerId:"c",vehicle:{year:2026,make:"Toyota",model:"RAV4",vin:"2T36CRAV7TC019842",stockNumber:"019842",color:"Silver"},customer:{organizationId:"org",displayName:"Test Customer"},serviceVisit:{organizationId:"org",locationId:"site-a",vehicleId:"v",customerId:"c",origin:"CUSTOMER_REPAIR"},ownerUser:{name:"Advisor"}};
+    const identity=projectWorkspaceIdentity(order,"org",true);
+    expect(identity).toMatchObject({customerName:"Test Customer",vehicle:{vin:"2T36CRAV7TC019842",vinSuffix:"019842",color:"Silver"}});
+    expect(identity).not.toHaveProperty("customer");
+    expect(identity).not.toHaveProperty("serviceVisit");
+    expect(matchesWorkspaceSearch("test silver rav4",identitySearch(identity))).toBe(true);
+    expect(matchesWorkspaceSearch("2T36CRAV7TC019842",identitySearch(identity))).toBe(true);
+    for(const mismatch of [
+      {...order,origin:"INVENTORY_RECON"},
+      {...order,customer:{...order.customer,organizationId:"other"}},
+      {...order,serviceVisit:{...order.serviceVisit,organizationId:"other"}},
+      {...order,serviceVisit:{...order.serviceVisit,customerId:"other"}},
+      {...order,serviceVisit:{...order.serviceVisit,locationId:"site-b"}},
+      {...order,serviceVisit:{...order.serviceVisit,vehicleId:"other"}},
+      {...order,serviceVisit:{...order.serviceVisit,origin:"INVENTORY_RECON"}},
+      {...order,customerId:null},
+    ]) {
+      const hidden=projectWorkspaceIdentity(mismatch,"org",true);
+      expect(hidden.customerName).toBeNull();
+      expect(matchesWorkspaceSearch("test customer",identitySearch(hidden))).toBe(false);
+      expect(hidden).not.toHaveProperty("customer");
+    }
+    const restricted=projectWorkspaceIdentity({...order,vehicle:{...order.vehicle,stockNumber:order.vehicle.vin}},"org",false);
+    expect(restricted.vehicle).toMatchObject({vin:null,vinSuffix:"019842",stockNumber:"019842"});
+    expect(matchesWorkspaceSearch("2T36CRAV7TC019842",identitySearch(restricted))).toBe(false);
+    expect(matchesWorkspaceSearch("019842",identitySearch(restricted))).toBe(true);
+    const legacy=projectWorkspaceIdentity({...order,vehicle:{...order.vehicle,vin:null,color:"  "},customer:null},"org",true);
+    expect(legacy).toMatchObject({customerName:null,vehicle:{vin:null,vinSuffix:null,color:null}});
   });
   it("keeps exact job and return queue context in governed links",()=>{
     const href=repairReviewHref("ro-id","repair",{repairJobId:"job-id",returnTo:"/recon-board/dispatch?queue=assigned&mine=1",returnLabel:"Shop Dispatch"});

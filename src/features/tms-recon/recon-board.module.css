@@ -234,3 +234,31 @@ details.alertGroup:not([open]) > :not(summary) { display: none; }
   .nextAction { flex:1 1 100%; flex-direction:row; align-items:center; flex-wrap:wrap; }
   .workspace:not(.tv) .stageQueues a { min-height:44px; }
 }
+
+/* Identity and action remain fixed; optional fields follow the user's order. */
+.listQueue .cardToggle { grid-template-columns:var(--recon-list-grid); }
+.vinLine { font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.cardTitle .customerIdentity { font-weight:650; color:var(--ink); }
+.policyBadge { align-self:flex-start; color:var(--warning); font-size:.72rem; font-weight:700; }
+.columnMenu { position:relative; }
+.columnMenu[open] { flex-basis:100%; }
+.columnMenu summary { cursor:pointer; list-style:none; }
+.columnMenu summary::-webkit-details-marker { display:none; }
+.columnMenuBody { position:static; display:flex; flex-direction:column; gap:8px; padding:12px; margin-top:6px; width:min(340px,100%); background:var(--surface-strong); border:1px solid var(--line-strong); border-radius:6px; box-shadow:0 6px 18px #0002; }
+.columnChoices { display:flex; flex-direction:column; gap:5px; }
+.columnChoice { display:flex; gap:5px; align-items:center; min-height:32px; }
+.columnChoice label { flex:1; display:flex; align-items:center; gap:8px; }
+.columnMove { border:1px solid var(--line-strong); background:var(--surface); color:inherit; border-radius:4px; width:32px; height:32px; cursor:pointer; }
+.columnMove:disabled { opacity:.4; cursor:default; }
+@media(max-width:1200px) {
+  .listQueue .cardToggle { grid-template-columns:repeat(4,minmax(0,1fr)); position:relative; }
+  .listQueue .cardIdentity { grid-column:1/-1; padding-inline-end:23px; }
+  .listQueue .expandIcon { position:absolute; top:4px; right:0; grid-column:auto; grid-row:auto; }
+}
+@media(max-width:740px) {
+  .listQueue .cardToggle { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .listQueue .cardIdentity { grid-column:1/-1; }
+  .columnMenu { position:static; }
+  .columnMenuBody { position:static; width:min(340px,calc(100vw - 32px)); }
+  .columnMove { width:44px; height:44px; }
+}

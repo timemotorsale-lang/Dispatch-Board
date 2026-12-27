@@ -1,5 +1,6 @@
 import { CARD_TONES, cardPresentation } from "@/features/tms-recon/card-presentation";
 import { describe, expect, it } from "vitest";
+import { normalizeReconSettings } from "@/server/tms-recon/settings";
 import { SHOP_RECON_STAGES } from "@/server/shop-recon/foundation";
 import { columnForStage, normalizeReconBoardQuery, projectReconBoard, staffedMinutes, reconAgeBand, RECON_WORK_QUEUES, type ReconSource } from "@/server/tms-recon/projection";
 const now = new Date("2026-12-23T20:00:00Z");
@@ -150,18 +151,18 @@ describe("TMS Recon read-only board projection",()=>{
     expect(projectReconBoard([row("persisted",{shopReconLifecycle:lifecycle("DIAGNOSIS")})],now).cards[0].stageBusinessMinutes).toBe(720);
   });
   it("searches all scoped rows before pagination using tokens across vehicle, RO, VIN, stock, customer and assignee",()=>{
-    const target=row("z-special",{vehicle:{year:2019,make:"Honda",model:"Pilot",vin:"5FNYF6H59KB012345",stockNumber:"STOCK77"},customerName:"Synthetic Customer",ownerUser:{id:"owner",name:"Service Advisor"},repairJobs:[{status:"IN_PROGRESS",qcFailedAt:null,qcPassedAt:null,partDemands:[],dispatches:[{technicianUserId:"tech",technicianUser:{name:"Assigned Technician"}}]}]});
+    const target=row("z-special",{origin:"CUSTOMER_REPAIR",vehicle:{year:2019,make:"Honda",model:"Pilot",color:"Blue",vin:"5FNYF6H59KB012345",stockNumber:"STOCK77"},customerName:"Synthetic Customer",ownerUser:{id:"owner",name:"Service Advisor"},repairJobs:[{status:"IN_PROGRESS",qcFailedAt:null,qcPassedAt:null,partDemands:[],dispatches:[{technicianUserId:"tech",technicianUser:{name:"Assigned Technician"}}]}]});
     const rows=[...Array.from({length:210},(_,i)=>row(String(i),{vehicle:{year:2020,make:"Ford",model:"Fusion",vin:null,stockNumber:null}})),target];
     expect(projectReconBoard(rows,now).cards.some(card=>card.id===target.id)).toBe(false);
-    for(const q of ["2019 honda PILOT","RO-z-special","5fnyf6h59kb012345","012345","stock77","Synthetic Customer","Service Advisor","Assigned Technician","2019 technician"]) {
-      const found=projectReconBoard(rows,now,{query:{q},page:9});
+    for(const q of ["2019 honda PILOT","RO-z-special","5fnyf6h59kb012345","012345","stock77","Synthetic Customer","Service Advisor","Assigned Technician","2019 technician","2019 blue"]) {
+      const found=projectReconBoard(rows,now,{query:{q},page:9,canViewIdentity:()=>true});
       expect(found.scopeTotal).toBe(211);expect(found.total).toBe(1);expect(found.page).toBe(1);
       expect(found.cards.map(card=>card.id)).toEqual(["z-special"]);
       expect(found.cells.reduce((sum,cell)=>sum+cell.count,0)).toBe(1);
-      expect(JSON.stringify(found.cards)).not.toContain("Synthetic Customer");
-      expect(JSON.stringify(found.cards)).not.toContain("5FNYF6H59KB012345");
+      expect(found.cards[0]).toMatchObject({customerName:"Synthetic Customer",vin:"5FNYF6H59KB012345",color:"Blue"});
     }
     expect(projectReconBoard(rows,now,{query:{q:"2019 Ford"}}).total).toBe(0);
+    expect(projectReconBoard(rows,now,{query:{q:"5fnyf6h59kb012345"}}).total).toBe(0);
   });
   it("filters by scoped owner and actual staged/active technician assignments with exact aggregate counts",()=>{
     const mine=row("mine",{ownerUser:{id:"me",name:"Myself"},origin:"CUSTOMER_REPAIR"});
@@ -355,5 +356,37 @@ describe("Enterprise Recon work queues and next action",()=>{
     expect(projectReconBoard(sources,now,{query:{sort:"vehicle"},pageSize:1}).cards[0].id).toBe("a");
     expect(projectReconBoard(sources,now,{query:{sort:"stage-age"},pageSize:1}).cards[0].id).toBe("a");
     expect(normalizeReconBoardQuery({sort:"unsupported"})).toEqual({});
+  });
+});
+
+describe("Current Recon policy and identity",()=>{
+  it("counts stalled work in the exact advisory queue, excludes unknown and completed rows, honors progress and disabled thresholds",()=>{
+    const records=[
+      row("old",{shopReconLifecycle:lifecycle("DIAGNOSIS")}),
+      row("progress",{shopReconLifecycle:lifecycle("DIAGNOSIS",{events:[{eventType:"STAGE_EVIDENCE_PUBLISHED",fromStage:"DIAGNOSIS",toStage:"DIAGNOSIS",toOperatingState:"ACTIVE",occurredAt:new Date("2026-12-23T19:00:00Z")}]})}),
+      row("draft",{shopReconLifecycle:lifecycle("DIAGNOSIS",{events:[{eventType:"DRAFT_SAVED",fromStage:"DIAGNOSIS",toStage:"DIAGNOSIS",toOperatingState:"ACTIVE",occurredAt:new Date("2026-12-23T19:00:00Z")}]})}),
+      row("legacy"),
+      row("scope-conflict",{shopReconLifecycle:lifecycle("DIAGNOSIS",{locationId:"another-store"})}),
+      row("truncated",{shopReconLifecycle:lifecycle("DIAGNOSIS",{events:Array.from({length:501},()=>({eventType:"DRAFT_SAVED",fromStage:"DIAGNOSIS",toStage:"DIAGNOSIS",toOperatingState:"ACTIVE",occurredAt:new Date("2026-12-23T19:00:00Z")}))})}),
+      row("done",{closedAt:start,closureEvents:[{type:"CLOSED",occurredAt:start,resultingStage:"CLOSED",keysVerified:true}]}),
+    ];
+    const board=projectReconBoard(records,now,{query:{queue:"stalled"},pageSize:1});
+    expect(board.total).toBe(2);expect(board.queueCounts?.stalled).toBe(2);
+    expect(board.cards[0].stallMinutes).toBeGreaterThanOrEqual(540);
+    expect(board.cards[0].blockers).not.toContain("STALLED");
+    expect(projectReconBoard(records,now).cards.find(c=>c.id==="truncated")).toMatchObject({stalled:false,stallMinutes:null,lastProgressAt:null});
+    expect(projectReconBoard(records,now).cards.find(c=>c.id==="scope-conflict")).toMatchObject({stalled:false,atRisk:false,stagePolicyMinutes:null,stallMinutes:null,lastProgressAt:null});
+    expect(projectReconBoard(records,now,{settingsByLocation:new Map([["store-one",normalizeReconSettings({stallBusinessMinutes:null})]]),query:{queue:"stalled"}}).total).toBe(0);
+  });
+  it("uses stage clock policy and displays exact customer identity only on customer repair; keeps TV and VIN-restricted stock safe",()=>{
+    const vehicle={...row().vehicle,color:"Red",stockNumber:"0123456789ABCDEF1"};
+    const records=[row("customer",{origin:"CUSTOMER_REPAIR",customerName:"Customer A",vehicle,shopReconLifecycle:lifecycle("DIAGNOSIS",{targetAt:new Date("2026-12-23T21:00:00Z")})}),row("inventory",{customerName:"Unrelated Hidden",vehicle})];
+    const work=projectReconBoard(records,now,{query:{queue:"at-risk"},settingsByLocation:new Map([["store-one",normalizeReconSettings({stageClock:"CALENDAR"})]])});
+    expect(work.cards[0]).toMatchObject({customerName:"Customer A",color:"Red",stockOrVin:"ABCDEF1".slice(-6),vin:null,atRisk:true,stageClock:"CALENDAR",stagePolicyMinutes:1620});
+    expect(work.cards[0].stageOverdue).toBe(false);
+    expect(projectReconBoard(records,now,{query:{q:"Unrelated Hidden"}}).total).toBe(0);
+    expect(projectReconBoard(records,now,{query:{q:vehicle.vin!}}).total).toBe(0);
+    expect(JSON.stringify(projectReconBoard(records,now,{tv:true}))).not.toContain("Customer A");
+    expect(JSON.stringify(projectReconBoard(records,now,{tv:true}))).not.toContain(vehicle.vin);
   });
 });

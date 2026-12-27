@@ -2,7 +2,9 @@ import { revisedPromiseAtCompletion, type CustomerPromiseHistory } from "@/serve
 import {hashEnterpriseCommand} from "@/server/enterprise-command/domain";
 import {SHOP_RECON_STAGES,type ShopReconStageCode} from "@/server/shop-recon/foundation";
 import {RECON_AGE_BANDS,reconAgeBand,type ReconAgeBand} from "./projection";
-import {deriveOperationalClocks,lifecycleActivity,unionOperationalSpans,type LifecycleClockEvent,type OperationalSpan} from "./operations-intelligence";
+import {assessReconStagePolicy,createOperationalCalendar,deriveOperationalClocks,lifecycleActivity,unionOperationalSpans,type LifecycleClockEvent,type OperationalSpan} from "./operations-intelligence";
+
+import {DEFAULT_RECON_SETTINGS,type ReconSettings} from "./settings";
 
 const minute=60_000,day=1440*minute;
 const valid=(d:Date|null|undefined):d is Date=>d instanceof Date&&Number.isFinite(+d);
@@ -20,7 +22,7 @@ type Inspection={id:string;version:number;disposition:string;inspectedAt:Date};
 type LaborClock={technicianUserId:string;state:string;startedAt:Date|null;finishedAt:Date|null;accumulatedMinutes:number};
 type LaborEvent={technicianUserId:string;eventType:string;occurredAt:Date;correctionMinutes:number|null};
 type Job={id:string;jobNumber:string;status:string;laborGuideMinutes:number;qcPassedAt:Date|null;inspections:Inspection[];clocks:LaborClock[];events:LaborEvent[]};
-export type PerformanceOrder={id:string;reference:string;label:string;locationId:string;location:string;origin:string;stage:string;operatingState:string;openedAt:Date;closedAt:Date|null;promisedAt:Date|null;vehicleId?:string;arrivedAt?:Date|null;targetAt?:Date;originalPromise?:{at:Date;recordedAt:Date}|null;customerPromiseHistory?:CustomerPromiseHistory;
+export type PerformanceOrder={id:string;reference:string;label:string;locationId:string;location:string;origin:string;stage:string;operatingState:string;openedAt:Date;closedAt:Date|null;promisedAt:Date|null;stageStartedAt?:Date;vehicleId?:string;arrivedAt?:Date|null;targetAt?:Date;originalPromise?:{at:Date;recordedAt:Date}|null;customerPromiseHistory?:CustomerPromiseHistory;
   track:TrackEvidence|null;lifecycle:Lifecycle|null;closure:{type:string;resultingStage:string;keysVerified:boolean;occurredAt:Date}|null;
   jobs:Job[];estimates:Array<{id:string;presentedAt:Date;decisions:Array<{disposition:string;decidedAt:Date}>}>;
   vendors:Array<{id:string;vendorId?:string|null;vendorName?:string;sentAt:Date|null;returnedAt:Date|null;status:string;expectedReturnAt?:Date|null;events:Array<{toStatus:string;occurredAt:Date}>}>;
@@ -182,7 +184,7 @@ function currentReconCost(unit:PerformanceUnit,status:"INCURRED"|"ESTIMATED",now
   const sum=costs.reduce((n,c)=>n+c.amountCents,0);
   return Number.isSafeInteger(sum)?{value:sum,note:status==="INCURRED"?"Recorded incurred recon ledger only; may not include all actual labor, parts and vendor expenses":"Recorded estimate ledger only; not a commitment or incurred expense"}:{value:null,note:"Cost total unavailable"};
 }
-export function projectReconPerformance(orders:PerformanceOrder[],units:PerformanceUnit[],from:Date,to:Date,now:Date,technicianNames:ReadonlyMap<string,string>=new Map()) {
+export function projectReconPerformance(orders:PerformanceOrder[],units:PerformanceUnit[],from:Date,to:Date,now:Date,technicianNames:ReadonlyMap<string,string>=new Map(),settingsByLocation:ReadonlyMap<string,ReconSettings>=new Map()) {
   const baselineFrom=new Date(+from-(+to-+from));
   const distinctOrders=[...new Map(orders.map(r=>[r.id,r])).values()],distinctUnits=[...new Map(units.map(r=>[r.id,r])).values()];
   const exits=distinctOrders.flatMap(r=>{const exit=verifiedExit(r,now);return exit?[{r,exit}]:[];});
@@ -238,6 +240,26 @@ export function projectReconPerformance(orders:PerformanceOrder[],units:Performa
   const latePromises=open.filter(r=>r.origin==="CUSTOMER_REPAIR"&&valid(currentPromise(r))&&currentPromise(r)!<now);
   const promiseMetric=metric("promise-overdue","Customer promise overdue","COUNT",latePromises.map(r=>orderDetail(r,1,"Verified current customer commitment passed",currentPromise(r))),"Current open customer ROs with a verified current commitment past due; unavailable commitment histories excluded.","count");
   productionMetrics.push(lateMetric,promiseMetric);
+  // Use today’s governed store-calendar rules only for the live aging snapshot.
+  // Historical stage/turnaround measurements stay elapsed, without inventing
+  // effective-dated schedules for prior periods.
+  const calendars=new Map<string,ReturnType<typeof createOperationalCalendar>>();
+  const agingPolicies=open.map(r=>{
+    const settings=settingsByLocation.get(r.locationId)??DEFAULT_RECON_SETTINGS;
+    let calendar=calendars.get(r.locationId);
+    if(!calendar){calendar=createOperationalCalendar({timezone:settings.timezone,windows:settings.businessWindows,closedDates:settings.holidays});calendars.set(r.locationId,calendar);}
+    const start=reopened(r)?r.stageStartedAt??null:r.lifecycle?.stageStartedAt??null;
+    const policy=assessReconStagePolicy({stage:r.lifecycle?.stage??r.stage,stageStart:start,targetAt:currentTarget(r)??null,now,events:reopened(r)?[]:r.lifecycle?.events??[],calendar,stageClock:settings.stageClock,stallBusinessMinutes:settings.stallBusinessMinutes,atRiskPercent:settings.atRiskPercent});
+    const minutes=elapsed(start,now);
+    return {r,policy,minutes,businessMinutes:minutes===null||!start?null:calendar.minutes(start,now)};
+  });
+  productionMetrics.push(
+    metric("open-stage-calendar-age","Median current stage (calendar)","MINUTES",agingPolicies.map(({r,minutes})=>orderDetail(r,minutes,minutes===null?"Canonical stage start unavailable":"Calendar elapsed since canonical stage entry",now)),"Current open ROs; elapsed calendar minutes since canonical stage entry."),
+    metric("open-stage-business-age","Median current stage (business)","MINUTES",agingPolicies.map(({r,businessMinutes})=>orderDetail(r,businessMinutes,businessMinutes===null?"Canonical stage start unavailable":"Staffed minutes under current store schedule",now)),"Current open ROs; staffed minutes under current configured store calendar and holidays, not historical policy."),
+    metric("stalled","Stalled work now","COUNT",agingPolicies.filter(({policy})=>policy.stalled).map(({r,policy})=>orderDetail(r,1,`No recorded canonical stage progress for ${policy.stallMinutes} staffed min (threshold ${policy.stallThresholdMinutes}); advisory`,policy.lastProgressAt?new Date(policy.lastProgressAt):null)),"Current ROs meeting their store's configured staffed no-progress threshold. Missing stage entry and disabled thresholds excluded; not a repair blocker.","count"),
+    metric("at-risk","Internal target at risk","COUNT",agingPolicies.filter(({policy})=>policy.atRisk).map(({r})=>orderDetail(r,1,"Configured target fraction reached; actual internal deadline not yet passed",currentTarget(r)??null)),"Current ROs at or above their store's configured at-risk fraction using the selected stage clock, before the recorded deadline. Missing stage start/target and elapsed deadlines excluded.","count"),
+  );
+
   const eligibleReadiness=distinctUnits.filter(u=>!u.closedAt&&valid(u.acquiredAt)&&u.acquiredAt<=now&&!!u.lifecycleStage&&!["RESERVED_DEAL_PENDING","SOLD","DELIVERED","WHOLESALED_OR_OTHER_DISPOSITION"].includes(u.lifecycleStage));
   const readiness=metric("frontline-readiness","Verified frontline readiness","RATE",eligibleReadiness.map(u=>{const evidence=currentFrontline(u,now);return inventoryDetail(u,evidence.value,evidence.note,now);}),"Verified ready open retail inventory cycles / all open retail inventory cycles, excluding reserved and disposition stages. Unknown verification remains in denominator; 90% is the TMS operational target.","known-population-rate");
   const costCohort=distinctUnits.filter(u=>u.costEntries!==undefined&&inPeriod(u.acquiredAt,from,to));

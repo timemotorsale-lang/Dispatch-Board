@@ -24,8 +24,8 @@
 .table th,.table td {padding:12px; vertical-align:top; border-bottom:1px solid var(--border,#c6cfdd)}
 .table th {font-size:12px;letter-spacing:.02em}
 .table td a,.detail a,.pagination a {text-decoration:underline;text-underline-offset:3px;font-weight:600;}
-.identity {display:grid;gap:3px;}
-.table small {display:block; overflow-wrap:anywhere; font-size:12px; opacity:.84; line-height:1.4;}
+.identity {display:grid;gap:3px;min-width:0;}
+.identity small,.table small {display:block; overflow-wrap:anywhere; font-size:12px; opacity:.84; line-height:1.4;}
 .status {display:inline-flex;border:1px solid var(--border,#8c9db7);padding:3px 7px;border-radius:6px;font-size:12px;font-weight:600;}
 .empty {padding:25px!important;text-align:center}
 .pagination {display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px}

@@ -23,9 +23,16 @@ function WorkspaceNav({current}:{current:string}) {
 }
 function titleize(value:string){return value.toLowerCase().replaceAll("_"," ").replace(/^./,c=>c.toUpperCase());}
 function date(value:Date|null){return value?new Intl.DateTimeFormat("en-US",{dateStyle:"medium",timeStyle:"short",timeZone:"America/Chicago"}).format(value)+" CT":"Not recorded";}
-function Vehicle({order}:{order:{repairOrderNumber:string;origin:string;vehicle:{year:number|null;make:string|null;model:string|null;vin:string|null;stockNumber:string|null;color:string|null};location:{name:string}|null}}){
+function Vehicle({order}:{order:{repairOrderNumber:string;origin:string;customerName:string|null;vehicle:{year:number|null;make:string|null;model:string|null;vin:string|null;vinSuffix:string|null;stockNumber:string|null;color:string|null};location:{name:string}|null}}){
   const v=order.vehicle;
-  return <div className={styles.identity}><strong>{[v.year,v.make,v.model].filter(Boolean).join(" ")||"Vehicle details not recorded"}</strong><small>{v.vin?"VIN "+v.vin:"VIN not recorded"}{v.color?" · "+v.color:""}</small><small>{order.repairOrderNumber}{v.stockNumber?" · Stock "+v.stockNumber:""}</small><small>{titleize(order.origin)} · {order.location?.name??"Location not recorded"}</small></div>;
+  return <div className={styles.identity}>
+    <strong>{[v.year,v.make,v.model].filter(Boolean).join(" ")||"Vehicle details not recorded"}</strong>
+    <small>{v.vin?"VIN "+v.vin:v.vinSuffix?"VIN ending "+v.vinSuffix:"VIN not recorded"}</small>
+    <small>Color: {v.color||"Not recorded"}</small>
+    {order.origin==="CUSTOMER_REPAIR"&&<small>Customer: {order.customerName||"Not verified"}</small>}
+    <small>{order.repairOrderNumber}{v.stockNumber?" · Stock "+v.stockNumber:""}</small>
+    <small>{titleize(order.origin)} · {order.location?.name??"Location not recorded"}</small>
+  </div>;
 }
 function Filters({path,query,locations,queues,rows,mineLabel,vendor=false}:{path:string;query:Query;locations:{id:string;name:string}[];queues:readonly (readonly [string,string])[];rows:{queue:string}[];mineLabel:string;vendor?:boolean}) {
   return <>
@@ -34,7 +41,7 @@ function Filters({path,query,locations,queues,rows,mineLabel,vendor=false}:{path
       return <Link key={key} href={url(path,query,{queue:key,page:1,work:""})} aria-current={query.queue===key?"page":undefined}><span>{label}</span><strong>{count}</strong></Link>;
     })}</nav>
     <form action={path} method="get" className={styles.filters}>
-      <label>Find work<input name="q" defaultValue={query.q} placeholder={vendor?"Vehicle, VIN, RO, vendor, concern":"Vehicle, VIN, RO, job, description"}/></label>
+      <label>Find work<input name="q" defaultValue={query.q} placeholder={vendor?"Vehicle, VIN, color, customer, RO, vendor":"Vehicle, VIN, color, customer, RO, job"}/></label>
       <label>Location<select name="location" defaultValue={query.location}><option value="">All authorized locations</option>{locations.map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select></label>
       <label className={styles.check}><input type="checkbox" name="mine" value="1" defaultChecked={query.mine}/>{mineLabel}</label>
       <input type="hidden" name="queue" value={query.queue}/>

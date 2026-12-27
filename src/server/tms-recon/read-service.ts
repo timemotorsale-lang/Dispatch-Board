@@ -128,7 +128,7 @@ export async function getTmsReconBoard(actor: AuthenticatedUser | null, options:
       ? custody.positionLabel?.trim() || (["CUSTOMER","TRANSPORT"].includes(custody.custodianType)||["CHECK_OUT","CUSTOMER_DELIVERY","TRANSPORT_PICKUP"].includes(custody.eventType)?null:custody.location?.name??null)
       : null;
     return {...row,customerPromise,trackOverlay,milestones,priorityOverride,estimateVersions:estimates,actualLocation,
-      customerName:!options.tv&&row.customer?.organizationId===organizationId ? row.customer.displayName:null,
+      customerName:!options.tv&&row.origin==="CUSTOMER_REPAIR"&&row.customerId&&row.customerId===row.serviceVisit.customerId&&row.serviceVisit.vehicleId===row.vehicleId&&row.serviceVisit.origin==="CUSTOMER_REPAIR"&&row.serviceVisit.locationId===row.locationId&&row.customer?.organizationId===organizationId&&row.serviceVisit.customer?.organizationId===organizationId ? row.customer.displayName:null,
       inventoryNumber:inventory?.inventoryNumber??null,
       inventoryUnit: inventory ? {...inventory,merchandisingPackage:inventory.merchandisingPackage?.organizationId===organizationId ? inventory.merchandisingPackage:null}:null,
       shopReconLifecycle:row.shopReconLifecycle?.organizationId===organizationId && locationIds.includes(row.shopReconLifecycle.locationId) ? {...row.shopReconLifecycle,version:row.shopReconLifecycle.locationId===row.locationId?row.shopReconLifecycle.version:undefined}:null,

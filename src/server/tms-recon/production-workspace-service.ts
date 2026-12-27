@@ -5,9 +5,10 @@ import type { AuthenticatedUser } from "@/server/auth/store";
 import { normalizeReconSettings } from "./settings";
 import { allowedDispatch,getReconWorkload } from "./workload-service";
 import { isManager } from "@/server/policies/access";
-import { dispatchQueue, vendorQueue, workspaceQuery, dispatchQueues, vendorQueues, matchesWorkspaceSearch, type WorkspaceParams } from "./production-workspace-domain";
+import { dispatchQueue, vendorQueue, workspaceQuery, dispatchQueues, vendorQueues, matchesWorkspaceSearch, projectWorkspaceIdentity, identitySearch, type WorkspaceParams } from "./production-workspace-domain";
 
-const orderSelect={id:true,repairOrderNumber:true,origin:true,locationId:true,closedAt:true,targetAt:true,
+const orderSelect={id:true,repairOrderNumber:true,origin:true,locationId:true,vehicleId:true,customerId:true,closedAt:true,targetAt:true,
+  customer:{select:{organizationId:true,displayName:true}},serviceVisit:{select:{organizationId:true,locationId:true,vehicleId:true,customerId:true,origin:true}},
   ownerUser:{select:{id:true,name:true}},location:{select:{name:true}},
   vehicle:{select:{year:true,make:true,model:true,vin:true,color:true,stockNumber:true}}} as const;
 async function context(actor:AuthenticatedUser,params:WorkspaceParams,queues:readonly (readonly [string,string])[]) {
@@ -19,9 +20,6 @@ async function context(actor:AuthenticatedUser,params:WorkspaceParams,queues:rea
   const orderWhere={organizationId, locationId:{in:locationIds},vehicle:{organizationId},serviceVisit:{organizationId,locationId:{in:scope.locationIds}}};
   const allowed=(capability:VehicleCapability,locationId:string)=>!hasConstrainedReconGrant(scope.grants,capability,locationId,now)&&evaluateVehicleCapability({actor:scope.user,grants:scope.grants,capability,locationId,now}).allowed;
   return {now,scope,query,locations,locationIds,organizationId,orderWhere,allowed};
-}
-function identitySearch(order:{repairOrderNumber:string;vehicle:{year:number|null;make:string|null;model:string|null;vin:string|null;stockNumber:string|null;color:string|null};ownerUser:{name:string}|null}) {
-  const v=order.vehicle;return [order.repairOrderNumber,v.year?.toString(),v.make,v.model,v.vin,v.stockNumber,v.color,order.ownerUser?.name];
 }
 export async function readShopDispatch(actor:AuthenticatedUser,params:WorkspaceParams) {
   const c=await context(actor,params,dispatchQueues);
@@ -44,7 +42,7 @@ export async function readShopDispatch(actor:AuthenticatedUser,params:WorkspaceP
     const mine=!assignmentIssue&&assigned.some(d=>d.technicianUserId===scope.user.id);
     const dispatch=assigned.length===1&&!assignmentIssue?assigned[0]:null;
     const clearStaff=dispatchLocations.includes(job.repairOrder.locationId)||mine;
-    return { ...job,queue:dispatchQueue(job),assignmentIssue,mine,
+    return { ...job,repairOrder:projectWorkspaceIdentity(job.repairOrder,organizationId,c.allowed("VEHICLE_OPERATIONS_VIEW",job.repairOrder.locationId)),queue:dispatchQueue(job),assignmentIssue,mine,
       assignment:dispatch?{status:dispatch.status,name:clearStaff?dispatch.technicianUser.name:null,position:dispatch.position}:null,
       canDispatch:dispatchLocations.includes(job.repairOrder.locationId),canViewParts:c.allowed("PARTS_VIEW",job.repairOrder.locationId) };
   }).filter(j=>(!query.mine||j.mine)&&matchesWorkspaceSearch(query.q,[...identitySearch(j.repairOrder),j.jobNumber,j.description,j.assignment?.name]));
@@ -63,7 +61,7 @@ export async function readOutsideVendors(actor:AuthenticatedUser,params:Workspac
     const financial=c.allowed("SERVICE_BILLING_VIEW",location);
     const canViewParts=c.allowed("PARTS_VIEW",location);
     const queue=vendorQueue(w);
-    return {...w,queue,estimateAmountCents:financial?w.estimateAmountCents:null,approvedAmountCents:financial?w.approvedAmountCents:null,supplementalAmountCents:financial?w.supplementalAmountCents:null,
+    return {...w,repairOrder:projectWorkspaceIdentity(w.repairOrder,organizationId,c.allowed("VEHICLE_OPERATIONS_VIEW",location)),queue,estimateAmountCents:financial?w.estimateAmountCents:null,approvedAmountCents:financial?w.approvedAmountCents:null,supplementalAmountCents:financial?w.supplementalAmountCents:null,
       financial,canViewParts,canApprove:isManager(c.scope.user),
       canEdit:w.plannedOutsideVendor&&queue!=="history"&&financial&&canViewParts&&c.allowed("REPAIR_ORDER_MANAGE",location)&&(!w.events.length)&&!/dealership qc failed|follow-up repair scope/i.test(w.lastUpdateSummary+" "+w.nextAction)&&
         (w.status!=="WAITING_PARTS"||canViewParts)};

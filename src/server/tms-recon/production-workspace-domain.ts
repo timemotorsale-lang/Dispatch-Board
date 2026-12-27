@@ -13,6 +13,39 @@ export function workspaceQuery(params: WorkspaceParams, queues: readonly (readon
 export function matchesWorkspaceSearch(query:string, values:(string|null|undefined)[]) {
   return query.toLowerCase().split(/\s+/).filter(Boolean).every(word=>values.join(" ").toLowerCase().includes(word));
 }
+type WorkspaceOrderIdentity = {
+  repairOrderNumber:string;
+  origin:string;
+  locationId:string;
+  vehicleId:string;
+  customerId:string|null;
+  vehicle:{year:number|null;make:string|null;model:string|null;vin:string|null;stockNumber:string|null;color:string|null};
+  customer:{organizationId:string;displayName:string}|null;
+  serviceVisit:{organizationId:string;locationId:string;vehicleId:string;customerId:string|null;origin:string};
+  ownerUser:{name:string}|null;
+};
+/** On a scoped RO, only the actual customer/vehicle association may identify the customer.
+ * Do not publish the raw related customer or visit objects to workspace consumers.
+ */
+export function projectWorkspaceIdentity<T extends WorkspaceOrderIdentity>(order:T,organizationId:string,canViewFullVin:boolean) {
+  const {customer,serviceVisit,vehicle,customerId,vehicleId,...rest}=order;
+  const vin=vehicle.vin?.trim()||null;
+  const vinSuffix=vin?.slice(-6)||null;
+  const customerName=order.origin==="CUSTOMER_REPAIR"&&serviceVisit.origin==="CUSTOMER_REPAIR"&&
+    customer?.organizationId===organizationId&&serviceVisit.organizationId===organizationId&&
+    serviceVisit.locationId===order.locationId&&serviceVisit.vehicleId===vehicleId&&
+    customerId!==null&&serviceVisit.customerId===customerId
+    ?customer.displayName.trim()||null:null;
+  // A legacy stock identifier may contain the complete VIN; apply the same masking
+  // to that exceptional case rather than publishing the restricted VIN via stock.
+  const stock=vehicle.stockNumber?.trim()||null;
+  const stockNumber=!canViewFullVin&&vin&&stock?.toLowerCase().includes(vin.toLowerCase())?vinSuffix:stock;
+  return {...rest,vehicle:{...vehicle,vin:canViewFullVin?vin:null,vinSuffix,stockNumber,color:vehicle.color?.trim()||null},customerName};
+}
+export function identitySearch(order:{repairOrderNumber:string;customerName:string|null;vehicle:{year:number|null;make:string|null;model:string|null;vin:string|null;vinSuffix:string|null;stockNumber:string|null;color:string|null};ownerUser:{name:string}|null}) {
+  const v=order.vehicle;
+  return [order.repairOrderNumber,v.year?.toString(),v.make,v.model,v.vin,v.vinSuffix,v.stockNumber,v.color,order.customerName,order.ownerUser?.name];
+}
 type DispatchJob=Parameters<typeof waitingJobPartsReady>[0]&{status:string;dispatches:{status:string;locationId:string}[];repairOrder:{locationId:string};_count:{dispatches:number}};
 export function dispatchQueue(job:DispatchJob) {
   if(job.status==="READY_FOR_QC")return "qc";

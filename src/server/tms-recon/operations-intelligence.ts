@@ -140,6 +140,32 @@ export function deriveOperationalClocks(input:OperationalClockInput) {
   const t2lMinutes=isDate(input.acquiredAt)&&isDate(input.frontlineAt)&&input.acquiredAt<=input.frontlineAt&&input.frontlineAt<=(input.asOf??end)?elapsed(input.acquiredAt,input.frontlineAt):null;
   return {totalElapsedMinutes,stageElapsedMinutes,stageBusinessMinutes,stageNetBusinessMinutes:netStageIntervals===null?null:spanMinutes(netStageIntervals),activeOperationalMinutes:complete?spanMinutes(subtractSpans(byKind("ACTIVE"),delays)):null,partsWaitMinutes:typedWaitsComplete?spanMinutes(byKind("PARTS_WAIT")):null,approvalWaitMinutes:typedWaitsComplete?spanMinutes(byKind("APPROVAL_WAIT")):null,vendorWaitMinutes:typedWaitsComplete?spanMinutes(byKind("VENDOR_WAIT")):null,pausedMinutes:complete?spanMinutes(byKind("PAUSED")):null,combinedDelayMinutes:complete?spanMinutes(delays):null,laborMinutes:typeof input.laborMinutes==="number"&&Number.isFinite(input.laborMinutes)&&input.laborMinutes>=0?input.laborMinutes:null,t2lMinutes,activityCoverage:complete?"COMPLETE":"INCOMPLETE"} as const;
 }
+/** Current-stage advisory exceptions. Only published canonical progress or stage
+ * entry resets the no-progress clock; draft saves/overrides and generic updates
+ * do not. A failed QC or rework transition is recorded progress, not closure. */
+const reconProgressTypes = new Set(["INITIALIZED","STAGE_EVIDENCE_PUBLISHED","STAGE_COMPLETED","STAGE_MOVED","SCOPE_CHANGE_RESOLVED","QC_FAILED_REWORK","QC_PASSED","RELEASED"]);
+export function assessReconStagePolicy(input:{
+  stage:string;stageStart:Date|null;targetAt:Date|null;now:Date;events:readonly {eventType:string;occurredAt:Date;fromStage:string|null;toStage?:string|null}[];
+  calendar:OperationalCalendar;stageClock:"BUSINESS"|"CALENDAR"|"BOTH";stallBusinessMinutes:number|null;atRiskPercent:number;completed?:boolean;
+}) {
+  const {stageStart,targetAt,now,calendar,stageClock,stallBusinessMinutes,atRiskPercent}=input;
+  const validStart=isDate(stageStart)&&isDate(now)&&stageStart<=now;
+  const calendarMinutes=validStart?elapsed(stageStart,now):null;
+  const businessMinutes=validStart?calendar.minutes(stageStart,now):null;
+  // Both shows both readings; business remains the operational sort.
+  const stagePolicyMinutes=stageClock==="CALENDAR"?calendarMinutes:businessMinutes;
+  const recentProgress=validStart?input.events.filter(event=>reconProgressTypes.has(event.eventType)&&isDate(event.occurredAt)&&event.occurredAt>=stageStart&&event.occurredAt<=now&&(event.toStage===input.stage||event.toStage==null&&event.fromStage===input.stage)).sort((a,b)=>+b.occurredAt-+a.occurredAt)[0]?.occurredAt??null:null;
+  // Newest 501 events are retained by the board reader. If they are all drafts,
+  // earlier omitted published progress is possible: do not fabricate inactivity.
+  const progress=recentProgress??(validStart&&input.events.length<501?stageStart:null);
+  const stallMinutes=progress?calendar.minutes(progress,now):null;
+  const targetMinutes=validStart&&isDate(targetAt)&&targetAt>stageStart?(stageClock==="CALENDAR"?elapsed(stageStart,targetAt):calendar.minutes(stageStart,targetAt)):null;
+  // At-risk only while an actual, valid target remains ahead; no synthetic
+  // target or customer promise is inferred from an advisory ratio.
+  const atRisk=!input.completed&&targetMinutes!==null&&targetMinutes>0&&stagePolicyMinutes!==null&&isDate(targetAt)&&targetAt>now&&stagePolicyMinutes*100>=targetMinutes*atRiskPercent;
+  const stalled=!input.completed&&stallBusinessMinutes!==null&&stallMinutes!==null&&stallMinutes>=stallBusinessMinutes;
+  return {stageClock,stagePolicyMinutes,atRisk,stalled,lastProgressAt:progress?.toISOString()??null,stallMinutes,stallThresholdMinutes:stallBusinessMinutes};
+}
 export const RECON_SAFETY_CODES = new Set(["BLK-SAFE-VEHICLE_HAZARD","BLK-SAFE-MOVEMENT_RESTRICTED","Z12_QUARANTINE"]);
 export type ReconPriorityOverride = { reason:string; expiresAt:Date; authorized:boolean; tier:number };
 export type ReconPriorityInput = {id:string;now:Date;calendar:OperationalCalendar;lane:string;completed:boolean;safetyCritical:boolean;promisedAt:Date|null;inventoryReservedOrSold:boolean;rework:boolean;stageBusinessMinutes:number|null;targetBusinessMinutes:number|null;overdue:boolean;ready:boolean;openedAt:Date|null;partsReady:boolean;approvalPending:boolean;nearCompletion:boolean;override?:ReconPriorityOverride;amberPercent?:number;redPercent?:number;starvationMinutes?:number};
