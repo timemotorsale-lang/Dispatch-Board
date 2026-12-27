@@ -18,7 +18,7 @@ function url(path:string,query:Query,changes:Partial<Query>={}) {
 }
 function WorkspaceNav({current}:{current:string}) {
   return <nav aria-label="Recon workspaces" className={styles.nav}>
-    {[["/recon-board","Recon Command Center"],["/recon-board/customer-shop","Customer Shop"],[paths.dispatch,"Shop Dispatch"],[paths.vendors,"Outside Vendors"],["/recon-board/performance","Performance"]].map(([href,label])=><Link key={href} href={href} aria-current={current===href?"page":undefined}>{label}</Link>)}
+    {[["/recon-board","Recon Command Center"],["/recon-board/customer-shop","Customer Shop"],["/recon-board/authorizations","Authorizations"],[paths.dispatch,"Shop Dispatch"],[paths.vendors,"Outside Vendors"],["/recon-board/performance","Performance"]].map(([href,label])=><Link key={href} href={href} aria-current={current===href?"page":undefined}>{label}</Link>)}
   </nav>;
 }
 function titleize(value:string){return value.toLowerCase().replaceAll("_"," ").replace(/^./,c=>c.toUpperCase());}

@@ -119,7 +119,7 @@ test("M1 independent board with scoped canonical orders, TV redaction and mobile
   await login(page, manager.email);
   await prepareIsolatedRepairWorkday(page, "/recon-board");
   await page.goto("/recon-board");
-  await expect(page.getByRole("heading", { name: "TMS Recon", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "TMS Shop & Recon", exact: true })).toBeVisible();
   await expect(page.getByTestId("recon-totals")).toBeVisible();
   const baseline = Number((await page.getByTestId("recon-total-count").innerText()).replace(/,/g, ""));
   expect(Number.isFinite(baseline)).toBe(true);
@@ -276,5 +276,5 @@ test("OFF board and TV are inaccessible to authenticated staff while Classic rem
   }
   const classic = await page.goto("/vehicles/repair-workbench?view=all");
   expect(classic?.ok()).toBe(true);
-  await expect(page.getByRole("link", { name: "TMS Recon", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "TMS Shop & Recon", exact: true })).toHaveCount(0);
 });

@@ -168,7 +168,7 @@ export function AppTopbar({ collectionsNavigation = false, commandCenterHome, co
   const navigationItems = [
     ...getNavigationGroups(user, { collections: collectionsNavigation }).flatMap((group) => group.items),
     ...roleNavigationItems,
-    ...(tmsReconNavigation ? [{ title: "TMS Recon", description: "Repair and reconditioning board", href: "/recon-board", icon: Wrench, disabled: false }] : [])
+    ...(tmsReconNavigation ? [{ title: "TMS Shop & Recon", description: "Repair and reconditioning board", href: "/recon-board", icon: Wrench, disabled: false }] : [])
   ].filter((item) => !item.disabled);
   const activeNavigationItem = roleNavigationItems.find((item) => {
     const baseHref = item.href.split(/[?#]/, 1)[0];
@@ -306,8 +306,8 @@ export function AppTopbar({ collectionsNavigation = false, commandCenterHome, co
   );
 
   const reconLink = tmsReconNavigation && (
-    <Link aria-label="TMS Recon" className={"ccc-home-link " + retailLinkStyles.desktop} href="/recon-board" aria-current={tmsReconBoard ? "page" : undefined} prefetch={false}>
-      <Wrench size={15} aria-hidden="true" /><span>TMS Recon</span>
+    <Link aria-label="TMS Shop & Recon" className={"ccc-home-link " + retailLinkStyles.desktop} href="/recon-board" aria-current={tmsReconBoard ? "page" : undefined} prefetch={false}>
+      <Wrench size={15} aria-hidden="true" /><span>TMS Shop & Recon</span>
     </Link>
   );
 

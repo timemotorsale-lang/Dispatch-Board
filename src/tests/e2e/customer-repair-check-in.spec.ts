@@ -311,14 +311,14 @@ test("an advisor checks in a vehicle and resumes its existing order without repl
   await expect(footer.getByText("Previous draft not restored because this intake has a new concern.", { exact: true })).toBeVisible();
   await expect(page.getByText("Matched appointment", { exact: true })).toBeVisible();
   await expect(page.getByRole("textbox", { name: /What is the customer experiencing/ })).toHaveValue(newConcern);
-  await expect(footer.getByRole("button", { name: "Continue existing repair order" })).toBeVisible();
+  await expect(footer.getByRole("button", { name: "Review / add concern to existing RO" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Create separate RO for this concern" })).toHaveCount(0);
-  await footer.getByRole("button", { name: "Continue existing repair order" }).click();
+  await footer.getByRole("button", { name: "Review / add concern to existing RO" }).click();
   await expect(page.getByRole("heading", { name: /Existing repair order found/ })).toBeVisible();
-  await expect(page.getByText("The new concern and custody details are still in intake.", { exact: false })).toBeVisible();
+  await expect(page.getByText("Additional concern saved for advisor review.", { exact: false })).toBeVisible();
   await page.getByRole("button", { name: "Return to intake details" }).click();
   await expect(page.getByRole("textbox", { name: /What is the customer experiencing/ })).toHaveValue(newConcern);
-  await footer.getByRole("button", { name: "Continue existing repair order" }).click();
+  await footer.getByRole("button", { name: "Review / add concern to existing RO" }).click();
   await page.getByRole("navigation", { name: "Continue repair order" }).getByRole("link", { name: "Review existing repair order", exact: true }).click();
   await expect(nextAction.getByRole("link", { name: "Open diagnosis" })).toBeVisible();
   await expect(stages).toBeHidden();
@@ -326,7 +326,7 @@ test("an advisor checks in a vehicle and resumes its existing order without repl
   await expect(nextAction.getByRole("link", { name: "Open diagnosis" })).toBeVisible();
   const saved = await prisma.repairOrder.findMany({ where: { vehicleId: vehicle.id }, include: { serviceVisit: true } });
   expect(saved).toHaveLength(1);
-  expect(saved[0]).toMatchObject({ id: order.id, ownerUserId: order.ownerUserId, version: inspected.version, serviceVisit: { concernSummary: concern } });
+  expect(saved[0]).toMatchObject({ id: order.id, ownerUserId: order.ownerUserId, version: inspected.version + 1, serviceVisit: { concernSummary: concern, intakeNotes: expect.stringContaining(newConcern) } });
 
   await page.goto(`/vehicles/360/${vehicle.id}?section=identity`);
   await expect(page.getByRole("button", { name: "Details", exact: true })).toHaveAttribute("aria-current", "page", { timeout: 25_000 });

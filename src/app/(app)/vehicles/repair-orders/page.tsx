@@ -4,7 +4,7 @@ import { RepairOrderCoreWorkspace } from "@/features/inventory/repair-order-core
 import { ServiceIntakeWorkspace } from "@/features/inventory/service-intake-workspace";
 import { requireCurrentUser } from "@/server/auth/current-user";
 import { getWorkspaceKey } from "@/server/auth/navigation";
-import { getRepairOrderCreateOptions, listRepairOrders } from "@/server/repair-order/service";
+import { getRepairOrderCreateOptions, getRepairOrderDetail, listRepairOrders } from "@/server/repair-order/service";
 import { readReturningCustomerContext } from "@/server/crm-next/returning-customer-context";
 import { getServiceHandoffIntake } from "@/server/repair-order/task-handoff";
 import { getEarlyReconContext } from "@/server/inventory-execution/early-recon";
@@ -19,7 +19,7 @@ function safeSearch(value?: string) {
   return typeof value === "string" ? value.trim().slice(0, 120) : "";
 }
 
-export default async function RepairOrderCorePage({ searchParams }: { searchParams?: Promise<{ customerId?: string; reviewWorkbench?: string; concernSummary?: string; earlyRecon?: string; fromAfterSale?: string; intakeSource?: string; repairOrderId?: string; returnTo?: string; search?: string; serviceHandoff?: string; source?: string; vehicleId?: string }> }) {
+export default async function RepairOrderCorePage({ searchParams }: { searchParams?: Promise<{ customerId?: string; reviewWorkbench?: string; concernSummary?: string; earlyRecon?: string; fromAfterSale?: string; fromOrderId?: string; intakeSource?: string; repairOrderId?: string; returnTo?: string; search?: string; serviceHandoff?: string; source?: string; vehicleId?: string }> }) {
   const user = await requireCurrentUser();
   const params = searchParams ? await searchParams : {};
   if (params.serviceHandoff) {
@@ -82,18 +82,21 @@ export default async function RepairOrderCorePage({ searchParams }: { searchPara
     />;
   }
   const search = safeSearch(params.search);
+  const requestedIntakeSource = params.intakeSource ?? params.source;
+  const fromOrder = requestedIntakeSource === "WALK_IN" && params.fromOrderId ? await getRepairOrderDetail(user, params.fromOrderId).catch(() => null) : null;
+  if (requestedIntakeSource === "WALK_IN" && params.fromOrderId && (!fromOrder || fromOrder.origin !== "CUSTOMER_REPAIR" || !fromOrder.customerId)) notFound();
+  const vehicleId = fromOrder?.vehicleId ?? params.vehicleId;
   const [initial, options] = await Promise.all([
     listRepairOrders(user, { page: 1, pageSize: 25, query: search }),
-    getRepairOrderCreateOptions(user),
+    getRepairOrderCreateOptions(user, { focusVehicleId: vehicleId }),
   ]);
-  if (search && initial.total === 1 && initial.items[0]) {
+  if (!requestedIntakeSource && search && initial.total === 1 && initial.items[0]) {
     const match = initial.items[0];
     redirect(`/vehicles/repair-workbench?${new URLSearchParams({ repairOrderId: match.id, vehicleId: match.vehicle.id }).toString()}`);
   }
   const showAdvisorReturn = getWorkspaceKey(user) === "ADVISOR";
   const serializedOptions = JSON.parse(JSON.stringify(options));
-  const requestedIntakeSource = params.intakeSource ?? params.source;
-  const customerId = requestedIntakeSource === "WALK_IN" ? params.customerId?.trim() : undefined;
+  const customerId = requestedIntakeSource === "WALK_IN" ? (fromOrder?.customerId ?? params.customerId?.trim()) : undefined;
   if (requestedIntakeSource === "WALK_IN" && params.fromAfterSale === "1") {
     const context = typeof customerId === "string"
       ? await readReturningCustomerContext(user, customerId, typeof params.vehicleId === "string" ? params.vehicleId : undefined).catch(() => null)
@@ -106,8 +109,9 @@ export default async function RepairOrderCorePage({ searchParams }: { searchPara
       </section>;
     }
   }
-  if (customerId && (!options.customers.some(customer => customer.id === customerId) || (params.vehicleId && !options.vehicles.some(vehicle => vehicle.id === params.vehicleId)))) notFound();
-  if (requestedIntakeSource === "WALK_IN" || requestedIntakeSource === "INVENTORY_RECON") return <ServiceIntakeWorkspace key={JSON.stringify([requestedIntakeSource, customerId, params.vehicleId, params.concernSummary?.slice(0, 500), safeReturnTo(params.returnTo)])} reviewWorkbench={params.reviewWorkbench === "1"} currentUserId={user.id} initialCustomerId={customerId} initialArrivalQuery={params.search?.slice(0, 120)} initialConcernSummary={params.concernSummary?.slice(0, 500)} initialTimestamp={new Date().toISOString()} initialVehicleId={params.vehicleId} initialVehicleRelationship={requestedIntakeSource === "INVENTORY_RECON" ? "DEALERSHIP_INVENTORY" : "CUSTOMER_VEHICLE"} options={serializedOptions} returnTo={safeReturnTo(params.returnTo)} showAdvisorReturn={showAdvisorReturn} />;
+  if (fromOrder && !options.locations.some(location => location.id === fromOrder.locationId)) notFound();
+  if (customerId && (!options.customers.some(customer => customer.id === customerId) || (vehicleId && !options.vehicles.some(vehicle => vehicle.id === vehicleId)))) notFound();
+  if (requestedIntakeSource === "WALK_IN" || requestedIntakeSource === "INVENTORY_RECON") return <ServiceIntakeWorkspace key={JSON.stringify([requestedIntakeSource, customerId, vehicleId, search, params.fromOrderId, params.concernSummary?.slice(0, 500), safeReturnTo(params.returnTo)])} reviewWorkbench={params.reviewWorkbench === "1"} currentUserId={user.id} initialCustomerId={customerId} initialArrivalQuery={params.search?.slice(0, 120)} initialConcernSummary={params.concernSummary?.slice(0, 500)} initialTimestamp={new Date().toISOString()} initialVehicleId={vehicleId} initialLocationId={fromOrder?.locationId} initialVehicleRelationship={requestedIntakeSource === "INVENTORY_RECON" ? "DEALERSHIP_INVENTORY" : "CUSTOMER_VEHICLE"} options={serializedOptions} returnTo={safeReturnTo(params.returnTo)} showAdvisorReturn={showAdvisorReturn} />;
   const intakeSource = requestedIntakeSource === "WALK_IN" || requestedIntakeSource === "INVENTORY_RECON" ? requestedIntakeSource : "";
   return <RepairOrderCoreWorkspace initial={JSON.parse(JSON.stringify(initial))} initialDraft={{ concernSummary: params.concernSummary?.slice(0, 500) ?? "", intakeSource, vehicleId: params.vehicleId ?? "" }} initialSearch={search} options={serializedOptions} />;
 }

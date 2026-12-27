@@ -42,7 +42,7 @@ export type ServiceIntakeOptions = {
   customers: Array<{ customerNumber?: string; displayName: string; email?: string | null; id: string; phoneNumber?: string | null }>;
   inventoryUnits: Array<{ id: string; inventoryNumber: string; locationId: string; vehicle: ServiceIntakeOptions["vehicles"][number] }>;
   locations: Array<{ code?: string; id: string; name: string }>;
-  repairOrders: Array<{ closedAt: string | null; customer: null | { displayName: string }; id: string; openedAt: string; operatingState: string; repairOrderNumber: string; serviceVisit: { concernSummary: string; arrivedAt?: string | null; sourceSnapshot?: unknown }; inventoryUnitId?: string | null; vendorWorks?: {id:string}[]; stage: string; vehicle: ServiceIntakeOptions["vehicles"][number]; version: number }>;
+  repairOrders: Array<{ closedAt: string | null; customer: null | { id?: string; displayName: string }; locationId?: string; origin?: string; id: string; openedAt: string; operatingState: string; repairOrderNumber: string; serviceVisit: { concernSummary: string; arrivedAt?: string | null; sourceSnapshot?: unknown }; inventoryUnitId?: string | null; vendorWorks?: {id:string}[]; stage: string; vehicle: ServiceIntakeOptions["vehicles"][number]; version: number }>;
   repairVendors: Array<{ defaultLeadDays: number; id: string; name: string; vendorType: string }>;
   users: Array<{ email?: string; id: string; name: string; roles?: string[] }>;
   vehicles: Array<{ color?: string | null; id: string; licensePlate?: string | null; make: string | null; model: string | null; registryRelationships?: Array<{ relationshipType: string }>; specificationSnapshot?: unknown; stockNumber?: string | null; vehicleNumber: string; version?: number; vin?: string | null; year: number | null }>;
@@ -255,7 +255,7 @@ export function buildServiceIntakeCompletionLinks(repairOrderId: string, returnT
 }
 
 export function CustomerCheckInResult({ order, returnTo, onReturnToIntake }: {
-  order: { id: string; repairOrderNumber: string; reused?: boolean; vendorRouted?: boolean };
+  order: { id: string; repairOrderNumber: string; reused?: boolean; vendorRouted?: boolean; recordedConcern?: boolean };
   returnTo?: string;
   onReturnToIntake?: () => void;
 }) {
@@ -278,7 +278,7 @@ export function CustomerCheckInResult({ order, returnTo, onReturnToIntake }: {
 
   return <section className={`service-intake-shell ${compact.checkInResult}`} aria-labelledby="check-in-result">
     <h1 id="check-in-result">{order.reused ? "Existing repair order found" : "Check-in saved"} · {order.repairOrderNumber}</h1>
-    {order.reused && <p role="status">The new concern and custody details are still in intake. {order.vendorRouted ? "The vendor route was saved to the existing order." : "Review the existing order before recording additional work."}</p>}
+    {order.reused && <p role="status">{order.recordedConcern ? "Additional concern saved for advisor review. No change to approved scope or custody." : "Existing order retained. No new concern, authorization or custody was recorded."}</p>}
     {order.vendorRouted && !order.reused && <p role="status">Outside vendor routing was recorded. Review the current vendor step on the repair order.</p>}
     <nav className="sic-success-actions" aria-label="Continue repair order">
       {authorizeNewVisit
@@ -312,7 +312,7 @@ function isActualArrivalTime(value: string) {
   return Number.isFinite(arrivalTime) && arrivalTime <= Date.now() + 5 * 60_000;
 }
 
-export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = "", initialCustomerId = "", initialConcernSummary = "", initialTimestamp, initialVehicleId = "", initialVehicleRelationship = "CUSTOMER_VEHICLE", earlyReconPath, earlyReconOrderId, options, returnTo, showAdvisorReturn = false, reviewWorkbench = false, sourceHandoff }: { reviewWorkbench?: boolean; currentUserId?: string; initialArrivalQuery?: string; initialCustomerId?: string; initialConcernSummary?: string; initialTimestamp: string; initialVehicleId?: string; initialVehicleRelationship?: VehicleRelationshipIntent; earlyReconPath?: IntakeState["executionPath"]; earlyReconOrderId?: string; options: ServiceIntakeOptions; returnTo?: string; showAdvisorReturn?: boolean; sourceHandoff?: { taskId: string; requestToken: string; title: string } }) {
+export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = "", initialCustomerId = "", initialLocationId, initialConcernSummary = "", initialTimestamp, initialVehicleId = "", initialVehicleRelationship = "CUSTOMER_VEHICLE", earlyReconPath, earlyReconOrderId, options, returnTo, showAdvisorReturn = false, reviewWorkbench = false, sourceHandoff }: { reviewWorkbench?: boolean; currentUserId?: string; initialArrivalQuery?: string; initialCustomerId?: string; initialLocationId?: string; initialConcernSummary?: string; initialTimestamp: string; initialVehicleId?: string; initialVehicleRelationship?: VehicleRelationshipIntent; earlyReconPath?: IntakeState["executionPath"]; earlyReconOrderId?: string; options: ServiceIntakeOptions; returnTo?: string; showAdvisorReturn?: boolean; sourceHandoff?: { taskId: string; requestToken: string; title: string } }) {
   const serviceIntakeDraftKey = serviceIntakeDraftStorageKey(currentUserId, initialCustomerId, initialVehicleId, initialVehicleRelationship, returnTo, earlyReconPath, sourceHandoff?.requestToken);
   const formRef = useRef<HTMLFormElement>(null);
   const concernRef = useRef<HTMLTextAreaElement>(null);
@@ -325,7 +325,7 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
     const customerId = initialVehicleRelationship === "CUSTOMER_VEHICLE" && options.customers.some(customer => customer.id === initialCustomerId) ? initialCustomerId : "";
     const initial = buildInitial(options, initialTimestamp, initialVehicleId, initialVehicleRelationship);
     return {
-      ...initial, customerId,
+      ...initial, customerId, locationId: options.locations.some(location => location.id === initialLocationId) ? initialLocationId! : initial.locationId,
       concernSummary: sourceHandoff || initialVehicleRelationship === "DEALERSHIP_INVENTORY" || customerId ? initialConcernSummary.trim().slice(0, 2000) : "",
       ...(earlyReconPath ? { executionPath: earlyReconPath, keysReceivedCount: 0, transportMode: "INTERNAL_TRANSPORT", ownerUserId: (earlyReconPath === "OUTSIDE_VENDOR" && options.users.some(user => user.id === currentUserId) ? currentUserId : initial.ownerUserId) ?? "" } : {})
     };
@@ -345,7 +345,8 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
   const [notice, setNotice] = useState("");
   const [draftFeedback, setDraftFeedback] = useState<{ error: boolean; message: string } | null>(null);
   const [checkInError, setCheckInError] = useState("");
-  const [created, setCreated] = useState<{ id: string; repairOrderNumber: string; reused?: boolean; vendorRouted?: boolean } | null>(null);
+  const concernSubmission = useRef<{ signature: string; key: string } | null>(null);
+  const [created, setCreated] = useState<{ id: string; repairOrderNumber: string; reused?: boolean; vendorRouted?: boolean; recordedConcern?: boolean } | null>(null);
   const [newRepairOrderConfirmed, setNewRepairOrderConfirmed] = useState(false);
   const [readiness, setReadiness] = useState<ServiceReadiness | null>(null);
   const [readinessError, setReadinessError] = useState("");
@@ -404,11 +405,13 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
   const safetyIntelligence = rawSafetyIntelligence && rawSafetyIntelligence.model.year === safetyVehicleYear && rawSafetyIntelligence.model.make.toUpperCase() === safetyVehicleMake?.trim().toUpperCase() && rawSafetyIntelligence.model.model.toUpperCase() === safetyVehicleModel?.trim().toUpperCase() && rawSafetyIntelligence.concernEvaluated === form.concernSummary.trim().slice(0, 2000) ? rawSafetyIntelligence : null;
   const selectedVehicleOrders = repairOrderRecords.filter((order) => order.vehicle.id === form.vehicleId).slice().sort((left, right) => new Date(left.openedAt).getTime() - new Date(right.openedAt).getTime());
   const openVehicleOrders = selectedVehicleOrders.filter((order) => !order.closedAt);
-  const sameConcernOrder = form.concernSummary.trim().length > 0 ? openVehicleOrders.find((order) => isSameRepairOrderConcern(order.serviceVisit.concernSummary, form.concernSummary)) : undefined;
+  const eligibleOpenOrders = customerCheckIn && form.customerId ? openVehicleOrders.filter(order => order.customer?.id === form.customerId && order.origin === "CUSTOMER_REPAIR" && order.locationId === form.locationId) : openVehicleOrders;
+  const conflictingOpenOrder = customerCheckIn && Boolean(form.customerId) && openVehicleOrders.length > 0 && eligibleOpenOrders.length === 0;
+  const sameConcernOrder = form.concernSummary.trim().length > 0 ? eligibleOpenOrders.find((order) => isSameRepairOrderConcern(order.serviceVisit.concernSummary, form.concernSummary)) : undefined;
   const requiresRepairOrderDecision = form.concernSummary.trim().length > 0 && openVehicleOrders.length > 0 && !sameConcernOrder;
-  const singleOpenVehicleOrder = openVehicleOrders.length === 1 ? openVehicleOrders[0] : null;
+  const singleOpenVehicleOrder = eligibleOpenOrders.length === 1 ? eligibleOpenOrders[0] : null;
   const existingRepairOrderToOpen = sameConcernOrder ?? (!newRepairOrderConfirmed || customerCheckIn ? singleOpenVehicleOrder : null);
-  const existingOrderAction = customerCheckIn ? "Continue existing repair order" : "Open Labor Guide for this RO";
+  const existingOrderAction = customerCheckIn ? "Review / add concern to existing RO" : "Open Labor Guide for this RO";
   const selectedCustomer = customerRecords.find((customer) => customer.id === form.customerId);
   const selectedInventoryUnit = inventoryUnitRecords.find((unit) => unit.id === form.inventoryUnitId && unit.vehicle.id === form.vehicleId);
   const customerDraftReady = isServiceIntakeCustomerDraftReady(newCustomer);
@@ -473,7 +476,7 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
         : existingRepairOrderToOpen
           ? usesOutsideVendor ? "Route to vendor & open RO" : customerCheckIn ? existingOrderAction : "Open Existing RO in Labor Guide"
           : requiresRepairOrderDecision && !newRepairOrderConfirmed
-            ? "Choose Existing or Create New RO"
+            ? customerCheckIn ? "Review existing repair order" : "Choose Existing or Create New RO"
         : isCustomerVehicle && !readiness
           ? "Refresh Live Readiness"
           : !form.ownerUserId || !form.targetAt || usesOutsideVendor && (!form.vendorId || effectiveVendorScope.length === 0 || !form.vendorExpectedReturnAt)
@@ -586,6 +589,7 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
         }
         if (!draftForm || (sourceHandoff && ((initialCustomerId && draftForm.customerId !== initialCustomerId) ||
             (initialVehicleId && draftForm.vehicleId !== initialVehicleId)))) return;
+        if (initialLocationId && (draftForm.locationId !== initialLocationId || draftForm.customerId !== initialCustomerId || draftForm.vehicleId !== initialVehicleId)) return;
         if (earlyReconPath && (draftForm?.vehicleId !== initialVehicleId || draftForm.vehicleRelationship !== "DEALERSHIP_INVENTORY")) return;
         if (draft.customerRecords) setCustomerRecords((records) => mergeById(records, draft.customerRecords));
         if (draft.vehicleRecords) setVehicleRecords((records) => mergeById(records, draft.vehicleRecords));
@@ -618,7 +622,7 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
       }
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [earlyReconPath, initialConcernSummary, initialCustomerId, initialVehicleId, options.inventoryUnits, options.locations, options.users, serviceIntakeDraftKey, sourceHandoff]);
+  }, [earlyReconPath, initialConcernSummary, initialCustomerId, initialLocationId, initialVehicleId, options.inventoryUnits, options.locations, options.repairOrders, options.users, serviceIntakeDraftKey, sourceHandoff]);
 
   useEffect(() => {
     if (form.vehicleRelationship !== "DEALERSHIP_INVENTORY" || !form.vehicleId || form.inventoryUnitId) return;
@@ -980,7 +984,12 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
       setNotice("Review the open orders and link only the order that covers this visit.");
       return;
     }
-    const canOpenExisting = !customerCheckIn || (form.customerId && form.concernSummary.trim().length > 0);
+    if (conflictingOpenOrder) {
+      setNotice("This vehicle has an active RO under a different customer or location. Review the existing record before starting or adding work.");
+      repairOrderDecisionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    const canOpenExisting = !customerCheckIn || Boolean(form.customerId);
     if (existingRepairOrderToOpen && canOpenExisting && (!usesOutsideVendor || form.vendorId)) {
       void openExistingRepairOrder(existingRepairOrderToOpen.id);
       return;
@@ -1250,8 +1259,19 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
       if (customerCheckIn) {
         const order = repairOrderRecords.find(candidate => candidate.id === repairOrderId);
         if (!order) throw new Error("The existing repair order could not be found. Search for the vehicle again.");
+        if (order.customer?.id !== form.customerId || order.vehicle.id !== form.vehicleId || order.locationId !== form.locationId || order.closedAt || order.origin !== "CUSTOMER_REPAIR") throw new Error("Select the customer and vehicle on the existing active repair order before continuing.");
+        const concern = form.concernSummary.trim();
+        const recordedConcern = Boolean(concern && order.serviceVisit.concernSummary.trim() !== concern);
+        if (recordedConcern) {
+          const payload = { action: "RECORD_ADDITIONAL_INTAKE_CONCERN", customerId: form.customerId, vehicleId: form.vehicleId, concern, expectedVersion: order.version };
+          const signature = JSON.stringify([order.id, payload]);
+          if (concernSubmission.current?.signature !== signature) concernSubmission.current = { signature, key: crypto.randomUUID() };
+          const response = await fetch("/api/repair-orders/" + encodeURIComponent(order.id), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...payload, idempotencyKey: concernSubmission.current.key }) });
+          const body = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(body.error ?? "The additional concern could not be saved. Retry without changing the information.");
+        }
         clearDraft();
-        setCreated({ id: order.id, repairOrderNumber: order.repairOrderNumber, reused: true });
+        setCreated({ id: order.id, repairOrderNumber: order.repairOrderNumber, reused: true, recordedConcern });
         return;
       }
       if (usesOutsideVendor && !isCustomerVehicle && !plannedOutsideVendor) await saveOutsideVendorToRepairOrder(repairOrderId);
@@ -1335,6 +1355,11 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
   async function submit(event: FormEvent) {
     event.preventDefault();
     setCheckInError("");
+    if (customerCheckIn && openVehicleOrders.length) {
+      if (form.customerId && existingRepairOrderToOpen && form.concernSummary.trim() && !conflictingOpenOrder) await openExistingRepairOrder(existingRepairOrderToOpen.id);
+      else setCheckInError("Review the existing active RO and confirm the matching customer and location before recording additional work.");
+      return;
+    }
     if (earlyReconPath && !usesOutsideVendor && !earlyArrivalConfirmed) {
       setCheckInError("Confirm actual arrival before recording vehicle custody. To plan future work, use the recon appointment.");
       return;
@@ -1429,6 +1454,11 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
       if (!response.ok) throw new Error(body.error ?? "Vehicle check-in failed.");
       const result = body.result as { duplicateReason?: string; id: string; repairOrderNumber: string };
       const reused = body.duplicate === true;
+      if (reused && customerCheckIn) {
+        setCheckInError("An active repair order already exists. Your draft is retained. Reload intake to review the existing RO and record the additional concern explicitly.");
+        persistDraft(serviceIntakeDraftKey);
+        return;
+      }
       if ((earlyReconPath || plannedOutsideVendor) && reused) {
         setCheckInError("A repair order is already open. Refresh this intake to resume an unfinished vendor plan or review the existing order.");
         return;
@@ -1498,7 +1528,7 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
             {isCustomerVehicle ? arrivalMatches.appointments.map((appointment) => <button key={appointment.id} onClick={() => chooseAppointment(appointment)} type="button"><CalendarClock /><span><strong>{appointment.appointmentNumber} · {appointment.title}</strong><small>{appointment.participants[0]?.customer?.displayName ?? "Customer"} · {appointment.vehicles[0] ? vehicleLabel(appointment.vehicles[0].vehicle) : "Vehicle not linked"}</small></span><b>Appointment</b></button>) : null}
             {isCustomerVehicle ? arrivalMatches.customers.map((customer) => <button key={customer.id} onClick={() => chooseCustomer(customer.id)} type="button"><UserRound /><span><strong>{customer.displayName}</strong><small>{customer.phoneNumber ?? customer.email ?? customer.customerNumber ?? "Canonical customer"}</small></span><b>Customer</b></button>) : null}
             {isDealershipInventory ? arrivalMatches.inventoryUnits.map((unit) => <button className="exact-vin-match" key={unit.id} onClick={() => { setForm((current) => ({ ...current, inventoryUnitId: unit.id, locationId: unit.locationId, vehicleId: unit.vehicle.id })); setArrivalQuery(""); setNotice(`Inventory unit ${unit.inventoryNumber} and its canonical vehicle were selected for internal recon.`); }} type="button"><ClipboardCheck /><span><strong>{unit.inventoryNumber} · {vehicleLabel(unit.vehicle)}</strong><small>{unit.vehicle.vin ?? unit.vehicle.stockNumber ?? "Active inventory unit"}</small></span><b>Inventory Unit</b></button>) : null}
-            {arrivalMatches.repairOrders.map((order) => <Link href={`/vehicles/repair-workbench?repairOrderId=${order.id}`} key={order.id}><ClipboardCheck /><span><strong>{order.repairOrderNumber} · {vehicleLabel(order.vehicle)}</strong><small>{order.customer?.displayName ?? "Internal vehicle"} · {order.closedAt ? `Previous service · ${new Date(order.openedAt).toLocaleDateString()}` : order.stage.replaceAll("_", " ")}</small></span><b>{order.closedAt ? "View History" : "Open Workbench"}</b></Link>)}
+            {arrivalMatches.repairOrders.flatMap((order) => [<Link href={`/vehicles/repair-workbench?repairOrderId=${order.id}`} key={order.id}><ClipboardCheck /><span><strong>{order.repairOrderNumber} · {vehicleLabel(order.vehicle)}</strong><small>{order.customer?.displayName ?? "Internal vehicle"} · {order.vehicle.vin ?? "VIN not recorded"} · {order.vehicle.color ?? "Color not recorded"} · {order.closedAt ? `Previous service · ${new Date(order.openedAt).toLocaleDateString()}` : order.stage.replaceAll("_", " ")}</small></span><b>{order.closedAt ? "View History" : "Open Workbench"}</b></Link>, ...(isCustomerVehicle && order.origin === "CUSTOMER_REPAIR" && order.customer?.id ? [<Link key={order.id+":intake"} href={`/vehicles/repair-orders?${new URLSearchParams({intakeSource:"WALK_IN",fromOrderId:order.id,...(returnTo?{returnTo}:{})})}`}><Plus /><span><strong>{order.closedAt ? "New intake for this vehicle" : "Resume / add concern"}</strong><small>{order.repairOrderNumber} · {vehicleLabel(order.vehicle)}</small></span><b>Intake</b></Link>] : [])])}
             {arrivalMatches.vehicles.map((vehicle) => { const exactVinMatch = arrivalQueryIsVin && vehicle.vin?.toUpperCase().replace(/[^A-Z0-9]/g, "") === normalizedArrivalVin; return <button className={exactVinMatch ? "exact-vin-match" : ""} key={vehicle.id} onClick={() => chooseVehicle(vehicle.id)} type="button"><CarFront /><span><strong>{vehicleLabel(vehicle)}</strong><small>{vehicle.vin ?? vehicle.licensePlate ?? "Canonical vehicle"}</small></span><b>{exactVinMatch ? "Exact VIN Match" : "Vehicle"}</b></button>; })}
             {!arrivalMatches.appointments.length && !arrivalMatches.customers.length && !arrivalMatches.inventoryUnits.length && !arrivalMatches.repairOrders.length && !arrivalMatches.vehicles.length ? <div className="sic-arrival-empty"><strong>No matching local record found</strong><span>{arrivalQueryIsVin ? "This VIN can be decoded and added below without leaving intake." : isCustomerVehicle ? "Add a customer now, or enter the complete VIN to identify and add a vehicle." : "Enter the complete VIN to identify and add the dealership vehicle."}</span>{!arrivalQueryIsVin ? <div>{isCustomerVehicle ? <button onClick={() => { setCustomerDrawerMessage(""); setNewCustomer((value) => ({ ...value, displayName: arrivalQuery.trim() })); setDrawer("customer"); }} type="button"><UserRound />Add New Customer</button> : null}<button onClick={() => { setArrivalQuery(""); setVehicleAddOpen(true); resetVehicleIdentityPreview(); window.requestAnimationFrame(() => { arrivalSearchRef.current?.focus(); arrivalSearchRef.current?.select(); }); setNotice("Enter the complete 17-character VIN, then press Tab or Search to check local records and decode the vehicle if needed."); }} type="button"><CarFront />Enter VIN to Add Vehicle</button></div> : null}</div> : null}
           </div> : null}
@@ -1583,7 +1613,7 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
             </article>)}
           </section> : !earlyReconPath && selectedVehicle && selectedVehicleOrders.length ? <section className={`sic-ro-match ${sameConcernOrder ? "same-concern" : "vehicle-history"}`} ref={repairOrderDecisionRef}>
             <header><CarFront /><div><small>VIN / canonical vehicle match</small><strong>{selectedVehicle.vin ?? selectedVehicle.vehicleNumber} already exists</strong><span>This is the same canonical vehicle. The system will not create a second vehicle record.</span></div><b>{openVehicleOrders.length} open RO{openVehicleOrders.length === 1 ? "" : "s"} found</b></header>
-            {sameConcernOrder ? <div className="sic-ro-decision"><div><small>Same open concern detected</small><strong>{sameConcernOrder.repairOrderNumber} · {sameConcernOrder.stage.replaceAll("_", " ")}</strong><span>{sameConcernOrder.serviceVisit.concernSummary}</span></div><nav><button disabled={busy || usesOutsideVendor && !form.vendorId} onClick={() => void openExistingRepairOrder(sameConcernOrder.id)} type="button">{usesOutsideVendor ? "Route to vendor & open RO" : existingOrderAction}</button><em>Duplicate RO blocked</em></nav></div> : openVehicleOrders.length ? <><div className="sic-ro-list">{openVehicleOrders.map((order) => <article key={order.id}><div><strong>{order.repairOrderNumber}</strong><span>{order.serviceVisit.concernSummary}</span></div><nav><button disabled={busy || usesOutsideVendor && !form.vendorId} onClick={() => void openExistingRepairOrder(order.id)} type="button">{usesOutsideVendor ? "Route to vendor & open" : existingOrderAction}</button>{openVehicleOrders.length > 1 ? <button className="danger" disabled={busy} onClick={() => void closeDuplicateRepairOrder(order)} type="button">Close duplicate</button> : null}</nav></article>)}</div>{openVehicleOrders.length > 1 ? <p className="sic-duplicate-help"><AlertTriangle />If one of these ROs was opened by mistake, close the unwanted duplicate and continue with the correct RO.</p> : null}{customerCheckIn ? <p>Review the open order before recording additional work. This intake keeps one open repair order per vehicle.</p> : <div className="sic-ro-new-choice"><div><strong>The concern appears different</strong><span>Review the open work above. Create another RO only when this is a separate problem or visit.</span></div><button className={newRepairOrderConfirmed ? "confirmed" : ""} onClick={() => setNewRepairOrderConfirmed(true)} type="button">{newRepairOrderConfirmed ? <><Check /> Separate RO confirmed</> : <><Plus /> Create separate RO for this concern</>}</button></div>}</> : <div className="sic-ro-decision"><div><small>Service history found</small><strong>No open repair order</strong><span>A new RO may be created for this visit while preserving the same canonical VIN record.</span></div><em>New visit allowed</em></div>}
+            {sameConcernOrder ? <div className="sic-ro-decision"><div><small>Same open concern detected</small><strong>{sameConcernOrder.repairOrderNumber} · {sameConcernOrder.stage.replaceAll("_", " ")}</strong><span>{sameConcernOrder.serviceVisit.concernSummary}</span></div><nav><button disabled={busy || usesOutsideVendor && !form.vendorId || customerCheckIn && !form.customerId} onClick={() => void openExistingRepairOrder(sameConcernOrder.id)} type="button">{usesOutsideVendor ? "Route to vendor & open RO" : existingOrderAction}</button><em>Duplicate RO blocked</em></nav></div> : openVehicleOrders.length ? <><div className="sic-ro-list">{openVehicleOrders.map((order) => <article key={order.id}><div><strong>{order.repairOrderNumber}</strong><span>{order.serviceVisit.concernSummary}</span></div><nav><button disabled={busy || usesOutsideVendor && !form.vendorId || customerCheckIn && (!form.customerId || !eligibleOpenOrders.some(candidate => candidate.id === order.id))} onClick={() => void openExistingRepairOrder(order.id)} type="button">{usesOutsideVendor ? "Route to vendor & open" : existingOrderAction}</button>{openVehicleOrders.length > 1 ? <button className="danger" disabled={busy} onClick={() => void closeDuplicateRepairOrder(order)} type="button">Close duplicate</button> : null}</nav></article>)}</div>{openVehicleOrders.length > 1 ? <p className="sic-duplicate-help"><AlertTriangle />If one of these ROs was opened by mistake, close the unwanted duplicate and continue with the correct RO.</p> : null}{customerCheckIn ? <p>{conflictingOpenOrder ? "This vehicle has an active RO under a different customer or location. Review the existing record before adding work." : "Review the open order before recording additional work. This intake keeps one open repair order per vehicle."}</p> : <div className="sic-ro-new-choice"><div><strong>The concern appears different</strong><span>Review the open work above. Create another RO only when this is a separate problem or visit.</span></div><button className={newRepairOrderConfirmed ? "confirmed" : ""} onClick={() => setNewRepairOrderConfirmed(true)} type="button">{newRepairOrderConfirmed ? <><Check /> Separate RO confirmed</> : <><Plus /> Create separate RO for this concern</>}</button></div>}</> : <div className="sic-ro-decision"><div><small>Service history found</small><strong>No open repair order</strong><span>A new RO may be created for this visit while preserving the same canonical VIN record.</span></div><em>New visit allowed</em></div>}
           </section> : null}
           <details className="sic-more-context"><summary>Helpful prompts</summary><div className="sic-prompts"><span><Sparkles />Describe the symptom</span>{["Customer states…", "Occurs when…", "Started approximately…", "Warning light/message…", "Previous repair related to…"].map((prompt) => <button key={prompt} onClick={() => addPrompt(prompt)} type="button">+ {prompt}</button>)}</div></details>
           <details className="sic-more-context"><summary>Additional concern context &amp; advisor notes</summary><div className="sic-three-column"><label><span>When did it start?</span><input onChange={(event) => update("onset", event.target.value)} placeholder="Today, last week, after repair…" value={form.onset} /></label><label><span>Frequency / conditions</span><input onChange={(event) => update("frequency", event.target.value)} placeholder="Constant, cold start, highway…" value={form.frequency} /></label><label><span>Warning indicators</span><input onChange={(event) => update("warningIndicators", event.target.value)} placeholder="ABS, check engine, message…" value={form.warningIndicators} /></label></div><label className="sic-notes"><span>Advisor-only intake notes</span><textarea maxLength={2000} onChange={(event) => update("intakeNotes", event.target.value)} placeholder="Observations, prior conversations, access instructions, or context not stated by the customer." rows={3} value={form.intakeNotes} /></label></details>

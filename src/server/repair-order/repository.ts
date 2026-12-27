@@ -127,8 +127,9 @@ export function createRepairOrderRepository(database: PrismaClient = prisma) { r
   },
   getCloseReceipt(organizationId: string, idempotencyKey: string) { return database.enterpriseCommandLedger.findUnique({ where: { organizationId_domain_commandType_idempotencyKey: { organizationId, domain: "SHOP_OPERATIONS", commandType: "CLOSE_REPAIR_ORDER_NO_FURTHER_WORK", idempotencyKey } } }); },
   getCloseContext(organizationId: string, id: string) { return database.repairOrder.findFirst({ where: { id, organizationId }, select: { closedAt: true, id: true, locationId: true, stage: true, vehicleId: true, version: true } }); },
-  async getCreateOptions(organizationId: string) {
-    const [appointments, vehicles, customers, inventoryUnits, locations, users, repairOrders, repairVendors] = await Promise.all([
+  async getCreateOptions(organizationId: string, focusVehicleId?: string) {
+    const intakeOrderSelect = { closedAt: true, id: true, locationId: true, openedAt: true, operatingState: true, repairOrderNumber: true, stage: true, version: true, origin: true, customer: { select: { id: true, displayName: true } }, inventoryUnitId: true, serviceVisit: { select: { concernSummary: true, arrivedAt: true, sourceSnapshot: true } }, vendorWorks: { where: { status: { notIn: ["COMPLETED","CANCELLED"] as ("COMPLETED"|"CANCELLED")[] } }, select: { id: true } }, vehicle: { select: vehicleSelect } } satisfies Prisma.RepairOrderSelect;
+    const [appointments, vehicles, customers, inventoryUnits, locations, users, repairOrders, repairVendors, activeOrders] = await Promise.all([
       database.appointment.findMany({
         where: { organizationId, cancelledAt: null, noShowAt: null, serviceVisit: null, vehicles: { some: { isPrimary: true } }, participants: { some: { participantType: "CUSTOMER", isPrimary: true, customerId: { not: null } } } },
         orderBy: { startsAt: "asc" }, take: 100,
@@ -140,14 +141,15 @@ export function createRepairOrderRepository(database: PrismaClient = prisma) { r
       database.location.findMany({ where: { organizationId }, orderBy: { name: "asc" }, select: { id: true, code: true, name: true } }),
       database.user.findMany({ where: { isActive: true }, orderBy: { name: "asc" }, select: { id: true, name: true, email: true, userRoles: { select: { role: { select: { name: true } } } } } }),
       database.repairOrder.findMany({
-        where: { organizationId },
+        where: { organizationId, closedAt: { not: null } },
         orderBy: { updatedAt: "desc" },
         take: 200,
-        select: { closedAt: true, id: true, locationId: true, openedAt: true, operatingState: true, repairOrderNumber: true, stage: true, customer: { select: { displayName: true } }, inventoryUnitId: true, serviceVisit: { select: { concernSummary: true, arrivedAt: true, sourceSnapshot: true } }, vendorWorks: { where: { status: { notIn: ["COMPLETED","CANCELLED"] } }, select: { id: true } }, vehicle: { select: vehicleSelect } },
+        select: intakeOrderSelect,
       }),
-      database.repairVendor.findMany({ where: { organizationId, status: "ACTIVE" }, orderBy: { name: "asc" }, select: { defaultLeadDays: true, id: true, name: true, vendorType: true } })
+      database.repairVendor.findMany({ where: { organizationId, status: "ACTIVE" }, orderBy: { name: "asc" }, select: { defaultLeadDays: true, id: true, name: true, vendorType: true } }),
+      database.repairOrder.findMany({ where: { organizationId, OR: [{ closedAt: null }, ...(focusVehicleId ? [{ vehicleId: focusVehicleId }] : [])] }, select: intakeOrderSelect, orderBy: { updatedAt: "desc" } })
     ]);
-    return { appointments, vehicles, customers, inventoryUnits, locations, users: users.map(({ userRoles, ...user }) => ({ ...user, roles: userRoles.map(({ role }) => role.name) })), repairOrders, repairVendors };
+    return { appointments, vehicles, customers, inventoryUnits, locations, users: users.map(({ userRoles, ...user }) => ({ ...user, roles: userRoles.map(({ role }) => role.name) })), repairOrders: [...new Map([...activeOrders, ...repairOrders].map(order => [order.id, order])).values()], repairVendors };
   },
   async validateReadinessSnapshot(organizationId: string, data: Pick<RepairOrderCreateRecord, "appointmentId" | "customerId" | "locationId" | "readinessSnapshotId" | "vehicleId">, now: Date) {
     if (!data.readinessSnapshotId) return;
@@ -294,6 +296,21 @@ export function createRepairOrderRepository(database: PrismaClient = prisma) { r
       }
       return { result: { id: ro.id, repairOrderNumber: ro.repairOrderNumber, stage: ro.stage, operatingState: ro.operatingState, version } };
     }, data.intakeSource === "INVENTORY_RECON");
+  },
+  recordAdditionalIntakeConcern(command: EnterpriseCommandCommitInput, data: { customerId: string; vehicleId: string; concern: string }) {
+    return execute(database, command, async (tx, version) => {
+      const order = await tx.repairOrder.findFirst({
+        where: { id: command.subjectId, organizationId: command.organizationId, locationId: command.locationId!, customerId: data.customerId, vehicleId: data.vehicleId, origin: "CUSTOMER_REPAIR", closedAt: null, stage: { notIn: ["HANDOFF", "CLOSED", "CANCELLED"] }, releaseAuthorization: null },
+        include: { serviceVisit: true }
+      });
+      if (!order || order.serviceVisit.origin !== "CUSTOMER_REPAIR" || order.serviceVisit.customerId !== data.customerId || order.serviceVisit.vehicleId !== data.vehicleId || order.serviceVisit.organizationId !== command.organizationId || order.serviceVisit.locationId !== order.locationId) throw new Error("An active repair order for this exact customer and vehicle is required.");
+      if (order.version !== command.expectedVersion) throw new EnterpriseCommandConflictError("The repair order changed. Reload and review the saved concerns.", "VERSION_CONFLICT");
+      const previous = order.serviceVisit.intakeNotes;
+      const note = "Additional customer concern (advisor review required; not authorized): " + data.concern;
+      await tx.serviceVisit.update({ where: { id: order.serviceVisit.id }, data: { intakeNotes: previous?.split("\n\n").includes(note) ? previous : [previous, note].filter(Boolean).join("\n\n") } });
+      await tx.repairOrder.update({ where: { id: order.id, version: command.expectedVersion }, data: { version } });
+      return { previous: { intakeNotes: previous }, result: { id: order.id, repairOrderNumber: order.repairOrderNumber, recordedConcern: data.concern, version } };
+    }, true);
   },
   recordInspectionConsent(command: EnterpriseCommandCommitInput, data: InspectionConsentRecord) {
     const locationId = command.locationId;

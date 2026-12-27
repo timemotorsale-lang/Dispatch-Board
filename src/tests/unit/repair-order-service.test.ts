@@ -3,7 +3,7 @@ import type { AuthenticatedUser } from "@/server/auth/store";
 import type { EnterpriseCommandRepository } from "@/server/enterprise-command/repository";
 import type { RepairOrderRepository } from "@/server/repair-order/repository";
 import { isSameRepairOrderConcern, repairOrderConcernFingerprint } from "@/server/repair-order/domain";
-import { closeRepairOrderNoFurtherWork,createRepairOrder,listRepairOrders } from "@/server/repair-order/service";
+import { closeRepairOrderNoFurtherWork,createRepairOrder,listRepairOrders,recordAdditionalIntakeConcern } from "@/server/repair-order/service";
 const manager:AuthenticatedUser={id:"manager-1",name:"Manager",email:"manager@example.com",isActive:true,roles:["General Manager"],duties:{all:[],direct:[],roleDefaults:[]}};
 const mechanic:AuthenticatedUser={id:"mechanic-1",name:"Walter Mechanic",email:"mechanic@example.com",isActive:true,roles:["Mechanic"],duties:{all:[],direct:[],roleDefaults:[]}};
 const foundation=()=>({listCapabilityGrants:vi.fn().mockResolvedValue([]),listFeatureFlags:vi.fn().mockResolvedValue([])}) as unknown as EnterpriseCommandRepository;
@@ -41,5 +41,25 @@ describe("repair-order close recovery", () => {
     const closeNoWork = vi.fn();
     await expect(closeRepairOrderNoFurtherWork(mechanic, "ro-1", { expectedVersion: 1, idempotencyKey: "close", reason: "Vehicle fixed and delivered." }, { repository: { getCloseContext: vi.fn().mockResolvedValue({ id: "ro-1", closedAt: null, locationId: "loc-1" }), closeNoWork } as unknown as RepairOrderRepository, foundationRepository: foundation(), enforceRollout: false })).rejects.toThrow("Vehicle capability required");
     expect(closeNoWork).not.toHaveBeenCalled();
+  });
+});
+
+describe("additional intake concern", () => {
+  const request = { expectedVersion: 3, idempotencyKey: "additional-intake", customerId: "customer-1", vehicleId: "vehicle-1", concern: "New vibration under load" };
+  function setup() {
+    const save = vi.fn().mockResolvedValue({version: 4});
+    const dependencies = { organizationId: "org-1", enforceRollout: false, foundationRepository: foundation(), repository: { getCloseContext: vi.fn().mockResolvedValue({locationId: "loc-1"}), recordAdditionalIntakeConcern: save } as unknown as RepairOrderRepository };
+    return { save, dependencies };
+  }
+  it("records a versioned concern against the identified order without approving work", async () => {
+    const { save, dependencies } = setup();
+    await expect(recordAdditionalIntakeConcern(manager, "ro-1", request, dependencies)).resolves.toMatchObject({version: 4});
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ commandType: "RECORD_ADDITIONAL_INTAKE_CONCERN", expectedVersion: 3, subjectId: "ro-1", locationId: "loc-1" }), { customerId: "customer-1", vehicleId: "vehicle-1", concern: "New vibration under load" });
+  });
+  it("denies non-manager mutations and invalid concerns before writing", async () => {
+    const { save, dependencies } = setup();
+    await expect(recordAdditionalIntakeConcern(mechanic, "ro-1", request, dependencies)).rejects.toThrow("Vehicle capability required");
+    await expect(recordAdditionalIntakeConcern(manager, "ro-1", {...request, concern: " "}, dependencies)).rejects.toThrow("required");
+    expect(save).not.toHaveBeenCalled();
   });
 });
