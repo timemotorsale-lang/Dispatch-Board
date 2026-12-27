@@ -27,7 +27,7 @@ test("M3 classification and milestone overlays are independent, attributable, an
   const estimate=await prisma.repairEstimateVersion.create({data:{organizationId:site.organizationId,repairOrderId:order.id,version:1,lineItems:[{key:"labor",type:"LABOR",description:"Synthetic labor",quantity:1,unitPriceCents:25000,laborGuideMinutes:60}],laborSubtotalCents:25000,partsSubtotalCents:0,feeSubtotalCents:0,taxCents:0,discountCents:0,totalCents:25000,taxBoundary:"Synthetic fixture",expiresAt:target,presentedAt:before,presentationChannel:"INTERNAL",authorUserId:manager.id}});
   const auth=await page.request.post("/api/auth/login",{data:{email:manager.email,password:"dispatch123!"}});expect(auth.ok(),await auth.text()).toBe(true);
   await prepareIsolatedRepairWorkday(page,"/recon-board");
-  await page.goto(`/recon-board?q=${tag}`);const card=page.getByTestId(`recon-card-${order.id}`);await expect(card).toBeVisible();
+  await page.goto(`/recon-board?q=${tag}&view=board`);const card=page.getByTestId(`recon-card-${order.id}`);await expect(card).toBeVisible();
   await expandReconCard(card);
   await card.getByText("Priority override",{exact:true}).click();const priorityForm=card.locator("details").filter({hasText:"Priority override"});await priorityForm.getByLabel("Reason",{exact:true}).fill("Synthetic dispatcher order review");const priorityResponse=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith("/priority")&&r.request().method()==="POST",{timeout:30000});await priorityForm.getByRole("button",{name:"Save priority"}).click();const savedPriority=await priorityResponse;expect(savedPriority.ok(),await savedPriority.text()).toBe(true);
   await expandReconCard(card);
@@ -43,7 +43,7 @@ test("M3 classification and milestone overlays are independent, attributable, an
   await prisma.repairEstimateVersion.create({data:{organizationId:site.organizationId,repairOrderId:order.id,version:2,lineItems:estimate.lineItems as Prisma.InputJsonValue,laborSubtotalCents:130000,partsSubtotalCents:0,feeSubtotalCents:0,taxCents:0,discountCents:0,totalCents:130000,taxBoundary:"Synthetic supplement",expiresAt:target,presentedAt:now,presentationChannel:"INTERNAL",authorUserId:manager.id,supersedesId:estimate.id}});
   await expandReconCard(card);
   await page.reload();await expandReconCard(card);await expect(card.getByText("Track review needed")).toBeVisible();await expect(card.getByText("Detail: Required")).toBeVisible();await page.screenshot({path:test.info().outputPath("desktop.png"),fullPage:true});await page.setViewportSize({width:390,height:844});await page.reload();await expect(card).toBeVisible();await page.screenshot({path:test.info().outputPath("mobile.png"),fullPage:true});
-  await page.setViewportSize({width:1440,height:900});await page.getByText(/^Open order aging/).click();
+  await page.setViewportSize({width:1440,height:900});await page.locator("summary").filter({hasText:/^More$/}).click();await page.getByText(/^Open order aging/).click();
   await page.screenshot({path:test.info().outputPath("aging.png"),fullPage:true});
   await page.getByRole("link",{name:/1–2 days/}).click();await expect(page).toHaveURL(/age=D1_2/);await expect(card).toBeAttached();
   expect(await prisma.shopReconLifecycle.findUnique({where:{id:lifecycle.id}})).toMatchObject({stage:"DIAGNOSIS",version:1});expect(await prisma.tmsReconTrack.findUnique({where:{repairOrderId:order.id}})).toMatchObject({version:1,track:"RAPID"});

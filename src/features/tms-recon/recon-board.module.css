@@ -184,3 +184,53 @@ details.alertGroup:not([open]) > :not(summary) { display: none; }
   .stageQueuesMobileOnly { display: grid; }
   .legend a { min-height: 44px; }
 }
+/* Production Command Center: compact control surface, work first. */
+.workspace:not(.tv) { gap:7px; padding-top:10px; }
+.workspaceNav { display:flex; gap:4px; flex-wrap:wrap; border-bottom:1px solid var(--line-strong); }
+.workspaceNav a { text-decoration:none; color:var(--muted); padding:8px 14px; border-bottom:3px solid transparent; font-size:.91rem; font-weight:650; }
+.workspaceNav a[aria-current="page"], .workspaceNav a:hover { color:var(--brand-strong); border-color:var(--brand); }
+.primaryButton { background:var(--brand-strong); color:white; border-color:var(--brand-strong); }
+.primaryButton:hover { background:var(--brand); color:white; }
+.workspace:not(.tv) .strip { grid-template-columns: repeat(8,minmax(0,1fr)); }
+.workspace:not(.tv) .strip > a { min-height:54px; padding:7px 10px; display:flex; flex-direction:column; align-items:flex-start; gap:3px; font-size:.75rem; }
+.workspace:not(.tv) .strip strong { font-size:1.28rem; line-height:1; }
+.strip [data-metric="Needs Attention"] strong { color:var(--danger); }
+.strip [data-metric="Ready to assign"] strong,.strip [data-metric="Ready for QC"] strong { color:var(--success); }
+.strip [data-metric="Awaiting approval"] strong { color:var(--warning); }
+.exceptionNav { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+.workRow { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; justify-content:space-between; }
+.scopes { display:flex; flex-wrap:wrap; gap:3px; }
+.scopes a { text-decoration:none; color:var(--muted); padding:7px 10px; border:1px solid transparent; border-radius:5px; font-size:.83rem; font-weight:650; }
+.scopes a:hover,.scopes a[aria-current="page"] { border-color:var(--brand); background:var(--brand-soft); color:var(--brand-strong); }
+.workRow .savedViews { padding:6px 10px; }
+.workRow .savedViews[open] { flex-basis:100%; }
+.workspace:not(.tv) .filters { padding:7px 9px; align-items:center; gap:6px; }
+.workspace:not(.tv) .filters .searchLabel { display:flex; flex-direction:row; align-items:center; min-width:0; }
+.filters .searchLabel input { flex:1; min-width:0; width:100%; }
+.workspace:not(.tv) .filters :where(input:not([type=checkbox]),select) { min-height:34px; }
+.workspace:not(.tv) .button { min-height:34px; padding:6px 10px; }
+.workspace:not(.tv) .stageQueues a { min-height:36px; padding:5px 8px; font-size:.78rem; }
+.listQueue .cardToggle { grid-template-columns:minmax(135px,1.5fr) minmax(94px,.9fr) minmax(68px,.65fr) minmax(110px,1fr) minmax(80px,.8fr) minmax(90px,1fr) minmax(70px,.65fr) minmax(90px,.9fr) 16px; }
+.nextAction { display:flex; flex-direction:column; gap:2px; flex:0 0 min(18%,180px); align-items:flex-start; min-width:0; }
+.nextAction .button { white-space:normal; text-align:left; }
+.nextAction .cardLink { font-size:.76rem; }
+.identityDetail { display:flex; flex-wrap:wrap; gap:4px 18px; padding:8px; border:1px solid var(--line-strong); border-radius:5px; background:var(--surface-strong); }
+@media(max-width:1200px) {
+  .workspace:not(.tv) .strip { grid-template-columns:repeat(4,minmax(0,1fr)); }
+  .listQueue .cardToggle { grid-template-columns:repeat(4,minmax(0,1fr)) 16px; }
+  .listQueue .expandIcon { grid-column:5; grid-row:1; }
+  .listQueue .cardIdentity { grid-column:auto; }
+}
+@media(max-width:740px) {
+  .workspace:not(.tv) .strip { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .workspaceNav a { flex:1 1 40%; min-height:44px; }
+  .scopes a,.workspace:not(.tv) .button { min-height:44px; }
+  .workspace:not(.tv) .filters .searchLabel { flex-basis:100%; }
+  .listQueue .cardToggle { grid-template-columns:repeat(2,minmax(0,1fr)) 16px; }
+  .listQueue .expandIcon { grid-column:3; grid-row:1; }
+  .listQueue .cardIdentity { grid-column:1/-2; }
+  .listQueue .cardSummary { flex-wrap:wrap; }
+  .listQueue .cardToggle { flex-basis:100%; }
+  .nextAction { flex:1 1 100%; flex-direction:row; align-items:center; flex-wrap:wrap; }
+  .workspace:not(.tv) .stageQueues a { min-height:44px; }
+}

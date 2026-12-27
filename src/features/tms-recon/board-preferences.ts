@@ -17,6 +17,8 @@ export function savedViewQuery(input: unknown): ReconBoardQuery {
   if (row.promise === "today" || row.promise === "overdue" || row.promise === "any") query.promise = row.promise;
   if (["PROMISES", "QUICK_TURN", "PARTS_READY", "APPROVALS", "NEAR_COMPLETION", "CRITICAL"].includes(row.focus as string)) query.focus = row.focus as ReconBoardQuery["focus"];
   if (["SAME_DAY", "D1_2", "D3_5", "D6_10", "D11_15", "D16_30", "OVER_30", "UNKNOWN"].includes(row.age as string)) query.age = row.age as ReconBoardQuery["age"];
+  if (typeof row.queue==="string" && /^(open|blocked|overdue|completed|approvals|qc-review|needs-attention|ready-to-assign|ready-for-qc|stage-overdue|promise-overdue|promise-due-today|safety-qc|waiting-parts|delayed-vendor|stage:(CHECK_IN|APPROVAL|REPAIR|COSMETIC|DETAIL|QC_PHOTOS|DONE)|tone:(success|active|warning|danger|pending|vendor))$/.test(row.queue)) query.queue=row.queue as ReconBoardQuery["queue"];
+  if (["priority","vehicle","stage-age","due","owner"].includes(row.sort as string)) query.sort=row.sort as ReconBoardQuery["sort"];
   return query;
 }
 export function readSavedViews(raw: string | null): SavedReconView[] {

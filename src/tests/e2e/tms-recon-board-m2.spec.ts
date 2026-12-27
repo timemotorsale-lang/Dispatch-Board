@@ -122,7 +122,7 @@ async function seedScope(managerId: string, mechanicId: string, withFiller = tru
 }
 
 function boardPath(params: Record<string, string>) {
-  return `/recon-board?${new URLSearchParams(params)}`;
+  return `/recon-board?${new URLSearchParams({view:"board",...params})}`;
 }
 function cardFor(page: Page, id: string) { return page.getByTestId(`recon-card-${id}`); }
 // Native mouse drag with both ends positioned before pressing the button. A tall
@@ -192,7 +192,7 @@ test("M2 full-scope search, role-safe filters and Classic round trip", async ({ 
   await expect(page.getByRole("region",{name:"Repair order list"})).toBeVisible();
   // A filtered dashboard count must open the exact same population on its own page.
   const filteredBoard=boardPath({q:fixture.vehicle.stockNumber!,view:"list",vehicleType:"CUSTOMER_REPAIR"});
-  for(const label of ["Open","Blocked","Overdue","Completed"]) {
+  for(const label of ["Open","Needs Attention","Blocked","Overdue","Awaiting approval","Ready to assign","Ready for QC","Completed"]) {
     await page.goto(filteredBoard);
     const metric=page.locator(`[data-metric="${label}"]`);
     const count=await metric.locator("strong").innerText();
@@ -221,8 +221,9 @@ test("M2 full-scope search, role-safe filters and Classic round trip", async ({ 
   await expect(resultCard).toBeVisible();
   await page.getByRole("link",{name:"Back to TMS Recon",exact:true}).click();
   await expect(page.getByRole("region",{name:"Repair order list"})).toBeVisible();
-  const exceptionNav=page.getByRole("navigation",{name:"Exception queues"});
-  for(const name of [/^Approvals /,/^QC review /]) {
+  const exceptionNav=page.getByRole("navigation",{name:"Exception groups"});
+  for(const name of [/^Approval pending /,/^QC review /]) {
+    await page.locator('[data-metric="Needs Attention"]').click();
     const link=exceptionNav.getByRole("link",{name});
     const count=(await link.innerText()).match(/\((\d+)\)/)![1];
     await link.click();
@@ -316,7 +317,7 @@ test("M2 drag, keyboard alternative, persistence and four appearance/viewport ch
     await expect(mobile.getByRole("dialog", { name: "Operating rhythm reminder" })).toBeHidden();
     await mobile.screenshot({ path: testInfo.outputPath("m2-desktop-my-work.png") });
 
-    await mobile.getByRole("link", {name:"All work",exact:true}).click();
+    await mobile.getByRole("link", {name:"All vehicles",exact:true}).click();
     const active = cardFor(mobile, fixture.target.id);
     await expect(mobile).toHaveURL(url=>!url.searchParams.has("mine"),{timeout:30000});
     await expect(mobile.getByRole("region",{name:"My Work priority queue"})).toHaveCount(0,{timeout:30000});

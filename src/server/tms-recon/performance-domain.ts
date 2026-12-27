@@ -15,35 +15,37 @@ const minutesOf=(spans:OperationalSpan[])=>unionOperationalSpans(spans).reduce((
 export type PerformanceTrack="RAPID"|"FULL"|"UNCLASSIFIED"|"CUSTOMER_REPAIR";
 export const PERFORMANCE_TRACKS=[["RAPID","Rapid Recon"],["FULL","Full Recon"],["UNCLASSIFIED","Unclassified"]] as const;
 export type TrackEvidence={track:string;assessedAt:Date;scopeVersion:number|null;assessment:unknown;evidenceFingerprint:string};
-type Lifecycle={id:string;scopeVersion:number;stage:string;operatingState:string;stageStartedAt:Date;events:LifecycleClockEvent[]};
+type Lifecycle={id:string;scopeVersion:number;stage:string;operatingState:string;stageStartedAt:Date;targetAt?:Date;events:LifecycleClockEvent[]};
 type Inspection={id:string;version:number;disposition:string;inspectedAt:Date};
 type LaborClock={technicianUserId:string;state:string;startedAt:Date|null;finishedAt:Date|null;accumulatedMinutes:number};
 type LaborEvent={technicianUserId:string;eventType:string;occurredAt:Date;correctionMinutes:number|null};
 type Job={id:string;jobNumber:string;status:string;laborGuideMinutes:number;qcPassedAt:Date|null;inspections:Inspection[];clocks:LaborClock[];events:LaborEvent[]};
-export type PerformanceOrder={id:string;reference:string;label:string;locationId:string;location:string;origin:string;stage:string;operatingState:string;openedAt:Date;closedAt:Date|null;promisedAt:Date|null;originalPromise?:{at:Date;recordedAt:Date}|null;customerPromiseHistory?:CustomerPromiseHistory;
+export type PerformanceOrder={id:string;reference:string;label:string;locationId:string;location:string;origin:string;stage:string;operatingState:string;openedAt:Date;closedAt:Date|null;promisedAt:Date|null;vehicleId?:string;arrivedAt?:Date|null;targetAt?:Date;originalPromise?:{at:Date;recordedAt:Date}|null;customerPromiseHistory?:CustomerPromiseHistory;
   track:TrackEvidence|null;lifecycle:Lifecycle|null;closure:{type:string;resultingStage:string;keysVerified:boolean;occurredAt:Date}|null;
   jobs:Job[];estimates:Array<{id:string;presentedAt:Date;decisions:Array<{disposition:string;decidedAt:Date}>}>;
-  vendors:Array<{id:string;sentAt:Date|null;returnedAt:Date|null;status:string;events:Array<{toStatus:string;occurredAt:Date}>}>;
+  vendors:Array<{id:string;vendorId?:string|null;vendorName?:string;sentAt:Date|null;returnedAt:Date|null;status:string;expectedReturnAt?:Date|null;events:Array<{toStatus:string;occurredAt:Date}>}>;
   milestones:Array<{kind:string;status:string;scopeVersion:number;startedAt:Date|null;finishedAt:Date|null;evidenceReferences:unknown}>;
   comebackCases:Array<{id:string;caseNumber:string;originalRepairJobId:string;reportedAt:Date}>;
 };
-export type PerformanceUnit={id:string;reference:string;label:string;locationId:string;location:string;acquiredAt:Date;closedAt:Date|null;
+type ReconCostEvidence={id:string;status:string;currency:string;amountCents:number;observedAt:Date;incurredAt:Date|null;recoveredAt:Date|null;reference:string|null};
+export type PerformanceUnit={id:string;reference:string;label:string;locationId:string;location:string;acquiredAt:Date;closedAt:Date|null; lifecycleStage?:string;operatingState?:string;workflowStage?:string;workflowState?:string;costEntries?:ReconCostEvidence[];
   events:Array<{version:number;commandType:string;toStage:string;toState:string;occurredAt:Date;snapshot:unknown}>;
   orders:Array<{openedAt:Date;track:TrackEvidence|null;lifecycleScopeVersion:number|null}>;
 };
 export type PerformanceDetail={id:string;targetId:string;kind:"ORDER"|"INVENTORY";reference:string;label:string;location:string;track:PerformanceTrack;when:string|null;value:number|null;note:string;weight?:number};
-export type PerformanceMetric={key:string;label:string;unit:"COUNT"|"MINUTES"|"RATE";value:number|null;eligible:number;verified:number;recordCount:number;description:string;details:PerformanceDetail[];previous?:number|null;previousVerified?:number;previousEligible?:number;comparisonKey?:string;isPrior?:boolean};
+export type PerformanceMetric={key:string;label:string;unit:"COUNT"|"MINUTES"|"RATE"|"USD_CENTS";value:number|null;eligible:number;verified:number;recordCount:number;description:string;details:PerformanceDetail[];numerator?:number;denominator?:number;previous?:number|null;previousVerified?:number;previousEligible?:number;comparisonKey?:string;isPrior?:boolean};
 const orderDetail=(row:PerformanceOrder,value:number|null,note:string,at:Date|null,key?:string):PerformanceDetail=>({id:key??row.id,targetId:row.id,kind:"ORDER",reference:row.reference,label:row.label,location:row.location,track:trackAt(row.track,row.lifecycle?.scopeVersion??null,at??row.openedAt,row.origin),when:valid(at)?at.toISOString():null,value,note});
-function metric(key:string,label:string,unit:PerformanceMetric["unit"],details:PerformanceDetail[],description:string,aggregation:"count"|"median"|"mean"|"sum"|"rate"|"weighted"|"slowest"="median"):PerformanceMetric {
+function metric(key:string,label:string,unit:PerformanceMetric["unit"],details:PerformanceDetail[],description:string,aggregation:"count"|"median"|"mean"|"sum"|"rate"|"weighted"|"slowest"|"known-population-rate"="median"):PerformanceMetric {
   const known=details.filter(d=>d.value!==null&&Number.isFinite(d.value)&&d.value>=0).sort((a,b)=>a.value!-b.value!||a.id.localeCompare(b.id));
   const values=known.map(d=>d.value!), total=values.reduce((sum,v)=>sum+v,0),middle=Math.floor(values.length/2);
   const slowest=known.slice(Math.max(0,known.length-Math.ceil(known.length*.1))).reverse();
   const weights=known.reduce((sum,d)=>sum+(d.weight??0),0);
   let value:number|null=null;
   if(aggregation==="count")value=known.length;
+  else if(aggregation==="known-population-rate"&&details.length&&known.length)value=100*total/details.length;
   else if(known.length)value=aggregation==="median"?(values.length%2?values[middle]:(values[middle-1]+values[middle])/2):aggregation==="sum"?total:aggregation==="mean"?total/known.length:aggregation==="rate"?100*total/known.length:aggregation==="weighted"?(weights>0?100*total/weights:null):slowest.reduce((sum,d)=>sum+d.value!,0)/slowest.length;
   const visible=aggregation==="slowest"?slowest:details;
-  return {key,label,unit,value,eligible:details.length,verified:known.length,recordCount:visible.length,details:visible,description};
+  return {key,label,unit,value,eligible:details.length,verified:known.length,recordCount:visible.length,details:visible,description,...(aggregation==="rate"||aggregation==="known-population-rate"?{numerator:total,denominator:aggregation==="rate"?known.length:details.length}:{})};
 }
 /** Historical classification is the last recorded assessment, not a new inference. A
  * later scope/assessment cannot be retroactively applied to an earlier event. */
@@ -151,6 +153,35 @@ function t2lDetails(units:PerformanceUnit[],from:Date,to:Date,asOf:Date){
     return [{id:unit.id,targetId:unit.id,kind:"INVENTORY" as const,reference:unit.reference,label:unit.label,location:unit.location,track:inventoryTrack(unit,anchor),when:(known&&at?at:unit.acquiredAt).toISOString(),value:known?elapsed(unit.acquiredAt,at):null,note:known?"Verified post-release availability":"Frontline verification unavailable for period"}];
   });
 }
+/** A past verified release gives time-to-line history, not proof of present readiness.
+ * Current readiness needs a complete event chain ending at the matching current state. */
+function currentFrontline(unit:PerformanceUnit,asOf:Date):{value:number|null;note:string} {
+  if(!unit.lifecycleStage||!unit.operatingState)return {value:null,note:"Inventory lifecycle state unavailable"};
+  if(unit.lifecycleStage!=="FRONTLINE_READY"||unit.operatingState!=="ACTIVE")return {value:0,note:"Current inventory stage/state not frontline ready"};
+  const events=[...unit.events].sort((a,b)=>a.version-b.version);
+  if(!events.length||events.length>500||events.some((e,i)=>e.version!==i+1||!valid(e.occurredAt)||e.occurredAt>asOf||(i>0&&e.occurredAt<events[i-1].occurredAt)))return {value:null,note:"Current frontline verification history incomplete"};
+  const last=events.at(-1)!;
+  if(last.toStage!==unit.workflowStage||last.toState!==unit.workflowState)return {value:null,note:"Workflow state does not match recorded history"};
+  if(last.commandType!=="POST_RELEASE_VERIFY"||last.toStage!=="POST_RELEASE_VERIFICATION"||last.toState!=="COMPLETED")return {value:0,note:"Post-release availability has not been verified in current state"};
+  const lastAuthorization=events.findLastIndex(e=>e.commandType==="AUTHORIZE_RELEASE"&&e.toStage==="FRONTLINE_READY");
+  if(lastAuthorization<0)return {value:null,note:"Release authorization missing"};
+  const subsequent=events.slice(lastAuthorization+1);
+  if(subsequent.some(e=>["SUSPEND","REOPEN_FOR_CORRECTION","ESCALATE_FRONTLINE_OVERDUE","CANCEL","CLOSE_REVERSED"].includes(e.commandType)))return {value:null,note:"Release interrupted; current verification cannot be established"};
+  const auth=parse(obj(events[lastAuthorization].snapshot).authorizedAt),observed=parse(obj(last.snapshot).observedAt),snapshot=obj(last.snapshot);
+  if(!between(auth,unit.acquiredAt,events[lastAuthorization].occurredAt)||!between(observed,auth,last.occurredAt)||snapshot.physicalAvailable!==true||snapshot.internalAvailable!==true||snapshot.digitalAvailable!==true)return {value:null,note:"Missing authorization or availability verification evidence"};
+  return {value:1,note:"Current active frontline stage and verified physical, internal and digital availability"};
+}
+function inventoryDetail(unit:PerformanceUnit,value:number|null,note:string,at:Date):PerformanceDetail {
+  return {id:unit.id,targetId:unit.id,kind:"INVENTORY",reference:unit.reference,label:unit.label,location:unit.location,track:inventoryTrack(unit,at),when:valid(at)?at.toISOString():null,value,note};
+}
+function currentReconCost(unit:PerformanceUnit,status:"INCURRED"|"ESTIMATED",now:Date) {
+  const active=(unit.costEntries??[]).filter(c=>!["VOID","REVERSED"].includes(c.status)),costs=active.filter(c=>c.status===status);
+  const refs=active.map(c=>c.reference?.trim().toLowerCase());
+  if(!costs.length||active.some(c=>!["INCURRED","ESTIMATED"].includes(c.status))||refs.some((r,i)=>!!r&&refs.indexOf(r)!==i))return {value:null,note:"No qualifying records or conflicting recon ledger entries"};
+  if(costs.some(c=>c.currency!=="USD"||!Number.isSafeInteger(c.amountCents)||c.amountCents<=0||!c.reference?.trim()||!between(c.observedAt,unit.acquiredAt,now)||c.recoveredAt!==null||(status==="INCURRED"&&!between(c.incurredAt,unit.acquiredAt,now))))return {value:null,note:"Invalid or incomplete recorded recon cost evidence"};
+  const sum=costs.reduce((n,c)=>n+c.amountCents,0);
+  return Number.isSafeInteger(sum)?{value:sum,note:status==="INCURRED"?"Recorded incurred recon ledger only; may not include all actual labor, parts and vendor expenses":"Recorded estimate ledger only; not a commitment or incurred expense"}:{value:null,note:"Cost total unavailable"};
+}
 export function projectReconPerformance(orders:PerformanceOrder[],units:PerformanceUnit[],from:Date,to:Date,now:Date,technicianNames:ReadonlyMap<string,string>=new Map()) {
   const baselineFrom=new Date(+from-(+to-+from));
   const distinctOrders=[...new Map(orders.map(r=>[r.id,r])).values()],distinctUnits=[...new Map(units.map(r=>[r.id,r])).values()];
@@ -179,6 +210,38 @@ export function projectReconPerformance(orders:PerformanceOrder[],units:Performa
     baseline(metric("turnaround","Median shop turnaround","MINUTES",durationDetails(completed),"Elapsed time from RO creation to verified exit."),prevTurn),
     metric("unverified-closure","Unverified closures","COUNT",unknownClosed.map(r=>orderDetail(r,1,"No qualifying handover/exit event",r.closedAt)),"Recorded closures without verified exit, excluded from completion totals.","count"),
   ];
+  const byOrigin=(cohort:typeof completed,origin:string)=>cohort.filter(({r})=>r.origin===origin);
+  const arrivalDuration=(cohort:typeof completed)=>cohort.map(({r,exit})=>{
+    const minutes=elapsed(r.arrivedAt,exit.at);
+    return orderDetail(r,minutes,minutes===null?"Actual service arrival unavailable":"Recorded service arrival to verified completion",exit.at);
+  });
+  const productionMetrics:PerformanceMetric[]=[];
+  for(const [key,label,origin] of [["inventory","Inventory recon","INVENTORY_RECON"],["customer","Customer repair","CUSTOMER_REPAIR"]] as const){
+    const current=byOrigin(completed,origin),previous=byOrigin(prior,origin);
+    productionMetrics.push(baseline(metric(key+"-throughput",label+" exits","COUNT",exitDetails(current),"Verified shop exit by repair-order type within period.","count"),metric("prior-"+key,"Prior exits","COUNT",exitDetails(previous),"","count")));
+    const measure=origin==="CUSTOMER_REPAIR"?current.filter(({exit})=>exit.customerHandover):current;
+    const priorMeasure=origin==="CUSTOMER_REPAIR"?previous.filter(({exit})=>exit.customerHandover):previous;
+    productionMetrics.push(baseline(metric(key+"-elapsed",origin==="INVENTORY_RECON"?"Days in recon (RO level)":"Customer repair turnaround","MINUTES",arrivalDuration(measure),"Median actual service arrival to "+(origin==="CUSTOMER_REPAIR"?"verified customer handover":"verified shop exit")+"; elapsed calendar time, distinct ROs."),metric("prior-"+key,"Prior elapsed","MINUTES",arrivalDuration(priorMeasure),"")));
+  }
+  const byVehicle=new Map<string,PerformanceOrder>();
+  for(const r of open)if(r.vehicleId&&!byVehicle.has(r.vehicleId))byVehicle.set(r.vehicleId,r);
+  productionMetrics.push(metric("open-vehicles","Distinct open vehicles","COUNT",[...byVehicle].map(([id,r])=>orderDetail(r,1,"One representative open RO; canonical vehicle ID deduplicated",now,id)),"Unique canonical vehicle IDs represented in current open ROs. Missing vehicle IDs excluded.","count"));
+  const stageBottlenecks=STAGE_BUCKETS.map(([key,label,min,max])=>{
+    const list=open.filter(r=>!reopened(r)&&r.lifecycle&&stages.has(r.lifecycle.stage)&&stages.get(r.lifecycle.stage)!>=min&&stages.get(r.lifecycle.stage)!<=max);
+    return metric("open-stage-"+key,label,"COUNT",list.map(r=>orderDetail(r,1,"Current canonical stage",now)),"Currently open repair orders in this canonical stage group.","count");
+  });
+  stageBottlenecks.push(metric("open-stage-unrecorded","Stage not verified","COUNT",open.filter(r=>reopened(r)||!r.lifecycle||!stages.has(r.lifecycle.stage)).map(r=>orderDetail(r,1,"Canonical stage unavailable",now)),"Open ROs without a current canonical stage.","count"));
+  const currentTarget=(r:PerformanceOrder)=>reopened(r)?r.targetAt:r.lifecycle?.targetAt??r.targetAt;
+  const stageLate=open.filter(r=>valid(currentTarget(r))&&currentTarget(r)!<now);
+  const lateMetric=metric("stage-target-overdue","Internal target overdue","COUNT",stageLate.map(r=>orderDetail(r,1,"Recorded internal repair target passed",currentTarget(r)!)),"Current open ROs with an overdue internal target; not customer promise.","count");
+  const currentPromise=(r:PerformanceOrder)=>r.customerPromiseHistory?r.customerPromiseHistory.state==="UNAVAILABLE"?null:parse(r.customerPromiseHistory.currentPromiseAt):null;
+  const latePromises=open.filter(r=>r.origin==="CUSTOMER_REPAIR"&&valid(currentPromise(r))&&currentPromise(r)!<now);
+  const promiseMetric=metric("promise-overdue","Customer promise overdue","COUNT",latePromises.map(r=>orderDetail(r,1,"Verified current customer commitment passed",currentPromise(r))),"Current open customer ROs with a verified current commitment past due; unavailable commitment histories excluded.","count");
+  productionMetrics.push(lateMetric,promiseMetric);
+  const eligibleReadiness=distinctUnits.filter(u=>!u.closedAt&&valid(u.acquiredAt)&&u.acquiredAt<=now&&!!u.lifecycleStage&&!["RESERVED_DEAL_PENDING","SOLD","DELIVERED","WHOLESALED_OR_OTHER_DISPOSITION"].includes(u.lifecycleStage));
+  const readiness=metric("frontline-readiness","Verified frontline readiness","RATE",eligibleReadiness.map(u=>{const evidence=currentFrontline(u,now);return inventoryDetail(u,evidence.value,evidence.note,now);}),"Verified ready open retail inventory cycles / all open retail inventory cycles, excluding reserved and disposition stages. Unknown verification remains in denominator; 90% is the TMS operational target.","known-population-rate");
+  const costCohort=distinctUnits.filter(u=>u.costEntries!==undefined&&inPeriod(u.acquiredAt,from,to));
+  const inventoryMetrics=[readiness,...([["incurred","INCURRED"],["estimated","ESTIMATED"]] as const).map(([key,status])=>metric("recon-"+key+"-cost",status==="INCURRED"?"Recorded incurred recon cost / unit":"Recorded recon estimates / unit","USD_CENTS",costCohort.map(u=>{const cost=currentReconCost(u,status,now);return inventoryDetail(u,cost.value,cost.note,u.acquiredAt);}),"Mean "+(status==="INCURRED"?"incurred":"estimated")+" USD recon ledger amount among inventory cycles acquired in the selected period with qualifying evidence; current records as of now, not a historical snapshot. Missing ledger is unavailable, never zero. Estimates and incurred amounts are separate.","mean"))];
   const aging=RECON_AGE_BANDS.map(([key,label])=>metric(`age-${key}`,label,"COUNT",open.filter(r=>reconAgeBand(r.openedAt,now)===key).map(r=>orderDetail(r,1,`Open since ${valid(r.openedAt)?r.openedAt.toISOString().slice(0,10):"unknown"}`,now)),"Current Chicago calendar-date age.","count"));
   const t2l=t2lDetails(distinctUnits,from,to,now),prevT2l=t2lDetails(distinctUnits,baselineFrom,from,now);
   const t2lMetrics=PERFORMANCE_TRACKS.flatMap(([track,label])=>{
@@ -201,6 +264,7 @@ export function projectReconPerformance(orders:PerformanceOrder[],units:Performa
     metric("approval-response","Approval response","MINUTES",completed.map(({r,exit})=>{const v=recordedApprovalMinutes(r,exit.at);return orderDetail(r,v,v===null?"Presentation/decision history incomplete":"Presented to first recorded decision (union of revisions)",exit.at);}),"Median recorded response interval; not proof of idle time."),
     metric("parts-wait","Parts wait","MINUTES",completedClock.map(({r,exit,history})=>orderDetail(r,history?.clocks.partsWaitMinutes??null,history?.clocks.partsWaitMinutes==null?"Parts-wait history incomplete":"Typed canonical parts-wait intervals",exit.at)),"Median elapsed typed parts-wait; generic blocked states excluded."),
     metric("vendor-wait","Vendor custody","MINUTES",completed.map(({r,exit})=>{const v=recordedVendorMinutes(r,exit.at);return orderDetail(r,v,v===null?"Vendor return evidence unavailable":"Recorded sent-to-return interval (union)",exit.at);}),"Median documented vendor interval; not proof of idle time."),
+    metric("combined-delay","Waiting / paused time","MINUTES",completedClock.map(({r,exit,history})=>orderDetail(r,history?.clocks.combinedDelayMinutes??null,history?.clocks.combinedDelayMinutes==null?"Delay history incomplete":"Canonical union of wait and paused intervals",exit.at)),"Median recorded combined delay, including unclassified waiting and paused time. Same elapsed timeline as active operational time."),
     metric("active-time","Active operational time","MINUTES",completedClock.map(({r,exit,history})=>orderDetail(r,history?.clocks.activeOperationalMinutes??null,history?.clocks.activeOperationalMinutes==null?"Activity history incomplete":"Canonical active/rework intervals",exit.at)),"Median elapsed active operational state; not clocked technician labor."),
   ];
   const qcDetails:PerformanceDetail[]=[],reworkDetails:PerformanceDetail[]=[],laborDetails:PerformanceDetail[]=[],efficiencyDetails:PerformanceDetail[]=[],comebacks:PerformanceDetail[]=[];
@@ -251,8 +315,18 @@ export function projectReconPerformance(orders:PerformanceOrder[],units:Performa
   });
   const revisedPromise=baseline(metric("on-time-revised","On-time vs revised promise","RATE",revisedPromiseDetails(completed),"Verified handover against latest customer commitment revision recorded before handover; excludes absent revision evidence. Intake measure is unchanged.","rate"),metric("prior-revised","Prior revised promise","RATE",revisedPromiseDetails(prior),"","rate"));
   const quality=[metric("first-pass","First-pass QC","RATE",qcDetails,"Passed first inspections / known first inspections (jobs).","rate"),metric("rework","QC failures","COUNT",reworkDetails,"Distinct jobs with a recorded failed QC inspection in the period.","count"),metric("comebacks","Reported comebacks","COUNT",comebacks,"Distinct linked comeback cases reported in the period; not an inferred recurrence rate.","count"),metric("on-time","On-time vs recorded intake promise","RATE",customerDetails,"Verified customer handover compared with the immutable intake promise. Internal scheduling targets are not customer commitments. Missing intake promise excluded.","rate"),originalPromise,revisedPromise,metric("labor","Recorded technician labor","MINUTES",laborDetails,"Sum of verified finished clock minutes on QC-passed jobs; incomplete clocked jobs excluded.","sum"),metric("efficiency","Team labor efficiency","RATE",efficiencyDetails,"Recorded guide minutes / actual clock minutes for verified positive-clock completed jobs; not an individual score.","weighted")];
+  const vendorCohorts=new Map<string,{name:string;details:PerformanceDetail[]}>();
+  for(const r of distinctOrders)for(const v of r.vendors){
+    if(!v.vendorName||!inPeriod(v.returnedAt,from,to))continue;
+    const key=v.vendorId??hashEnterpriseCommand(v.vendorName).slice(0,20);
+    const bucket=vendorCohorts.get(key)??{name:v.vendorName,details:[]};
+    const validReturn=between(v.sentAt,r.openedAt,v.returnedAt)&&v.events.some(e=>e.toStatus==="RETURNED"&&+e.occurredAt===+v.returnedAt!);
+    bucket.details.push(orderDetail(r,validReturn?elapsed(v.sentAt,v.returnedAt):null,validReturn?"Recorded sent-to-return interval":"Vendor custody evidence incomplete",v.returnedAt,v.id));
+    vendorCohorts.set(key,bucket);
+  }
+  const vendorMetrics=[...vendorCohorts].sort((a,b)=>a[1].name.localeCompare(b[1].name)).map(([key,b])=>metric("vendor-duration-"+key,b.name,"MINUTES",b.details,"Median elapsed sent-to-return interval per outside-vendor assignment returned in selected period; verified return event required."));
   const columnMetrics=[checkInMetric,stageMetrics[2],stageMetrics[3],...milestoneMetrics,stageMetrics[4],stageMetrics[5]];
-  return {metrics,aging,t2lMetrics,stageMetrics:[...stageMetrics,...milestoneMetrics],columnMetrics,waitMetrics,quality,technicians,all:[...metrics,...aging,...t2lMetrics,...stageMetrics,checkInMetric,...milestoneMetrics,...waitMetrics,...quality,...technicians.flatMap(t=>[t.labor,t.efficiency])],priorMetrics};
+  return {metrics,productionMetrics,inventoryMetrics,stageBottlenecks,vendorMetrics,aging,t2lMetrics,stageMetrics:[...stageMetrics,...milestoneMetrics],columnMetrics,waitMetrics,quality,technicians,all:[...metrics,...productionMetrics,...inventoryMetrics,...stageBottlenecks,...vendorMetrics,...aging,...t2lMetrics,...stageMetrics,checkInMetric,...milestoneMetrics,...waitMetrics,...quality,...technicians.flatMap(t=>[t.labor,t.efficiency])],priorMetrics};
 }
 export const PERFORMANCE_MINUTE_MS=minute;
 export const PERFORMANCE_DAY_MS=day;

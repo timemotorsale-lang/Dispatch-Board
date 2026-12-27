@@ -132,7 +132,7 @@ test("M1 independent board with scoped canonical orders, TV redaction and mobile
   // M2 deliberately creates 105 higher-priority orders in this same schema.
   // Verify the full-board total above, then locate this unique fixture through
   // the same full-scope search staff use, rather than assuming page-one ranking.
-  const scopedPath = `/recon-board?${new URLSearchParams({ q: fixture.tag })}`;
+  const scopedPath = `/recon-board?${new URLSearchParams({ q: fixture.tag, view: "board" })}`;
   await page.goto(scopedPath);
   await expect(page.getByTestId("recon-total-count")).toHaveText(String(orders.length));
   const board = page.getByTestId("recon-board");

@@ -1,3 +1,4 @@
+import { reconVendorQcFail } from "@/server/shop-completion/domain";
 import { readCustomerPromiseHistories } from "@/server/repair-order/customer-promise";
 import type { Prisma } from "@prisma/client";
 import type { AuthenticatedUser } from "@/server/auth/store";
@@ -76,7 +77,7 @@ export async function getTmsReconBoard(actor: AuthenticatedUser | null, options:
       ownerUser:{select:{id:true,name:true}},
       customer:options.tv?false:{select:{organizationId:true,displayName:true}},
       location:{select:{name:true}},
-      vehicle:{select:{year:true,make:true,model:true,stockNumber:true,vin:true}},
+      vehicle:{select:{year:true,make:true,model:true,stockNumber:true,vin:true,color:true,custodyEvents:{where:{organizationId,occurredAt:{lte:now},...(options.tv?{id:{in:[]}}:{})},orderBy:[{occurredAt:"desc"},{createdAt:"desc"},{id:"desc"}],take:1,select:{locationId:true,custodianType:true,eventType:true,positionLabel:true,sourceReference:true,location:{select:{organizationId:true,name:true}}}}}},
       serviceVisit:{select:{arrivedAt:true,keysReceivedCount:true,promisedAt:true,locationId:true,customerId:true,origin:true,vehicleId:true,customer:{select:{organizationId:true}}}},
       inspectionVersions:{where:{organizationId},take:1,select:{id:true}},
       diagnosisVersions:{where:{organizationId},take:1,select:{id:true}},
@@ -85,7 +86,7 @@ export async function getTmsReconBoard(actor: AuthenticatedUser | null, options:
       deliveryReadinessEvaluations:{where:{organizationId},orderBy:{version:"desc"},take:1,select:{disposition:true,releaseAuthorizationId:true}},
       repairJobs:{where:{organizationId},select:{id:true,jobNumber:true,status:true,partsRequired:true,executionBlockerReason:true,partCustodyEvents:{where:{organizationId},select:{partId:true,type:true,quantity:true}},qcFailedAt:true,qcPassedAt:true,laborClocks:{where:{organizationId,startedAt:{not:null}},select:{state:true,accumulatedMinutes:true,technicianUserId:true,finishedAt:true}},partDemands:{where:{organizationId},select:partSelect},dispatches:{where:{organizationId,locationId:{in:locationIds},status:{in:["STAGED","ACTIVE"]}},select:{status:true,locationId:true,position:true,technicianUserId:true,technicianUser:{select:{name:true}}}}}},
       partDemands:{where:{organizationId,repairJobId:null},select:partSelect},
-      vendorWorks:{where:{organizationId},select:{id:true,workType:true,scope:true,status:true,approvalStatus:true}},
+      vendorWorks:{where:{organizationId},orderBy:{updatedAt:"desc"},select:{id:true,workType:true,scope:true,status:true,approvalStatus:true,vendorName:true,sentAt:true,returnedAt:true,expectedReturnAt:true,plannedOutsideVendor:true,plannedPartsRequired:true,currentLocation:true,events:{where:{organizationId,reason:reconVendorQcFail},take:1,select:{id:true}}}},
       inventoryUnit:{select:{organizationId:true,locationId:true,inventoryNumber:true,lifecycleStage:true,financialAcquiredAt:true,stateEvents:{where:{organizationId,locationId:{in:locationIds},toStage:"FRONTLINE_READY",occurredAt:{lte:now}},orderBy:{occurredAt:"asc"},take:1,select:{occurredAt:true}},titleReadiness:{where:{organizationId},orderBy:{version:"desc"},take:1,select:{status:true}},merchandisingPackage:{select:{organizationId:true,photoReferences:true}}}},
       closureEvents:{where:{organizationId},orderBy:{version:"desc"},take:1,select:{type:true,occurredAt:true,resultingStage:true,keysVerified:true}},
       shopReconLifecycle:{select:{id:true,scopeVersion:true,organizationId:true,locationId:true,version:true,stage:true,operatingState:true,stageStartedAt:true,targetAt:true,nextAction:true,zoneCode:true,blockerCodes:true,events:{where:{organizationId},orderBy:{sequence:"desc"},take:501,select:{sequence:true,eventType:true,fromStage:true,toStage:true,fromOperatingState:true,toOperatingState:true,occurredAt:true,payload:true}}}},
@@ -100,6 +101,7 @@ export async function getTmsReconBoard(actor: AuthenticatedUser | null, options:
   const overrides=new Map(overrideRows.map(row=>[row.subjectId,row]));
   const eligiblePromiseRows=rows.filter(r=>r.origin==="CUSTOMER_REPAIR"&&r.customerId&&r.customerId===r.serviceVisit.customerId&&r.locationId===r.serviceVisit.locationId&&r.serviceVisit.origin==="CUSTOMER_REPAIR"&&r.serviceVisit.vehicleId===r.vehicleId&&r.serviceVisit.customer?.organizationId===organizationId);
   const promiseHistories=await readCustomerPromiseHistories(prisma,organizationId,eligiblePromiseRows.map(r=>({id:r.id,locationId:r.locationId,serviceVisitId:r.serviceVisitId,customerId:r.customerId!,openedAt:r.openedAt,originalPromiseAt:r.serviceVisit.promisedAt})),now);
+  const allowed=(capability:VehicleCapability,locationId:string|null)=>!hasConstrainedReconGrant(grants,capability,locationId,now)&&evaluateVehicleCapability({actor:user,grants,locationId,capability,now}).allowed;
   const safeRows = rows.map(row => {
     const promise=promiseHistories.get(row.id);
     const customerPromise=row.origin==="CUSTOMER_REPAIR"?{state:promise?.state??"UNAVAILABLE" as const,version:promise?.version??0,currentPromiseAt:promise?.currentPromiseAt??null,originalPromiseAt:promise?.originalPromiseAt??null,canView:Boolean(promise)}:undefined;
@@ -117,7 +119,15 @@ export async function getTmsReconBoard(actor: AuthenticatedUser | null, options:
     const acks=lifecycle?requiredQcAcknowledgements({milestones:milestoneRows,scopeVersion:lifecycle.scopeVersion,scopes}):[];
     const milestones=lifecycle?kinds.flatMap(kind=>{const m=milestoneRows.find(item=>item.kind===kind);if(!m)return scopes[kind].requiredScope===true?[{kind,status:"REQUIRED" as const,version:0,scopeChanged:false}]:[];return [{kind,status:m.status,version:m.version,scopeChanged:acks.some(a=>a.kind===kind)&&!( ["REQUIRED","IN_PROGRESS","BLOCKED","REOPENED"].includes(m.status))||m.scopeVersion!==lifecycle.scopeVersion}];}):[];
     const override=overrides.get(row.id);const priorityOverride=override?.locationId===row.locationId?readPriorityOverride(override.resultSnapshot,override.resultingVersion??0):undefined;
-    return {...row,customerPromise,trackOverlay,milestones,priorityOverride,estimateVersions:estimates,
+    // Query the latest custody event, not the latest *visible* event. If it
+    // belongs to an inaccessible store, redact rather than reporting stale custody.
+    const custody=row.vehicle.custodyEvents?.[0];
+    const exactVendorCustody=!custody?.locationId&&custody?.custodianType==="VENDOR"&&["TRANSPORT_DELIVERY","CORRECTION"].includes(custody.eventType)&&row.vendorWorks.some(work=>work.id===custody.sourceReference&&work.sentAt&&work.sentAt<=now&&!work.returnedAt);
+    const canViewCustody=Boolean(custody?.locationId&&locationIds.includes(custody.locationId)&&custody.location?.organizationId===organizationId&&allowed("VEHICLE_OPERATIONS_VIEW",custody.locationId)||exactVendorCustody&&allowed("VEHICLE_OPERATIONS_VIEW",row.locationId));
+    const actualLocation=!options.tv&&canViewCustody&&custody
+      ? custody.positionLabel?.trim() || (["CUSTOMER","TRANSPORT"].includes(custody.custodianType)||["CHECK_OUT","CUSTOMER_DELIVERY","TRANSPORT_PICKUP"].includes(custody.eventType)?null:custody.location?.name??null)
+      : null;
+    return {...row,customerPromise,trackOverlay,milestones,priorityOverride,estimateVersions:estimates,actualLocation,
       customerName:!options.tv&&row.customer?.organizationId===organizationId ? row.customer.displayName:null,
       inventoryNumber:inventory?.inventoryNumber??null,
       inventoryUnit: inventory ? {...inventory,merchandisingPackage:inventory.merchandisingPackage?.organizationId===organizationId ? inventory.merchandisingPackage:null}:null,
@@ -127,7 +137,7 @@ export async function getTmsReconBoard(actor: AuthenticatedUser | null, options:
   });
   const query=options.tv?{}:normalizeReconBoardQuery(options);
     const flags=options.tv?[]:await createEnterpriseCommandRepository().listFeatureFlags(organizationId);
-  const allowed=(capability:VehicleCapability,locationId:string|null)=>!hasConstrainedReconGrant(grants,capability,locationId,now)&&evaluateVehicleCapability({actor:user,grants,locationId,capability,now}).allowed;
+
   const rollout=(locationId:string)=>evaluateVehicleOperationsFeature(flags,"SHOP_OPERATIONS",user.id,locationId).executable;
   return projectReconBoard(safeRows,now,{
     page:options.page,pageSize:options.pageSize,tv:options.tv,query,actorId:user.id,settingsByLocation,
@@ -142,6 +152,7 @@ export async function getTmsReconBoard(actor: AuthenticatedUser | null, options:
     canViewParts:row=>allowed("REPAIR_ORDER_VIEW",null)&&[null,row.locationId].every(id=>allowed("PARTS_VIEW",id)),
     // The existing Vehicle 360 workspace loads org-wide service history, so don't
     // offer it directly to someone whose board access is location restricted.
+    canViewIdentity:row=>allowed("VEHICLE_OPERATIONS_VIEW",row.locationId),
     canViewVehicle:row=>hasFullRepairScope&&allowed("VEHICLE_OPERATIONS_VIEW",null)&&allowed("VEHICLE_OPERATIONS_VIEW",row.locationId),
     canComplete:(row,stage)=>{
       const capability=row.origin==="INVENTORY_RECON"?inventoryShopStageCapability(stage)??"REPAIR_ORDER_MANAGE":"REPAIR_ORDER_MANAGE";

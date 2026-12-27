@@ -155,3 +155,56 @@ describe("M5 historical cohort reconciliation",()=>{
     expect(report.stageMetrics.slice(0,6).reduce((sum,m)=>sum+(m.value??0),0)).toBe(600);
   });
 });
+
+describe("Enterprise recon production intelligence",()=>{
+  const closed=(id:string,origin:string,arrivedAt:Date|null):PerformanceOrder=>row({id,origin,vehicleId:"v-"+id,closedAt:exit,stage:"CLOSED",operatingState:"CLOSED",closure:{type:"CLOSED",resultingStage:"CLOSED",keysVerified:true,occurredAt:exit},arrivedAt});
+  it("separates inventory and customer turnaround, and counts unique open vehicles rather than ROs",()=>{
+    const inventory=closed("inventory","INVENTORY_RECON",d("2026-12-02")),customer=closed("customer","CUSTOMER_REPAIR",open),missing=closed("missing","INVENTORY_RECON",null);
+    const report=projectReconPerformance([inventory,customer,missing,row({id:"open1",vehicleId:"same"}),row({id:"open2",vehicleId:"same"})],[],from,to,now);
+    expect(metric(report,"inventory-throughput").value).toBe(2);
+    expect(metric(report,"inventory-elapsed")).toMatchObject({value:1440,eligible:2,verified:1});
+    expect(metric(report,"customer-throughput").value).toBe(1);
+    expect(metric(report,"customer-elapsed")).toMatchObject({value:2880,eligible:1,verified:1});
+    expect(metric(report,"open").value).toBe(2);
+    expect(metric(report,"open-vehicles").value).toBe(1);
+  });
+  it("uses distinct current stage and customer promise deadlines, without claiming missing histories are verified",()=>{
+    const history={state:"ORIGINAL" as const,version:0,originalPromiseAt:exit.toISOString(),currentPromiseAt:exit.toISOString(),revisions:[]};
+    const targetMiss=row({id:"target",origin:"INVENTORY_RECON",targetAt:exit});
+    const promiseMiss=row({id:"promise",targetAt:d("2026-12-30"),customerPromiseHistory:history});
+    const noHistory=row({id:"unknown",targetAt:d("2026-12-30")});
+    const report=projectReconPerformance([targetMiss,promiseMiss,noHistory],[],from,to,now);
+    expect(metric(report,"stage-target-overdue").details.map(d=>d.targetId)).toEqual(["target"]);
+    expect(metric(report,"promise-overdue").details.map(d=>d.targetId)).toEqual(["promise"]);
+    expect(metric(report,"open-stage-unrecorded").value).toBe(3);
+  });
+  it("keeps unknown readiness in the eligible denominator and excludes reserved and closed cycles",()=>{
+    const ready=unit({lifecycleStage:"FRONTLINE_READY",operatingState:"ACTIVE",workflowStage:"POST_RELEASE_VERIFICATION",workflowState:"COMPLETED"});
+    const unknown=unit({...ready,id:"unknown",events:[]});
+    const blocked=unit({...ready,id:"blocked",operatingState:"BLOCKED"});
+    const reserved=unit({...ready,id:"reserved",lifecycleStage:"RESERVED_DEAL_PENDING"});
+    const closed=unit({...ready,id:"closed",closedAt:d("2026-12-05")});
+    const report=projectReconPerformance([], [ready,ready,unknown,blocked,reserved,closed],from,to,now);
+    const result=metric(report,"frontline-readiness");
+    expect(result).toMatchObject({value:100/3,eligible:3,verified:2,numerator:1,denominator:3});
+    expect(result.details.map(d=>[d.targetId,d.value])).toEqual([["unit1",1],["unknown",null],["blocked",0]]);
+    const suspended=unit({...ready,id:"suspended",workflowStage:"HOLD",workflowState:"SUSPENDED",events:[...ready.events,{version:3,commandType:"SUSPEND",toStage:"HOLD",toState:"SUSPENDED",occurredAt:d("2026-12-04"),snapshot:{}}]});
+    expect(metric(projectReconPerformance([], [suspended],from,to,now),"frontline-readiness").value).toBe(0);
+  });
+  it("keeps recorded incurred cost and estimate ledgers separate and never treats missing, conflicting or unauthorized data as zero",()=>{
+    const cost={id:"cost1",status:"INCURRED",currency:"USD",amountCents:25000,observedAt:exit,incurredAt:exit,recoveredAt:null,reference:"invoice 1"};
+    const good=unit({costEntries:[cost,{...cost,id:"cost2",status:"ESTIMATED",amountCents:90000,incurredAt:null,reference:"estimate 1"},{...cost,id:"void",status:"VOID",amountCents:50000}]});
+    const missing=unit({id:"missing",costEntries:[]}),restricted=unit({id:"restricted"});
+    const invalid=unit({id:"invalid",costEntries:[cost,{...cost,id:"duplicate"}]});
+    const report=projectReconPerformance([], [good,missing,restricted,invalid],from,to,now);
+    expect(metric(report,"recon-incurred-cost")).toMatchObject({value:25000,unit:"USD_CENTS",eligible:3,verified:1});
+    expect(metric(report,"recon-estimated-cost")).toMatchObject({value:90000,eligible:3,verified:1});
+    expect(metric(report,"recon-incurred-cost").details.map(d=>d.value)).toEqual([25000,null,null]);
+  });
+  it("drills into vendor turnaround only when return evidence verifies custody",()=>{
+    const assignment={vendorId:"v",vendorName:"Vendor",sentAt:open,returnedAt:exit,status:"RETURNED",events:[{toStatus:"RETURNED",occurredAt:exit}]};
+    const report=projectReconPerformance([row({vendors:[{...assignment,id:"good"},{...assignment,id:"unknown",events:[]} ]})],[],from,to,now);
+    expect(metric(report,"vendor-duration-v")).toMatchObject({value:2880,eligible:2,verified:1});
+    expect(metric(report,"vendor-duration-v").details.map(d=>d.value)).toEqual([2880,null]);
+  });
+});

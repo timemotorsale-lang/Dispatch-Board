@@ -55,6 +55,21 @@ describe("TMS Recon read access",()=>{
     const board=await getTmsReconBoard(actor);
     expect(board.cards[0]).toMatchObject({stage:"SAFETY_MOBILITY_TRIAGE",nextAction:"Local next action",photoStatus:null,blockers:[]});
   });
+  it("exposes full VIN only with vehicle identity access and never substitutes stale custody for an inaccessible latest event",async()=>{
+    listCapabilityGrants.mockResolvedValue([grant("two","DENY")]);
+    const date=new Date(), organizationId=INITIAL_ORGANIZATION.id;
+    const base={id:"order",vehicleId:"vehicle",repairOrderNumber:"RO-1",origin:"INVENTORY_RECON",stage:"INTAKE",operatingState:"ACTIVE",stateReason:null,stageStartedAt:date,openedAt:date,closedAt:null,targetAt:date,nextAction:"Review",locationId:"one",ownerUser:{name:"Employee",id:"employee"},location:{name:"Local store"},serviceVisit:{arrivedAt:null,keysReceivedCount:0,promisedAt:null},inspectionVersions:[],diagnosisVersions:[],estimateVersions:[],releaseAuthorization:null,deliveryReadinessEvaluations:[],repairJobs:[],partDemands:[],inventoryUnit:null,closureEvents:[],shopReconLifecycle:null};
+    const vehicle={year:2020,make:"Honda",model:"Pilot",color:"Blue",vin:"5FNYF6H59KB012345",stockNumber:"100"};
+    orders.mockResolvedValue([{...base,vehicle:{...vehicle,custodyEvents:[{locationId:"two",location:{organizationId,name:"Other"},custodianType:"SHOP_USER",eventType:"CHECK_IN",positionLabel:"Hidden other store"}]},vendorWorks:[]}]);
+    const visible=await getTmsReconBoard(actor);
+    expect(visible.cards[0]).toMatchObject({vin:vehicle.vin,actualLocation:null,color:"Blue"});
+    expect(JSON.stringify(visible)).not.toContain("Hidden other store");
+    orders.mockResolvedValue([{...base,vehicle:{...vehicle,custodyEvents:[{locationId:null,custodianType:"VENDOR",eventType:"TRANSPORT_DELIVERY",positionLabel:"Confirmed vendor",sourceReference:"work"}]},vendorWorks:[{id:"work",status:"ESTIMATE_NEEDED",sentAt:date,returnedAt:null,vendorName:"Confirmed vendor"}]}]);
+    expect((await getTmsReconBoard(actor)).cards[0]).toMatchObject({actualLocation:"Confirmed vendor",plannedDestination:null});
+    const restricted={...grant("one","DENY"),capability:"VEHICLE_OPERATIONS_VIEW" as const};
+    listCapabilityGrants.mockResolvedValue([grant("two","DENY"),restricted]);
+    expect((await getTmsReconBoard(actor)).cards[0]).toMatchObject({vin:null,actualLocation:null});
+  });
   it("enforces estimate amount and resource-owner constraints on billing-view grants",()=>{
     const billing:VehicleCapabilityGrantRecord={...grant("one","ALLOW"),capability:"SERVICE_BILLING_VIEW",constraints:{maxAmountCents:10000,ownResourcesOnly:true}};
     const small={locationId:"one",ownerUser:{id:"employee",name:"Employee"},estimateVersions:[{status:"PRESENTED",totalCents:9000,authorizations:[]}]};

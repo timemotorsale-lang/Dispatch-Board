@@ -12,8 +12,10 @@ test("Recon analytics, dispatcher and internal alert views render desktop and mo
   await page.setViewportSize({width:1440,height:900});
   await page.goto("/recon-board");
   await expect(page.getByRole("link",{name:"Performance",exact:true})).toBeVisible();
-  await page.getByText("Staffing & dispatcher",{exact:true}).click();
-  await expect(page.getByText("Job fit:",{exact:false}).first()).toBeVisible();
+  await page.getByRole("link",{name:"Shop Dispatch",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Shop Dispatch",exact:true})).toBeVisible();
+  await expect(page.getByRole("region",{name:"Staffing and dispatcher"})).toBeVisible();
+  await expect(page.getByRole("region",{name:"Shop job list"})).toBeVisible();
   await page.screenshot({path:test.info().outputPath("board-staffing.png"),fullPage:false});
   await page.getByRole("link",{name:"Performance",exact:true}).click();
   await expect(page.getByRole("heading",{name:"Recon performance"})).toBeVisible({timeout:30000});
@@ -39,6 +41,7 @@ test("Recon analytics, dispatcher and internal alert views render desktop and mo
   await expect(page.locator("#performance-drilldown tbody tr").first()).toBeVisible();
   await page.getByRole("link",{name:"Back to TMS Recon"}).click();
   if(process.env.TMS_RECON_INTERNAL_ALERTS==="LIVE"){
+    await page.locator("summary").filter({hasText:/^More$/}).click();
     await page.getByRole("link",{name:"Alerts",exact:true}).click({timeout:30000});
     await expect(page.getByRole("heading",{name:"Internal alerts"})).toBeVisible({timeout:30000});
     await page.getByRole("link",{name:"Include acknowledged"}).click();

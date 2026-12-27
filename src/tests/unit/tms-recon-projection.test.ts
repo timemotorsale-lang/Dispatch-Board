@@ -1,7 +1,7 @@
 import { CARD_TONES, cardPresentation } from "@/features/tms-recon/card-presentation";
 import { describe, expect, it } from "vitest";
 import { SHOP_RECON_STAGES } from "@/server/shop-recon/foundation";
-import { columnForStage, normalizeReconBoardQuery, projectReconBoard, staffedMinutes, reconAgeBand, type ReconSource } from "@/server/tms-recon/projection";
+import { columnForStage, normalizeReconBoardQuery, projectReconBoard, staffedMinutes, reconAgeBand, RECON_WORK_QUEUES, type ReconSource } from "@/server/tms-recon/projection";
 const now = new Date("2026-12-23T20:00:00Z");
 const start = new Date("2026-12-22T17:00:00Z");
 function row(id="one",patch:Partial<ReconSource>={}):ReconSource {
@@ -277,4 +277,83 @@ it("projects exact active own-job shortcuts, not other users, staged jobs, close
  expect(projectReconBoard([source],now,{...opts,tv:true}).cards[0].myWorkJobs).toBeUndefined();
  const running=row("running",{repairJobs:[{...job,status:"IN_PROGRESS",laborClocks:[{state:"RUNNING",technicianUserId:"staff",accumulatedMinutes:10}]}]});
  expect(projectReconBoard([running],now,opts).cards[0].myWorkJobs?.[0].actions).toEqual(["FINISH","PROGRESS","FINDING"]);
+});
+describe("Enterprise Recon work queues and next action",()=>{
+  const job=(status:string)=>({status,qcFailedAt:null,qcPassedAt:null,partDemands:[],dispatches:[]});
+  it("uses a union of evidenced exceptions, exact scope and complete counts before pagination",()=>{
+    const past=new Date(+now-60_000);
+    const dueToday=new Date(+now+60_000);
+    const sources=[
+      row("both",{origin:"CUSTOMER_REPAIR",targetAt:past,serviceVisit:{arrivedAt:start,keysReceivedCount:1,promisedAt:past},shopReconLifecycle:lifecycle("SAFETY_MOBILITY_TRIAGE",{targetAt:past,blockerCodes:["BLK-SAFE-VEHICLE_HAZARD"]})}),
+      row("due",{origin:"CUSTOMER_REPAIR",serviceVisit:{arrivedAt:start,keysReceivedCount:1,promisedAt:dueToday}}),
+      row("assign",{repairJobs:[job("READY_FOR_REPAIR")]}),
+      row("qc",{repairJobs:[job("READY_FOR_QC")]}),
+      row("parts",{repairJobs:[{...job("WAITING_PARTS"),partDemands:[{quantityRequired:1,quantityReserved:0,status:"OPEN"}]}]}),
+      row("vendor-delay",{vendorWorks:[{status:"AT_VENDOR",expectedReturnAt:past,sentAt:start}]}),
+      row("vendor-approval",{vendorWorks:[{status:"APPROVAL_NEEDED",sentAt:start}]}),
+      row("plain"),
+      row("other-owner",{ownerUser:{id:"other",name:"Other"},targetAt:past}),
+    ];
+    const scope={owner:"staff"};
+    const overview=projectReconBoard(sources,now,{pageSize:1,query:scope});
+    expect(overview.queueCounts).toMatchObject({"needs-attention":7,"ready-to-assign":1,"ready-for-qc":1,"stage-overdue":1,"promise-overdue":1,"promise-due-today":1,"safety-qc":1,"waiting-parts":1,"delayed-vendor":1,"approvals":1});
+    const selected=projectReconBoard(sources,now,{pageSize:1,query:{...scope,queue:"ready-to-assign"}});
+    expect(selected.cards.map(c=>c.id)).toEqual(["assign"]);
+    expect(selected.queueCounts).toEqual(overview.queueCounts);
+    for (const queue of RECON_WORK_QUEUES) {
+      const query={...scope,queue};
+      expect(normalizeReconBoardQuery(query)).toEqual(query);
+      expect(projectReconBoard(sources,now,{pageSize:1,query}).total).toBe(overview.queueCounts![queue]);
+    }
+    const attention=projectReconBoard(sources,now,{query:{...scope,queue:"needs-attention"}});
+    expect(attention.total).toBe(7);
+    expect(attention.cards.map(c=>c.id).sort()).toEqual(["assign","both","due","parts","qc","vendor-approval","vendor-delay"]);
+  });
+  it("keeps stage and customer promise deadlines separate and only promotes evidenced ready jobs",()=>{
+    const past=new Date(+now-60_000);
+    const sources=[
+      row("inventory",{serviceVisit:{arrivedAt:start,keysReceivedCount:1,promisedAt:past}}),
+      row("stage",{targetAt:past}),
+      row("customer",{origin:"CUSTOMER_REPAIR",serviceVisit:{arrivedAt:start,keysReceivedCount:1,promisedAt:past}}),
+      row("missing",{origin:"CUSTOMER_REPAIR",serviceVisit:{arrivedAt:start,keysReceivedCount:1,promisedAt:past},customerPromise:{state:"UNAVAILABLE",version:0,currentPromiseAt:null,originalPromiseAt:null,canView:false}}),
+      row("assigned",{repairJobs:[{...job("READY_FOR_REPAIR"),dispatches:[{status:"STAGED",technicianUserId:"tech"}]}]}),
+      row("failed",{repairJobs:[{...job("READY_FOR_QC"),qcFailedAt:start}]}),
+    ];
+    expect(projectReconBoard(sources,now,{query:{queue:"stage-overdue"}}).cards.map(c=>c.id)).toEqual(["stage"]);
+    expect(projectReconBoard(sources,now,{query:{queue:"promise-overdue"}}).cards.map(c=>c.id)).toEqual(["customer"]);
+    expect(projectReconBoard(sources,now,{query:{queue:"ready-to-assign"}}).total).toBe(0);
+    expect(projectReconBoard(sources,now,{query:{queue:"ready-for-qc"}}).total).toBe(0);
+    expect(projectReconBoard(sources,now,{query:{queue:"safety-qc"}}).cards.map(c=>c.id)).toEqual(["failed"]);
+  });
+  it("uses recorded planned vendor state and truthful custody and redacts TV and withheld identity",()=>{
+    const source=row("vendor",{vehicle:{year:2020,make:"Honda",model:"Pilot",vin:"5FNYF6H59KB012345",stockNumber:"STOCK-1",color:"Blue"},actualLocation:null,serviceVisit:{arrivedAt:null,keysReceivedCount:0,promisedAt:null},vendorWorks:[{status:"SCHEDULED",sentAt:null,vendorName:"Vendor A",expectedReturnAt:null}]});
+    const visible=projectReconBoard([source],now,{canViewIdentity:()=>true}).cards[0];
+    expect(visible).toMatchObject({vin:"5FNYF6H59KB012345",color:"Blue",actualLocation:null,plannedDestination:"Vendor A",bestNextAction:{label:"Arrange transport / record receipt",stage:null,reason:"Actual vendor receipt not recorded"}});
+    expect(projectReconBoard([source],now).cards[0].vin).toBeNull();
+    const received=row("received",{...source,id:"received",actualLocation:"Vendor A",vendorWorks:[{status:"ESTIMATE_NEEDED",sentAt:start,vendorName:"Vendor A"}]});
+    expect(projectReconBoard([received],now).cards[0]).toMatchObject({actualLocation:"Vendor A",plannedDestination:null,bestNextAction:{label:"Record vendor estimate and scope"}});
+    const failedVendor=row("failed-vendor",{vendorWorks:[{status:"QC_REQUIRED",sentAt:start,returnedAt:now,events:[{id:"recorded-fail"}]}]});
+    expect(projectReconBoard([failedVendor],now,{query:{queue:"safety-qc"}}).cards[0]).toMatchObject({qcStatus:"FAILED",readyForQc:false,bestNextAction:{label:"Review failed vendor QC"}});
+    expect(projectReconBoard([failedVendor],now,{query:{queue:"ready-for-qc"}}).total).toBe(0);
+    const tv=projectReconBoard([source],now,{tv:true,canViewIdentity:()=>true});
+    expect(tv.cards[0]).not.toHaveProperty("vin");
+    expect(tv.cards[0]).not.toHaveProperty("bestNextAction");
+    expect(tv.cards[0]).not.toHaveProperty("plannedDestination");
+    expect(tv).not.toHaveProperty("queueCounts");
+    expect(JSON.stringify(tv)).not.toContain("Vendor A");
+  });
+  it("uses role-gated links; never asks for authorization before an estimate or promotes failed QC",()=>{
+    const missing=row("missing",{shopReconLifecycle:lifecycle("AUTHORIZATION")});
+    const permit=projectReconBoard([missing],now,{canComplete:()=>true}).cards[0];
+    expect(permit.bestNextAction).toEqual({label:"Prepare estimate",stage:"FINDINGS_REPAIR_PLAN",reason:"Estimate not recorded",resolver:"Shop operations"});
+    expect(projectReconBoard([missing],now,{canComplete:()=>false}).cards[0].bestNextAction).toEqual({label:"Open RO",stage:null,reason:"Estimate not recorded",resolver:"Shop operations"});
+    const failed=row("failed",{repairJobs:[{...job("READY_FOR_QC"),qcFailedAt:start}]});
+    expect(projectReconBoard([failed],now,{canComplete:()=>true}).cards[0].bestNextAction?.label).toBe("Review failed QC");
+  });
+  it("sorts full filtered sets before pagination and keeps unrecorded stage ages last",()=>{
+    const sources=[row("z",{vehicle:{year:2020,make:"Z",model:"A",stockNumber:"Z",vin:null}}),row("a",{vehicle:{year:2020,make:"A",model:"A",stockNumber:"A",vin:null},shopReconLifecycle:lifecycle("DIAGNOSIS")})];
+    expect(projectReconBoard(sources,now,{query:{sort:"vehicle"},pageSize:1}).cards[0].id).toBe("a");
+    expect(projectReconBoard(sources,now,{query:{sort:"stage-age"},pageSize:1}).cards[0].id).toBe("a");
+    expect(normalizeReconBoardQuery({sort:"unsupported"})).toEqual({});
+  });
 });

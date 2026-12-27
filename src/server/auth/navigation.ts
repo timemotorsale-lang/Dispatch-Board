@@ -373,7 +373,7 @@ export function isRoutePermittedForUser(user: AuthenticatedUser, route: string, 
   if (!safe) return false;
   const pathname = normalizedPath(safe);
   // Only the server-verified optional grant can allow these routes; pages enforce their own permissions.
-  if (isTmsReconBoardPath(pathname)) return tmsReconNavigation && ["/recon-board","/recon-board/search","/recon-board/tv","/recon-board/settings","/recon-board/performance","/recon-board/alerts","/recon-board/communications"].includes(pathname);
+  if (isTmsReconBoardPath(pathname)) return tmsReconNavigation && ["/recon-board","/recon-board/search","/recon-board/tv","/recon-board/settings","/recon-board/performance","/recon-board/alerts","/recon-board/communications","/recon-board/dispatch","/recon-board/vendors"].includes(pathname);
   if (hasRoutePrefix(pathname, "/documents")) {
     return canOpenDocumentLibrary(user);
   }
