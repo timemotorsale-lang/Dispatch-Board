@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { prisma } from "@/server/db/client";
 import { INITIAL_MINNEAPOLIS_LOCATION as location } from "@/server/appointments/location-foundation";
 import { prepareIsolatedRepairWorkday } from "./helpers/synthetic-workday";
@@ -124,6 +124,37 @@ function boardPath(params: Record<string, string>) {
   return `/recon-board?${new URLSearchParams(params)}`;
 }
 function cardFor(page: Page, id: string) { return page.getByTestId(`recon-card-${id}`); }
+// Native mouse drag with both ends positioned before pressing the button. A tall
+// board cell can otherwise scroll the source out of view during dragTo's implicit
+// target scrolling. Verify the actual drag session and highlight before dropping.
+async function dragCardToCell(page: Page, card: Locator, cell: Locator, eligibility: "eligible" | "unavailable") {
+  await card.evaluate(element => element.scrollIntoView({ block: "center", inline: "nearest" }));
+  const grip = card.getByLabel("Drag to next step", { exact: true });
+  await expect(grip).toBeVisible();
+  const target = cell.locator(":scope > div").first(); // Column label, not the center of a potentially tall column.
+  await target.hover();
+  await grip.hover();
+  const from = await grip.boundingBox();
+  const to = await target.boundingBox();
+  if (!from || !to) throw new Error("Drag grip or destination is not visible");
+  const start = { x: from.x + from.width / 2, y: from.y + from.height / 2 };
+  const end = { x: to.x + to.width / 2, y: to.y + to.height / 2 };
+  const viewport = page.viewportSize()!;
+  expect([start, end].every(p => p.x > 0 && p.x < viewport.width && p.y > 0 && p.y < viewport.height)).toBe(true);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  try {
+    await page.mouse.move(start.x - 18, start.y, { steps: 5 });
+    await expect(card).toHaveAttribute("data-dragging", "true");
+    await expect(cell).toHaveAttribute("data-drop-target", eligibility);
+    await page.mouse.move(end.x, end.y, { steps: 12 });
+    // Chromium needs a subsequent move over the destination to deliver dragover.
+    await page.mouse.move(end.x + 1, end.y);
+    await expect(cell).toHaveAttribute("data-drop-hover", "true");
+  } finally {
+    await page.mouse.up();
+  }
+}
 
 test("M2 full-scope search, role-safe filters and Classic round trip", async ({ page }, testInfo) => {
   test.skip(mode !== "LIVE", "Requires independent LIVE launch.");
@@ -218,7 +249,7 @@ test("M2 drag, keyboard alternative, persistence and four appearance/viewport ch
     expect(initial.stage).toBe("DIAGNOSIS");
     await expect(active).toContainText("Diagnosis");
     const forbiddenDrop = mobile.locator('[aria-label^="Customer Repair"][aria-label$="Done"]');
-    await active.dragTo(forbiddenDrop,{sourcePosition:{x:12,y:12}});
+    await dragCardToCell(mobile, active, forbiddenDrop, "unavailable");
     const refusal = mobile.getByTestId("recon-board").getByRole("alert");
     await expect(refusal).toContainText("Move refused");
     await expect(refusal.getByRole("link", { name: "Open resolution" })).toBeVisible();
@@ -299,7 +330,7 @@ test("M2 drag, keyboard alternative, persistence and four appearance/viewport ch
     const destination = mobile.locator('[aria-label^="Customer Repair"][aria-label$="Approval"]');
     await expect(active).toHaveAttribute("draggable", "true");
     await mobile.evaluate(() => { const observer = new MutationObserver(() => { if (document.querySelector('[data-drop-target="eligible"]')) document.documentElement.dataset.reconHighlightObserved = "true"; }); observer.observe(document.body,{subtree:true,attributes:true,attributeFilter:["data-drop-target"]}); });
-    await active.dragTo(destination,{sourcePosition:{x:12,y:12}});
+    await dragCardToCell(mobile, active, destination, "eligible");
     await expect(mobile.locator("html")).toHaveAttribute("data-recon-highlight-observed","true");
     await expect(mobile.getByRole("form", { name: "Confirm repair stage transition" })).toBeVisible();
     await expect(active).toContainText("Diagnosis");

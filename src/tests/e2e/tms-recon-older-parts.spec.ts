@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { expect, test } from "@playwright/test";
+import { expect as playwrightExpect, test } from "@playwright/test";
 import { prisma } from "@/server/db/client";
 import { INITIAL_MINNEAPOLIS_LOCATION as location } from "@/server/appointments/location-foundation";
 import { prepareIsolatedRepairWorkday } from "./helpers/synthetic-workday";
+
+// Cold route compilation is independent of Playwright's action timeout.
+const expect = playwrightExpect.configure({ timeout: 30_000 });
 
 test.setTimeout(180_000);
 test.skip(process.env.TMS_RECON_TEST_MODE !== "LIVE", "Requires isolated LIVE Recon preview.");
@@ -35,6 +38,7 @@ test("older repair opens purchases from shared workbench and retains exact scope
   await page.goto(hub);
   await page.getByRole("link",{name:"Buy & receive",exact:true}).click();
   await expect(page).toHaveURL(url=>url.pathname==="/vehicles/service-close-parts"&&url.searchParams.get("repairOrderId")===order.id,{timeout:30000});
+  await expect(page.getByRole("region",{name:"Add or receive parts",exact:true})).toBeVisible();
   await expect(page.getByRole("heading",{name:"Open this repair from the shared workbench"})).toHaveCount(0,{timeout:10000});
   await expect(page.getByText(tag,{exact:false}).first()).toBeVisible();
   const scoped = `/api/service-close-parts?${new URLSearchParams({repairOrderId:order.id})}`;

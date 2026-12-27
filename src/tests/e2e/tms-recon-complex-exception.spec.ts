@@ -1,6 +1,10 @@
-import { expect, test } from "@playwright/test";
+import { expect as playwrightExpect, test } from "@playwright/test";
 import { runComplexReconScenario } from "../helpers/tms-recon-complex-scenario";
 import { prepareIsolatedRepairWorkday } from "./helpers/synthetic-workday";
+
+// Match the companion lifecycle journeys: page action timeouts do not govern
+// locator assertions during cold webpack route compilation.
+const expect = playwrightExpect.configure({ timeout: 30_000 });
 
 test.skip(process.env.TMS_RECON_TEST_MODE !== "LIVE", "Requires isolated TMS Recon LIVE preview.");
 test.setTimeout(540_000);
@@ -38,6 +42,7 @@ test("the same synthetic repair preserves partial and revised approval, parts cu
       const parts = async () => {
         await details();
         await card.getByRole("link", {name:"Parts Operations", exact:true}).click();
+        await expect(page).toHaveURL(url => url.pathname === "/vehicles/repair-workbench" && url.searchParams.get("repairOrderId") === repairOrderId && url.searchParams.get("tool") === "partsOperations");
         const navigation = page.getByLabel("Parts tasks", {exact:true});
         await expect(navigation).toBeVisible();
         expect(new URL(page.url()).searchParams.get("repairOrderId")).toBe(repairOrderId);
@@ -47,6 +52,7 @@ test("the same synthetic repair preserves partial and revised approval, parts cu
       };
       if (stage === "created") {
         await card.getByRole("link", {name:"Open in Classic", exact:true}).click();
+        await expect(page).toHaveURL(url => url.pathname === "/vehicles/repair-workbench" && url.searchParams.get("repairOrderId") === repairOrderId);
         await expect(page.getByRole("heading", {name:"Repair Workbench"})).toBeVisible();
         expect(new URL(page.url()).searchParams.get("repairOrderId")).toBe(repairOrderId);
         expect(new URL(page.url()).searchParams.get("returnTo")).toContain(tag);
@@ -63,7 +69,9 @@ test("the same synthetic repair preserves partial and revised approval, parts cu
         await expect(card.getByRole("link", {name:"Review approval v2", exact:true})).toBeVisible();
       } else if (stage === "returned-part") {
         const navigation = await parts();
-        await navigation.getByText("Use & return", {exact:true}).click();
+        await navigation.getByRole("link", {name:"Use & return", exact:true}).click();
+        await expect(page).toHaveURL(url => url.pathname === "/vehicles/service-close-parts" && url.searchParams.get("repairOrderId") === repairOrderId && url.searchParams.get("action") === "return");
+        await expect(page.getByRole("region", {name:"Use or return received parts", exact:true})).toBeVisible();
         await expect(page.getByText("Parts purchases unavailable", {exact:true})).toHaveCount(0);
         await expect(page.getByText("Use & return", {exact:true}).first()).toBeVisible();
         await page.screenshot({path:testInfo.outputPath("returned-part.png"), fullPage:true});
