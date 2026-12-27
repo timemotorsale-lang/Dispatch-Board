@@ -98,7 +98,7 @@ async function fixtures(managerId: string, mechanicId: string) {
     laborSubtotalCents: 931427, partsSubtotalCents: 0, feeSubtotalCents: 0, taxCents: 0, discountCents: 0, totalCents: 931427,
     taxBoundary: "Synthetic fixture", expiresAt: target, presentedAt: yesterday, presentationChannel: "INTERNAL", authorUserId: managerId,
   } });
-  return { approval, quality, denied, inventory, customerMarker, emailMarker, phoneMarker, nextActionMarker };
+  return { tag, approval, quality, denied, inventory, customerMarker, emailMarker, phoneMarker, nextActionMarker };
 }
 
 async function readEvidence(ids: string[]) {
@@ -128,6 +128,12 @@ test("M1 independent board with scoped canonical orders, TV redaction and mobile
   const before = await readEvidence(ids);
   await page.reload();
   await expect(page.getByTestId("recon-total-count")).toHaveText(String(baseline + orders.length));
+  // M2 deliberately creates 105 higher-priority orders in this same schema.
+  // Verify the full-board total above, then locate this unique fixture through
+  // the same full-scope search staff use, rather than assuming page-one ranking.
+  const scopedPath = `/recon-board?${new URLSearchParams({ q: fixture.tag })}`;
+  await page.goto(scopedPath);
+  await expect(page.getByTestId("recon-total-count")).toHaveText(String(orders.length));
   const board = page.getByTestId("recon-board");
   for (const column of ["Check-in", "Approval", "Repair", "Cosmetic", "Detail", "QC & Photos", "Done"]) {
     await expect(board.getByRole("heading", { name: column, exact: true })).toBeVisible();
@@ -158,20 +164,40 @@ test("M1 independent board with scoped canonical orders, TV redaction and mobile
   // The dedicated TV route must redact at the server, not merely hide fields with CSS.
   const tvHref = await page.getByRole("link", { name: "TV mode", exact: true }).getAttribute("href");
   expect(new URL(tvHref!, page.url()).pathname).toBe("/recon-board/tv");
-  const tvResponse = await page.goto(tvHref!);
-  expect(tvResponse?.ok()).toBe(true);
-  await expect(page.getByText(fixture.approval.repairOrderNumber, { exact: false })).toBeVisible();
-  const tvSource = await tvResponse!.text();
-  for (const privateValue of [fixture.customerMarker, fixture.emailMarker, fixture.phoneMarker,
-    fixture.nextActionMarker, "$9,314.27", "931427", manager.name]) {
-    expect(tvSource, `TV HTML leaked ${privateValue}`).not.toContain(privateValue);
-    await expect(page.locator("body")).not.toContainText(privateValue);
+  // TV intentionally shows unfiltered, paginated orders. Visit every real page
+  // and verify server redaction even on the page where our private fixture lands.
+  let tvNext: string | null = tvHref!;
+  let approvalOccurrences = 0;
+  const visited = new Set<string>();
+  while (tvNext) {
+    const url = new URL(tvNext, page.url());
+    expect(url.pathname).toBe("/recon-board/tv");
+    expect(visited.has(url.href), "TV pagination must advance").toBe(false);
+    visited.add(url.href);
+    const tvResponse = await page.goto(url.href);
+    expect(tvResponse?.ok()).toBe(true);
+    await expect(page.getByTestId("recon-board")).toBeVisible();
+    const tvSource = await tvResponse!.text();
+    for (const privateValue of [fixture.customerMarker, fixture.emailMarker, fixture.phoneMarker,
+      fixture.nextActionMarker, "$9,314.27", "931427", manager.name]) {
+      expect(tvSource, `TV HTML leaked ${privateValue}`).not.toContain(privateValue);
+      await expect(page.locator("body")).not.toContainText(privateValue);
+    }
+    await expect(page.getByRole("link", { name: "Open in Classic", exact: true })).toHaveCount(0);
+    const approval = page.getByTestId(`recon-card-${fixture.approval.id}`);
+    const count = await approval.count();
+    approvalOccurrences += count;
+    if (count) {
+      await expect(approval).toContainText(fixture.approval.repairOrderNumber);
+      await page.screenshot({ path: testInfo.outputPath("recon-tv.png"), fullPage: true });
+    }
+    const next = page.getByTestId("recon-board").getByRole("link", { name: "Next", exact: true });
+    tvNext = await next.count() ? await next.getAttribute("href") : null;
   }
-  await expect(page.getByRole("link", { name: "Open in Classic", exact: true })).toHaveCount(0);
-  await page.screenshot({ path: testInfo.outputPath("recon-tv.png"), fullPage: true });
-
+  expect(visited.size).toBe(Math.ceil((baseline + orders.length) / 100));
+  expect(approvalOccurrences).toBe(1);
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/recon-board");
+  await page.goto(scopedPath);
   await expect(board).toBeVisible();
   await expect(page.getByTestId(`recon-card-${fixture.approval.id}`)).toBeVisible();
   expect(await board.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
@@ -183,7 +209,8 @@ test("M1 independent board with scoped canonical orders, TV redaction and mobile
   try {
     const mechanicPage = await mechanicContext.newPage();
     await login(mechanicPage, mechanic.email);
-    const response = await mechanicPage.goto("/recon-board");
+    await prepareIsolatedRepairWorkday(mechanicPage, "/recon-board");
+    const response = await mechanicPage.goto(scopedPath);
     expect(response?.ok()).toBe(true);
     await expect(mechanicPage.getByTestId(`recon-card-${fixture.approval.id}`)).toBeVisible();
     await expect(mechanicPage.getByTestId(`recon-card-${fixture.denied.id}`)).toHaveCount(0);
@@ -213,13 +240,13 @@ test("M1 independent board with scoped canonical orders, TV redaction and mobile
 
   // Follow the actual link to the original order; no new RO is created by reading the prototype.
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto("/recon-board");
+  await page.goto(scopedPath);
   await page.getByTestId(`recon-card-${fixture.approval.id}`).getByRole("link", { name: "Open in Classic", exact: true }).click();
   await expect(page).toHaveURL(url => url.pathname === "/vehicles/repair-workbench" && url.searchParams.get("repairOrderId") === fixture.approval.id, { timeout: 60_000 });
   const back = page.getByRole("link", { name: /Back to TMS Recon/ }).first();
   await expect(back).toBeVisible({ timeout: 30_000 });
   await back.click();
-  await expect(page).toHaveURL(url => url.pathname === "/recon-board" && url.searchParams.get("page") === "1", { timeout: 30_000 });
+  await expect(page).toHaveURL(url => url.pathname === "/recon-board" && url.searchParams.get("page") === "1" && url.searchParams.get("q") === fixture.tag, { timeout: 30_000 });
   await expect(page.getByTestId(`recon-card-${fixture.approval.id}`)).toBeVisible();
 });
 

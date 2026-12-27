@@ -56,7 +56,7 @@ test("canonical service reopen returns only the affected RO to active Recon work
   await expect(card).toBeVisible();
   await expect(card.getByText("Exit confirmed")).toHaveCount(0);
   await expect(card.getByText("Reopened — review handoff", { exact: true })).toBeVisible();
-  await expect(card.locator("span").getByText("Active", { exact: true })).toBeVisible();
+  await expect(card.locator("[data-recon-operating-state]")).toHaveText("Active");
   await expect(card.getByText("Exit not verified")).toHaveCount(0);
   await card.getByText("Details", { exact: true }).click();
   await expect(card.getByText("Review reopened service close", { exact: true })).toBeVisible();

@@ -169,7 +169,18 @@ jobs:
       - run: npm run db:generate
       - run: npx playwright install --with-deps chromium
       - name: Verify isolated layout and reporting workflows
-        run: npm run test:e2e -- enterprise-layout.spec.ts reporting-console.spec.ts
+        # Bound the lifetime of each Next dev process to avoid memory-triggered
+        # restarts during navigation. Each run provisions a new disposable schema.
+        # Keep every shard's screenshots/traces and report all failures.
+        run: |
+          result=0
+          PLAYWRIGHT_BASE_URL=http://127.0.0.1:3100 E2E_NEXT_DIST_DIR=.next-e2e-layout-a \
+            npm run test:e2e -- enterprise-layout.spec.ts --fully-parallel --workers=1 --shard=1/2 --output=test-results/layout-a || result=1
+          PLAYWRIGHT_BASE_URL=http://127.0.0.1:3101 E2E_NEXT_DIST_DIR=.next-e2e-layout-b \
+            npm run test:e2e -- enterprise-layout.spec.ts --fully-parallel --workers=1 --shard=2/2 --output=test-results/layout-b || result=1
+          PLAYWRIGHT_BASE_URL=http://127.0.0.1:3102 E2E_NEXT_DIST_DIR=.next-e2e-reporting \
+            npm run test:e2e -- reporting-console.spec.ts --workers=1 --output=test-results/reporting || result=1
+          exit "$result"
         env:
           CRM_NEXT: REVIEW
           REPORTING_WRITES_ENABLED: "true"

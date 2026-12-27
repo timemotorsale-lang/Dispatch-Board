@@ -52,7 +52,7 @@ function Card({ card, tv, personal = false, returnTo, onAdvance, dragEnabled, dr
       {!tv && card.trackStale && <span className={styles.warning}>Track review needed</span>}
       {!tv && card.priority?.aging === "RED" && <span className={styles.danger}>Aging</span>}
       {completed && <span className={styles.success}>Exit confirmed</span>}
-      {!completed && !card.overdue && !card.blockers.length && <span>{readable(card.operatingState)}</span>}
+      {!completed && !card.overdue && !card.blockers.length && <span data-recon-operating-state>{readable(card.operatingState)}</span>}
     </div>
     <div className={styles.meta}>Stage: {duration(card.stageElapsedMinutes)}{!tv && card.stageBusinessMinutes !== null ? ` · ${duration(card.stageBusinessMinutes)} business` : ""}</div>
     {personal && !tv && <div className={styles.quickActions} aria-label="My Work actions">

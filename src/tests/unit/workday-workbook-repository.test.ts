@@ -64,4 +64,40 @@ describe("createWorkdayWorkbookRepository", () => {
       where: { date: new Date("2026-08-30T00:00:00.000Z") }
     });
   });
+  it("reuses the exact existing workbook when concurrent first-login requests collide", async () => {
+    const key = { boardDayId: boardDay.id, userId: "staff-1", scope: "STAFF" as const };
+    const workbook = { id: "workbook-1", ...key, boardDay, checklistItems: [] };
+    const duplicate = new Prisma.PrismaClientKnownRequestError("Workbook unique constraint failed", {
+      clientVersion: "test", code: "P2002", meta: { target: ["boardDayId", "userId", "scope"] }
+    });
+    const database = {
+      workdayWorkbook: {
+        upsert: vi.fn().mockRejectedValue(duplicate),
+        findUnique: vi.fn().mockResolvedValue(workbook),
+        findUniqueOrThrow: vi.fn()
+      }
+    };
+    const repository = createWorkdayWorkbookRepository(database as never);
+
+    await expect(repository.getOrCreateWorkbook(key)).resolves.toEqual(workbook);
+    expect(database.workdayWorkbook.upsert).toHaveBeenCalledWith({ where: { boardDayId_userId_scope: key }, update: {}, create: key });
+    expect(database.workdayWorkbook.findUnique).toHaveBeenCalledWith({ where: { boardDayId_userId_scope: key }, include: expect.objectContaining({ boardDay: true, checklistItems: expect.any(Object) }) });
+    expect(database.workdayWorkbook.findUniqueOrThrow).not.toHaveBeenCalled();
+  });
+
+  it("does not swallow workbook initialization failures or collisions without a matching workbook", async () => {
+    const key = { boardDayId: boardDay.id, userId: "staff-1", scope: "STAFF" as const };
+    const duplicate = new Prisma.PrismaClientKnownRequestError("Workbook unique constraint failed", { clientVersion: "test", code: "P2002" });
+    const unavailable = new Error("Database unavailable");
+    const database = {
+      workdayWorkbook: {
+        upsert: vi.fn().mockRejectedValueOnce(duplicate).mockRejectedValueOnce(unavailable),
+        findUnique: vi.fn().mockResolvedValue(null)
+      }
+    };
+    const repository = createWorkdayWorkbookRepository(database as never);
+    await expect(repository.getOrCreateWorkbook(key)).rejects.toBe(duplicate);
+    await expect(repository.getOrCreateWorkbook(key)).rejects.toBe(unavailable);
+    expect(database.workdayWorkbook.findUnique).toHaveBeenCalledTimes(1);
+  });
 });
