@@ -6,8 +6,8 @@
 .button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 12px; min-height: 40px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--surface-strong); color: var(--ink); font: inherit; font-size: .84rem; text-decoration: none; cursor: pointer; }
 .button:hover, .button[aria-pressed="true"] { background: var(--brand-soft); color: var(--brand-strong); border-color: var(--brand); }
 .strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--line-strong); border-radius: 9px; background: var(--surface-strong); }
-.strip > div { display: flex; align-items: center; justify-content: space-between; padding: 9px 12px; gap: 5px; border-inline-end: 1px solid var(--line); font-size: .86rem; }
-.strip > div:last-child { border: 0; }
+.strip > :is(div,a) { display: flex; align-items: center; justify-content: space-between; padding: 9px 12px; gap: 5px; border-inline-end: 1px solid var(--line); font-size: .86rem; }
+.strip > :is(div,a):last-child { border: 0; }
 .strip strong { font-size: 1.3rem; font-variant-numeric: tabular-nums; }
 .strip [data-metric="Blocked"] strong { color: var(--warning); }
 .strip [data-metric="Overdue"] strong { color: var(--danger); }
@@ -60,7 +60,7 @@
   .header h1 { font-size: 1.4rem; }
   .button { min-height: 48px; }
   .strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .strip > div { border-bottom: 1px solid var(--line); }
+  .strip > :is(div,a) { border-bottom: 1px solid var(--line); }
   .scroll .grid { min-width: 0; }
   .scroll .columnHeader { display: none; }
   .scroll .cells { grid-template-columns: 1fr; }
@@ -128,7 +128,7 @@ details.alertGroup:not([open]) > :not(summary) { display: none; }
 .dropLabel { display:block; color:var(--brand-strong); font-weight:700; }
 @media (max-width:740px) { .dragGrip, .dragHint { display:none; } }
 .legend { display:flex; flex-wrap:wrap; gap:4px 12px; font-size:.73rem; color:var(--muted); }
-.legend span { display:inline-flex; align-items:center; gap:5px; }
+.legend :is(span,a) { display:inline-flex; align-items:center; gap:5px; }
 .legend i { width:9px; height:9px; border-radius:2px; background:var(--brand); }
 .legend [data-tone="success"] i { background:var(--success); }
 .legend [data-tone="warning"] i { background:var(--warning); }
@@ -167,3 +167,20 @@ details.alertGroup:not([open]) > :not(summary) { display: none; }
 .listQueue .cardSummary > a { flex-shrink:0; }
 @media(max-width:850px) { .listQueue .cardToggle { grid-template-columns:minmax(0,1fr) minmax(0,1fr) 16px; } .listQueue .cardIdentity { grid-column:1/-2; } .listQueue .expandIcon { grid-column:3; grid-row:1; } .listQueue .cardSummary { align-items:flex-start; } }
 @media(max-width:450px) { .listQueue .cardSummary { flex-wrap:wrap; } .listQueue .cardToggle { flex-basis:100%; } .listQueue .cardSummary > a { margin-left:auto; } }
+
+/* Drill-downs maintain the board's visual hierarchy and offer full keyboard/touch targets. */
+.strip > a, .columnHeader h2 a, .stageQueues a, .legend a { color: inherit; text-decoration: none; }
+.strip > a { min-height: 48px; font-weight: 650; }
+.strip > a:hover, .columnHeader h2 a:hover, .stageQueues a:hover, .legend a:hover { background: var(--brand-soft); color: var(--brand-strong); }
+.strip > a:focus-visible, .columnHeader h2 a:focus-visible, .stageQueues a:focus-visible, .legend a:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+.columnHeader h2:has(a) { padding: 0; }
+.columnHeader h2 a, .stageQueues a { display: flex; align-items: center; justify-content: space-between; gap: 5px; padding: 9px 7px; border-radius: 6px; min-height: 44px; width: 100%; }
+.stageQueues { display: grid; grid-template-columns: repeat(auto-fit,minmax(125px,1fr)); gap: 5px; }
+.stageQueues a { border: 1px solid var(--line-strong); background: var(--surface-strong); font-weight: 650; font-size: .87rem; }
+.stageQueues span { border-radius: 6px; background: var(--brand-soft); color: var(--brand-strong); padding: 2px 7px; font-variant-numeric: tabular-nums; }
+.stageQueuesMobileOnly { display: none; }
+.legend a { padding: 4px 6px; border-radius: 4px; min-height: 32px; }
+@media (max-width: 740px) {
+  .stageQueuesMobileOnly { display: grid; }
+  .legend a { min-height: 44px; }
+}

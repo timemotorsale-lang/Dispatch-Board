@@ -190,6 +190,57 @@ test("M2 full-scope search, role-safe filters and Classic round trip", async ({ 
   await expect(page.getByRole("region",{name:"My Work priority queue"})).toHaveCount(0);
   await page.goto(boardPath({q:fixture.vehicle.stockNumber!,view:"list",vehicleType:"CUSTOMER_REPAIR"}));
   await expect(page.getByRole("region",{name:"Repair order list"})).toBeVisible();
+  // A filtered dashboard count must open the exact same population on its own page.
+  const filteredBoard=boardPath({q:fixture.vehicle.stockNumber!,view:"list",vehicleType:"CUSTOMER_REPAIR"});
+  for(const label of ["Open","Blocked","Overdue","Completed"]) {
+    await page.goto(filteredBoard);
+    const metric=page.locator(`[data-metric="${label}"]`);
+    const count=await metric.locator("strong").innerText();
+    await metric.click();
+    await expect(page.getByRole("region",{name:"Repair order work queue"})).toBeVisible();
+    await expect(page.getByTestId("recon-total-count")).toHaveText(count);
+    await expect(page).toHaveURL(url=>url.pathname==="/recon-board/search"&&url.searchParams.get("q")===fixture.vehicle.stockNumber);
+    if(Number(count)===0) await expect(page.getByText("No repair orders match this view.")).toBeVisible();
+    await page.getByRole("link",{name:"Back to TMS Recon",exact:true}).click();
+    await expect(page).toHaveURL(url=>url.pathname==="/recon-board"&&url.searchParams.get("view")==="list");
+  }
+  await page.locator('[data-metric="Open"]').click();
+  await expect(page.getByRole("region",{name:"Repair order work queue"})).toBeVisible();
+  await expect(resultCard).toBeVisible();
+  await resultCard.getByRole("link",{name:"Open RO",exact:true}).click();
+  await expect(page).toHaveURL(url=>url.pathname==="/vehicles/repair-workbench"&&url.searchParams.get("repairOrderId")===fixture.target.id);
+  await page.getByRole("link",{name:/Back to TMS Recon/}).first().click();
+  await expect(page).toHaveURL(url=>url.pathname==="/recon-board/search"&&url.searchParams.get("queue")==="open");
+  await expect(resultCard).toBeVisible();
+  await page.getByRole("link",{name:"Back to TMS Recon",exact:true}).click();
+  await expect(page.getByRole("region",{name:"Repair order list"})).toBeVisible();
+  const tone=await resultCard.getAttribute("data-tone");
+  expect(tone).toBeTruthy();
+  await page.locator(`a[data-tone="${tone}"]`).click();
+  await expect(page).toHaveURL(url=>url.searchParams.get("queue")===`tone:${tone}`);
+  await expect(resultCard).toBeVisible();
+  await page.getByRole("link",{name:"Back to TMS Recon",exact:true}).click();
+  await expect(page.getByRole("region",{name:"Repair order list"})).toBeVisible();
+  const exceptionNav=page.getByRole("navigation",{name:"Exception queues"});
+  for(const name of [/^Approvals /,/^QC review /]) {
+    const link=exceptionNav.getByRole("link",{name});
+    const count=(await link.innerText()).match(/\((\d+)\)/)![1];
+    await link.click();
+    await expect(page.getByRole("region",{name:"Repair order work queue"})).toBeVisible();
+    await expect(page.getByTestId("recon-total-count")).toHaveText(count);
+    await page.goto(filteredBoard);
+  }
+  const stage=page.getByRole("link",{name:/^Check-in work queue/});
+  const stageCount=(await stage.innerText()).match(/\d+$/)![0];
+  await stage.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("recon-total-count")).toHaveText(stageCount);
+  await expect(page.getByRole("region",{name:"Repair order work queue"})).toBeVisible();
+  await page.getByRole("link",{name:"Back to TMS Recon",exact:true}).click();
+  await expect(page.getByRole("region",{name:"Repair order list"})).toBeVisible();
+  await page.setViewportSize({width:390,height:844});
+  await expect(page.getByRole("link",{name:/^Repair work queue/})).toBeVisible();
+  await page.setViewportSize({width:1440,height:900});
   await expect(resultCard.getByRole("button",{name:/^Expand /})).toHaveAttribute("aria-expanded","false");
   await expect(resultCard.getByRole("link",{name:"Open in Classic"})).toHaveCount(0);
   await expandReconCard(resultCard);

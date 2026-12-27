@@ -1,3 +1,4 @@
+import { CARD_TONES, cardPresentation } from "@/features/tms-recon/card-presentation";
 import { SHOP_RECON_STAGES, SHOP_RECON_BLOCKERS, type ShopReconStageCode } from "@/server/shop-recon/foundation";
 import { deriveShopReconStage, SHOP_RECON_REQUIRED_FACTS } from "@/server/shop-recon/workflow";
 
@@ -29,7 +30,9 @@ export function columnForStage(stage: ShopReconStageCode): ReconColumn {
 
 export const RECON_AGE_BANDS = [["SAME_DAY","Same day"],["D1_2","1–2 days"],["D3_5","3–5 days"],["D6_10","6–10 days"],["D11_15","11–15 days"],["D16_30","16–30 days"],["OVER_30","Over 30 days"],["UNKNOWN","Unknown"]] as const;
 export type ReconAgeBand = typeof RECON_AGE_BANDS[number][0];
+export type ReconQueue = "open" | "blocked" | "overdue" | "completed" | "approvals" | "qc-review" | `stage:${ReconColumn}` | `tone:${typeof CARD_TONES[number][0]}`;
 export type ReconBoardQuery = {
+  queue?:ReconQueue;
   q?:string; lane?:ReconLane; vehicleType?:ReconVehicleGroup; column?:ReconColumn; owner?:string; mine?:boolean;
   overdue?:boolean; parts?:boolean; approval?:boolean; vendor?:boolean; qc?:boolean;
   promise?:"today"|"overdue"|"any"; recent?:boolean; focus?:ReconFocus; age?:ReconAgeBand;
@@ -39,6 +42,9 @@ export function normalizeReconBoardQuery(input:Record<string,unknown>):ReconBoar
   if(typeof input.q==="string" && input.q.trim()) query.q=input.q.trim().slice(0,120);
   const lane=RECON_LANES.find(x=>x.key===input.lane)?.key;
   const column=RECON_COLUMNS.find(x=>x.key===input.column)?.key;
+  const queue=input.queue;
+  if(typeof queue==="string" && (["open","blocked","overdue","completed","approvals","qc-review"].includes(queue)
+    || RECON_COLUMNS.some(c=>queue===`stage:${c.key}`) || CARD_TONES.some(([tone])=>queue===`tone:${tone}`))) query.queue=queue as ReconQueue;
   if(lane) query.lane=lane;
   const vehicleType=RECON_VEHICLE_GROUPS.find(x=>x.key===input.vehicleType)?.key;
   if(vehicleType) query.vehicleType=vehicleType;
@@ -247,6 +253,14 @@ export function projectReconBoard(rows: ReconSource[], now: Date, options: {page
   const owners = new Map(completeCards.filter(card=>card.ownerId&&card.owner).map(card=>[card.ownerId!,{id:card.ownerId!,name:card.owner!}]));
   const ownerOptions=[...owners.values()].sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
   const cards=completeCards.filter(card=>{
+    if(query.queue==="open"&&card.exitAt)return false;
+    if(query.queue==="completed"&&!card.exitAt)return false;
+    if(query.queue==="blocked"&&!blockedOrderIds.has(card.id))return false;
+    if(query.queue==="overdue"&&!card.overdue)return false;
+    if(query.queue==="approvals"&&(card.exitAt||(!card.approvalPending&&card.approvalStatus!=="PARTIAL")))return false;
+    if(query.queue==="qc-review"&&(card.exitAt||!["FAILED","PENDING"].includes(card.qcStatus??"")))return false;
+    if(query.queue?.startsWith("stage:")&&query.queue!==`stage:${card.column}`)return false;
+    if(query.queue?.startsWith("tone:")&&query.queue!==`tone:${cardPresentation(card).tone}`)return false;
     if(!matchesSearch(sourceById.get(card.id)!,query.q))return false;
     if(query.lane&&card.lane!==query.lane)return false;
     if(query.vehicleType&&card.vehicleType!==query.vehicleType)return false;

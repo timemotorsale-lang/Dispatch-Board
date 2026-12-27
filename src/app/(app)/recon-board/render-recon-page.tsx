@@ -19,5 +19,5 @@ export async function renderReconPage(searchParams: Promise<Record<string, strin
   const workload=await getReconWorkload(scope,new Map(rows.map(row=>[row.locationId,normalizeReconSettings(row.config)])));
   const priorityOverrideLocations=workload.filter(w=>allowedDispatch(scope.user,scope.grants,w.locationId,new Date())&&(isGeneralManager(scope.user)||w.dispatcher.dispatcher?.userId===scope.user.id)).map(w=>w.locationId);
   const board=await getTmsReconBoard(user,{...normalizeReconBoardQuery(params),page:Number.isSafeInteger(page)&&page>0?page:1,priorityOverrideLocations});
-  return <ReconBoard searchResults={searchResults} preferenceScope={scope.organizationId+":"+user.id} board={board} workload={workload} alertsEnabled={reconInternalAlertsEnabled()} initialView={params.view === "list" ? "list" : "board"} />;
+  return <ReconBoard searchResults={searchResults || Boolean(board.query.queue)} preferenceScope={scope.organizationId+":"+user.id} board={board} workload={workload} alertsEnabled={reconInternalAlertsEnabled()} initialView={params.view === "list" ? "list" : "board"} />;
 }

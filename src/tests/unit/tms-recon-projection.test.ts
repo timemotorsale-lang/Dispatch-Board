@@ -1,3 +1,4 @@
+import { CARD_TONES, cardPresentation } from "@/features/tms-recon/card-presentation";
 import { describe, expect, it } from "vitest";
 import { SHOP_RECON_STAGES } from "@/server/shop-recon/foundation";
 import { columnForStage, normalizeReconBoardQuery, projectReconBoard, staffedMinutes, reconAgeBand, type ReconSource } from "@/server/tms-recon/projection";
@@ -26,6 +27,37 @@ describe("TMS Recon read-only board projection",()=>{
     expect(inventory.cards.find(card=>card.id==="rapid")).toMatchObject({vinSuffix:"019842",stockOrVin:"STOCK-01",lane:"RAPID"});
     expect(projectReconBoard(rows,now,{query:{vehicleType:"CUSTOMER_REPAIR",q:"019842"}}).cards.map(card=>card.id)).toEqual(["customer"]);
     expect(normalizeReconBoardQuery({vehicleType:"invalid"})).toEqual({});
+  });
+  it("drills into exactly the scoped metric, stage, and color populations before pagination",()=>{
+    const rows=[
+      row("plain"),
+      row("overdue",{targetAt:start}),
+      row("blocked",{shopReconLifecycle:lifecycle("PARTS_RESOURCE_READINESS",{operatingState:"BLOCKED",blockerCodes:["BLK-FIN-LIMIT_OR_PRICE"]})}),
+      row("title-only",{inventoryUnit:{lifecycleStage:"PURCHASED_OR_TRADE_IN",titleReadiness:[{status:"BLOCKED"}],merchandisingPackage:null}}),
+      row("done",{closedAt:start,closureEvents:[{type:"CLOSED",occurredAt:start,resultingStage:"CLOSED",keysVerified:true}]}),
+      row("other-owner",{ownerUser:{id:"other",name:"Other"}}),
+      row("pending-approval",{estimateVersions:[{status:"PRESENTED",totalCents:12500,authorizations:[]}]}),
+    ];
+    const query={owner:"staff"};
+    const board=projectReconBoard(rows,now,{query,pageSize:1});
+    const full=projectReconBoard(rows,now,{query});
+    for(const key of ["open","blocked","overdue","completed"] as const) {
+      const result=projectReconBoard(rows,now,{query:{...query,queue:key}});
+      expect(result.total).toBe(board.totals[key]);
+      expect(result.cards.every(c=>c.ownerId==="staff")).toBe(true);
+    }
+    expect(projectReconBoard(rows,now,{query:{queue:"blocked"}}).cards.map(c=>c.id)).not.toContain("title-only");
+    for(const column of board.columns) {
+      expect(projectReconBoard(rows,now,{query:{...query,queue:`stage:${column.key}`}}).total).toBe(column.count);
+    }
+    for(const [tone] of CARD_TONES) {
+      const result=projectReconBoard(rows,now,{query:{...query,queue:`tone:${tone}`}});
+      expect(result.cards.map(c=>c.id)).toEqual(full.cards.filter(c=>cardPresentation(c).tone===tone).map(c=>c.id));
+    }
+    expect(projectReconBoard(rows,now,{query:{queue:"approvals"}}).total).toBe(board.exceptions?.approvals);
+    expect(projectReconBoard(rows,now,{query:{queue:"qc-review"}}).total).toBe(board.exceptions?.qcExceptions);
+    expect(normalizeReconBoardQuery({queue:"unrecognized"})).toEqual({});
+    expect(normalizeReconBoardQuery({queue:"stage:REPAIR"})).toEqual({queue:"stage:REPAIR"});
   });
   it("maps all canonical stages to exactly one board column without inventing cosmetic or detail states",()=>{
     expect(SHOP_RECON_STAGES.map(stage=>columnForStage(stage.code))).toEqual(["CHECK_IN","CHECK_IN","CHECK_IN","CHECK_IN","CHECK_IN","CHECK_IN","CHECK_IN","APPROVAL","APPROVAL","REPAIR","REPAIR","REPAIR","REPAIR","QC_PHOTOS","DONE","DONE"]);
