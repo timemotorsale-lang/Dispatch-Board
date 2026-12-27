@@ -1,3 +1,4 @@
+import { expandReconCard } from "./helpers/expand-recon-card";
 import {createHash,randomUUID} from "node:crypto";
 import {expect,test} from "@playwright/test";
 import {prisma} from "@/server/db/client";
@@ -37,11 +38,13 @@ test("Lot / Detail uses assigned existing duties, not managerial authority",asyn
     for(const [page,user] of [[readPage,readStaff],[executePage,executeStaff]] as const){const login=await page.request.post("/api/auth/login",{data:{email:user.email,password:"dispatch123!"}});expect(login.ok(),await login.text()).toBe(true);await prepareIsolatedRepairWorkday(page,"/recon-board");}
     await readPage.goto(`/recon-board?q=${tag}`);const readCard=readPage.getByTestId(`recon-card-${order.id}`);await expect(readCard).toBeVisible();await expect(readPage.getByText("New repair order",{exact:true})).toHaveCount(0);
     const readOptions=await readPage.request.get(endpoint);expect(readOptions.ok(),await readOptions.text()).toBe(true);expect(await readOptions.json()).toMatchObject({canManage:false,canWaive:false,canAcknowledgeQc:false,kinds:expect.arrayContaining([expect.objectContaining({kind:"DETAIL",actions:[],evidenceOptions:[]})])});
+    await expandReconCard(readCard);
     await readCard.getByText("Cosmetic & detail",{exact:true}).click();await expect(readCard.getByRole("button",{name:"Refresh milestones"})).toBeVisible();await expect(readCard.getByRole("button",{name:"Save milestone"})).toHaveCount(0);
     const denied=await readPage.request.post(endpoint,{data:makeCommand("RECONCILE",0)});expect(denied.status(),await denied.text()).toBe(403);expect(await prisma.tmsReconMilestone.count({where:{repairOrderId:order.id}})).toBe(0);
     await readPage.screenshot({path:test.info().outputPath("lot-view-desktop.png"),fullPage:true});
     await executePage.goto(`/recon-board?q=${tag}`);const card=executePage.getByTestId(`recon-card-${order.id}`);await expect(card).toBeVisible();
     const options=await executePage.request.get(endpoint);expect(options.ok(),await options.text()).toBe(true);expect(await options.json()).toMatchObject({canManage:true,canWaive:false,canAcknowledgeQc:false,kinds:expect.arrayContaining([expect.objectContaining({kind:"DETAIL",actions:["RECONCILE"],requiredScope:true})])});
+    await expandReconCard(card);
     await card.getByText("Cosmetic & detail",{exact:true}).click();const detailForm=card.locator("form").filter({hasText:"Detail"});await detailForm.getByLabel("Action").selectOption("RECONCILE");await detailForm.getByLabel("Reason").fill("Synthetic review scope from the detail card");const savedResponse=executePage.waitForResponse(r=>new URL(r.url()).pathname===endpoint&&r.request().method()==="POST");await detailForm.getByRole("button",{name:"Save milestone"}).click();const reconcile=await savedResponse;expect(reconcile.ok(),await reconcile.text()).toBe(true);
     const waive=await executePage.request.post(endpoint,{data:makeCommand("WAIVE",1)});expect(waive.status(),await waive.text()).toBe(403);
     const stale=await executePage.request.post(endpoint,{data:makeCommand("START",0)});expect(stale.status(),await stale.text()).toBe(409);
@@ -57,7 +60,8 @@ test("Lot / Detail uses assigned existing duties, not managerial authority",asyn
     const replay=await executePage.request.post(endpoint,{data:doneCommand});expect(replay.ok(),await replay.text()).toBe(true);expect((await replay.json()).duplicate).toBe(true);
     expect(await prisma.tmsReconMilestone.findUnique({where:{id:started.id}})).toMatchObject({status:"DONE",version:3,changedByUserId:executeStaff.id,evidenceReferences:expect.arrayContaining([`EVIDENCE_LINK:${link.id}:v1`])});
     expect(await prisma.shopReconLifecycle.findUnique({where:{id:lifecycle.id}})).toMatchObject({stage:"DIAGNOSIS",version:1});
-    await executePage.reload();await expect(card.getByText("Detail: Done",{exact:true})).toBeVisible();await executePage.screenshot({path:test.info().outputPath("detail-executor-desktop.png"),fullPage:true});
+    await expandReconCard(card);
+    await executePage.reload();await expandReconCard(card);await expect(card.getByText("Detail: Done",{exact:true})).toBeVisible();await executePage.screenshot({path:test.info().outputPath("detail-executor-desktop.png"),fullPage:true});
     await executePage.setViewportSize({width:390,height:844});await executePage.reload();await expect(card).toBeVisible();await executePage.evaluate(()=>window.scrollTo(0,0));await executePage.screenshot({path:test.info().outputPath("detail-executor-mobile.png"),fullPage:true});
     // Explicit location-scoped denial applies even when the inventory duty remains assigned.
     await prisma.vehicleCapabilityGrant.create({data:{...site,userId:executeStaff.id,capability:"REPAIR_ORDER_VIEW",effect:"DENY",constraints:{}}});

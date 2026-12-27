@@ -1,3 +1,4 @@
+import { expandReconCard } from "./helpers/expand-recon-card";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { prisma } from "@/server/db/client";
@@ -28,13 +29,19 @@ test("current blocker clocks show exact recorded hold and keep unknown reason ti
   await page.setViewportSize({width:1440,height:900});
   await page.goto(`/recon-board?q=${tag}`);
   const card=page.getByTestId(`recon-card-${order.id}`);
+  await expandReconCard(card);
   await card.getByText("Details",{exact:true}).click();
+  await expandReconCard(card);
   await expect(card.getByText(/2h \d+m .* Current canonical hold/)).toBeVisible();
+  await expandReconCard(card);
   await expect(card.locator("li").filter({hasText:"Blk part eta risk"}).getByText("Start not recorded")).toBeVisible();
+  await expandReconCard(card);
   await card.getByText("Recorded blocker history (1)",{exact:true}).click();
+  await expandReconCard(card);
   await expect(card.getByText(/Blk waiting parts.*1h 0m/i)).toBeVisible();
   await page.screenshot({path:test.info().outputPath("desktop.png"),fullPage:true});
   await page.setViewportSize({width:390,height:844});
+  await expandReconCard(card);
   await expect(card.getByText(/Current canonical hold/)).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2)).toBe(true);
   await page.screenshot({path:test.info().outputPath("mobile.png"),fullPage:true});

@@ -1,3 +1,4 @@
+import { expandReconCard } from "./helpers/expand-recon-card";
 import { randomUUID } from "node:crypto";
 import { expect as playwrightExpect, test, type Page } from "@playwright/test";
 import { prisma } from "@/server/db/client";
@@ -61,9 +62,11 @@ test("a newly checked-in customer repair follows approval, parts, execution, QC 
   async function board() {
     await page.goto(boardPath);
     await expect(card).toHaveCount(1);
+    await expandReconCard(card);
     await expect(card).toContainText(order.repairOrderNumber);
   }
   await board();
+  await expandReconCard(card);
   await card.getByRole("link", { name: "Open in Classic", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Repair Workbench" })).toBeVisible();
   expect(new URL(page.url()).searchParams.get("repairOrderId")).toBe(order.id);
@@ -78,6 +81,7 @@ test("a newly checked-in customer repair follows approval, parts, execution, QC 
   await command(page, planning, { action: "PRESENT_ESTIMATE", estimateWorkflow: "WORKBENCH_ESTIMATE", lineItems: [{ key: "labor", type: "LABOR", description: "Replace synthetic bracket", quantity: 1, unitPriceCents: 10000, laborGuideMinutes: 30, workTypeCode: "GENERAL_REPAIR", plannedCorrection: "Replace bracket" }, { key: "part", type: "PART", description: "Synthetic bracket", partNumber: tag, laborLineKey: "labor", quantity: 1, unitPriceCents: 2000, taxable: false }], presentedAt: time(), expiresAt: new Date(Date.now() + 86_400_000).toISOString(), presentationChannel: "IN_PERSON", taxBoundary: "Synthetic fixture", ...metadata("estimate") });
   const estimate = await prisma.repairEstimateVersion.findFirstOrThrow({ where: { repairOrderId: order.id } });
   await board();
+  await expandReconCard(card);
   await expect(card).toContainText("Approval pending");
   const premature = await page.request.post(planning, { data: { action: "CREATE_APPROVED_JOBS", estimateId: estimate.id, ...metadata("before-approval") } });
   expect(premature.ok()).toBe(false);
@@ -90,12 +94,14 @@ test("a newly checked-in customer repair follows approval, parts, execution, QC 
   const job = await prisma.repairJob.findFirstOrThrow({ where: { repairOrderId: order.id, authorizationId: authorization.id } });
   expect((await prisma.repairPartDemand.findUniqueOrThrow({ where: { id: demand.id } })).repairJobId).toBe(job.id);
   await board();
+  await expandReconCard(card);
   await expect(card.getByText("Parts wait", { exact: true }).first()).toBeVisible();
   const reserve = { demandId: demand.id, quantity: 1, stockLocationId: bin.id, ...metadata("reserve") };
   await command(page, `${parts}/reservations`, reserve);
   await command(page, `${parts}/reservations`, reserve);
   expect((await prisma.repairPartDemand.findUniqueOrThrow({ where: { id: demand.id } })).quantityReserved).toBe(1);
   await board();
+  await expandReconCard(card);
   await expect(card.locator("span").filter({ hasText: /^Parts wait$/ })).toHaveCount(0);
   const mechanicRole = await prisma.role.findFirstOrThrow({where:{name:"Mechanic"}});
   const technician = await prisma.user.create({ data: { email: `${tag.toLowerCase()}@example.invalid`, name: `Synthetic technician ${tag}`, passwordHash: manager.passwordHash, userRoles:{create:{roleId:mechanicRole.id}} } });
@@ -107,6 +113,7 @@ test("a newly checked-in customer repair follows approval, parts, execution, QC 
   async function openShortcut(name:string) {
     await page.goto(`${boardPath}&mine=1`);
     await expect(card).toBeVisible();
+    await expandReconCard(card);
     await card.getByRole("link",{name,exact:true}).click();
     await expect(page.getByRole("form",{name:`Execution for ${job.jobNumber}`})).toBeVisible();
     expect(new URL(page.url()).searchParams.get("repairJobId")).toBe(job.id);
@@ -116,6 +123,7 @@ test("a newly checked-in customer repair follows approval, parts, execution, QC 
   await command(page, `/api/repair-jobs/${job.id}/dispatch`, { position: "CURRENT", scheduledStartAt: time(), scheduledEndAt: new Date(Date.now() + 3_600_000).toISOString(), technicianUserId: technician.id, resourceIds: [], ...metadata("dispatch") });
   expect((await prisma.repairJob.findUniqueOrThrow({ where: { id: job.id } })).status).toBe("DISPATCHED");
   await board();
+  await expandReconCard(card);
   await expect(card.locator("span").filter({ hasText: /^Parts wait$/ })).toHaveCount(0);
   const reservation = await prisma.partReservation.findFirstOrThrow({ where: { demandId: demand.id, status: "ACTIVE" } });
   await signIn(technician.email);
@@ -165,12 +173,14 @@ test("a newly checked-in customer repair follows approval, parts, execution, QC 
   const attachmentEndpoint=`/api/repair-orders/${order.id}/attachments`;
   await page.goto(`${boardPath}&mine=1`);
   await expect(card).toBeVisible();
+  await expandReconCard(card);
   await expect(card.getByRole("link",{name:"Photo",exact:true})).toHaveCount(0);
   const deniedPhoto=await page.request.post(attachmentEndpoint,{multipart:{file:{name:photoName,mimeType:"image/png",buffer:photo},idempotencyKey:randomUUID()}});
   expect(deniedPhoto.status(),await deniedPhoto.text()).toBe(403);
   expect(await prisma.vehicleEvidenceLink.count({where:{subjectId:order.id,subjectType:"REPAIR_ORDER_ATTACHMENT"}})).toBe(0);
   await prisma.vehicleCapabilityGrant.create({data:{...site,userId:technician.id,capability:"VEHICLE_EVIDENCE_MANAGE",effect:"ALLOW",constraints:{},validFrom:new Date(Date.now()-60000)}});
   await page.reload();
+  await expandReconCard(card);
   await card.getByRole("link",{name:"Photo",exact:true}).click();
   const attachments=page.getByRole("region",{name:"Repair order attachments"});
   await expect(attachments).toBeVisible();
@@ -204,12 +214,15 @@ test("a newly checked-in customer repair follows approval, parts, execution, QC 
   await signIn(manager.email);
   expect((await prisma.repairJob.findUniqueOrThrow({ where: { id: job.id } })).status).toBe("READY_FOR_QC");
   await board();
+  await expandReconCard(card);
   await card.getByText("Details", { exact: true }).click();
+  await expandReconCard(card);
   await expect(card.getByText("QC Pending", { exact: false }).first()).toBeVisible();
   const qcChecks = repairChecklistItems(null).map(check => ({ ...check, result: "PASS", evidence: ["Synthetic verified completion"] }));
   await command(page, `/api/repair-jobs/${job.id}/quality-inspection`, { templateCode: FINAL_REPAIR_QC_TEMPLATE, templateVersion: 1, checks: qcChecks, completionEvidence: ["Synthetic verified completion"], inspectedAt: time(), peerVerificationPassed: false, roadTestRequired: false, roadTestOutcome: "NOT_REQUIRED", roadTestEvidence: [], ...metadata("qc") });
   expect((await prisma.repairJob.findUniqueOrThrow({ where: { id: job.id } })).status).toBe("QC_PASSED");
   await board();
+  await expandReconCard(card);
   await expect(card.getByText("Exit confirmed", { exact: true })).toHaveCount(0);
   await command(page, `/api/repair-orders/${order.id}/release-authorization`, { authorizedAt: time(), keysVerified: true, openExceptions: [], releaseEvidence: ["Synthetic QC and keys verified"], ...metadata("release") });
   const closeParts = "/api/service-close-parts";
@@ -222,6 +235,7 @@ test("a newly checked-in customer repair follows approval, parts, execution, QC 
   expect(invoice.totalCents).toBe(12000);
   await command(page, `/api/repair-orders/${order.id}/delivery-readiness`, { checks: [{ code: "KEYS", label: "Keys verified", passed: true, evidence: ["Synthetic keys verified"] }], evaluatedAt: time(), ...metadata("delivery") });
   await board();
+  await expandReconCard(card);
   await expect(card.getByText("Exit confirmed", { exact: true })).toHaveCount(0);
   const close = { action: "CLOSE_REPAIR_ORDER", subjectId: order.id, finalOdometer: 100001, keysVerified: true, recipientName: customer.displayName, handoffEvidence: ["Synthetic customer handover"], occurredAt: time(), ...metadata("close") };
   const unsettled = await page.request.post(closeParts, { data: close });
@@ -238,7 +252,9 @@ test("a newly checked-in customer repair follows approval, parts, execution, QC 
   expect(await prisma.repairOrderClosureEvent.count({ where: { repairOrderId: order.id, type: "CLOSED" } })).toBe(1);
   await page.goto(`${boardPath}&recent=1`);
   await expect(card).toHaveCount(1);
+  await expandReconCard(card);
   await expect(card.getByText("Exit confirmed", { exact: true })).toBeVisible();
+  await expandReconCard(card);
   await expect(card).toContainText("Customer handover completed");
   expect(await prisma.repairOrder.count({ where: { vehicleId: vehicle.id } })).toBe(1);
 });

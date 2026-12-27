@@ -1,3 +1,4 @@
+import { expandReconCard } from "./helpers/expand-recon-card";
 import { expect as playwrightExpect, test } from "@playwright/test";
 import { runComplexReconScenario } from "../helpers/tms-recon-complex-scenario";
 import { prepareIsolatedRepairWorkday } from "./helpers/synthetic-workday";
@@ -36,11 +37,15 @@ test("the same synthetic repair preserves partial and revised approval, parts cu
       await page.goto(`/recon-board?q=${encodeURIComponent(tag)}`, {waitUntil:"domcontentloaded", timeout:60_000});
       const card = page.getByTestId(`recon-card-${repairOrderId}`);
       await expect(card).toHaveCount(1);
+      await expandReconCard(card);
       await expect(card).toContainText(repairOrderNumber);
+      await expandReconCard(card);
       await expect(card.getByText("Exit confirmed", {exact:true})).toHaveCount(0);
+      await expandReconCard(card);
       const details = async () => { await card.getByText("Details", {exact:true}).click(); await expect(card.locator("details").first()).toHaveAttribute("open", ""); };
       const parts = async () => {
         await details();
+        await expandReconCard(card);
         await card.getByRole("link", {name:"Parts Operations", exact:true}).click();
         await expect(page).toHaveURL(url => url.pathname === "/vehicles/repair-workbench" && url.searchParams.get("repairOrderId") === repairOrderId && url.searchParams.get("tool") === "partsOperations");
         const navigation = page.getByLabel("Parts tasks", {exact:true});
@@ -51,21 +56,27 @@ test("the same synthetic repair preserves partial and revised approval, parts cu
         return navigation;
       };
       if (stage === "created") {
+        await expandReconCard(card);
         await card.getByRole("link", {name:"Open in Classic", exact:true}).click();
         await expect(page).toHaveURL(url => url.pathname === "/vehicles/repair-workbench" && url.searchParams.get("repairOrderId") === repairOrderId);
         await expect(page.getByRole("heading", {name:"Repair Workbench"})).toBeVisible();
         expect(new URL(page.url()).searchParams.get("repairOrderId")).toBe(repairOrderId);
         expect(new URL(page.url()).searchParams.get("returnTo")).toContain(tag);
       } else if (stage === "partial") {
+        await expandReconCard(card);
         await expect(card.getByText("Partial approval", {exact:true})).toBeVisible();
       } else if (stage === "parts-wait") {
+        await expandReconCard(card);
         await expect(card.getByText("Parts wait", {exact:true})).toBeVisible();
         await parts();
       } else if (stage === "parts-ready") {
+        await expandReconCard(card);
         await expect(card.getByText("Parts wait", {exact:true})).toHaveCount(0);
       } else if (stage === "revision-pending") {
+        await expandReconCard(card);
         await expect(card.getByText("Approval pending", {exact:true})).toBeVisible();
         await details();
+        await expandReconCard(card);
         await expect(card.getByRole("link", {name:"Review approval v2", exact:true})).toBeVisible();
       } else if (stage === "returned-part") {
         const navigation = await parts();
@@ -77,16 +88,20 @@ test("the same synthetic repair preserves partial and revised approval, parts cu
         await page.screenshot({path:testInfo.outputPath("returned-part.png"), fullPage:true});
       } else if (stage === "vendor-pending") {
         await details();
+        await expandReconCard(card);
         await expect(card.locator("li").filter({hasText:/Waiting vendor/}).first()).toBeVisible();
       } else if (stage === "vendor-returned") {
         await details();
+        await expandReconCard(card);
         await expect(card.locator("li").filter({hasText:/Waiting vendor/})).toHaveCount(0);
       } else if (stage === "qc-failed") {
         await details();
+        await expandReconCard(card);
         await expect(card.locator("dd").filter({hasText:/Failed/})).toBeVisible();
         await page.screenshot({path:testInfo.outputPath("qc-failed.png"), fullPage:true});
       } else if (stage === "qc-reworked") {
         await details();
+        await expandReconCard(card);
         await expect(card.locator("dd").filter({hasText:/Failed/})).toHaveCount(0);
       }
       seen.push(stage); console.log(`Verified ${stage}`);

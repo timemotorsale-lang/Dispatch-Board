@@ -1,3 +1,4 @@
+import { expandReconCard } from "./helpers/expand-recon-card";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { prisma } from "@/server/db/client";
@@ -38,7 +39,9 @@ test("canonical service reopen returns only the affected RO to active Recon work
   const path = `/recon-board?q=${tag}`;
   await page.goto(`${path}&recent=1`);
   const card = page.getByTestId(`recon-card-${selected.order.id}`), other = page.getByTestId(`recon-card-${sibling.order.id}`);
+  await expandReconCard(card);
   await expect(card.getByText("Customer handover completed")).toBeVisible();
+  await expandReconCard(other);
   await expect(other.getByText("Exit confirmed")).toBeVisible();
   const data = { action: "REOPEN_REPAIR_ORDER", subjectId: selected.order.id, reason: "Synthetic follow-up closeout review", occurredAt: new Date().toISOString(), idempotencyKey: randomUUID() };
   const reopen = await page.request.post("/api/service-close-parts", { data });
@@ -51,15 +54,23 @@ test("canonical service reopen returns only the affected RO to active Recon work
   expect(await prisma.repairOrder.findUnique({ where: { id: sibling.order.id } })).toMatchObject({ closedAt: exitedAt, stage: "CLOSED", version: 1 });
   await page.reload();
   await expect(card).toHaveCount(0);
+  await expandReconCard(other);
   await expect(other.getByText("Exit confirmed")).toBeVisible();
   await page.goto(path);
   await expect(card).toBeVisible();
+  await expandReconCard(card);
   await expect(card.getByText("Exit confirmed")).toHaveCount(0);
+  await expandReconCard(card);
   await expect(card.getByText("Reopened — review handoff", { exact: true })).toBeVisible();
+  await expandReconCard(card);
   await expect(card.locator("[data-recon-operating-state]")).toHaveText("Active");
+  await expandReconCard(card);
   await expect(card.getByText("Exit not verified")).toHaveCount(0);
+  await expandReconCard(card);
   await card.getByText("Details", { exact: true }).click();
+  await expandReconCard(card);
   await expect(card.getByText("Review reopened service close", { exact: true })).toBeVisible();
+  await expandReconCard(other);
   await expect(other.getByText("Exit confirmed")).toBeVisible();
   expect(await prisma.shopReconLifecycle.findUnique({ where: { id: selected.lifecycle.id } })).toMatchObject({ stage: "VEHICLE_HANDOVER_SHOP_EXIT", operatingState: "CLOSED", version: 1 });
   expect(await prisma.shopReconLifecycleEvent.count({ where: { lifecycleId: selected.lifecycle.id } })).toBe(1);

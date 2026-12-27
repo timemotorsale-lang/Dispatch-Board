@@ -1,3 +1,4 @@
+import { expandReconCard } from "./helpers/expand-recon-card";
 import {randomUUID} from "node:crypto";
 import {expect,test} from "@playwright/test";
 import {prisma} from "@/server/db/client";
@@ -47,9 +48,13 @@ test("fresh role accounts see scoped actions and cannot bypass the canonical sta
       await page.goto(`/recon-board?q=${tag}&view=list`);
       for(const {stage,order} of fixture){
         const card=page.getByTestId(`recon-card-${order.id}`);await expect(card).toBeVisible({timeout:30000});
+        await expandReconCard(card);
         await expect(card.getByText("Estimate $123.45",{exact:true})).toHaveCount(spec.billing?1:0);
+        await expandReconCard(card);
         await card.getByText("Details",{exact:true}).click();
+        await expandReconCard(card);
         await expect(card.getByRole("link",{name:"Parts Operations",exact:true})).toHaveCount(spec.parts?1:0);
+        await expandReconCard(card);
         const allowed=spec.allowed.includes(stage.key);await expect(card.getByRole("button",{name:"Advance current step",exact:true})).toHaveCount(allowed?1:0);
         const refused=await page.request.post(`/api/recon-board/${order.id}/transition`,{data:{expectedVersion:1,fromStage:stage.stage,toStage:stage.next,toColumn:stage.column,idempotencyKey:randomUUID(),reason:"Synthetic role gate test"}});
         expect(refused.status(),`${spec.key} -> ${stage.key}: ${await refused.text()}`).toBe(allowed?409:403);
@@ -58,6 +63,7 @@ test("fresh role accounts see scoped actions and cannot bypass the canonical sta
       if(index===0||spec.key==="PARTS"||spec.key==="QC")await page.screenshot({path:test.info().outputPath(`${spec.key}-mobile.png`),fullPage:true});
       if(spec.key==="GM"){
         const row=fixture[0],original=await prisma.serviceVisit.findUniqueOrThrow({where:{id:row.order.serviceVisitId}});
+        await expandReconCard(page.getByTestId(`recon-card-${row.order.id}`));
         await page.getByTestId(`recon-card-${row.order.id}`).getByRole("link",{name:"Customer promise history"}).click();
         await page.waitForURL(`**/vehicles/repair-orders/${row.order.id}/customer-promise?from=recon**`,{timeout:45000}); await expect(page.getByRole("heading",{name:"Record updated customer commitment"})).toBeVisible({timeout:30000});
         const date=new Date(Date.now()+3*86400000);const local=await page.evaluate(iso=>{const d=new Date(iso);return new Date(+d-d.getTimezoneOffset()*60000).toISOString().slice(0,16);},date.toISOString());
@@ -77,7 +83,7 @@ test("fresh role accounts see scoped actions and cannot bypass the canonical sta
       // Ordinary mechanics have read and technical authority, but canonical completion requires an explicit scoped manage grant.
       if(spec.key==="MECHANIC"){
         await prisma.vehicleCapabilityGrant.create({data:{...site,userId:user.id,capability:"REPAIR_ORDER_MANAGE",effect:"ALLOW",constraints:{},validFrom:before}});
-        await page.reload();const diag=fixture.find(f=>f.stage.key==="DIAG")!;const card=page.getByTestId(`recon-card-${diag.order.id}`);await card.getByText("Details",{exact:true}).click();await expect(card.getByRole("button",{name:"Advance current step"})).toBeVisible();
+        await page.reload();const diag=fixture.find(f=>f.stage.key==="DIAG")!;const card=page.getByTestId(`recon-card-${diag.order.id}`);await expandReconCard(card);await card.getByText("Details",{exact:true}).click();await expect(card.getByRole("button",{name:"Advance current step"})).toBeVisible();
         const held=await page.request.post(`/api/recon-board/${diag.order.id}/transition`,{data:{expectedVersion:1,fromStage:diag.stage.stage,toStage:diag.stage.next,toColumn:diag.stage.column,idempotencyKey:randomUUID(),reason:"Scoped mechanic still needs evidence"}});expect(held.status(),await held.text()).toBe(409);
       }
     }finally{await context.close();}

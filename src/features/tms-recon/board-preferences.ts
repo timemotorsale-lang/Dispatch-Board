@@ -9,6 +9,7 @@ export function savedViewQuery(input: unknown): ReconBoardQuery {
   if (!input || typeof input !== "object" || Array.isArray(input)) return {};
   const row = input as Record<string, unknown>;
   const query: ReconBoardQuery = {};
+  if (row.vehicleType === "INVENTORY_RECON" || row.vehicleType === "CUSTOMER_REPAIR") query.vehicleType = row.vehicleType;
   if (["RAPID", "FULL", "CUSTOMER_REPAIR", "UNCLASSIFIED"].includes(row.lane as string)) query.lane = row.lane as ReconBoardQuery["lane"];
   if (["CHECK_IN", "APPROVAL", "REPAIR", "COSMETIC", "DETAIL", "QC_PHOTOS", "DONE"].includes(row.column as string)) query.column = row.column as ReconBoardQuery["column"];
   if (typeof row.owner === "string" && /^[a-zA-Z0-9_-]{1,120}$/.test(row.owner)) query.owner = row.owner;
@@ -45,7 +46,7 @@ export function positionKey(url: string) {
   for (const char of url) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
   return (hash >>> 0).toString(36);
 }
-export type BoardPosition = { key: string; at: number; x: number; windowY: number; ancestors: number[]; collapsed: Record<string, boolean> };
+export type BoardPosition = { key: string; at: number; x: number; windowY: number; ancestors: number[]; collapsed: Record<string, boolean>; expandedCards?: string[] };
 export function readBoardPosition(raw: string | null, key: string, now: number): BoardPosition | null {
   try {
     const p = JSON.parse(raw ?? "null");
@@ -53,8 +54,9 @@ export function readBoardPosition(raw: string | null, key: string, now: number):
     const safe = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x >= 0 && x < 10_000_000;
     if (!safe(p.x) || !safe(p.windowY) || !Array.isArray(p.ancestors) || p.ancestors.length > 30 || !p.ancestors.every(safe)) return null;
     const collapsed: Record<string,boolean> = {};
-    for (const lane of ["RAPID","FULL","CUSTOMER_REPAIR","UNCLASSIFIED"]) if (typeof p.collapsed?.[lane] === "boolean") collapsed[lane] = p.collapsed[lane];
-    return { key, at: p.at, x: p.x, windowY: p.windowY, ancestors: p.ancestors, collapsed };
+    for (const lane of ["RAPID","FULL","CUSTOMER_REPAIR","UNCLASSIFIED","INVENTORY_RECON"]) if (typeof p.collapsed?.[lane] === "boolean") collapsed[lane] = p.collapsed[lane];
+    const expandedCards = Array.isArray(p.expandedCards) ? p.expandedCards.filter((id: unknown): id is string => typeof id === "string" && /^[a-z0-9]{1,10}$/.test(id)).slice(0,100) : undefined;
+    return { key, at: p.at, x: p.x, windowY: p.windowY, ancestors: p.ancestors, collapsed, ...(expandedCards ? { expandedCards } : {}) };
   } catch { return null; }
 }
 

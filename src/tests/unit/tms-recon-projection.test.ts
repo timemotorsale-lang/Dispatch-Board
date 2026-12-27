@@ -15,6 +15,18 @@ describe("TMS Recon read-only board projection",()=>{
     expect(projected.cards).toHaveLength(1);
     expect(projected.cards[0]).toMatchObject({vendorPending:true,nextAction:"Arrange transport and confirm vendor receipt"});
   });
+  it("groups by canonical origin across pages and retains VIN suffix independently of stock or track",()=>{
+    const vehicle={year:2026,make:"Toyota",model:"RAV4",stockNumber:"STOCK-01",vin:"2T36CRAV7TC019842"};
+    const rows=[row("rapid",{vehicle,trackOverlay:{track:"RAPID",version:1,stale:false}}),row("full",{trackOverlay:{track:"FULL",version:1,stale:false}}),row("legacy"),row("customer",{origin:"CUSTOMER_REPAIR",vehicle})];
+    const result=projectReconBoard(rows,now,{pageSize:1});
+    expect(result.vehicleGroups).toEqual([{key:"INVENTORY_RECON",label:"Inventory Vehicles",count:3},{key:"CUSTOMER_REPAIR",label:"Customer Vehicles",count:1}]);
+    expect(result.vehicleCells?.reduce((sum,cell)=>sum+cell.count,0)).toBe(4);
+    const inventory=projectReconBoard(rows,now,{query:{vehicleType:"INVENTORY_RECON"}});
+    expect(inventory.cards.map(card=>card.id).sort()).toEqual(["full","legacy","rapid"]);
+    expect(inventory.cards.find(card=>card.id==="rapid")).toMatchObject({vinSuffix:"019842",stockOrVin:"STOCK-01",lane:"RAPID"});
+    expect(projectReconBoard(rows,now,{query:{vehicleType:"CUSTOMER_REPAIR",q:"019842"}}).cards.map(card=>card.id)).toEqual(["customer"]);
+    expect(normalizeReconBoardQuery({vehicleType:"invalid"})).toEqual({});
+  });
   it("maps all canonical stages to exactly one board column without inventing cosmetic or detail states",()=>{
     expect(SHOP_RECON_STAGES.map(stage=>columnForStage(stage.code))).toEqual(["CHECK_IN","CHECK_IN","CHECK_IN","CHECK_IN","CHECK_IN","CHECK_IN","CHECK_IN","APPROVAL","APPROVAL","REPAIR","REPAIR","REPAIR","REPAIR","QC_PHOTOS","DONE","DONE"]);
   });

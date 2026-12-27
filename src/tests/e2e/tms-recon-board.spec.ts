@@ -1,3 +1,4 @@
+import { expandReconCard } from "./helpers/expand-recon-card";
 import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 import { prisma } from "@/server/db/client";
@@ -138,22 +139,31 @@ test("M1 independent board with scoped canonical orders, TV redaction and mobile
   for (const column of ["Check-in", "Approval", "Repair", "Cosmetic", "Detail", "QC & Photos", "Done"]) {
     await expect(board.getByRole("heading", { name: column, exact: true })).toBeVisible();
   }
-  for (const lane of ["Rapid Recon", "Full Recon", "Customer Repair", "Unclassified"]) {
+  for (const lane of ["Inventory Vehicles", "Customer Vehicles"]) {
     await expect(board.getByRole("heading", { name: lane, exact: true })).toBeVisible();
   }
   for (const order of orders) {
     const card = page.getByTestId(`recon-card-${order.id}`);
     await expect(card).toHaveCount(1);
+    await expandReconCard(card);
     await expect(card).toContainText(order.repairOrderNumber);
   }
   const approvalCard = page.getByTestId(`recon-card-${fixture.approval.id}`);
+  await expandReconCard(approvalCard);
   await expect(approvalCard).toContainText("2019 Honda Pilot");
+  await expandReconCard(approvalCard);
   await expect(approvalCard).toContainText("Authorization");
+  await expandReconCard(approvalCard);
   await expect(approvalCard).toContainText("$9,314.27");
+  await expandReconCard(approvalCard);
   await expect(approvalCard).toContainText(manager.name);
+  await expandReconCard(approvalCard);
   await expect(approvalCard).toContainText(fixture.nextActionMarker);
+  await expandReconCard(page.getByTestId(`recon-card-${fixture.quality.id}`));
   await expect(page.getByTestId(`recon-card-${fixture.quality.id}`)).toContainText("Quality Control");
+  await expandReconCard(page.getByTestId(`recon-card-${fixture.inventory.id}`));
   await expect(page.getByTestId(`recon-card-${fixture.inventory.id}`)).toContainText("Inspection");
+  await expandReconCard(approvalCard);
   const classicHref = await approvalCard.getByRole("link", { name: "Open in Classic", exact: true }).getAttribute("href");
   const classic = new URL(classicHref!, page.url());
   expect(classic.pathname).toBe("/vehicles/repair-workbench");
@@ -241,6 +251,7 @@ test("M1 independent board with scoped canonical orders, TV redaction and mobile
   // Follow the actual link to the original order; no new RO is created by reading the prototype.
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(scopedPath);
+  await expandReconCard(page.getByTestId(`recon-card-${fixture.approval.id}`));
   await page.getByTestId(`recon-card-${fixture.approval.id}`).getByRole("link", { name: "Open in Classic", exact: true }).click();
   await expect(page).toHaveURL(url => url.pathname === "/vehicles/repair-workbench" && url.searchParams.get("repairOrderId") === fixture.approval.id, { timeout: 60_000 });
   const back = page.getByRole("link", { name: /Back to TMS Recon/ }).first();
