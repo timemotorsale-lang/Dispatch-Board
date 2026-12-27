@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import compactStyles from "./planned-outside-vendor.module.css";
 
 type Work = {
   id: string; vendorName: string; scope: string; status: string; approvalStatus: string;
@@ -16,7 +17,7 @@ type Work = {
 const steps = ["Plan & transport", "Vendor inspection / scope & estimate", "Manager approval", "Parts delivered / repair", "Return & dealership QC"];
 const asIso = (value: Date | string | null) => value ? new Date(value).toISOString() : null;
 
-export function PlannedOutsideVendor({ orderId, work, canApprove, partsHref }: { orderId: string; work: Work; canApprove: boolean; partsHref: string }) {
+export function PlannedOutsideVendor({ orderId, work, canApprove, partsHref, compact=false }: { orderId: string; work: Work; canApprove: boolean; partsHref: string; compact?:boolean }) {
   const router = useRouter();
   const [scope, setScope] = useState(work.scope);
   const [estimate, setEstimate] = useState(work.estimateAmountCents == null ? "" : String(work.estimateAmountCents / 100));
@@ -56,19 +57,21 @@ export function PlannedOutsideVendor({ orderId, work, canApprove, partsHref }: {
     } catch(failure) {setError(failure instanceof Error?failure.message:"Could not save vendor progress.");}
     finally{setBusy(false);}
   }
-  return <section className="panel-card" aria-label="Outside vendor workflow">
+  return <section className={compact?compactStyles.workflow:"panel-card"} aria-label="Outside vendor workflow">
+    {compact?<h2>Record vendor progress</h2>:<>
     <h2>{work.vendorName}</h2>
     <p><strong>Requested concern:</strong> {work.scope}</p>
     <p>{work.sentAt ? "Vendor receipt recorded" : "Planned only · vendor receipt not recorded"}</p>
-    <ol>{steps.map((label,index)=><li key={label}><strong>{index===current?"Current: ":index<current?"Recorded: ":"Upcoming: "}</strong>{label}</li>)}</ol>
-    <label>Actual event time (defaults to time of saving) <input type="datetime-local" step="1" value={time} onChange={event=>{setTime(event.target.value);setTimeEdited(true);}}/></label>
+    </>}
+    <ol>{steps.map((label,index)=><li key={label} data-current={index===current} aria-current={index===current?"step":undefined}><strong>{index===current?"Current: ":index<current?"Recorded: ":"Upcoming: "}</strong>{label}</li>)}</ol>
+    <div className={compact?compactStyles.fields:compactStyles.legacy}><label>Actual event time (defaults to time of saving) <input type="datetime-local" step="1" value={time} onChange={event=>{setTime(event.target.value);setTimeEdited(true);}}/></label>
     {current===1&&<><label>Inspected repair scope <textarea value={scope} onChange={event=>setScope(event.target.value)}/></label><label>Vendor estimate (USD) <input type="number" min="0" step="0.01" value={estimate} onChange={event=>setEstimate(event.target.value)}/></label><label>Dealer-supplied parts needed? <select value={partsRequired} onChange={event=>setPartsRequired(event.target.value)}><option value="">Select</option><option value="yes">Yes</option><option value="no">No</option></select></label>{partsRequired==="yes"&&<label>Required parts list <textarea value={partsList} onChange={event=>setPartsList(event.target.value)}/></label>}</>}
     {current>1&&work.plannedPartsRequired&&<p><strong>Required parts:</strong> {work.plannedPartsList}</p>}
     {current===2&&<><p>Review estimate: {work.estimateAmountCents==null?"Not recorded":`$${(work.estimateAmountCents/100).toFixed(2)}`}</p><label>Approved amount (USD) <input type="number" min="0" step="0.01" value={approval} onChange={event=>setApproval(event.target.value)}/></label></>}
     <label>{current===1?"Inspection findings":current===2?"Approval notes":current===4?"Return / QC findings":"Progress notes"} <textarea value={notes} onChange={event=>setNotes(event.target.value)}/></label>
     <label>{current===0?"Vendor receipt / delivery confirmation reference":work.status==="WAITING_PARTS"?"Parts delivery evidence":"Evidence reference (optional)"} <input value={evidence} onChange={event=>setEvidence(event.target.value)}/></label>
-    {error&&<p role="alert">{error}</p>}
-    {current===0&&<button disabled={busy||!evidence.trim()} type="button" onClick={()=>void save("ESTIMATE_NEEDED","Vendor confirmed actual vehicle receipt.","Record vendor inspection findings, estimate, and parts list.")}>Confirm actual vendor receipt</button>}
+    </div>{error&&<p role="alert">{error}</p>}
+    <div className={compact?compactStyles.actions:compactStyles.legacy}>{current===0&&<button disabled={busy||!evidence.trim()} type="button" onClick={()=>void save("ESTIMATE_NEEDED","Vendor confirmed actual vehicle receipt.","Record vendor inspection findings, estimate, and parts list.")}>Confirm actual vendor receipt</button>}
     {current===1&&<button disabled={busy||money(estimate)===null||!notes.trim()||!scope.trim()||!partsRequired||partsRequired==="yes"&&!partsList.trim()} type="button" onClick={()=>void save("APPROVAL_NEEDED","Vendor inspection and estimate recorded.","Manager to review the exact scope, amount and parts needs.","PENDING")}>Save vendor findings &amp; estimate</button>}
     {current===2&&!canApprove&&<p>Manager approval required before releasing this outside repair.</p>}
     {current===2&&canApprove&&<>
@@ -83,5 +86,6 @@ export function PlannedOutsideVendor({ orderId, work, canApprove, partsHref }: {
     {work.status==="RETURN_TRANSPORT"&&<button disabled={busy||!evidence.trim()} type="button" onClick={()=>void save("RETURNED","Vehicle physically returned to dealership.","Record dealership quality control.")}>Confirm vehicle returned</button>}
     {work.status==="RETURNED"&&<button disabled={busy} type="button" onClick={()=>void save("QC_REQUIRED","Dealership quality review initiated.","Document QC result before completion.")}>Start dealership QC</button>}
     {work.status==="QC_REQUIRED"&&<><button disabled={busy||!notes.trim()} type="button" onClick={()=>void save("COMPLETED","Dealership QC passed; outside repair complete.","Continue inventory handoff.",work.approvalStatus,"PASS")}>Record passed QC &amp; complete</button><button disabled={busy||!notes.trim()} type="button" onClick={()=>void save("QC_REQUIRED","Dealership QC failed; repair remains incomplete.","Plan remaining corrective repair on this RO.",work.approvalStatus,"FAIL")}>Record failed QC</button></>}
+    </div>
   </section>;
 }

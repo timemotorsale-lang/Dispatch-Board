@@ -45,9 +45,10 @@ export async function canReadTmsReconBoard(actor: AuthenticatedUser | null): Pro
     throw error;
   }
 }
-export function reconBoardWhere(organizationId: string, locationIds: string[], now: Date, retentionDays=7): Prisma.RepairOrderWhereInput {
+export function reconBoardWhere(organizationId: string, locationIds: string[], now: Date, retentionDays=7, customerShop=false): Prisma.RepairOrderWhereInput {
   return {
     organizationId,
+    ...(customerShop?{origin:"CUSTOMER_REPAIR" as const}:{}),
     locationId: { in: locationIds },
     vehicle:{organizationId},
     serviceVisit:{organizationId,locationId:{in:locationIds}},
@@ -58,7 +59,7 @@ export function reconBoardWhere(organizationId: string, locationIds: string[], n
     ],
   };
 }
-export async function getTmsReconBoard(actor: AuthenticatedUser | null, options: ReconBoardQuery & {page?:number;pageSize?:number;tv?:boolean;priorityOverrideLocations?:string[]} = {}): Promise<ReconBoardProjection> {
+export async function getTmsReconBoard(actor: AuthenticatedUser | null, options: ReconBoardQuery & {page?:number;pageSize?:number;tv?:boolean;priorityOverrideLocations?:string[];customerShop?:boolean} = {}): Promise<ReconBoardProjection> {
   const now = new Date();
   const {user,grants,organizationId,locationIds,hasFullRepairScope} = await getTmsReconReadScope(actor,now);
   const settingsRows=await prisma.tmsReconSettings.findMany({where:{organizationId,locationId:{in:locationIds}}});
@@ -69,7 +70,7 @@ export async function getTmsReconBoard(actor: AuthenticatedUser | null, options:
   // One scoped query with narrow relations, no per-card workspace lookups. Compute totals
   // from the complete eligible set before the projection returns bounded visible cards.
   const rows = await prisma.repairOrder.findMany({
-    where:reconBoardWhere(organizationId,locationIds,now,retentionDays),
+    where:reconBoardWhere(organizationId,locationIds,now,retentionDays,options.customerShop),
     select:{
       id:true,serviceVisitId:true,customerId:true,vehicleId:true,repairOrderNumber:true,origin:true,stage:true,operatingState:true,stateReason:true,stageStartedAt:true,openedAt:true,closedAt:true,targetAt:true,nextAction:true,locationId:true,
       tmsReconMilestones:{where:{organizationId,locationId:{in:locationIds}},select:{kind:true,status:true,version:true,scopeVersion:true,locationId:true,lifecycleId:true,evidenceReferences:true}},
@@ -135,7 +136,7 @@ export async function getTmsReconBoard(actor: AuthenticatedUser | null, options:
       releaseAuthorization:row.releaseAuthorization?.organizationId===organizationId ? row.releaseAuthorization:null,
     };
   });
-  const query=options.tv?{}:normalizeReconBoardQuery(options);
+  const query=options.tv?{}:normalizeReconBoardQuery(options.customerShop?{...options,vehicleType:"CUSTOMER_REPAIR",lane:undefined}:options);
     const flags=options.tv?[]:await createEnterpriseCommandRepository().listFeatureFlags(organizationId);
 
   const rollout=(locationId:string)=>evaluateVehicleOperationsFeature(flags,"SHOP_OPERATIONS",user.id,locationId).executable;

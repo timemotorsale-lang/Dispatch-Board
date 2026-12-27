@@ -1474,7 +1474,7 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
 
   return <form className={`service-intake-shell sic-reference-v2 ${compact.intake} ${customerCheckIn ? compact.customerCheckIn : ""}`} data-service-intake noValidate onSubmit={submit} ref={formRef}>
     <header className="sic-header">
-      <div>{showAdvisorReturn ? <BackToServiceAdvisorWorkspace className="advisor-return-link sic-advisor-return" /> : <Link className="sic-back-to-shop" href={returnTo ?? "/vehicles/recon-repair-advisor"}>{returnTo?.startsWith("/crm-next/deals") ? "← Back to repair deal" : isAutobodyReturn(returnTo) ? "← Back to autobody estimate" : returnTo ? "← Back to Labor Guide" : "← Back to Recon / Repair Advisor"}</Link>}<span className="sic-advisor-label">Advisor Workspace</span><i /><h1>Check In Vehicle</h1><span className="sic-governed"><ShieldCheck />Governed intake</span></div>
+      <div>{showAdvisorReturn ? <BackToServiceAdvisorWorkspace className="advisor-return-link sic-advisor-return" /> : <Link className="sic-back-to-shop" href={returnTo ?? "/vehicles/recon-repair-advisor"}>{returnTo?.startsWith("/crm-next/deals") ? "← Back to repair deal" : isAutobodyReturn(returnTo) ? "← Back to autobody estimate" : returnTo?.startsWith("/recon-board/customer-shop") ? "← Back to Customer Shop" : returnTo ? "← Back to Labor Guide" : "← Back to Recon / Repair Advisor"}</Link>}<span className="sic-advisor-label">Advisor Workspace</span><i /><h1>Check In Vehicle</h1><span className="sic-governed"><ShieldCheck />Governed intake</span></div>
       {!customerCheckIn && <div className="sic-header-state"><ShieldCheck /><span><strong>Governed intake</strong>Canonical records, policy gates, and audit history are enforced.</span></div>}
     </header>
 

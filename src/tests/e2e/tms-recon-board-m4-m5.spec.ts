@@ -14,8 +14,10 @@ test("Recon analytics, dispatcher and internal alert views render desktop and mo
   await expect(page.getByRole("link",{name:"Performance",exact:true})).toBeVisible();
   await page.getByRole("link",{name:"Shop Dispatch",exact:true}).click();
   await expect(page.getByRole("heading",{name:"Shop Dispatch",exact:true})).toBeVisible();
-  await expect(page.getByRole("region",{name:"Staffing and dispatcher"})).toBeVisible();
   await expect(page.getByRole("region",{name:"Shop job list"})).toBeVisible();
+  await expect(page.getByRole("region",{name:"Staffing and dispatcher"})).not.toBeVisible();
+  await page.getByText(/Staffing & dispatcher/).click();
+  await expect(page.getByRole("region",{name:"Staffing and dispatcher"})).toBeVisible();
   await page.screenshot({path:test.info().outputPath("board-staffing.png"),fullPage:false});
   await page.getByRole("link",{name:"Performance",exact:true}).click();
   await expect(page.getByRole("heading",{name:"Recon performance"})).toBeVisible({timeout:30000});

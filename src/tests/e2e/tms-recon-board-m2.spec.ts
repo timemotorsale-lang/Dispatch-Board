@@ -178,20 +178,30 @@ test("M2 full-scope search, role-safe filters and Classic round trip", async ({ 
   await expect(page).toHaveURL(/\/recon-board\/search\?/);
   await expect(page.getByRole("region",{name:"Repair order search results"})).toBeVisible();
   await expect(page.getByTestId("recon-total-count")).toHaveText("3");
+  // Customer Shop is a server-enforced scope, not a user-selected inventory filter.
+  await page.goto("/recon-board/customer-shop?" + new URLSearchParams({q:fixture.vehicle.stockNumber!,vehicleType:"INVENTORY_RECON",view:"list"}));
+  await expect(page.getByTestId("recon-total-count")).toHaveText("3");
+  await expect(cardFor(page,fixture.target.id)).toBeVisible();
+  await expect(page.getByRole("link",{name:"New customer intake"})).toHaveAttribute("href",/intakeSource=WALK_IN/);
+  await expect(page.getByRole("link",{name:"Clear",exact:true})).toHaveAttribute("href",/^\/recon-board\/customer-shop\?/);
+  await page.goto("/recon-board/search?" + new URLSearchParams({q:fixture.vehicle.stockNumber!,view:"list"}));
   const resultCard=cardFor(page,fixture.target.id);
   await expect(resultCard).toContainText(fixture.vin.slice(-6));
   // Personal presentation preference persists after reload, never hides identity/action.
-  await page.locator("summary").filter({hasText:/^Columns$/}).click();
+  const beforeMenu=await resultCard.boundingBox();
+  await page.getByRole("button",{name:"Columns",exact:true}).click();
+  expect(await resultCard.boundingBox()).toEqual(beforeMenu);
   await page.getByRole("checkbox",{name:"Owner",exact:true}).uncheck();
   await expect(resultCard.locator('[data-list-column="owner"]')).toHaveCount(0);
   await expect(resultCard).toContainText(fixture.vin.slice(-6));
   await page.reload();
   await expect(resultCard.locator('[data-list-column="owner"]')).toHaveCount(0);
-  await page.locator("summary").filter({hasText:/^Columns$/}).click();
+  await page.getByRole("button",{name:"Columns",exact:true}).click();
   await expect(page.getByRole("checkbox",{name:"Owner",exact:true})).not.toBeChecked();
   await page.getByRole("button",{name:"Reset columns",exact:true}).click();
   await expect(resultCard.locator('[data-list-column="owner"]')).toBeVisible();
-  await page.locator("summary").filter({hasText:/^Columns$/}).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("checkbox",{name:"Owner",exact:true})).not.toBeVisible();
 
   await resultCard.getByRole("link",{name:"Open RO",exact:true}).click();
   await expect(page).toHaveURL(url=>url.pathname==="/vehicles/repair-workbench"&&url.searchParams.get("repairOrderId")===fixture.target.id);

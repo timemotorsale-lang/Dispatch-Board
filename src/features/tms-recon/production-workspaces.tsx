@@ -18,7 +18,7 @@ function url(path:string,query:Query,changes:Partial<Query>={}) {
 }
 function WorkspaceNav({current}:{current:string}) {
   return <nav aria-label="Recon workspaces" className={styles.nav}>
-    {[["/recon-board","Recon Command Center"],[paths.dispatch,"Shop Dispatch"],[paths.vendors,"Outside Vendors"],["/recon-board/performance","Performance"]].map(([href,label])=><Link key={href} href={href} aria-current={current===href?"page":undefined}>{label}</Link>)}
+    {[["/recon-board","Recon Command Center"],["/recon-board/customer-shop","Customer Shop"],[paths.dispatch,"Shop Dispatch"],[paths.vendors,"Outside Vendors"],["/recon-board/performance","Performance"]].map(([href,label])=><Link key={href} href={href} aria-current={current===href?"page":undefined}>{label}</Link>)}
   </nav>;
 }
 function titleize(value:string){return value.toLowerCase().replaceAll("_"," ").replace(/^./,c=>c.toUpperCase());}
@@ -57,19 +57,14 @@ function PageRows<T>(rows:T[],page:number){const p=Math.min(page,Math.max(1,Math
 export function ShopDispatchWorkspace({data}:{data:Awaited<ReturnType<typeof readShopDispatch>>}) {
   const {rows,query,locations,workload,dispatchLocations}=data,path=paths.dispatch,returnTo=url(path,query);
   const filtered=rows.filter(r=>query.queue==="all"||r.queue===query.queue);
+  const activeLocations=workload.filter(w=>w.locationId===query.location||rows.some(r=>r.repairOrder.locationId===w.locationId)||w.capacity.activeDistinctOrders>0||w.jobFit.waitingJobs>0||w.capacity.workforce.length>0||w.dispatcher.dispatcher);
+  const idleLocations=workload.filter(w=>!activeLocations.includes(w));
+  const renderCapacity=(w:typeof workload[number])=><article key={w.locationId}><div className={styles.capacityLine}><strong>{w.locationName}</strong><span>Dispatcher: {w.dispatcher.dispatcher?.name??"Not verified"} · {w.dispatcher.source==="DUTY"?"Scheduled duty":w.dispatcher.source==="FALLBACK"?"Manager fallback":"Unassigned"}</span><div className={styles.numbers}><span>Active <strong>{w.capacity.activeDistinctOrders}</strong></span><span>Qualified staff <strong>{w.capacity.availableQualifiedWorkers??"Unknown"}</strong></span><span>Free slots <strong>{w.capacity.freeSlots??"Unknown"}</strong></span><span>Waiting jobs <strong>{w.jobFit.waitingJobs}</strong></span></div></div><small>{w.rosterNote}</small>{(w.capacity.workforce.length>0||dispatchLocations.includes(w.locationId))&&<details><summary>Technicians & dispatcher controls</summary>{w.capacity.workforce.length>0&&<ul>{w.capacity.workforce.map(worker=><li key={worker.userId}>{worker.name} · {worker.activeOrders} active · {worker.stagedOnlyOrders} staged · {worker.estimatedRemainingMinutes==null?"Remaining time unknown":worker.estimatedRemainingMinutes+" guide minutes remaining"}</li>)}</ul>}{dispatchLocations.includes(w.locationId)&&<DispatcherControls locationId={w.locationId}/>}</details>}</article>;
   return <main className={styles.main}>
     <WorkspaceNav current={path}/>
-    <header className={styles.header}><div><h1>Shop Dispatch</h1><p>Authorized repair jobs, assignment, workload and shop execution.</p></div><Link href="/recon-board" className={styles.button}>Recon overview</Link></header>
-    <section className={styles.capacity} aria-label="Staffing and dispatcher">
-      {workload.map(w=><article key={w.locationId}>
-        <h2>{w.locationName}</h2><p><strong>Dispatcher:</strong> {w.dispatcher.dispatcher?.name??"Not verified"} · {w.dispatcher.source==="DUTY"?"Scheduled duty":w.dispatcher.source==="FALLBACK"?"Manager fallback":"Unassigned"}</p>
-        <div className={styles.numbers}><span>Active orders <strong>{w.capacity.activeDistinctOrders}</strong></span><span>Available qualified staff <strong>{w.capacity.availableQualifiedWorkers??"Unknown"}</strong></span><span>Advisory free slots <strong>{w.capacity.freeSlots??"Unknown"}</strong></span><span>Waiting jobs <strong>{w.jobFit.waitingJobs}</strong></span></div>
-        <p>{w.rosterNote}</p>
-        {w.capacity.workforce.length>0&&<details><summary>Technician workload</summary><ul>{w.capacity.workforce.map(worker=><li key={worker.userId}>{worker.name} · {worker.activeOrders} active · {worker.stagedOnlyOrders} staged · {worker.estimatedRemainingMinutes==null?"Remaining time unknown":worker.estimatedRemainingMinutes+" guide minutes remaining"}</li>)}</ul></details>}
-        {dispatchLocations.includes(w.locationId)&&<DispatcherControls locationId={w.locationId}/>}
-      </article>)}
-    </section>
+    <header className={styles.header}><div><h1>Shop Dispatch</h1><p>Assign ready jobs, track technician work and resolve execution blockers.</p></div><Link href="/recon-board" className={styles.button}>Recon overview</Link></header>
     <Filters path={path} query={query} locations={locations} queues={dispatchQueues} rows={rows} mineLabel="My assigned jobs"/>
+    <details className={styles.capacitySection}><summary>Staffing & dispatcher · {activeLocations.length} locations with work or staffing</summary><section className={styles.capacity} aria-label="Staffing and dispatcher">{activeLocations.map(renderCapacity)}{idleLocations.length>0&&<details className={styles.idleLocations}><summary>{idleLocations.length} other authorized locations</summary>{idleLocations.map(renderCapacity)}</details>}</section></details>
     <section className={styles.tableWrap} aria-label="Shop job list"><table className={styles.table}><thead><tr><th>Vehicle / repair order</th><th>Job / status</th><th>Assignment</th><th>Next action</th></tr></thead><tbody>
       {PageRows(filtered,query.page).map(j=>{
         const fit=workload.find(w=>w.locationId===j.repairOrder.locationId)?.jobFit.jobs.find(job=>job.jobId===j.id);
@@ -81,6 +76,7 @@ export function ShopDispatchWorkspace({data}:{data:Awaited<ReturnType<typeof rea
       })}
       {!filtered.length&&<tr><td colSpan={4} className={styles.empty}>No jobs match this queue and filters.</td></tr>}
     </tbody></table><Pagination path={path} query={query} total={filtered.length}/></section>
+
   </main>;
 }
 export function OutsideVendorsWorkspace({data}:{data:Awaited<ReturnType<typeof readOutsideVendors>>}) {
@@ -92,14 +88,12 @@ export function OutsideVendorsWorkspace({data}:{data:Awaited<ReturnType<typeof r
     <header className={styles.header}><div><h1>Outside Vendors</h1><p>Track vendor work from planning through actual receipt, approval, parts, repairs and return QC.</p></div><Link href="/recon-board" className={styles.button}>Recon overview</Link></header>
     {query.work&&<section className={styles.detail} aria-label="Selected vendor work"><Link href={returnTo}>Back to vendor queue</Link>
       {!selected?<p role="status">Vendor work was not found in the authorized location.</p>:<>
-        <h2>{selected.vendorName} · {selected.repairOrder.repairOrderNumber}</h2><Vehicle order={selected.repairOrder}/>
-        <p><strong>{receiptLabel(selected)}</strong> · {titleize(selected.status)}</p>
-        <div className={styles.numbers}><span>Recorded location <strong>{selected.currentLocation||"Not recorded"}</strong></span><span>Actual handoff <strong>{date(selected.sentAt)}</strong></span><span>Return target <strong>{date(selected.expectedReturnAt)}</strong></span><span>Actual return <strong>{date(selected.returnedAt)}</strong></span></div><p><strong>Vendor scope:</strong> {selected.scope}</p><p><strong>Approval:</strong> {titleize(selected.approvalStatus)}{selected.financial?" · Estimate "+money(selected.estimateAmountCents)+" · Approved "+money(selected.approvedAmountCents):""}</p><p><strong>Parts:</strong> {selected.plannedPartsRequired==null?"Requirement not recorded":selected.plannedPartsRequired?"Dealer parts required":"No dealer parts required"}{selected.canViewParts&&selected.plannedPartsList?" · "+selected.plannedPartsList:""}</p><p>Next: {selected.nextAction||"Not recorded"} · Follow-up: {date(selected.nextFollowUpAt)}</p>
-        <Link href={repairReviewHref(selected.repairOrder.id,undefined,{returnTo:url(path,query),returnLabel:"Outside Vendors"})}>Open repair order</Link>
-        {selected.canEdit?<PlannedOutsideVendor key={selected.id+":"+selected.version} orderId={selected.repairOrder.id} work={{id:selected.id,vendorName:selected.vendorName,scope:selected.scope,status:selected.status,approvalStatus:selected.approvalStatus,sentAt:selected.sentAt,sentFrom:selected.sentFrom,directFromSource:selected.directFromSource,expectedReturnAt:selected.expectedReturnAt,currentLocation:selected.currentLocation,keysCustodian:selected.keysCustodian,estimateAmountCents:selected.estimateAmountCents,approvedAmountCents:selected.approvedAmountCents,supplementalAmountCents:selected.supplementalAmountCents,transportMethod:selected.transportMethod,nextFollowUpAt:selected.nextFollowUpAt,plannedPartsList:selected.plannedPartsList,plannedPartsRequired:selected.plannedPartsRequired}} canApprove={selected.canApprove} partsHref={repairReviewHref(selected.repairOrder.id,"parts",{tool:"partsOperations",returnTo:url(path,query),returnLabel:"Outside Vendors"})}/>:<p>Review this vendor work in its repair order. Direct edits are unavailable in this view.</p>}
+        <div className={styles.detailHeader}><div><h2>{selected.vendorName}</h2><Vehicle order={selected.repairOrder}/></div><div className={styles.nextPanel}><span className={styles.status}>{receiptLabel(selected)} · {titleize(selected.status)}</span><strong>Next: {selected.nextAction||"Not recorded"}</strong><small>Follow-up: {date(selected.nextFollowUpAt)}</small><Link className={styles.button} href={repairReviewHref(selected.repairOrder.id,undefined,{returnTo:url(path,query),returnLabel:"Outside Vendors"})}>Open repair order</Link></div></div>
+        <div className={styles.vendorFacts}><div className={styles.numbers}><span>Recorded location <strong>{selected.currentLocation||"Not recorded"}</strong></span><span>Actual handoff <strong>{date(selected.sentAt)}</strong></span><span>Return target <strong>{date(selected.expectedReturnAt)}</strong></span><span>Actual return <strong>{date(selected.returnedAt)}</strong></span></div><div className={styles.vendorSummary}><p><strong>Vendor scope:</strong> {selected.scope}</p><p><strong>Approval:</strong> {titleize(selected.approvalStatus)}{selected.financial?" · Estimate "+money(selected.estimateAmountCents)+" · Approved "+money(selected.approvedAmountCents):""}</p><p><strong>Parts:</strong> {selected.plannedPartsRequired==null?"Requirement not recorded":selected.plannedPartsRequired?"Dealer parts required":"No dealer parts required"}{selected.canViewParts&&selected.plannedPartsList?" · "+selected.plannedPartsList:""}</p></div></div>
+        {selected.canEdit?<PlannedOutsideVendor compact key={selected.id+":"+selected.version} orderId={selected.repairOrder.id} work={{id:selected.id,vendorName:selected.vendorName,scope:selected.scope,status:selected.status,approvalStatus:selected.approvalStatus,sentAt:selected.sentAt,sentFrom:selected.sentFrom,directFromSource:selected.directFromSource,expectedReturnAt:selected.expectedReturnAt,currentLocation:selected.currentLocation,keysCustodian:selected.keysCustodian,estimateAmountCents:selected.estimateAmountCents,approvedAmountCents:selected.approvedAmountCents,supplementalAmountCents:selected.supplementalAmountCents,transportMethod:selected.transportMethod,nextFollowUpAt:selected.nextFollowUpAt,plannedPartsList:selected.plannedPartsList,plannedPartsRequired:selected.plannedPartsRequired}} canApprove={selected.canApprove} partsHref={repairReviewHref(selected.repairOrder.id,"parts",{tool:"partsOperations",returnTo:url(path,query),returnLabel:"Outside Vendors"})}/>:<p>Review this vendor work in its repair order. Direct edits are unavailable in this view.</p>}
       </>}
     </section>}
-    <Filters path={path} query={query} locations={locations} queues={vendorQueues} rows={rows} mineLabel="My owned repair orders" vendor/>
+    {!query.work&&<><Filters path={path} query={query} locations={locations} queues={vendorQueues} rows={rows} mineLabel="My owned repair orders" vendor/>
     <section className={styles.tableWrap} aria-label="Outside vendor work list"><table className={styles.table}><thead><tr><th>Vehicle / repair order</th><th>Vendor / concern</th><th>Custody & progress</th><th>Approval & parts</th><th>Next action</th></tr></thead><tbody>
       {PageRows(filtered,query.page).map(w=><tr key={w.id}><td><Vehicle order={w.repairOrder}/><small>Advisor: {w.repairOrder.ownerUser?.name??"Not assigned"}</small></td>
         <td><strong>{w.vendorName}</strong><p>{w.scope}</p><small>From {w.sentFrom}{w.directFromSource?" · Direct from source":""}</small></td>
@@ -107,6 +101,6 @@ export function OutsideVendorsWorkspace({data}:{data:Awaited<ReturnType<typeof r
         <td><strong>{titleize(w.approvalStatus)}</strong>{w.financial&&<><small>Estimate: {money(w.estimateAmountCents)}</small><small>Approved: {money(w.approvedAmountCents)}</small></>}<small>{w.plannedPartsRequired==null?"Parts requirement not recorded":w.plannedPartsRequired?"Dealer parts required":"No dealer parts required"}</small>{w.canViewParts&&w.plannedPartsList&&<p>{w.plannedPartsList}</p>}</td>
         <td><p>{w.nextAction||"Not recorded"}</p><small>Follow-up: {date(w.nextFollowUpAt)}</small><Link href={url(path,query,{work:w.id})}>Open vendor work</Link></td></tr>)}
       {!filtered.length&&<tr><td colSpan={5} className={styles.empty}>No vendor work matches this queue and filters.</td></tr>}
-    </tbody></table><Pagination path={path} query={query} total={filtered.length}/></section>
+    </tbody></table><Pagination path={path} query={query} total={filtered.length}/></section></>}
   </main>;
 }

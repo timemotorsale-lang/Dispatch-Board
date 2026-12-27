@@ -25,6 +25,13 @@ describe("TMS Recon read access",()=>{
     expect(locations).toHaveBeenCalledWith({where:{organizationId:INITIAL_ORGANIZATION.id},select:{id:true}});
     expect(orders).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({organizationId:INITIAL_ORGANIZATION.id,locationId:{in:["one"]},vehicle:{organizationId:INITIAL_ORGANIZATION.id},serviceVisit:{organizationId:INITIAL_ORGANIZATION.id,locationId:{in:["one"]}}})}));
   });
+  it("enforces Customer Shop origin at the scoped query boundary, not only the visible filter",async()=>{
+    listCapabilityGrants.mockResolvedValue([grant("two","DENY")]);
+    const result=await getTmsReconBoard(actor,{customerShop:true,vehicleType:"INVENTORY_RECON",lane:"RAPID_RECON"});
+    expect(orders).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({origin:"CUSTOMER_REPAIR",locationId:{in:["one"]},organizationId:INITIAL_ORGANIZATION.id})}));
+    expect(result.query.vehicleType).toBe("CUSTOMER_REPAIR");
+    expect(result.query.lane).toBeUndefined();
+  });
   it("lets an otherwise unauthorized user with a valid location grant see that location only",async()=>{
     const other={...actor,roles:[]};
     listCapabilityGrants.mockResolvedValue([grant("two","ALLOW")]);
