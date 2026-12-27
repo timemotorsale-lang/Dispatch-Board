@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Run only on an ephemeral GitHub-hosted Linux worker, never on a workstation.
+# Run only inside the disposable, network-none Linux CI container.
 set -Eeuo pipefail
-[[ ${GITHUB_ACTIONS:-} == true && $(uname -s) == Linux ]] || { echo 'Recon CI requires Linux GitHub Actions' >&2; exit 1; }
+[[ ${GITHUB_ACTIONS:-} == true && $(uname -s) == Linux && -f /.dockerenv ]] || { echo 'Recon CI requires its disposable Linux container' >&2; exit 1; }
+[[ $(ls -1 /sys/class/net) == lo ]] || { echo 'Recon CI requires a loopback-only network namespace' >&2; exit 1; }
 suite=${1:-}
 case "$suite" in
   domain) schema=dispatch_board_e2e_tms_recon_m3fresh ;;
@@ -11,7 +12,7 @@ case "$suite" in
 esac
 
 if [[ ${2:-} == --isolated ]]; then
-  [[ $(id -g) == "$3" && $(id -gn) == tms-recon-ci ]] || { echo 'Missing test process isolation' >&2; exit 1; }
+  [[ $(id -un) == recon-ci && $(id -u) != 0 ]] || { echo 'Missing non-root test process isolation' >&2; exit 1; }
   readonly DATABASE_URL="postgresql://recon_ci:recon_ci_fixture@127.0.0.1:55617/tms_recon_test?schema=$schema"
   export DATABASE_URL E2E_DATABASE_URL="$DATABASE_URL" RECON_CI_SUITE="$suite"
   export PLAYWRIGHT_BASE_URL=http://127.0.0.1:55619
@@ -40,35 +41,23 @@ if [[ ${2:-} == --isolated ]]; then
   exit
 fi
 
-# Use dedicated primary group and an OUTPUT allowlist, so network isolation applies
-# to the test runner, its dev server, and the browser without blocking the GitHub
-# runner's own job/artifact reporting. Refuse to run if isolation cannot be installed.
-container=${RECON_CI_POSTGRES_CONTAINER:-}
-[[ "$container" =~ ^[0-9a-f]{12,64}$ ]] || { echo 'Missing disposable PostgreSQL container ID' >&2; exit 1; }
-db_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$container")
-[[ "$db_ip" =~ ^(10\.[0-9]+\.[0-9]+\.[0-9]+|192\.168\.[0-9]+\.[0-9]+|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]+\.[0-9]+)$ ]] || { echo 'Unexpected private PostgreSQL network' >&2; exit 1; }
-readonly group=tms-recon-ci chain=TMS_RECON_CI
-sudo groupadd --system "$group"
-gid=$(getent group "$group" | cut -d: -f3)
-[[ "$gid" =~ ^[0-9]+$ ]] || exit 1
-# Keep these rules for the disposable hosted VM lifetime, also confining any orphaned test child.
-sudo iptables -w -N "$chain"
-sudo iptables -w -A "$chain" -d 127.0.0.0/8 -j RETURN
-# Docker may translate the published loopback DB address before OUTPUT filtering.
-sudo iptables -w -A "$chain" -d "$db_ip" -p tcp --dport 5432 -j RETURN
-sudo iptables -w -A "$chain" -j REJECT
-sudo iptables -w -I OUTPUT 1 -m owner --gid-owner "$gid" -j "$chain"
-sudo ip6tables -w -N "$chain"
-sudo ip6tables -w -A "$chain" -d ::1/128 -j RETURN
-sudo ip6tables -w -A "$chain" -j REJECT
-sudo ip6tables -w -I OUTPUT 1 -m owner --gid-owner "$gid" -j "$chain"
-sudo iptables -w -C OUTPUT -m owner --gid-owner "$gid" -j "$chain"
-sudo ip6tables -w -C OUTPUT -m owner --gid-owner "$gid" -j "$chain"
+# Docker owns network isolation. All database traffic stays on loopback, and no
+# host port, Docker socket, or host filesystem is mounted into this container.
+[[ $(id -u) == 0 ]] || { echo 'Container bootstrap requires its internal root user' >&2; exit 1; }
+readonly pgdata=/tmp/recon-ci-postgres
+install -d -m 700 -o postgres -g postgres "$pgdata"
+pwfile=$(mktemp)
+printf '%s\n' recon_ci_fixture > "$pwfile"
+chmod 644 "$pwfile"
+runuser -u postgres -- initdb -D "$pgdata" -U recon_ci --auth=scram-sha-256 --pwfile="$pwfile"
+rm -f "$pwfile"
+runuser -u postgres -- pg_ctl -D "$pgdata" -o '-h 127.0.0.1 -p 55617 -k /tmp' -w start
+trap 'runuser -u postgres -- pg_ctl -D "$pgdata" -m fast -w stop' EXIT
+PGPASSWORD=recon_ci_fixture createdb -h 127.0.0.1 -p 55617 -U recon_ci tms_recon_test
 
-# No inherited credentials, proxies, provider endpoints or runtime tokens. Only
-# synthetic allowlisted inputs are passed into the network-restricted processes.
-sudo -u "$(id -un)" -g "$group" env -i \
-  PATH="$PATH" HOME="$HOME" CI=true GITHUB_ACTIONS=true TZ=America/Chicago \
+# No inherited credentials, proxies, provider endpoints or runtime tokens.
+runuser -u recon-ci -- env -i \
+  PATH="$PATH" HOME=/home/recon-ci CI=true GITHUB_ACTIONS=true TZ=America/Chicago \
   NODE_OPTIONS=--max-old-space-size=8192 NEXT_TELEMETRY_DISABLED=1 \
   AUTH_EMAIL_PROVIDER=console AUTH_PUBLIC_BASE_URL=http://127.0.0.1:55619 NEXT_PUBLIC_APP_URL=http://127.0.0.1:55619 \
   CRON_SECRET=synthetic-recon-ci-not-production \
@@ -82,4 +71,4 @@ sudo -u "$(id -un)" -g "$group" env -i \
   COLLECTIONS_MODULE=OFF COLLECTIONS_SMS_SENDING=OFF COLLECTIONS_EMAIL_SENDING=OFF \
   NHTSA_PUBLIC_CATALOG_READ_ONLY=1 \
   PLAYWRIGHT_BROWSER_CHANNEL=bundled PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" \
-  bash "$0" "$suite" --isolated "$gid"
+  bash "$0" "$suite" --isolated
