@@ -78,9 +78,13 @@ describe.skipIf(process.env.RUN_LABOR_STAGING_INTEGRATION !== "1")("isolated nat
     const { hashAccessToken } = await import("@/server/customer-lifecycle/domain");
     const token=`synthetic-${randomUUID()}`;
     await prisma.vehiclePortalGrant.create({data:{organizationId,subjectType:"CUSTOMER",customerId:portal.customer.id,vehicleId:portal.order.vehicleId,tokenHashSha256:hashAccessToken(token),scopes:["ESTIMATE_APPROVAL"],expiresAt:new Date(Date.now()+86400000),createdByUserId:actor.id}});
-    const request=await prisma.customerEstimateApprovalRequest.create({data:{organizationId,repairOrderId:portal.order.id,customerId:portal.customer.id,estimateVersionId:portal.estimate.id,estimateVersionNumber:1,tokenHashSha256:hashAccessToken(`request-${token}`),channel:"PORTAL",destinationMasked:"Synthetic isolated portal",deliveryEvidence:{},failureEvidence:{},approvedLineKeys:[],declinedLineKeys:[],decisionEvidence:{},expiresAt:new Date(Date.now()+86400000),createdByUserId:actor.id}});
+    const request=await prisma.customerEstimateApprovalRequest.create({data:{organizationId,repairOrderId:portal.order.id,customerId:portal.customer.id,estimateVersionId:portal.estimate.id,estimateVersionNumber:1,tokenHashSha256:hashAccessToken(token),channel:"PORTAL",destinationMasked:"Synthetic isolated portal",deliveryEvidence:{},failureEvidence:{},approvedLineKeys:[],declinedLineKeys:[],decisionEvidence:{},expiresAt:new Date(Date.now()+86400000),createdByUserId:actor.id}});
     const decision={approvedLineKeys:["labor"],declinedLineKeys:["part"],decisionName:"Synthetic fixture, not customer approval",requestHash:"synthetic-proof"};
     const lifecycle=createCustomerLifecycleRepository();
+    const other=await prisma.customerEstimateApprovalRequest.create({data:{organizationId,repairOrderId:portal.order.id,customerId:portal.customer.id,estimateVersionId:portal.estimate.id,estimateVersionNumber:1,tokenHashSha256:hashAccessToken(`other-${token}`),channel:"PORTAL",destinationMasked:"Synthetic other request",deliveryEvidence:{},failureEvidence:{},approvedLineKeys:[],declinedLineKeys:[],decisionEvidence:{},expiresAt:new Date(Date.now()+86400000),createdByUserId:actor.id}});
+    expect((await lifecycle.portalView(token,new Date(),"synthetic-scope-proof")).approvals.map(item=>item.id)).toEqual([request.id]);
+    await expect(lifecycle.decideEstimate(token,other.id,decision,new Date())).rejects.toThrow("Scoped estimate approval");
+    expect((await prisma.customerEstimateApprovalRequest.findUniqueOrThrow({where:{id:other.id}})).status).toBe("PENDING");
     expect(await lifecycle.decideEstimate(token,request.id,decision,new Date())).toMatchObject({status:"PARTIAL",approvedAmountCents:9000,undecidedLineKeys:["fee"]});
     expect(await lifecycle.decideEstimate(token,request.id,decision,new Date())).toMatchObject({duplicate:true});
     const portalView=await lifecycle.portalView(token,new Date(),"synthetic-receipt-proof");

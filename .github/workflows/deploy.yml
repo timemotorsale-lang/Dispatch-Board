@@ -169,7 +169,18 @@ jobs:
       - run: npm run db:generate
       - run: npx playwright install --with-deps chromium
       - name: Verify isolated layout and reporting workflows
-        run: npm run test:e2e -- enterprise-layout.spec.ts reporting-console.spec.ts
+        # Bound the lifetime of each Next dev process to avoid memory-triggered
+        # restarts during navigation. Each run provisions a new disposable schema.
+        # Keep every shard's screenshots/traces and report all failures.
+        run: |
+          result=0
+          PLAYWRIGHT_BASE_URL=http://127.0.0.1:3100 E2E_NEXT_DIST_DIR=.next-e2e-layout-a \
+            npm run test:e2e -- enterprise-layout.spec.ts --fully-parallel --workers=1 --shard=1/2 --output=test-results/layout-a || result=1
+          PLAYWRIGHT_BASE_URL=http://127.0.0.1:3101 E2E_NEXT_DIST_DIR=.next-e2e-layout-b \
+            npm run test:e2e -- enterprise-layout.spec.ts --fully-parallel --workers=1 --shard=2/2 --output=test-results/layout-b || result=1
+          PLAYWRIGHT_BASE_URL=http://127.0.0.1:3102 E2E_NEXT_DIST_DIR=.next-e2e-reporting \
+            npm run test:e2e -- reporting-console.spec.ts --workers=1 --output=test-results/reporting || result=1
+          exit "$result"
         env:
           CRM_NEXT: REVIEW
           REPORTING_WRITES_ENABLED: "true"
@@ -274,3 +285,55 @@ jobs:
         run: |
           free -h
           /usr/bin/time -v npm run build
+
+  recon-integration:
+    name: TMS Recon — ${{ matrix.suite }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        suite: [domain, browser-interactions, browser-journeys, browser-analytics, browser-off]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Build with network access only for dependencies. Archive the committed
+      # revision so no runner credentials, local env, or untracked data enter it.
+      - name: Build disposable Recon test image
+        env:
+          RECON_SUITE: ${{ matrix.suite }}
+        run: |
+          set -euo pipefail
+          browser=1
+          if [[ "$RECON_SUITE" == domain ]]; then browser=0; fi
+          git archive HEAD | docker build --build-arg "RECON_BROWSER=$browser" -f scripts/recon-ci.Dockerfile -t recon-ci:local -
+      # PostgreSQL, migrations, seed, Next and Chromium share one isolated
+      # network namespace. No outbound network, host mounts, or runner secrets.
+      - name: Verify disposable Recon workflows
+        env:
+          RECON_SUITE: ${{ matrix.suite }}
+        run: |
+          set -euo pipefail
+          container=$(docker create --network none --shm-size=1g \
+            --env GITHUB_ACTIONS=true --env CI=true \
+            --entrypoint bash recon-ci:local scripts/run-tms-recon-ci.sh "$RECON_SUITE")
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          [[ $(docker inspect -f '{{.HostConfig.NetworkMode}}' "$container") == none ]]
+          result=0
+          docker start -a "$container" || result=$?
+          # The attached command can fail independently of the container exit.
+          [[ $(docker inspect -f '{{.State.Status}}' "$container") == exited ]]
+          code=$(docker inspect -f '{{.State.ExitCode}}' "$container")
+          if [[ "$RECON_SUITE" != domain ]]; then
+            mkdir -p test-results
+            docker cp "$container:/work/test-results/." test-results/ || echo "No browser artifacts were produced."
+          fi
+          if [[ "$result" != 0 || "$code" != 0 ]]; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.suite != 'domain'
+        with:
+          name: recon-${{ matrix.suite }}-${{ github.sha }}
+          path: test-results/
+          if-no-files-found: warn

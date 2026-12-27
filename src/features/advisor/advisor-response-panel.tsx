@@ -152,7 +152,7 @@ export function AdvisorResponsePanel({
           </select>
         </label>
         <label>
-          <span>Promise / callback time</span>
+          <span>Internal work target / callback time</span>
           <input type="datetime-local" value={promiseAt} min={nowLocal()} onChange={(event) => setPromiseAt(event.target.value)} />
         </label>
         <label>

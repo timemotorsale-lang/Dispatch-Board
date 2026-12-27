@@ -20,6 +20,8 @@
   .toolbar a:focus-visible, .toolbar summary:focus-visible { outline: 3px solid #6fa7ff; outline-offset: 2px; }
 }
 @media (max-width: 540px) {
+  .standalone.reconEnabled { flex-wrap: wrap; justify-content: flex-start; }
+  .standalone.reconEnabled .home > span { display: none; }
   .toolbar:not(.standalone) .home > span, .toolbar:not(.standalone) summary > :not(:first-child) { display: none; }
   :global(.ccc-topbar):has(> .toolbar) > :global(.ccc-topbar-brand),
   :global(.ccc-topbar):has(> .toolbar) > :global(.ccc-breadcrumb),

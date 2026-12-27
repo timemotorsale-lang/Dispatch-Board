@@ -28,6 +28,7 @@ import { readableRepairStatus, repairWorkflowEvidence } from "@/lib/repair-workf
 import { RepairRecordedWork } from "@/features/prototype/repair-workflow/repair-recorded-work";
 import { RepairWorkflowFrame } from "@/features/prototype/repair-workflow/repair-workflow-frame";
 import { canOpenRepairQc, RepairQcDiagnostics } from "@/features/prototype/repair-workflow/repair-qc-diagnostics";
+import { normalizeRepairQuickAction } from "./technician-execution-state";
 import { RepairExecutionTool } from "@/features/prototype/repair-workflow/repair-execution-tool";
 import { getServiceBilling } from "@/server/service-billing/service";
 import { readFinalRepairQcRecommendation } from "@/lib/final-repair-qc";
@@ -42,6 +43,7 @@ import { findReconRepairPath, recordedReconPath, reconRouteChangeBlocker } from 
 import { getRepairOrderAttachments } from "@/server/vehicle-360/service";
 import { RepairOrderAttachments } from "./repair-order-attachments";
 import { createEnterpriseCommandRepository } from "@/server/enterprise-command/repository";
+import { describeVehicleOperationsBlock, evaluateVehicleOperationsFeature } from "@/server/enterprise-command/service";
 import { evaluateVehicleCapability, type VehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
 import styles from "./repair-workflow.module.css";
 
@@ -62,7 +64,7 @@ const stageActions: Record<RepairWorkflowStep, { label: string; detail: string }
 export async function RepairWorkflowWorkbench({ user, order, params, returnTo, returnLabel, supportingTool, sourceContext, canCompose }: {
   user: AuthenticatedUser;
   order: Awaited<ReturnType<typeof getShopPlanningDetail>>;
-  params: { step?: string; repairJobId?: string; repairAction?: string; estimateId?: string; tool?: string; reconPath?: string; workflow?: string; tab?: string };
+  params: { step?: string; repairJobId?: string; repairAction?: string; quickAction?: string; estimateId?: string; tool?: string; reconPath?: string; workflow?: string; tab?: string };
   returnTo?: string;
   returnLabel?: string;
   supportingTool?: ReactNode;
@@ -440,10 +442,19 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
     } else if (selected === "assignment" || selected === "repair") {
       const model = await getShopExecutionWorkspace(user), jobs = model.jobs.filter(job => job.repairOrder.id === order.id);
       const vendor = order.vendorWorks.find(work => !["CANCELLED", "COMPLETED"].includes(work.status));
-      if (selected === "repair" && !jobs.length && vendor) {
+      if (selected === "repair" && !params.quickAction && !jobs.length && vendor) {
         const [planning, rate] = await Promise.all([getShopPlanningWorkspace(user), getActiveLaborRate(user)]);
         tool = <ShopPlanningWorkspace initial={serialized({ ...planning, repairOrders: [order] })} reviewOrderId={order.id} focusStep={5} returnTo={home} defaultLaborRate={rate.laborRate} canOverrideLaborRate={canManageSettings(user)} />;
-      } else tool = selected === "repair" ? <RepairExecutionTool key={`${params.repairJobId ?? ""}:${params.repairAction ?? ""}`} repairOrderId={order.id} jobs={serialized(jobs)} actorId={user.id} manager={isManager(user)} initialJobId={params.repairJobId} openProgress={params.repairAction === "progress"} /> : <ShopExecutionWorkspace initial={serialized({ ...model, jobs, repairOrders: model.repairOrders.filter(row => row.id === order.id) })} initialRepairOrderId={order.id} reviewOrderId={order.id} />;
+      } else if (selected === "repair") {
+        // Match the labor mutation gate at this exact repair location. Keep the server
+        // mutation authoritative if rollout or access changes after the screen opens.
+        const foundation = createEnterpriseCommandRepository();
+        const [flags, grants] = await Promise.all([foundation.listFeatureFlags(order.organizationId), foundation.listCapabilityGrants(user.id, order.organizationId)]);
+        const rollout = evaluateVehicleOperationsFeature(flags, "SHOP_OPERATIONS", user.id, order.locationId);
+        const canManageRollout = canManageSettings(user) && (["VEHICLE_HEALTH_VIEW", "VEHICLE_ROLLOUT_MANAGE"] as const).every(capability => evaluateVehicleCapability({actor:user,grants,locationId:null,capability}).allowed);
+        const mutationAvailability = {allowed:rollout.executable,reason:rollout.executable?null:describeVehicleOperationsBlock(rollout.reason),canManageRollout};
+        tool = <RepairExecutionTool key={`${params.repairJobId ?? ""}:${params.repairAction ?? ""}:${params.quickAction ?? ""}`} repairOrderId={order.id} jobs={serialized(jobs)} actorId={user.id} manager={isManager(user)} initialJobId={params.repairJobId} openProgress={params.repairAction === "progress"} initialQuickAction={normalizeRepairQuickAction(params.quickAction)} quickRequested={Boolean(params.quickAction)} orderLocationId={order.locationId} recoveryHref={repairReviewHref(order.id,"repair",context)} mutationAvailability={mutationAvailability} />;
+      } else tool = <ShopExecutionWorkspace initial={serialized({ ...model, jobs, repairOrders: model.repairOrders.filter(row => row.id === order.id) })} initialRepairOrderId={order.id} reviewOrderId={order.id} />;
     } else if (selected === "parts") {
       const ledgerHref = `/vehicles/parts?${new URLSearchParams({ repairOrderId: order.id, returnTo: repairReviewHref(order.id, "parts", context) })}`;
       if (needsWorkOrder && estimate && authorization) {
@@ -470,7 +481,7 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
           work={pendingLabor.map(line => ({ ...line, plannedCorrection: line.plannedCorrection || line.description,
             partsRequired: allocations?.get(line.key)?.partsRequired ?? catalogJobRequirements(line.key).partsRequired }))} />;
       } else {
-        const parts = await getServiceClosePartsWorkspace(user).catch(() => null);
+        const parts = await getServiceClosePartsWorkspace(user, { repairOrderId: order.id }).catch(() => null);
         const missing = (waitingVendor ? order.partDemands : waitingJobs.flatMap(job => job.partDemands))
           .filter(demand => !["CANCELLED", "RELEASED"].includes(demand.status) && demand.quantityReserved < demand.quantityRequired);
         tool = <>

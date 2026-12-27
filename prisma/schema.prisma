@@ -2675,6 +2675,7 @@ model MoneyDailyClose {
 }
 
 model Organization {
+  tmsReconSettings TmsReconSettings[]
   migrationExceptions MigrationException[]
   migrationMappingVersions MigrationMappingVersion[]
   migrationImportJobs MigrationImportJob[]
@@ -2887,6 +2888,7 @@ model Organization {
 }
 
 model Location {
+  tmsReconSettings TmsReconSettings[]
   dealerCenterReportImports DealerCenterReportImport[]
   autobodyDrafts AutobodyEstimateDraft[]
   id                                 String                              @id @default(cuid())
@@ -5237,6 +5239,8 @@ model ServiceIntakeReadinessSnapshot {
 }
 
 model RepairOrder {
+  tmsReconTrack TmsReconTrack?
+  tmsReconMilestones TmsReconMilestone[]
   sourceTaskHandoffs              TaskRepairHandoff[]
   depositEntries ServiceRepairDepositEntry[]
   autobodyDrafts AutobodyEstimateDraft[]
@@ -5311,6 +5315,7 @@ model RepairOrder {
 }
 
 model ShopReconLifecycle {
+  tmsReconMilestones TmsReconMilestone[]
   id                 String                       @id @default(cuid())
   organizationId     String
   locationId         String
@@ -5340,6 +5345,102 @@ model ShopReconLifecycle {
   @@index([organizationId, stage, operatingState, targetAt])
   @@index([locationId, stage, operatingState])
   @@index([ownerUserId, targetAt])
+}
+
+/// Independent TMS Recon operational overlays; no authority over canonical shop stages.
+enum TmsReconTrackCode {
+  UNCLASSIFIED
+  RAPID
+  FULL
+}
+
+enum TmsReconMilestoneKind {
+  COSMETIC
+  DETAIL
+}
+
+enum TmsReconMilestoneStatus {
+  REQUIRED
+  NOT_REQUIRED
+  IN_PROGRESS
+  BLOCKED
+  DONE
+  REOPENED
+  WAIVED
+  SKIPPED_CLASSIC
+}
+
+enum TmsReconEventSource {
+  RECON_BOARD
+  CLASSIC
+  SYSTEM
+}
+
+model TmsReconTrack {
+  id                  String            @id @default(cuid())
+  organizationId      String
+  locationId          String
+  repairOrderId       String            @unique
+  track               TmsReconTrackCode @default(UNCLASSIFIED)
+  assessment          Json
+  evidenceFingerprint String
+  scopeVersion        Int?
+  reason              String
+  source              TmsReconEventSource
+  version             Int               @default(1)
+  assessedByUserId    String
+  assessedAt          DateTime
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+  repairOrder         RepairOrder       @relation(fields: [repairOrderId], references: [id], onDelete: Restrict)
+
+  @@index([organizationId, locationId, track])
+}
+
+model TmsReconMilestone {
+  id                 String                  @id @default(cuid())
+  organizationId     String
+  locationId         String
+  repairOrderId      String
+  lifecycleId        String
+  kind               TmsReconMilestoneKind
+  status             TmsReconMilestoneStatus
+  scopeVersion       Int
+  ownerUserId        String?
+  scopeSummary       String
+  evidenceReferences Json
+  vendorWorkId       String?
+  startedAt          DateTime?
+  finishedAt         DateTime?
+  reason             String
+  source             TmsReconEventSource
+  changedByUserId    String
+  changedAt          DateTime
+  version            Int                     @default(1)
+  createdAt          DateTime                @default(now())
+  updatedAt          DateTime                @updatedAt
+  repairOrder        RepairOrder             @relation(fields: [repairOrderId], references: [id], onDelete: Restrict)
+  lifecycle          ShopReconLifecycle      @relation(fields: [lifecycleId], references: [id], onDelete: Restrict)
+
+  @@unique([lifecycleId, kind])
+  @@index([organizationId, locationId, status])
+  @@index([repairOrderId, kind])
+  @@index([ownerUserId, status])
+}
+
+model TmsReconSettings {
+  id              String       @id @default(cuid())
+  organizationId  String
+  locationId      String
+  config          Json
+  updatedByUserId String
+  version         Int          @default(1)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  location        Location     @relation(fields: [locationId], references: [id], onDelete: Restrict)
+
+  @@unique([organizationId, locationId])
 }
 
 /// Administrative work that may run beside Shop & Recon without owning or advancing its lifecycle stage.
@@ -13114,4 +13215,56 @@ model RepairActualCostReview {
   @@unique([repairOrderId, version])
   @@unique([organizationId, requestId])
   @@index([organizationId, repairOrderId, createdAt], map: "RepairActualCostReview_org_order_created_idx")
+}
+
+/// Independent Recon communications evidence; no duplicate Collections or repair ledger.
+model TmsReconCommunication {
+  id                String    @id @default(cuid())
+  organizationId    String
+  locationId        String
+  repairOrderId     String
+  customerId        String
+  channel           String
+  eventKind         String
+  eventId           String
+  recipientHash     String
+  recipientMasked   String
+  mode              String
+  state             String
+  stateReason       String
+  createdByUserId   String
+  attempts          Int       @default(0)
+  providerMessageId String?
+  notBeforeAt       DateTime?
+  attemptedAt       DateTime?
+  deliveredAt       DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@unique([organizationId, eventKind, eventId, channel], map: "TmsReconCommunication_org_event_channel_key")
+  @@index([organizationId, locationId, createdAt], map: "TmsReconCommunication_org_location_created_idx")
+  @@index([organizationId, customerId, channel, createdAt], map: "TmsReconCommunication_org_customer_channel_created_idx")
+  @@index([organizationId, locationId, recipientHash, state], map: "TmsReconCommunication_org_location_recipient_state_idx")
+  @@index([state, notBeforeAt], map: "TmsReconCommunication_state_notBeforeAt_idx")
+  @@unique([organizationId, channel, providerMessageId], map: "TmsReconCommunication_org_channel_provider_key")
+}
+
+/// Inbound provider evidence, independent tenant-bound sender and durable MessageSid dedupe.
+model TmsReconInboundMessage {
+  id                String    @id @default(cuid())
+  organizationId    String
+  locationId        String
+  channel           String
+  providerMessageId String
+  senderHash        String
+  senderMasked      String
+  body              String
+  keyword           String?
+  state             String
+  repairOrderId     String?
+  receivedAt        DateTime  @default(now())
+
+  @@unique([organizationId, channel, providerMessageId], map: "TmsReconInboundMessage_org_channel_provider_key")
+  @@index([organizationId, locationId, state, receivedAt], map: "TmsReconInboundMessage_org_location_state_received_idx")
+  @@index([organizationId, channel, senderHash, keyword, receivedAt], map: "TmsReconInboundMessage_org_channel_sender_keyword_at_idx")
 }

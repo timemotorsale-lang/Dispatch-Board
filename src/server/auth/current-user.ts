@@ -5,6 +5,7 @@ import { cache } from "react";
 import { prisma } from "@/server/db/client";
 
 import { resolvePostLoginRoute } from "./navigation";
+import { canReturnToTmsRecon } from "./tms-recon-return";
 import { readAuthenticatedUser } from "./service";
 import { SESSION_COOKIE_NAME } from "./session";
 import { createPrismaAuthStore, type AuthenticatedUser } from "./store";
@@ -52,7 +53,7 @@ export async function redirectAuthenticatedUser(returnTo?: string | null) {
     ? resolveWorkspacePreference(user, cookieStore.get(WORKSPACE_COOKIE_NAME)?.value)
     : null;
   if (user) {
-    redirect(resolvePostLoginRoute(user, returnTo, preferredWorkspace));
+    redirect(resolvePostLoginRoute(user, returnTo, preferredWorkspace, await canReturnToTmsRecon(user, returnTo)));
   }
 
   return user;

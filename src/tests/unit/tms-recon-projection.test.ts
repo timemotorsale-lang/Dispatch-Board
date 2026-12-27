@@ -1,0 +1,231 @@
+import { describe, expect, it } from "vitest";
+import { SHOP_RECON_STAGES } from "@/server/shop-recon/foundation";
+import { columnForStage, normalizeReconBoardQuery, projectReconBoard, staffedMinutes, reconAgeBand, type ReconSource } from "@/server/tms-recon/projection";
+const now = new Date("2026-12-23T20:00:00Z");
+const start = new Date("2026-12-22T17:00:00Z");
+function row(id="one",patch:Partial<ReconSource>={}):ReconSource {
+  return {id,vehicleId:"same-vehicle",repairOrderNumber:"RO-"+id,origin:"INVENTORY_RECON",stage:"INTAKE",operatingState:"ACTIVE",stateReason:null,stageStartedAt:start,openedAt:start,closedAt:null,targetAt:new Date("2026-12-24T20:00:00Z"),nextAction:"staff-only instruction",locationId:"store-one",ownerUser:{id:"staff",name:"Confidential staff"},location:{name:"Confidential location"},vehicle:{year:2020,make:"Honda",model:"Pilot",stockNumber:null,vin:"0123456789ABCDEF1"},serviceVisit:{arrivedAt:start,keysReceivedCount:1,promisedAt:null},inspectionVersions:[],diagnosisVersions:[],estimateVersions:[],releaseAuthorization:null,deliveryReadinessEvaluations:[],repairJobs:[],partDemands:[],vendorWorks:[],inventoryUnit:null,closureEvents:[],shopReconLifecycle:null,...patch};
+}
+function lifecycle(stage:NonNullable<ReconSource["shopReconLifecycle"]>["stage"],patch:Partial<NonNullable<ReconSource["shopReconLifecycle"]>>={}): NonNullable<ReconSource["shopReconLifecycle"]> {
+ return {stage,stageStartedAt:start,targetAt:new Date("2026-12-24T20:00:00Z"),operatingState:"ACTIVE",nextAction:"staff-only",zoneCode:"DEMO",blockerCodes:[],events:[],...patch};
+}
+describe("TMS Recon read-only board projection",()=>{
+  it("maps all canonical stages to exactly one board column without inventing cosmetic or detail states",()=>{
+    expect(SHOP_RECON_STAGES.map(stage=>columnForStage(stage.code))).toEqual(["CHECK_IN","CHECK_IN","CHECK_IN","CHECK_IN","CHECK_IN","CHECK_IN","CHECK_IN","APPROVAL","APPROVAL","REPAIR","REPAIR","REPAIR","REPAIR","QC_PHOTOS","DONE","DONE"]);
+  });
+  it("counts every scoped order, retaining multiple ROs for one vehicle across bounded pages",()=>{
+    const rows=Array.from({length:220},(_,i)=>row(String(i),{origin:i%2===0?"CUSTOMER_REPAIR":"INVENTORY_RECON"}));
+    const first=projectReconBoard(rows,now,{pageSize:100}), second=projectReconBoard(rows,now,{page:2,pageSize:100}), third=projectReconBoard(rows,now,{page:3,pageSize:100});
+    expect(first.total).toBe(220); expect(first.cards).toHaveLength(100); expect(third.cards).toHaveLength(20);
+    expect(new Set([...first.cards,...second.cards,...third.cards].map(x=>x.id)).size).toBe(220);
+    expect(first.lanes.find(x=>x.key==="UNCLASSIFIED")?.count).toBe(110);
+    expect(first.lanes.find(x=>x.key==="CUSTOMER_REPAIR")?.count).toBe(110);
+    expect(first.columns.reduce((sum,x)=>sum+x.count,0)).toBe(220);
+    expect(first.cells.reduce((sum,x)=>sum+x.count,0)).toBe(220);
+  });
+  it("distinguishes release authorization, ready, shop handoff, customer handover and old exits",()=>{
+    const release={id:"release"};
+    const ready={disposition:"READY",releaseAuthorizationId:"release"};
+    const events=[{eventType:"STAGE_COMPLETED",occurredAt:start,fromStage:"VEHICLE_HANDOVER_SHOP_EXIT",toOperatingState:"CLOSED"}];
+    const rows=[
+      row("release",{releaseAuthorization:release,origin:"CUSTOMER_REPAIR"}),
+      row("ready",{releaseAuthorization:release,deliveryReadinessEvaluations:[ready]}),
+      row("shop",{shopReconLifecycle:lifecycle("VEHICLE_HANDOVER_SHOP_EXIT",{operatingState:"CLOSED",events})}),
+      row("customer",{origin:"CUSTOMER_REPAIR",closedAt:start,closureEvents:[{type:"CLOSED",occurredAt:start,resultingStage:"CLOSED",keysVerified:true}]}),
+      row("old",{closedAt:new Date("2026-11-01"),closureEvents:[{type:"CLOSED",occurredAt:new Date("2026-11-01"),resultingStage:"CLOSED",keysVerified:true}]}),
+      row("unverified",{closedAt:start}),
+      row("arbitrary-event",{shopReconLifecycle:lifecycle("VEHICLE_HANDOVER_SHOP_EXIT",{operatingState:"CLOSED",events:[{...events[0],eventType:"DRAFT_SAVED"}]})})
+    ];
+    const board=projectReconBoard(rows,now);
+    expect(board.total).toBe(5); expect(board.totals.completed).toBe(2);
+    const byId=new Map(board.cards.map(card=>[card.id,card]));
+    expect(byId.get("release")?.completionLabel).toBe("Awaiting release");
+    expect(byId.get("ready")?.completionLabel).toBe("Ready for inventory handoff");
+    expect(byId.get("shop")?.completionLabel).toBe("Shop handoff completed");
+    expect(byId.get("customer")?.completionLabel).toBe("Customer handover completed");
+    expect(byId.get("arbitrary-event")?.exitAt).toBeNull();
+  });
+  it("uses a confirmed canonical reopen instead of stale closed lifecycle actions and readiness",()=>{
+    const reopenedAt=new Date(+now-5*60_000);
+    const prior=lifecycle("VEHICLE_HANDOVER_SHOP_EXIT",{version:5,operatingState:"CLOSED",nextAction:"Old shop exit",blockerCodes:["BLK-SCOPE-CHANGED"],events:[{eventType:"STAGE_COMPLETED",occurredAt:start,fromStage:"VEHICLE_HANDOVER_SHOP_EXIT",toOperatingState:"CLOSED"}]});
+    const closure={type:"REOPENED",occurredAt:reopenedAt,resultingStage:"HANDOFF",keysVerified:false};
+    const reopened=row("reopened",{origin:"CUSTOMER_REPAIR",stage:"HANDOFF",operatingState:"ACTIVE",stageStartedAt:reopenedAt,nextAction:"Review reopened service close",shopReconLifecycle:prior,closureEvents:[closure],releaseAuthorization:{id:"old"},deliveryReadinessEvaluations:[{disposition:"READY",releaseAuthorizationId:"old"}]});
+    const sibling=row("sibling",{closedAt:start,closureEvents:[{type:"CLOSED",occurredAt:start,resultingStage:"CLOSED",keysVerified:true}],shopReconLifecycle:prior});
+    const board=projectReconBoard([reopened,sibling],now,{canComplete:()=>true});
+    const card=board.cards.find(x=>x.id==="reopened")!;
+    expect(card).toMatchObject({column:"DONE",stage:"VEHICLE_HANDOVER_SHOP_EXIT",operatingState:"ACTIVE",exitAt:null,completionLabel:"Reopened — review handoff",nextAction:"Review reopened service close",stageElapsedMinutes:5,lifecycleVersion:null,canComplete:false,canOpenMilestones:false,blockers:[]});
+    expect(board.totals).toMatchObject({open:1,completed:1});
+    expect(projectReconBoard([reopened,sibling],now,{query:{recent:true}}).cards.map(c=>c.id)).toEqual(["sibling"]);
+    expect(projectReconBoard([reopened],now,{tv:true}).cards[0]).toMatchObject({operatingState:"ACTIVE",completionLabel:"Reopened — review handoff",nextAction:null});
+    expect(prior).toMatchObject({operatingState:"CLOSED",version:5,nextAction:"Old shop exit"});
+    // A genuinely active lifecycle still owns current actions after a reopen.
+    const active=row("active",{...reopened,id:"active",shopReconLifecycle:lifecycle("DIAGNOSIS",{version:6})});
+    expect(projectReconBoard([active],now).cards[0]).toMatchObject({stage:"DIAGNOSIS",lifecycleVersion:6,operatingState:"ACTIVE"});
+  });
+  it("reports current blockers and redacts TV personal and financial content, preserving totals",()=>{
+    const source=row("private",{shopReconLifecycle:lifecycle("PARTS_RESOURCE_READINESS",{operatingState:"BLOCKED",blockerCodes:["BLK-FIN-LIMIT_OR_PRICE","untrusted free form"]}),partDemands:[{quantityRequired:2,quantityReserved:1,status:"OPEN"},{quantityRequired:8,quantityReserved:0,status:"CANCELLED"}],estimateVersions:[{status:"PRESENTED",totalCents:12500,authorizations:[]}]});
+    const denied=projectReconBoard([source],now), permitted=projectReconBoard([source],now,{canViewEstimate:()=>true}), tv=projectReconBoard([source],now,{tv:true,canViewEstimate:()=>true});
+    expect(denied.cards[0].estimateCents).toBeNull();
+    expect(permitted.cards[0].estimateCents).toBe(12500);
+    expect(tv.totals).toEqual(permitted.totals);
+    expect(tv.cards[0]).toMatchObject({owner:null,ownerId:null,location:null,nextAction:null,estimateCents:null,stockOrVin:"BCDEF1",waitingParts:true});
+    expect(tv.cards[0].blockers).not.toContain("untrusted free form"); expect(tv.cards[0].blockers).not.toContain("BLK-FIN-LIMIT_OR_PRICE");
+    expect(tv.cards[0].blockers).toContain("WAITING_PARTS");
+    expect(tv.cards[0].blockers).toContain("WAITING_APPROVAL");
+  });
+  it("does not treat partial authorization or title exception as a new work prohibition",()=>{
+    const source=row("partial",{shopReconLifecycle:lifecycle("PARTS_RESOURCE_READINESS"),estimateVersions:[{status:"PRESENTED",totalCents:12500,authorizations:[{disposition:"PARTIAL"}]}],inventoryUnit:{lifecycleStage:"PURCHASED_OR_TRADE_IN",titleReadiness:[{status:"BLOCKED"}],merchandisingPackage:null}});
+    const board=projectReconBoard([source],now);
+    expect(board.cards[0]).toMatchObject({approvalStatus:"PARTIAL",approvalPending:false,blockers:["TITLE_NOT_READY"]});
+    expect(board.totals.blocked).toBe(0);
+  });
+  it("projects only evidenced current blocker age and omits it from the TV payload",()=>{
+    const holdAt=new Date(+now-120*60_000);
+    const source=row("blocker",{shopReconLifecycle:lifecycle("PARTS_RESOURCE_READINESS",{version:3,operatingState:"WAITING",blockerCodes:["BLK-WAITING_PARTS"],events:[{sequence:3,eventType:"STAGE_MOVED",fromStage:"REPAIR_EXECUTION",toStage:"PARTS_RESOURCE_READINESS",fromOperatingState:"ACTIVE",toOperatingState:"WAITING",occurredAt:holdAt,payload:{returnReason:"PARTS_NOT_READY"}}]}),partDemands:[{quantityRequired:2,quantityReserved:0,status:"OPEN"}]});
+    expect(projectReconBoard([source],now).cards[0].blockerAges).toEqual({"BLK-WAITING_PARTS":{minutes:120,source:"Current canonical hold"}});
+    expect(projectReconBoard([source],now,{tv:true}).cards[0]).not.toHaveProperty("blockerAges");
+  });
+  it("uses the canonical parts gate rather than stale WAITING_PARTS job status",()=>{
+    const job={status:"WAITING_PARTS",partsRequired:true,executionBlockerReason:null,qcFailedAt:null,qcPassedAt:null,dispatches:[],partDemands:[{partId:"part",status:"RESERVED",quantityRequired:1,quantityReserved:1}]};
+    const reserved=row("reserved",{repairJobs:[job]});
+    expect(projectReconBoard([reserved],now).cards[0]).toMatchObject({waitingParts:false,partsReadyForAssignment:true,blockers:["WAITING_ASSIGNMENT"]});
+    const installed=row("installed",{repairJobs:[{...job,partDemands:[{...job.partDemands[0],status:"RELEASED",quantityReserved:0}],partCustodyEvents:[{partId:"part",type:"INSTALL",quantity:1}]}]});
+    expect(projectReconBoard([installed],now).cards[0]).toMatchObject({waitingParts:false,partsReadyForAssignment:true});
+    const unsafe=row("unsafe",{repairJobs:[{...job,executionBlockerReason:"Additional issue"}]});
+    expect(projectReconBoard([unsafe],now).cards[0]).toMatchObject({waitingParts:true,partsReadyForAssignment:false});
+    const missing=row("missing",{repairJobs:[job],partDemands:[{quantityRequired:2,quantityReserved:0,status:"OPEN"}]});
+    expect(projectReconBoard([missing],now).cards[0]).toMatchObject({waitingParts:true,partsReadyForAssignment:false});
+  });
+  it("reports missing exact legacy stage clock explicitly",()=>{
+    expect(projectReconBoard([row()],now).cards[0].stageBusinessMinutes).toBeNull();
+    expect(projectReconBoard([row("persisted",{shopReconLifecycle:lifecycle("DIAGNOSIS")})],now).cards[0].stageBusinessMinutes).toBe(720);
+  });
+  it("searches all scoped rows before pagination using tokens across vehicle, RO, VIN, stock, customer and assignee",()=>{
+    const target=row("z-special",{vehicle:{year:2019,make:"Honda",model:"Pilot",vin:"5FNYF6H59KB012345",stockNumber:"STOCK77"},customerName:"Synthetic Customer",ownerUser:{id:"owner",name:"Service Advisor"},repairJobs:[{status:"IN_PROGRESS",qcFailedAt:null,qcPassedAt:null,partDemands:[],dispatches:[{technicianUserId:"tech",technicianUser:{name:"Assigned Technician"}}]}]});
+    const rows=[...Array.from({length:210},(_,i)=>row(String(i),{vehicle:{year:2020,make:"Ford",model:"Fusion",vin:null,stockNumber:null}})),target];
+    expect(projectReconBoard(rows,now).cards.some(card=>card.id===target.id)).toBe(false);
+    for(const q of ["2019 honda PILOT","RO-z-special","5fnyf6h59kb012345","012345","stock77","Synthetic Customer","Service Advisor","Assigned Technician","2019 technician"]) {
+      const found=projectReconBoard(rows,now,{query:{q},page:9});
+      expect(found.scopeTotal).toBe(211);expect(found.total).toBe(1);expect(found.page).toBe(1);
+      expect(found.cards.map(card=>card.id)).toEqual(["z-special"]);
+      expect(found.cells.reduce((sum,cell)=>sum+cell.count,0)).toBe(1);
+      expect(JSON.stringify(found.cards)).not.toContain("Synthetic Customer");
+      expect(JSON.stringify(found.cards)).not.toContain("5FNYF6H59KB012345");
+    }
+    expect(projectReconBoard(rows,now,{query:{q:"2019 Ford"}}).total).toBe(0);
+  });
+  it("filters by scoped owner and actual staged/active technician assignments with exact aggregate counts",()=>{
+    const mine=row("mine",{ownerUser:{id:"me",name:"Myself"},origin:"CUSTOMER_REPAIR"});
+    const assigned=row("assigned",{ownerUser:{id:"advisor",name:"Advisor"},repairJobs:[{status:"IN_PROGRESS",qcFailedAt:null,qcPassedAt:null,partDemands:[],dispatches:[{technicianUserId:"me"}]}]});
+    const cancelled=row("cancelled",{repairJobs:[{status:"CANCELLED",qcFailedAt:null,qcPassedAt:null,partDemands:[],dispatches:[{technicianUserId:"me"}]}]});
+    const rows=[mine,assigned,cancelled];
+    const board=projectReconBoard(rows,now,{actorId:"me",query:{mine:true}});
+    expect(board.total).toBe(2);expect(board.scopeTotal).toBe(3);
+    expect(new Set(board.cards.map(card=>card.id))).toEqual(new Set(["mine","assigned"]));
+    expect(board.ownerOptions.map(owner=>owner.id)).toEqual(["advisor","staff","me"]);
+    expect(projectReconBoard(rows,now,{query:{owner:"advisor"}}).cards.map(card=>card.id)).toEqual(["assigned"]);
+    expect(projectReconBoard(rows,now,{actorId:"me",query:{mine:true,lane:"CUSTOMER_REPAIR"}}).cards.map(card=>card.id)).toEqual(["mine"]);
+  });
+  it("filters overdue, parts, approval, vendor, QC, promise and recent completion without truncating counts",()=>{
+    const late=row("late",{origin:"CUSTOMER_REPAIR",shopReconLifecycle:lifecycle("AUTHORIZATION",{targetAt:start}),serviceVisit:{arrivedAt:start,keysReceivedCount:1,promisedAt:new Date("2026-12-23T16:00:00Z")},estimateVersions:[{status:"PRESENTED",totalCents:9000,authorizations:[]}]});
+    const parts=row("parts",{shopReconLifecycle:lifecycle("PARTS_RESOURCE_READINESS"),partDemands:[{status:"OPEN",quantityRequired:1,quantityReserved:0}],vendorWorks:[{status:"AT_VENDOR"}]});
+    const qc=row("qc",{shopReconLifecycle:lifecycle("QUALITY_CONTROL_ROAD_TEST")});
+    const recent=row("recent",{closedAt:start,closureEvents:[{type:"CLOSED",occurredAt:start,resultingStage:"CLOSED",keysVerified:true}]});
+    const rows=[late,parts,qc,recent];
+    for(const [query,id] of [[{overdue:true},"late"],[{approval:true},"late"],[{parts:true},"parts"],[{vendor:true},"parts"],[{qc:true},"qc"],[{promise:"today"},"late"],[{promise:"overdue"},"late"],[{promise:"any"},"late"],[{recent:true},"recent"],[{column:"QC_PHOTOS"},"qc"],[{lane:"CUSTOMER_REPAIR",column:"APPROVAL"},"late"]] as const) {
+      const result=projectReconBoard(rows,now,{query,pageSize:1});
+      expect(result.scopeTotal).toBe(4);expect(result.total).toBe(1);expect(result.cards[0].id).toBe(id);
+      expect(result.totals.open+result.totals.completed).toBe(1);
+    }
+  });
+  it("retains canonical version and exact consecutive step only for persisted valid rows and redacts TV mutation/filter state",()=>{
+    const persisted=row("persisted",{shopReconLifecycle:lifecycle("DIAGNOSIS",{version:7}),customerName:"Private customer"});
+    const legacy=row("legacy",{stage:"DIAGNOSIS"});
+    const board=projectReconBoard([persisted,legacy],now,{canComplete:()=>true,canViewParts:()=>true,canViewVehicle:()=>true,canCreate:true});
+    expect(board.canCreate).toBe(true);
+    expect(board.cards.find(card=>card.id==="persisted")).toMatchObject({lifecycleVersion:7,nextStage:"FINDINGS_REPAIR_PLAN",nextColumn:"APPROVAL",canComplete:true,canViewParts:true,canViewVehicle:true});
+    expect(board.cards.find(card=>card.id==="legacy")).toMatchObject({lifecycleVersion:null,nextStage:null,nextColumn:null,canComplete:false});
+    const tv=projectReconBoard([persisted,legacy],now,{tv:true,query:{q:"Private customer",mine:true},actorId:"staff",canComplete:()=>true,canViewParts:()=>true,canViewVehicle:()=>true,canCreate:true});
+    expect(tv.total).toBe(2);expect(tv.query).toEqual({});expect(tv.ownerOptions).toEqual([]);expect(tv.canCreate).toBe(false);
+    expect(tv.cards[0]).toMatchObject({lifecycleVersion:null,nextStage:null,nextColumn:null,canComplete:false,canViewParts:false,canViewVehicle:false,assignedToMe:false});
+    expect(JSON.stringify(tv)).not.toContain("Private customer");
+    expect(normalizeReconBoardQuery({q:"   test ",lane:"bogus",column:"REPAIR",owner:["x"],mine:"1",recent:"false",promise:"today"})).toEqual({q:"test",column:"REPAIR",mine:true,promise:"today"});
+  });
+  it("computes weekday business windows across spring and fall DST including weekend exclusion",()=>{
+    expect(staffedMinutes(new Date("2026-03-06T15:00:00Z"),new Date("2026-03-09T23:00:00Z"))).toBe(1080);
+    expect(staffedMinutes(new Date("2026-10-30T14:00:00Z"),new Date("2026-11-02T23:00:00Z"))).toBe(1020);
+    expect(staffedMinutes(new Date("2026-12-26T15:00:00Z"),new Date("2026-12-27T23:59:00Z"))).toBe(0);
+  });
+});
+
+describe("M3 track classification projection",()=>{
+  it("projects current Rapid, flags stale Rapid without silently retaining it, and preserves conservative Full",()=>{
+    const board=projectReconBoard([row("rapid",{trackOverlay:{track:"RAPID",version:1,stale:false}}),row("stale",{trackOverlay:{track:"RAPID",version:2,stale:true}}),row("full",{trackOverlay:{track:"FULL",version:1,stale:true}})],now,{canAssess:()=>true});
+    const cards=new Map(board.cards.map(card=>[card.id,card]));
+    expect(cards.get("rapid")).toMatchObject({lane:"RAPID",trackVersion:1,canAssess:true});
+    expect(cards.get("stale")).toMatchObject({lane:"UNCLASSIFIED",trackStale:true});
+    expect(cards.get("full")).toMatchObject({lane:"FULL",trackStale:true});
+    expect(board.lanes.map(l=>l.count)).toEqual([1,1,0,1]);
+  });
+});
+
+describe("verified inventory signals",()=>{
+ it("prioritizes reserved inventory and calculates frontline time from recorded events, not shop exit",()=>{
+   const acquired=new Date("2026-12-20T12:00:00Z"), released=new Date("2026-12-23T12:00:00Z");
+   const inventoryUnit={lifecycleStage:"RESERVED_DEAL_PENDING",financialAcquiredAt:acquired,stateEvents:[{occurredAt:released}],titleReadiness:[],merchandisingPackage:null};
+   const open=projectReconBoard([row("reserved",{inventoryUnit})],now).cards[0];
+   expect(open.priority?.tier).toBe(3);expect(open.clocks?.t2lMinutes).toBe(4320);
+   const closed=projectReconBoard([row("closed",{inventoryUnit,shopReconLifecycle:lifecycle("VEHICLE_HANDOVER_SHOP_EXIT",{operatingState:"CLOSED",events:[{eventType:"STAGE_COMPLETED",occurredAt:start,fromStage:"VEHICLE_HANDOVER_SHOP_EXIT",toOperatingState:"CLOSED"}]})})],now).cards[0];
+   expect(closed.clocks?.t2lMinutes).toBe(4320);
+   expect(projectReconBoard([row("missing",{inventoryUnit:{...inventoryUnit,stateEvents:[]}})],now).cards[0].clocks?.t2lMinutes).toBeNull();
+ });
+});
+
+describe("M4 exception queue foundation",()=>{
+ it("counts scoped approval and QC review queues independent of the current page, and hides them on TV",()=>{
+  const approval=row("pending",{shopReconLifecycle:lifecycle("AUTHORIZATION"),estimateVersions:[{version:3,status:"PRESENTED",totalCents:20000,authorizations:[]}]});
+  const partial=row("partial",{estimateVersions:[{version:2,status:"PRESENTED",totalCents:20000,authorizations:[{disposition:"PARTIAL"}]}]});
+  const qc=row("qc",{shopReconLifecycle:lifecycle("QUALITY_CONTROL_ROAD_TEST")});
+  const board=projectReconBoard([approval,partial,qc],now,{query:{q:"qc"},pageSize:1});
+  expect(board.exceptions).toMatchObject({approvals:2,qcExceptions:1});
+  const queue=projectReconBoard([approval,partial,qc],now,{query:{approval:true}});
+  expect(queue.total).toBe(2);expect(queue.cards.find(c=>c.id==="pending")?.approvalRevision).toBe(3);
+  const tv=projectReconBoard([approval,partial,qc],now,{tv:true});expect(tv.exceptions).toBeUndefined();expect(tv.cards.every(c=>c.approvalRevision===undefined)).toBe(true);
+ });
+});
+
+describe("M5 independent open aging snapshot",()=>{
+ it("uses Central calendar day boundaries and exact bands with unknown future evidence",()=>{
+  const anchor=new Date("2026-12-23T06:01:00Z");
+  expect(reconAgeBand(new Date("2026-12-23T05:59:00Z"),anchor)).toBe("D1_2");
+  expect(reconAgeBand(new Date("2026-12-23T06:00:00Z"),anchor)).toBe("SAME_DAY");
+  expect([2,3,5,6,10,11,15,16,30,31].map(days=>reconAgeBand(new Date(+anchor-days*86400000),anchor))).toEqual(["D1_2","D3_5","D3_5","D6_10","D6_10","D11_15","D11_15","D16_30","D16_30","OVER_30"]);
+  expect(reconAgeBand(new Date(+anchor+1),anchor)).toBe("UNKNOWN");
+ });
+ it("reconciles scoped open counts to actual matching rows before pagination and excludes closed records and TV",()=>{
+  const rows=[row("today",{openedAt:now}),row("older",{openedAt:new Date(+now-31*86400000)}),row("recent",{closedAt:start,closureEvents:[{type:"CLOSED",occurredAt:start,resultingStage:"CLOSED",keysVerified:true}]})];
+  const board=projectReconBoard(rows,now,{query:{q:"today"},pageSize:1});
+  expect(board.performance?.openCount).toBe(2);expect(board.performance?.openAging.reduce((n,b)=>n+b.count,0)).toBe(2);
+  const drill=projectReconBoard(rows,now,{query:{age:"OVER_30"}});expect(drill.cards.map(c=>c.id)).toEqual(["older"]);expect(drill.total).toBe(1);
+  expect(projectReconBoard(rows,now,{tv:true}).performance).toBeUndefined();
+ });
+});
+
+it("does not reclassify a verified completed Rapid order after later settings changes",()=>{
+ const order=row("done",{trackOverlay:{track:"RAPID",version:1,stale:true},closedAt:start,closureEvents:[{type:"CLOSED",occurredAt:start,resultingStage:"CLOSED",keysVerified:true}]});
+ const card=projectReconBoard([order],now).cards[0];expect(card).toMatchObject({lane:"RAPID",column:"DONE",trackStale:false,canAssess:false});
+});
+
+it("projects exact active own-job shortcuts, not other users, staged jobs, closed jobs or TV",()=>{
+ const dispatch={status:"ACTIVE",position:"CURRENT",locationId:"store-one",technicianUserId:"staff"};
+ const job={id:"job-1",jobNumber:"JOB-1",status:"DISPATCHED",qcFailedAt:null,qcPassedAt:null,partDemands:[],dispatches:[dispatch],laborClocks:[]};
+ const source=row("shortcuts",{repairJobs:[job,{...job,id:"other",dispatches:[{...dispatch,technicianUserId:"other"}]},{...job,id:"staged",dispatches:[{...dispatch,status:"STAGED"}]},{...job,id:"wrong-site",dispatches:[{...dispatch,locationId:"other-site"}]},{...job,id:"complete",status:"READY_FOR_QC"}]});
+ const opts={actorId:"staff",query:{mine:true},canExecuteJob:()=>true,canUploadPhoto:()=>true};
+ const card=projectReconBoard([source],now,opts).cards[0];
+ expect(card.myWorkJobs).toEqual([{id:"job-1",label:"JOB-1",actions:["START","PROGRESS","FINDING"]}]);
+ expect(card.canUploadPhoto).toBe(true);
+ expect(projectReconBoard([source],now,{...opts,canExecuteJob:()=>false,canUploadPhoto:()=>false}).cards[0].myWorkJobs).toEqual([]);
+ expect(projectReconBoard([source],now,{...opts,tv:true}).cards[0].myWorkJobs).toBeUndefined();
+ const running=row("running",{repairJobs:[{...job,status:"IN_PROGRESS",laborClocks:[{state:"RUNNING",technicianUserId:"staff",accumulatedMinutes:10}]}]});
+ expect(projectReconBoard([running],now,opts).cards[0].myWorkJobs?.[0].actions).toEqual(["FINISH","PROGRESS","FINDING"]);
+});

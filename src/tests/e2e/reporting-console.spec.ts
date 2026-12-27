@@ -30,11 +30,13 @@ async function login(page: Page, email: string) {
   expect(signedIn.ok()).toBe(true);
   // Staff now start at the time-card checkpoint; managers retain their workspace.
   await expect(page).toHaveURL(/\/(manager-workspace|tasks|time-attendance)(?:\?[^#]*)?$/, { timeout: 30_000 });
-  await page.evaluate(async () => {
-    const rhythm = await (await fetch("/api/coo-workbook/rhythm")).json();
-    const response = await fetch("/api/coo-workbook/rhythm", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workbookId: rhythm.workbookId, action: "START_DELAY_EXPLAINED", reason: "Isolated reporting validation session; today's operational plan is not being started.", sourcePath: "/reports" }) });
-    if (!response.ok) throw new Error("Reporting fixture could not record the operating rhythm explanation.");
-  });
+  const rhythmResponse = await page.request.get("/api/coo-workbook/rhythm");
+  expect(rhythmResponse.ok(), `Operating rhythm GET ${rhythmResponse.status()}: ${await rhythmResponse.text()}`).toBe(true);
+  const rhythm = await rhythmResponse.json();
+  expect(rhythm.workbookId).toEqual(expect.any(String));
+  expect(rhythm.workbookId.length).toBeGreaterThan(0);
+  const explanation = await page.request.post("/api/coo-workbook/rhythm", { data: { workbookId: rhythm.workbookId, action: "START_DELAY_EXPLAINED", reason: "Isolated reporting validation session; today's operational plan is not being started.", sourcePath: "/reports" } });
+  expect(explanation.ok(), `Operating rhythm POST ${explanation.status()}: ${await explanation.text()}`).toBe(true);
   await page.goto("/reports");
   await expect(page.getByRole("heading", { name: "Reports", exact: true })).toBeVisible({ timeout: 30_000 });
   await resolveNavigationFixtureReminder(page);
@@ -629,24 +631,30 @@ test("staff submit a confirmed past report without creating or closing a StaffDa
   const staff = await prisma.user.findUniqueOrThrow({ where: { email: "avery.ops@local.test" } });
   const manager = await prisma.user.findUniqueOrThrow({ where: { email: "morgan.manager@local.test" } });
   const date = addReportDays(reportBusinessDate(new Date()), -2);
-  await prisma.reportingExpectation.create({ data: {
-    organizationId: INITIAL_ORGANIZATION.id, subjectUserId: staff.id, reviewerUserId: manager.id, cadence: "DAILY",
-    periodStart: date, periodEnd: addReportDays(date, 1), calendarVersion: draftReportCalendar.version,
-    dueAt: new Date(date + "T23:00:00Z"), reviewBy: new Date(addReportDays(date, 1) + "T18:00:00Z")
-  } });
-  await login(page, staff.email);
-  const original = await prisma.staffDay.findFirst({ where: { userId: staff.id, boardDay: { date: new Date(date + "T00:00:00Z") } } });
-  const list = await (await page.request.get("/api/reports?view=catch-up")).json();
-  expect(list.items).toEqual(expect.arrayContaining([{ date, state: "Missing" }]));
-  const report = await (await page.request.get(`/api/reports?view=prepare&date=${date}&cadence=DAILY`)).json();
-  const input = { action: "submit", date, cadence: "DAILY", context: "Completed the assigned work.", priorities: "",
-    expectedVersion: report.draftVersion, idempotencyKey: "report-catch-up-no-start", accuracyConfirmed: true };
-  const saved = await command(page, input);
-  expect(saved.status).toBe(200);
-  expect((await command(page, input)).data.id).toBe(saved.data.id);
-  const revision = await prisma.reportingRevision.findUniqueOrThrow({ where: { id: saved.data.id } });
-  expect(revision.legacyDailyId).toBeNull();
-  expect(revision.content).toMatchObject({ reportingMode: "CATCH_UP", startDayMissing: true, startDate: date });
-  expect(await prisma.staffDay.findFirst({ where: { userId: staff.id, boardDay: { date: new Date(date + "T00:00:00Z") } } })).toEqual(original);
-  expect((await (await page.request.get("/api/reports?view=catch-up")).json()).items).not.toEqual(expect.arrayContaining([expect.objectContaining({ date })]));
+  const scope = { organizationId: INITIAL_ORGANIZATION.id, subjectUserId: staff.id, cadence: "DAILY", periodStart: date };
+  // The isolated schema survives a Playwright worker restart; clean precisely this fixture on retry.
+  await prisma.reportingExpectation.deleteMany({ where: scope });
+  try {
+    await prisma.reportingExpectation.create({ data: {
+      ...scope, reviewerUserId: manager.id, periodEnd: addReportDays(date, 1), calendarVersion: draftReportCalendar.version,
+      dueAt: new Date(date + "T23:00:00Z"), reviewBy: new Date(addReportDays(date, 1) + "T18:00:00Z")
+    } });
+    await login(page, staff.email);
+    const original = await prisma.staffDay.findFirst({ where: { userId: staff.id, boardDay: { date: new Date(date + "T00:00:00Z") } } });
+    const list = await (await page.request.get("/api/reports?view=catch-up")).json();
+    expect(list.items).toEqual(expect.arrayContaining([{ date, state: "Missing" }]));
+    const report = await (await page.request.get(`/api/reports?view=prepare&date=${date}&cadence=DAILY`)).json();
+    const input = { action: "submit", date, cadence: "DAILY", context: "Completed the assigned work.", priorities: "",
+      expectedVersion: report.draftVersion, idempotencyKey: "report-catch-up-no-start", accuracyConfirmed: true };
+    const saved = await command(page, input);
+    expect(saved.status).toBe(200);
+    expect((await command(page, input)).data.id).toBe(saved.data.id);
+    const revision = await prisma.reportingRevision.findUniqueOrThrow({ where: { id: saved.data.id } });
+    expect(revision.legacyDailyId).toBeNull();
+    expect(revision.content).toMatchObject({ reportingMode: "CATCH_UP", startDayMissing: true, startDate: date });
+    expect(await prisma.staffDay.findFirst({ where: { userId: staff.id, boardDay: { date: new Date(date + "T00:00:00Z") } } })).toEqual(original);
+    expect((await (await page.request.get("/api/reports?view=catch-up")).json()).items).not.toEqual(expect.arrayContaining([expect.objectContaining({ date })]));
+  } finally {
+    await prisma.reportingExpectation.deleteMany({ where: scope });
+  }
 });

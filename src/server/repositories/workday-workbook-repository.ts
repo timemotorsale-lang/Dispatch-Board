@@ -367,22 +367,29 @@ export function createWorkdayWorkbookRepository(database: WorkdayWorkbookDatabas
       }
     },
     async getOrCreateWorkbook(input) {
-      const workbook = await database.workdayWorkbook.upsert({
-        where: {
-          boardDayId_userId_scope: {
-            boardDayId: input.boardDayId,
-            scope: input.scope,
-            userId: input.userId
-          }
-        },
-        update: {},
-        create: input
-      });
+      const where = {
+        boardDayId_userId_scope: {
+          boardDayId: input.boardDayId,
+          scope: input.scope,
+          userId: input.userId
+        }
+      };
 
-      return database.workdayWorkbook.findUniqueOrThrow({
-        where: { id: workbook.id },
-        include: workbookInclude
-      });
+      try {
+        const workbook = await database.workdayWorkbook.upsert({ where, update: {}, create: input });
+        return await database.workdayWorkbook.findUniqueOrThrow({
+          where: { id: workbook.id },
+          include: workbookInclude
+        });
+      } catch (error) {
+        // Concurrent operating-rhythm requests on first login can both initialize the same workbook.
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+          const existing = await database.workdayWorkbook.findUnique({ where, include: workbookInclude });
+          if (existing) return existing;
+        }
+
+        throw error;
+      }
     },
     async getWorkbookById(id) {
       return database.workdayWorkbook.findUnique({

@@ -28049,7 +28049,7 @@ html[data-app-theme="dark"] .app-content :where(
   [class*="empty" i],
   article,
   fieldset
-) {
+):not(:where([data-recon-card-surface], [data-recon-card-surface] *, [data-drop-target="eligible"])) {
   border-color: var(--line) !important;
   color: var(--ink);
 }
@@ -28073,7 +28073,7 @@ html[data-app-theme="dark"] .app-content :where(
   [class*="empty" i],
   article,
   fieldset
-) {
+):not(:where([data-recon-card-surface], [data-recon-card-surface] *, [data-drop-target="eligible"])) {
   background: var(--surface) !important;
   box-shadow: none !important;
 }
@@ -28102,7 +28102,7 @@ html[data-app-theme="dark"] .app-content :where(
   [class*="metric" i] > div,
   [class*="summary" i] > div,
   li
-) {
+):not(:where([data-recon-card-surface], [data-recon-card-surface] *, [data-drop-target="eligible"])) {
   border-color: var(--line) !important;
 }
 
@@ -30025,7 +30025,7 @@ html[data-app-theme="dark"] .app-content :where(
   [class*="empty" i],
   [class*="popover" i],
   [class*="menu" i]
-) {
+):not(:where([data-recon-card-surface], [data-recon-card-surface] *, [data-drop-target="eligible"])) {
   border-color: var(--app-dark-line) !important;
   color: var(--app-dark-ink) !important;
 }
@@ -30056,7 +30056,7 @@ html[data-app-theme="dark"] .app-content :where(
   [class*="empty" i],
   [class*="popover" i],
   [class*="menu" i]
-) {
+):not(:where([data-recon-card-surface], [data-recon-card-surface] *, [data-drop-target="eligible"])) {
   background-color: var(--app-dark-surface) !important;
   box-shadow: none !important;
 }
@@ -30080,7 +30080,7 @@ html[data-app-theme="dark"] .app-content :where(
   li,
   summary,
   dl > div
-) {
+):not(:where([data-recon-card-surface], [data-recon-card-surface] *, [data-drop-target="eligible"])) {
   border-color: var(--app-dark-line) !important;
 }
 
@@ -30095,7 +30095,7 @@ html[data-app-theme="dark"] .app-content :where(
   [class*="search" i],
   [class*="filter" i],
   dl > div
-) {
+):not(:where([data-recon-card-surface], [data-recon-card-surface] *, [data-drop-target="eligible"])) {
   background-color: var(--app-dark-surface-soft) !important;
 }
 
@@ -32448,7 +32448,7 @@ html[data-app-theme="dark"] .app-content :where(
   [class*="action" i],
   [class*="button" i],
   [class*="link" i]
-):not([class*="primary" i]):not([class*="active" i]):not([class*="selected" i]):not([class*="success" i]):not([class*="ready" i]):not([class*="complete" i]):not([class*="live" i]):not([class*="warning" i]):not([class*="attention" i]):not([class*="danger" i]):not([class*="error" i]) {
+):not([class*="primary" i]):not([class*="active" i]):not([class*="selected" i]):not([class*="success" i]):not([class*="ready" i]):not([class*="complete" i]):not([class*="live" i]):not([class*="warning" i]):not([class*="attention" i]):not([class*="danger" i]):not([class*="error" i]):not(:where([data-recon-card-surface], [data-recon-card-surface] *, [data-drop-target="eligible"])) {
   background-color: var(--surface-soft) !important;
   border-color: var(--line-strong) !important;
   color: var(--ink) !important;
@@ -32577,7 +32577,7 @@ html[data-app-theme="dark"] .app-content :where(
   [class*="menu" i],
   [class*="modal" i],
   [class*="dialog" i]
-):not([class*="primary" i]):not([class*="active" i]):not([class*="selected" i]):not([class*="success" i]):not([class*="ready" i]):not([class*="complete" i]):not([class*="live" i]):not([class*="warning" i]):not([class*="attention" i]):not([class*="danger" i]):not([class*="error" i]):not([class*="photo" i]):not([class*="chart" i]) {
+):not([class*="primary" i]):not([class*="active" i]):not([class*="selected" i]):not([class*="success" i]):not([class*="ready" i]):not([class*="complete" i]):not([class*="live" i]):not([class*="warning" i]):not([class*="attention" i]):not([class*="danger" i]):not([class*="error" i]):not([class*="photo" i]):not([class*="chart" i]):not(:where([data-recon-card-surface], [data-recon-card-surface] *, [data-drop-target="eligible"])) {
   background: var(--surface) !important;
   background-color: var(--surface) !important;
   border-color: var(--line) !important;
@@ -32615,7 +32615,7 @@ html[data-app-theme="dark"] .app-content :where(
   li,
   summary,
   dl > div
-):not([class*="primary" i]):not([class*="active" i]):not([class*="selected" i]):not([class*="success" i]):not([class*="ready" i]):not([class*="complete" i]):not([class*="live" i]):not([class*="warning" i]):not([class*="attention" i]):not([class*="danger" i]):not([class*="error" i]):not([class*="photo" i]):not([class*="chart" i]) {
+):not([class*="primary" i]):not([class*="active" i]):not([class*="selected" i]):not([class*="success" i]):not([class*="ready" i]):not([class*="complete" i]):not([class*="live" i]):not([class*="warning" i]):not([class*="attention" i]):not([class*="danger" i]):not([class*="error" i]):not([class*="photo" i]):not([class*="chart" i]):not(:where([data-recon-card-surface], [data-recon-card-surface] *, [data-drop-target="eligible"])) {
   background: var(--surface-soft) !important;
   background-color: var(--surface-soft) !important;
   border-color: var(--line-strong) !important;

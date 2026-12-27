@@ -98,6 +98,25 @@ it("opens a progress note for the exact assigned job", () => {
   expect(unassigned).toContain("The assigned technician or a manager can record progress");
   expect(unassigned).not.toContain("Repair progress note");
 });
+  it("opens only the exact current job for My Work shortcuts and refuses stale links", () => {
+    const job = { id: "bumper", jobNumber: "J002", description: "Replace bumper", status: "DISPATCHED",
+      dispatches: [{ technicianUserId: "tech", status: "ACTIVE", position: "CURRENT" }], laborClocks: [] };
+    const jobs = [{ ...job, id: "lamp", jobNumber: "J001" }, job];
+    const render = (initialJobId: string, initialQuickAction: "START"|"FINISH"|"PROGRESS"|"FINDING", actorId = "tech", rows = jobs) => renderToStaticMarkup(<RepairExecutionTool repairOrderId="ro" jobs={rows} actorId={actorId} manager initialJobId={initialJobId} quickRequested initialQuickAction={initialQuickAction} />);
+    expect(render("bumper", "START")).toContain('aria-label="Execution for J002"');
+    expect(render("bumper", "START")).toContain("Start repair");
+    expect(render("bumper", "PROGRESS")).toContain("Repair progress note");
+    expect(render("bumper", "FINDING")).toContain("Finding or additional work requested");
+    for (const invalid of [render("absent", "START"), render("bumper", "START", "other"), render("bumper", "FINISH"), render("bumper", "START", "tech", [{...job,dispatches:[{...job.dispatches[0],position:"NEXT"}]}])]) {
+      expect(invalid).toContain("This exact job/action is no longer available");
+      expect(invalid).not.toContain('<form');
+    }
+    const running = [{...job,status:"IN_PROGRESS",laborClocks:[{technicianUserId:"tech",state:"RUNNING",accumulatedMinutes:5}]}];
+    const finish = renderToStaticMarkup(<RepairExecutionTool repairOrderId="ro" jobs={running} actorId="tech" manager={false} initialJobId="bumper" quickRequested initialQuickAction="FINISH" />);
+    expect(finish).toContain("Work completed and QC handoff notes");
+    expect(finish).toContain("Verification performed");
+    expect(finish).toContain("Complete repair &amp; send to QC");
+  });
 const approvedOrder = {
   id: "ro-escape",
   estimateVersions: [{ version: 2, lineItems: [{ key: "labor", type: "LABOR" }], authorizations: [{ disposition: "ACCEPTED", authorizedLineKeys: ["labor"] }] }],
@@ -246,4 +265,17 @@ it("returns a revised estimate with earlier QC work to authorization, then relea
   const approved = { ...order, estimateVersions: [{ ...order.estimateVersions[0], authorizations: [{ id: "new", disposition: "ACCEPTED", authorizedLineKeys: ["labor"] }] }], repairJobs: [{ ...order.repairJobs[0], status: "CANCELLED" }] };
   expect(currentRepairWorkflowStep(approved)).toBe("parts");
   expect(currentRepairWorkflowStep({ ...approved, repairJobs: [{ status: "QC_PASSED", authorizationId: "new", authorizedLineKey: "labor" }] })).toBe("qc");
+});
+
+it("shows the exact repair rollout blocker and disables submission without giving staff settings authority", () => {
+  const job = {id:"repair-job",jobNumber:"J001",description:"Synthetic repair",status:"DISPATCHED",dispatches:[{technicianUserId:"tech",status:"ACTIVE"}],laborClocks:[]};
+  const reason = "Vehicle operations are paused or not configured. Ask a rollout administrator to enable the vehicle operations master setting in Settings > Vehicle Operations.";
+  const render = (allowed:boolean,canManageRollout:boolean) => renderToStaticMarkup(<RepairExecutionTool repairOrderId="ro" jobs={[job]} actorId="tech" manager={false} mutationAvailability={{allowed,reason:allowed?null:reason,canManageRollout}}/>);
+  const staff=render(false,false);
+  expect(staff).toContain("Repair changes unavailable");
+  expect(staff).toContain(reason.replace(">", "&gt;"));
+  expect(staff).toMatch(/<button disabled="" type="submit">Start repair/);
+  expect(staff).not.toContain("Review Vehicle Operations settings");
+  expect(render(false,true)).toContain("Review Vehicle Operations settings");
+  expect(render(true,false)).toMatch(/<button type="submit">Start repair/);
 });

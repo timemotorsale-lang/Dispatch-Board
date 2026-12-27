@@ -5,12 +5,13 @@ import { executeServiceClosePartsCommand, getServiceClosePartsWorkspace } from "
 
 function failure(error: unknown) {
   const message = error instanceof Error ? error.message : "Service close and parts request failed.";
-  const status = message === "Authentication required." ? 401 : message.startsWith("Vehicle capability required") ? 403 : error instanceof EnterpriseCommandConflictError ? 409 : 400;
+  const status = message === "Authentication required." ? 401 : message.startsWith("Vehicle capability required") ? 403 : message === "Repair order was not found." ? 404 : error instanceof EnterpriseCommandConflictError ? 409 : 400;
   return NextResponse.json({ error: message }, { status });
 }
 
-export async function GET() {
-  try { return NextResponse.json(await getServiceClosePartsWorkspace(await getCurrentUser())); }
+export async function GET(request: Request) {
+  const repairOrderId = new URL(request.url).searchParams.get("repairOrderId") || undefined;
+  try { return NextResponse.json(await getServiceClosePartsWorkspace(await getCurrentUser(), { repairOrderId })); }
   catch (error) { return failure(error); }
 }
 

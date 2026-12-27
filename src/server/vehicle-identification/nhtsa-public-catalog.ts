@@ -127,12 +127,18 @@ async function* boundedLines(path: string, maximum: number, onChunk?: (chunk: Bu
   if (pending.length) yield pending.toString("utf8").replace(/\r$/, "");
 }
 
+/** Explicit local-review mode; normal catalog operations are unchanged when unset. */
+export function isNhtsaCatalogReadOnly() {
+  return process.env.NHTSA_PUBLIC_CATALOG_READ_ONLY === "1";
+}
+
 /** Import a complete *operator-selected* set of extracted official TSV files for one source.
  * All inputs are validated before publication. A failed publication leaves the old manifest intact.
  */
 export async function importNhtsaPublicCatalog(options: {
   kind: NhtsaCatalogKind; files: readonly string[]; sourceAsOf: string; directory?: string; now?: () => Date; skipUnchanged?: boolean;
 }): Promise<Manifest> {
+  if (isNhtsaCatalogReadOnly()) throw new Error("NHTSA catalog is read-only in this review environment.");
   const directory = root(options.directory);
   if (!directory) throw new Error("Set NHTSA_PUBLIC_CATALOG_DIR or specify an explicit catalog directory.");
   if (!["communications", "investigations"].includes(options.kind)) throw new Error("Invalid catalog source.");

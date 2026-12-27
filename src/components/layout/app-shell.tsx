@@ -6,7 +6,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { canUseStaffCalendar } from "@/server/policies/access";
-import { getPermittedWorkspaces, type WorkspaceKey } from "@/server/auth/navigation";
+import { getPermittedWorkspaces, isTmsReconBoardPath, type WorkspaceKey } from "@/server/auth/navigation";
 import { SessionHealthGuard } from "@/features/auth/session-health-guard";
 
 import { SidebarRailLabels } from "./sidebar-rail-labels";
@@ -37,6 +37,8 @@ type AppShellProps = {
   collectionsNavigation?: boolean;
   preferredWorkspace?: WorkspaceKey | null;
   retailDmsNavigation?: boolean;
+  /** Server-decided: enabled board and authorized repair read scope. */
+  tmsReconNavigation?: boolean;
   user: AuthenticatedUser;
 };
 
@@ -44,7 +46,7 @@ export function isTasksSidebarCompact(pathname: string, mode: WorkspaceMode) {
   return pathname === "/tasks" && mode !== "standard";
 }
 
-function AppShellContent({ children, collectionsNavigation = false, preferredWorkspace, retailDmsNavigation = false, user }: AppShellProps) {
+function AppShellContent({ children, collectionsNavigation = false, preferredWorkspace, retailDmsNavigation = false, tmsReconNavigation = false, user }: AppShellProps) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -63,6 +65,7 @@ function AppShellContent({ children, collectionsNavigation = false, preferredWor
     || (/^\/vehicles\/shop-recon\/[^/]+$/.test(pathname) && searchParams.get("view") === "lifecycle")
     || (/^\/vehicles\/[^/]+\/inventory-planning$/.test(pathname) && searchParams.get("view") === "lifecycle");
   const salesConsole = isSalesConsolePath(pathname);
+  const tmsReconBoard = isTmsReconBoardPath(pathname);
   const accountingConsole = pathname === "/legal-accounting/accounting";
   const operationsCoordinatorConsole = isOperationsCoordinatorConsolePath(pathname);
   const dispatchConsole = isDispatchConsolePath(pathname) && !isInventoryConsolePath(pathname) && !isAppointmentConsolePath(pathname) && !isSalesConsolePath(pathname);
@@ -77,7 +80,7 @@ function AppShellContent({ children, collectionsNavigation = false, preferredWor
     : null;
   const fullSchedule = pathname === "/appointments" && canUseStaffCalendar(user) && searchParams.get("view") !== "calendar"
     && (searchParams.get("view") === "board" || searchParams.get("workspace") === "board");
-  const routeConsole = salesConsole || tasksConsoleHome || accountingConsole ? null : getConsoleNavigation(pathname, user, preferredWorkspace, containedConsoleWorkspace);
+  const routeConsole = salesConsole || tasksConsoleHome || accountingConsole || tmsReconBoard ? null : getConsoleNavigation(pathname, user, preferredWorkspace, containedConsoleWorkspace);
   const consoleNavigation = diagnosticVehicleWorkspace || openRepairOrder || fullSchedule ? null : routeConsole;
   const hasSidebar = commandCenterHome || managerWorkspaceHome || tasksConsoleHome || Boolean(consoleNavigation);
   const tasksWorkspace = pathname.startsWith("/tasks");
@@ -95,7 +98,7 @@ function AppShellContent({ children, collectionsNavigation = false, preferredWor
   const showInventoryRouteTabs = isInventoryConsolePath(pathname) && !managerContext && !openRepairOrder;
   const showFullInventoryNavigation = consoleNavigation?.title === "Inventory Console";
   const cooWorkbook = pathname === "/vehicles/coo-workbook" || pathname.startsWith("/vehicles/coo-workbook/");
-  const advisorWorkspace = !managerContext && !openRepairOrder && (
+  const advisorWorkspace = !tmsReconBoard && !managerContext && !openRepairOrder && (
     !cooWorkbook && preferredWorkspace === "ADVISOR" ||
     pathname === "/vehicles/advisor" ||
     pathname === "/vehicles/recon-repair-advisor" ||
@@ -184,10 +187,10 @@ function AppShellContent({ children, collectionsNavigation = false, preferredWor
         </div>
       </>}
       <div className="app-workspace" inert={drawerOpen}>
-        {salesConsole ? <MobileToolsNavigation retailDmsNavigation={retailDmsNavigation} standalone /> : null}
+        {salesConsole ? <MobileToolsNavigation retailDmsNavigation={retailDmsNavigation} tmsReconNavigation={tmsReconNavigation} standalone /> : null}
         {!openRepairOrder && <OperatingRhythmReminder />}
         {salesConsole ? null : (
-          <AppTopbar collectionsNavigation={collectionsNavigation} commandCenterHome={commandCenterHome} containedWorkspace={Boolean(managerContext)} onMenuOpen={navigation.openDrawer} navigationId={navigation.id} navigationExpanded={drawerOpen} preferredWorkspace={preferredWorkspace} retailDmsNavigation={retailDmsNavigation} showNavigationMenu={hasSidebar || focusedNavigation} user={user} />
+          <AppTopbar collectionsNavigation={collectionsNavigation} commandCenterHome={commandCenterHome} containedWorkspace={Boolean(managerContext)} onMenuOpen={navigation.openDrawer} navigationId={navigation.id} navigationExpanded={drawerOpen} preferredWorkspace={preferredWorkspace} retailDmsNavigation={retailDmsNavigation} tmsReconNavigation={tmsReconNavigation} showNavigationMenu={hasSidebar || focusedNavigation} user={user} />
         )}
         {openRepairOrder && <OperatingRhythmReminder />}
         {dispatchConsole && !tasksConsoleHome && !diagnosticVehicleWorkspace && !openRepairOrder ? <DispatchConsoleHeader preferredWorkspace={preferredWorkspace} user={user} /> : null}

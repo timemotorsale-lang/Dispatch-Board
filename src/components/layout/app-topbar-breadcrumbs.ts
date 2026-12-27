@@ -1,3 +1,5 @@
+import { isTmsReconBoardPath } from "@/server/auth/navigation";
+
 export type AppBreadcrumbItem = {
   href?: string;
   label: string;
@@ -12,6 +14,7 @@ export function getAppBreadcrumb(
   technicianOnly: boolean,
   crmView: CrmView
 ): AppBreadcrumbItem[] {
+  if (isTmsReconBoardPath(pathname)) return [{ label: "TMS Recon" }];
   if (technicianOnly) {
     if (pathname.startsWith("/my-tasks/available")) return [{ label: "Technician Workspace" }, { label: "Available Work" }];
     if (pathname.startsWith("/vehicles/repair-jobs/")) return [{ label: "Technician Workspace" }, { label: "My Work" }, { label: "Repair Workbench" }];

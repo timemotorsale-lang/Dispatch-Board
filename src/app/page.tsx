@@ -28,6 +28,7 @@ import { CRM_NEXT_CUSTOMERS_HREF, LEGACY_CUSTOMER_ARCHIVE_HREF } from "@/feature
 import { getCurrentUser } from "@/server/auth/current-user";
 import { getPermittedWorkspaces, getWorkspaceKey, type WorkspaceKey } from "@/server/auth/navigation";
 import { isManager } from "@/server/policies/access";
+import { canReadTmsReconBoard } from "@/server/tms-recon/read-service";
 import { captureToolHref, MOBILE_HOME_HREF } from "@/features/mobile-capture/capture-navigation";
 
 import { APP_NAME } from "./config";
@@ -148,10 +149,12 @@ export default async function HomePage({ searchParams }: { searchParams?: Promis
   const permittedWorkspaces = user ? getPermittedWorkspaces(user).map((workspace) => workspace.key) : [];
   const manager = user ? isManager(user) : false;
   const displayName = user?.name?.split(" ")[0] ?? "Team";
+  const reconNavigation = await canReadTmsReconBoard(user).catch(() => false);
+  const reconCard: MobileCard = { accent: "blue", description: "Repair and reconditioning board.", href: "/recon-board", icon: Wrench, label: "TMS Recon" };
   const visibleSections = sections
     .map((section) => ({
       ...section,
-      cards: section.cards.filter((card) => canShowCard(card, currentWorkspace, permittedWorkspaces, manager))
+      cards: [...(section.title === "My Day" && reconNavigation ? [reconCard] : []), ...section.cards.filter((card) => canShowCard(card, currentWorkspace, permittedWorkspaces, manager))]
     }))
     .filter((section) => section.cards.length > 0);
 
@@ -208,7 +211,7 @@ export default async function HomePage({ searchParams }: { searchParams?: Promis
         </header>
 
         <nav aria-label="Primary workspace links" className={styles.desktopGrid}>
-          {desktopLinks.map((link) => (
+          {[...(reconNavigation ? [{ description: reconCard.description, href: reconCard.href, label: "Open TMS Recon", title: reconCard.label, tone: "primary" }] : []), ...desktopLinks].map((link) => (
             <Link className={styles.desktopCard} data-tone={link.tone} href={link.href} key={link.href}>
               <span>{link.title}</span>
               <strong>{link.label}</strong>
