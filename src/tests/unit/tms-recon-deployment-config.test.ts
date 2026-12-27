@@ -41,6 +41,21 @@ describe("Recon deployment boundary", () => {
     }
     expect(app).toContain("COLLECTIONS_MODULE: ${COLLECTIONS_MODULE:-OFF}");
   });
+  it("makes approved production deploys LIVE by default without changing local or delivery configuration", () => {
+    const workflow = readFileSync(".github/workflows/deploy-production.yml", "utf8").replace(/\r/g, "");
+    expect(workflow).toMatch(/recon_mode:\n[^\n]*\n[^\n]*\n        default: "LIVE"/);
+    expect(workflow).toContain('LIVE) recon_config=deploy/docker/recon-release-live.env');
+    expect(workflow).toContain('OFF) recon_config=deploy/docker/recon-release-off.env');
+    expect(workflow).toContain("unset TMS_RECON_BOARD");
+    expect(workflow.split('"${recon_env_args[@]}" -f')).toHaveLength(3);
+    expect(workflow).toContain('recon_env_args=(--env-file "$recon_config")');
+    expect(workflow).toContain('Recon initial activation requires external sending, publishing and callbacks OFF.');
+    expect(workflow).toContain('e.TMS_RECON_BOARD!==process.argv[1]');
+    expect(workflow.lastIndexOf('TMS Recon mode $RECON_RELEASE_MODE verified')).toBeGreaterThan(workflow.lastIndexOf('Collections host defaults preserved.'));
+    for (const mode of ["LIVE", "OFF"]) {
+      expect(readFileSync(`deploy/docker/recon-release-${mode.toLowerCase()}.env`, "utf8").replace(/\r/g, "")).toBe(`TMS_RECON_BOARD=${mode}\n`);
+    }
+  });
   it("ships disabled channels and blank credentials, with the existing internal scheduler route", () => {
     const env = readFileSync("deploy/docker/.env.example", "utf8").split(/\r?\n/);
     for (const [key, value] of Object.entries(defaults)) expect(env).toContain(`${key}=${value}`);

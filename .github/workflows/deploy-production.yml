@@ -19,6 +19,14 @@ on:
           - "REVIEW"
           - "PILOT"
           - "OFF"
+      recon_mode:
+        description: "TMS Recon access (LIVE is the normal release; OFF is emergency rollback)"
+        required: true
+        default: "LIVE"
+        type: choice
+        options:
+          - "LIVE"
+          - "OFF"
 
 concurrency:
   group: production-deployment
@@ -98,11 +106,13 @@ jobs:
           RELEASE_REF: ${{ github.ref_name }}
           RELEASE_SHA: ${{ github.sha }}
           COLLECTIONS_ACTIVATION_MODE: ${{ inputs.collections_mode }}
+          RECON_RELEASE_MODE: ${{ inputs.recon_mode }}
           RETAIL_DMS_PILOT_CONFIG: ${{ secrets.RETAIL_DMS_PILOT_CONFIG }}
           PRODUCTION_HEALTH_URL: https://dispatch-board.tail0d2437.ts.net/api/health
         run: |
           set -euo pipefail
           case "$COLLECTIONS_ACTIVATION_MODE" in PRESERVE|LIVE|REVIEW|PILOT|OFF) ;; *) echo "Invalid Collections activation mode." >&2; exit 1 ;; esac
+          case "$RECON_RELEASE_MODE" in LIVE|OFF) ;; *) echo "Invalid Recon release mode." >&2; exit 1 ;; esac
           retail_pilot_config_b64="$(printf '%s' "$RETAIL_DMS_PILOT_CONFIG" | base64 -w0)"
           if [ -n "$retail_pilot_config_b64" ]; then
             printf '::add-mask::%s\n' "$retail_pilot_config_b64"
@@ -112,7 +122,7 @@ jobs:
             -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes \
             "${DEPLOY_USER}@${DEPLOY_HOST}" \
-            "DEPLOY_PATH='${DEPLOY_PATH}' RELEASE_REF='${RELEASE_REF}' RELEASE_SHA='${RELEASE_SHA}' RETAIL_PILOT_CONFIG_B64='${retail_pilot_config_b64}' COLLECTIONS_ACTIVATION_MODE='${COLLECTIONS_ACTIVATION_MODE}' bash -s" <<'REMOTE'
+            "DEPLOY_PATH='${DEPLOY_PATH}' RELEASE_REF='${RELEASE_REF}' RELEASE_SHA='${RELEASE_SHA}' RETAIL_PILOT_CONFIG_B64='${retail_pilot_config_b64}' COLLECTIONS_ACTIVATION_MODE='${COLLECTIONS_ACTIVATION_MODE}' RECON_RELEASE_MODE='${RECON_RELEASE_MODE}' bash -s" <<'REMOTE'
           set -euo pipefail
 
           fail_preflight() {
@@ -188,17 +198,31 @@ jobs:
           # Persist only the three non-secret Collections switches outside the checkout.
           collections_config="$HOME/.config/dispatch-board/collections-activation.env"
           collections_env_args=()
+          recon_env_args=()
 
           compose() {
             if docker info >/dev/null 2>&1; then
-              docker compose --profile website-review --env-file deploy/docker/.env "${collections_env_args[@]}" -f deploy/docker/compose.yaml -f deploy/docker/compose.tailscale.yaml "$@"
+              docker compose --profile website-review --env-file deploy/docker/.env "${collections_env_args[@]}" "${recon_env_args[@]}" -f deploy/docker/compose.yaml -f deploy/docker/compose.tailscale.yaml "$@"
             else
-              sudo -n docker compose --profile website-review --env-file deploy/docker/.env "${collections_env_args[@]}" -f deploy/docker/compose.yaml -f deploy/docker/compose.tailscale.yaml "$@"
+              sudo -n docker compose --profile website-review --env-file deploy/docker/.env "${collections_env_args[@]}" "${recon_env_args[@]}" -f deploy/docker/compose.yaml -f deploy/docker/compose.tailscale.yaml "$@"
             fi
           }
 
           git fetch --prune origin "$RELEASE_REF"
           git checkout --detach "$RELEASE_SHA"
+
+          # Normal approved releases activate the board. The repo-controlled file
+          # contains only the non-secret board flag, not any communication or staff settings.
+          case "$RECON_RELEASE_MODE" in
+            LIVE) recon_config=deploy/docker/recon-release-live.env ;;
+            OFF) recon_config=deploy/docker/recon-release-off.env ;;
+            *) fail_preflight "invalid Recon release mode." ;;
+          esac
+          require_file "$recon_config" "Recon release environment"
+          [ "$(cat "$recon_config")" = "TMS_RECON_BOARD=$RECON_RELEASE_MODE" ] ||
+            fail_preflight "unexpected Recon release environment contents."
+          unset TMS_RECON_BOARD
+          recon_env_args=(--env-file "$recon_config")
 
           collections_helper=deploy/docker/scripts/collections-activation.py
           prior_collections_mode="$(python3 "$collections_helper" read "$collections_config")"
@@ -217,6 +241,14 @@ jobs:
 
           previous_revision="$(curl -fsS http://127.0.0.1:3000/api/health | jq -er '.revision | select(test("^[a-f0-9]{40}$"))')"
           previous_container="$(compose ps -q app)"
+          # The board is independent of external delivery. Do not turn on a dormant
+          # board with previously configured outbound channels or callback modes.
+          previous_recon_mode="$(compose exec -T app node -e 'process.stdout.write(process.env.TMS_RECON_BOARD || "OFF")' </dev/null)"
+          recon_external_modes="$(compose config --format json | jq -ce '.services.app.environment | [.TMS_RECON_SMS_SENDING,.TMS_RECON_EMAIL_SENDING,.TMS_RECON_SMS_CALLBACKS,.TMS_RECON_EMAIL_CALLBACKS,.TMS_RECON_SMS_PUBLISH_MODE,.TMS_RECON_EMAIL_PUBLISH_MODE,.TMS_RECON_STAFF_SUMMARY_EMAIL_MODE]')"
+          if [ "$RECON_RELEASE_MODE" = LIVE ] && [ "$previous_recon_mode" != LIVE ]; then
+            jq -e 'length == 7 and all(.[]; . == "OFF")' <<< "$recon_external_modes" >/dev/null ||
+              fail_preflight "Recon initial activation requires external sending, publishing and callbacks OFF."
+          fi
           if docker info >/dev/null 2>&1; then
             previous_image="$(docker inspect --format '{{.Image}}' "$previous_container")"
             docker tag "$previous_image" "dispatch-board-app:$previous_revision"
@@ -355,6 +387,9 @@ jobs:
           else
             echo "Collections host defaults preserved."
           fi
+          # Verify after all possible app recreations, including Collections.
+          compose exec -T app node -e 'const e=process.env; const actual=[e.TMS_RECON_SMS_SENDING,e.TMS_RECON_EMAIL_SENDING,e.TMS_RECON_SMS_CALLBACKS,e.TMS_RECON_EMAIL_CALLBACKS,e.TMS_RECON_SMS_PUBLISH_MODE,e.TMS_RECON_EMAIL_PUBLISH_MODE,e.TMS_RECON_STAFF_SUMMARY_EMAIL_MODE]; if(e.TMS_RECON_BOARD!==process.argv[1] || JSON.stringify(actual)!==JSON.stringify(JSON.parse(process.argv[2]))) process.exit(1)' "$RECON_RELEASE_MODE" "$recon_external_modes" </dev/null
+          echo "TMS Recon mode $RECON_RELEASE_MODE verified in production; independent external delivery settings preserved."
           REMOTE
 
           for attempt in {1..10}; do
