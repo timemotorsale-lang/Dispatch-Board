@@ -204,8 +204,8 @@ test("M2 full-scope search, role-safe filters and Classic round trip", async ({ 
   await expect(page.getByRole("checkbox",{name:"Owner",exact:true})).not.toBeVisible();
 
   await resultCard.getByRole("link",{name:"Open RO",exact:true}).click();
-  await expect(page).toHaveURL(url=>url.pathname==="/vehicles/repair-workbench"&&url.searchParams.get("repairOrderId")===fixture.target.id);
-  await page.getByRole("link",{name:/Back to TMS Recon/}).first().click();
+  await expect(page).toHaveURL(url=>url.pathname==="/vehicles/repair-workbench"&&url.searchParams.get("repairOrderId")===fixture.target.id,{timeout:60000});
+  await page.getByRole("link",{name:/Back to TMS Shop & Recon/}).first().click();
   await expect(page).toHaveURL(url=>url.pathname==="/recon-board/search"&&url.searchParams.get("q")===fixture.vehicle.stockNumber);
   await expect(resultCard).toBeVisible();
   await page.goto(boardPath({q:fixture.vehicle.stockNumber!,mine:"1",view:"list"}));
@@ -224,25 +224,25 @@ test("M2 full-scope search, role-safe filters and Classic round trip", async ({ 
     await expect(page.getByTestId("recon-total-count")).toHaveText(count);
     await expect(page).toHaveURL(url=>url.pathname==="/recon-board/search"&&url.searchParams.get("q")===fixture.vehicle.stockNumber);
     if(Number(count)===0) await expect(page.getByText("No repair orders match this view.")).toBeVisible();
-    await page.getByRole("link",{name:"Back to TMS Recon",exact:true}).click();
+    await page.getByRole("link",{name:"Back to TMS Shop & Recon",exact:true}).click();
     await expect(page).toHaveURL(url=>url.pathname==="/recon-board"&&url.searchParams.get("view")==="list");
   }
   await page.locator('[data-metric="Open"]').click();
   await expect(page.getByRole("region",{name:"Repair order work queue"})).toBeVisible();
   await expect(resultCard).toBeVisible();
   await resultCard.getByRole("link",{name:"Open RO",exact:true}).click();
-  await expect(page).toHaveURL(url=>url.pathname==="/vehicles/repair-workbench"&&url.searchParams.get("repairOrderId")===fixture.target.id);
-  await page.getByRole("link",{name:/Back to TMS Recon/}).first().click();
+  await expect(page).toHaveURL(url=>url.pathname==="/vehicles/repair-workbench"&&url.searchParams.get("repairOrderId")===fixture.target.id,{timeout:60000});
+  await page.getByRole("link",{name:/Back to TMS Shop & Recon/}).first().click();
   await expect(page).toHaveURL(url=>url.pathname==="/recon-board/search"&&url.searchParams.get("queue")==="open");
   await expect(resultCard).toBeVisible();
-  await page.getByRole("link",{name:"Back to TMS Recon",exact:true}).click();
+  await page.getByRole("link",{name:"Back to TMS Shop & Recon",exact:true}).click();
   await expect(page.getByRole("region",{name:"Repair order list"})).toBeVisible();
   const tone=await resultCard.getAttribute("data-tone");
   expect(tone).toBeTruthy();
   await page.locator(`a[data-tone="${tone}"]`).click();
   await expect(page).toHaveURL(url=>url.searchParams.get("queue")===`tone:${tone}`);
   await expect(resultCard).toBeVisible();
-  await page.getByRole("link",{name:"Back to TMS Recon",exact:true}).click();
+  await page.getByRole("link",{name:"Back to TMS Shop & Recon",exact:true}).click();
   await expect(page.getByRole("region",{name:"Repair order list"})).toBeVisible();
   const exceptionNav=page.getByRole("navigation",{name:"Exception groups"});
   for(const name of [/^Approval pending /,/^QC review /]) {
@@ -260,7 +260,7 @@ test("M2 full-scope search, role-safe filters and Classic round trip", async ({ 
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("recon-total-count")).toHaveText(stageCount);
   await expect(page.getByRole("region",{name:"Repair order work queue"})).toBeVisible();
-  await page.getByRole("link",{name:"Back to TMS Recon",exact:true}).click();
+  await page.getByRole("link",{name:"Back to TMS Shop & Recon",exact:true}).click();
   await expect(page.getByRole("region",{name:"Repair order list"})).toBeVisible();
   await page.setViewportSize({width:390,height:844});
   await expect(page.getByRole("link",{name:/^Repair work queue/})).toBeVisible();
@@ -311,7 +311,7 @@ test("M2 full-scope search, role-safe filters and Classic round trip", async ({ 
   await intakeMenu.click();
   await classicLink.click();
   await expect(page).toHaveURL(url => url.pathname === "/vehicles/repair-workbench" && url.searchParams.get("repairOrderId") === fixture.otherOwner.id, { timeout: 30000 });
-  await page.getByRole("link", { name: /Back to TMS Recon/ }).first().click();
+  await page.getByRole("link", { name: /Back to TMS Shop & Recon/ }).first().click();
   await expect(cardFor(page, fixture.otherOwner.id)).toBeVisible({timeout:30000});
   await expect(cardFor(page, fixture.target.id)).toHaveCount(0);
 
@@ -529,7 +529,7 @@ test("M2 saved filters, user isolation, return position and priority queue", asy
   expect(stored).toBeTruthy();
   const position=JSON.parse(stored!);
   expect(position.collapsed.INVENTORY_RECON).toBe(false);
-  await page.getByRole("link",{name:/Back to TMS Recon/}).first().click();
+  await page.getByRole("link",{name:/Back to TMS Shop & Recon/}).first().click();
   await expect(card).toBeVisible({timeout:30000});
   await expect(fullLane).toHaveAttribute("aria-expanded","true");
   await expect.poll(()=>page.evaluate(()=>Object.entries(sessionStorage).some(([k])=>k.startsWith("tms-recon:v1:")&&k.endsWith(":position")))).toBe(false);

@@ -43,7 +43,7 @@ test("Recon analytics, dispatcher and internal alert views render desktop and mo
   await expect(page.locator("#performance-drilldown tbody tr").first()).toBeVisible();
   await page.getByRole("link",{name:"Back to TMS Recon"}).click();
   if(process.env.TMS_RECON_INTERNAL_ALERTS==="LIVE"){
-    await page.locator("summary").filter({hasText:/^More$/}).click();
+    await page.getByTestId("recon-board").getByText("More",{exact:true}).click();
     await page.getByRole("link",{name:"Alerts",exact:true}).click({timeout:30000});
     await expect(page.getByRole("heading",{name:"Internal alerts"})).toBeVisible({timeout:30000});
     await page.getByRole("link",{name:"Include acknowledged"}).click();

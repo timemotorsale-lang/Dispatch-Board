@@ -172,7 +172,10 @@ test("M1 independent board with scoped canonical orders, TV redaction and mobile
   await page.screenshot({ path: testInfo.outputPath("recon-desktop.png"), fullPage: true });
 
   // The dedicated TV route must redact at the server, not merely hide fields with CSS.
-  const tvHref = await page.getByRole("link", { name: "TV mode", exact: true }).getAttribute("href");
+  await page.getByTestId("recon-board").getByText("More", { exact: true }).click();
+  const tvLink = page.getByRole("link", { name: "TV mode", exact: true });
+  await expect(tvLink).toBeVisible();
+  const tvHref = await tvLink.getAttribute("href");
   expect(new URL(tvHref!, page.url()).pathname).toBe("/recon-board/tv");
   // TV intentionally shows unfiltered, paginated orders. Visit every real page
   // and verify server redaction even on the page where our private fixture lands.
@@ -254,7 +257,7 @@ test("M1 independent board with scoped canonical orders, TV redaction and mobile
   await expandReconCard(page.getByTestId(`recon-card-${fixture.approval.id}`));
   await page.getByTestId(`recon-card-${fixture.approval.id}`).getByRole("link", { name: "Open in Classic", exact: true }).click();
   await expect(page).toHaveURL(url => url.pathname === "/vehicles/repair-workbench" && url.searchParams.get("repairOrderId") === fixture.approval.id, { timeout: 60_000 });
-  const back = page.getByRole("link", { name: /Back to TMS Recon/ }).first();
+  const back = page.getByRole("link", { name: /Back to TMS Shop & Recon/ }).first();
   await expect(back).toBeVisible({ timeout: 30_000 });
   await back.click();
   await expect(page).toHaveURL(url => url.pathname === "/recon-board" && url.searchParams.get("page") === "1" && url.searchParams.get("q") === fixture.tag, { timeout: 30_000 });

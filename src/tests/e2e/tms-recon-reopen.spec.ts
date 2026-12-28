@@ -40,7 +40,7 @@ test("canonical service reopen returns only the affected RO to active Recon work
   await page.goto(`${path}&recent=1`);
   const card = page.getByTestId(`recon-card-${selected.order.id}`), other = page.getByTestId(`recon-card-${sibling.order.id}`);
   await expandReconCard(card);
-  await expect(card.getByText("Customer handover completed")).toBeVisible();
+  await expect(card.getByText("Customer handover completed", { exact: true })).toBeVisible();
   await expandReconCard(other);
   await expect(other.getByText("Exit confirmed")).toBeVisible();
   const data = { action: "REOPEN_REPAIR_ORDER", subjectId: selected.order.id, reason: "Synthetic follow-up closeout review", occurredAt: new Date().toISOString(), idempotencyKey: randomUUID() };
