@@ -206,7 +206,8 @@ test("M2 full-scope search, role-safe filters and Classic round trip", async ({ 
   await resultCard.getByRole("link",{name:"Open RO",exact:true}).click();
   await expect(page).toHaveURL(url=>url.pathname==="/vehicles/repair-workbench"&&url.searchParams.get("repairOrderId")===fixture.target.id,{timeout:60000});
   await page.getByRole("link",{name:/Back to TMS Shop & Recon/}).first().click();
-  await expect(page).toHaveURL(url=>url.pathname==="/recon-board/search"&&url.searchParams.get("q")===fixture.vehicle.stockNumber);
+  // The cold CI dev server can compile workbench background routes during this return.
+  await expect(page).toHaveURL(url=>url.pathname==="/recon-board/search"&&url.searchParams.get("q")===fixture.vehicle.stockNumber,{timeout:60000});
   await expect(resultCard).toBeVisible();
   await page.goto(boardPath({q:fixture.vehicle.stockNumber!,mine:"1",view:"list"}));
   await expect(page.getByRole("region",{name:"Repair order list"})).toBeVisible();
@@ -233,7 +234,7 @@ test("M2 full-scope search, role-safe filters and Classic round trip", async ({ 
   await resultCard.getByRole("link",{name:"Open RO",exact:true}).click();
   await expect(page).toHaveURL(url=>url.pathname==="/vehicles/repair-workbench"&&url.searchParams.get("repairOrderId")===fixture.target.id,{timeout:60000});
   await page.getByRole("link",{name:/Back to TMS Shop & Recon/}).first().click();
-  await expect(page).toHaveURL(url=>url.pathname==="/recon-board/search"&&url.searchParams.get("queue")==="open");
+  await expect(page).toHaveURL(url=>url.pathname==="/recon-board/search"&&url.searchParams.get("queue")==="open",{timeout:60000});
   await expect(resultCard).toBeVisible();
   await page.getByRole("link",{name:"Back to TMS Shop & Recon",exact:true}).click();
   await expect(page.getByRole("region",{name:"Repair order list"})).toBeVisible();
