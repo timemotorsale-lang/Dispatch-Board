@@ -16,7 +16,7 @@ describe("TMS recon evidence performance",()=>{
     expect(metric(report,"completed").value).toBe(1);expect(metric(report,"turnaround").value).toBe(2880);expect(metric(report,"unverified-closure").value).toBe(1);expect(metric(report,"open").value).toBe(1);expect(metric(report,"age-D16_30").recordCount).toBe(1);expect(metric(report,"on-time").value).toBe(100);expect(metric(report,"vendor-wait").value).toBeNull();
   });
   it("deduplicates unit cycles, separates scope conflicts and only accepts verified physical/internal/digital availability",()=>{
-    const good=unit(),bad=unit({id:"unit2",events:good.events.slice(0,1)}),mixed=unit({id:"unit3",orders:[...good.orders,{openedAt:open,track,lifecycleScopeVersion:2}]}),noDigital=unit({id:"unit4",events:good.events.map(e=>e.version===2?{...e,snapshot:{...e.snapshot,digitalAvailable:false}}:e)});
+    const good=unit(),bad=unit({id:"unit2",events:good.events.slice(0,1)}),mixed=unit({id:"unit3",orders:[...good.orders,{openedAt:open,track,lifecycleScopeVersion:2}]}),noDigital=unit({id:"unit4",events:good.events.map(e=>e.version===2?{...e,snapshot:{...(e.snapshot as Record<string,unknown>),digitalAvailable:false}}:e)});
     expect(verifiedFrontline(noDigital,now)).toBeNull();
     const report=projectReconPerformance([], [good,good,bad,mixed,noDigital],from,to,now);
     expect(metric(report,"t2l-RAPID")).toMatchObject({value:2880,verified:1,eligible:3});expect(metric(report,"slowest-RAPID").recordCount).toBe(1);expect(metric(report,"t2l-UNCLASSIFIED").verified).toBe(1);expect(metric(report,"t2l-FULL").value).toBeNull();
@@ -77,6 +77,38 @@ describe("TMS recon evidence performance",()=>{
     const legacy={...reopened,id:"legacy-reopened",lifecycle:{...lifecycle,stage:"DIAGNOSIS"}};
     const report=projectReconPerformance([reopened,other,legacy],[],from,to,now);
     expect(metric(report,"open").value).toBe(2);expect(metric(report,"open").details.map(d=>d.targetId)).toEqual([reopened.id,legacy.id]);expect(metric(report,"completed").value).toBe(0);
+  });
+});
+describe("V2 approval reporting",()=>{
+  const present=d("2026-12-02"), expires=d("2027-01-01"), decision=d("2026-12-04");
+  const e=(id:string,version:number,disposition?:string,overrides:Partial<PerformanceOrder["estimates"][number]>={}):PerformanceOrder["estimates"][number]=>({id,version,status:"PRESENTED",presentedAt:present,createdAt:present,expiresAt:expires,decisions:disposition?[{disposition,decidedAt:decision,createdAt:decision}]:[],...overrides});
+  it("deduplicates by RO, uses exact latest presented revision, and separates full, partial, and uncertain evidence",()=>{
+    const full=row({id:"full",estimates:[e("full-e",1,"ACCEPTED")]});
+    const revised=row({id:"revised",estimates:[e("old",1,"ACCEPTED",{status:"SUPERSEDED"}),e("new",2)]});
+    const part=row({id:"part",estimates:[e("part-e",1,"PARTIAL")]});
+    const declined=row({id:"declined",estimates:[e("declined-e",1,"DECLINED")]});
+    const conflict=row({id:"conflict",estimates:[e("bad",1,"ACCEPTED",{associationConflict:true})]});
+    const late=row({id:"late",estimates:[e("late-e",1,"ACCEPTED",{decisions:[{disposition:"ACCEPTED",decidedAt:decision,createdAt:d("2026-12-29")}]})]});
+    const draft=row({id:"draft",estimates:[e("draft-e",1,undefined,{status:"DRAFT"})]});
+    const inventory=row({id:"inventory",origin:"INVENTORY_RECON",estimates:[e("inventory-e",1,"ACCEPTED")]});
+    const report=projectReconPerformance([full,full,revised,part,declined,conflict,late,draft,inventory],[],from,to,now);
+    expect(metric(report,"customer-approval-any")).toMatchObject({value:40,eligible:6,verified:5,numerator:2,denominator:5});
+    expect(metric(report,"customer-approval-full")).toMatchObject({value:20,numerator:1,denominator:5});
+    expect(metric(report,"customer-approval-partial")).toMatchObject({value:20,numerator:1,denominator:5});
+    expect(metric(report,"inventory-approval-full")).toMatchObject({value:100,denominator:1});
+    expect(metric(report,"customer-approval-any").details.find(x=>x.id==="revised")?.note).toContain("v2: no recorded decision");
+    expect(metric(report,"customer-approval-any").details.find(x=>x.id==="late")?.value).toEqual(0);
+  });
+  it("keeps prior-period decisions stable, excludes conflicting and expired approval evidence, and preserves empty denominators",()=>{
+    const earlier=d("2026-11-12"),priorDecision=d("2026-11-15");
+    const prior=row({id:"prior",openedAt:d("2026-11-01"),estimates:[e("prior-e",1,undefined,{presentedAt:earlier,createdAt:earlier,decisions:[{disposition:"ACCEPTED",decidedAt:priorDecision,createdAt:d("2026-12-01")}]})]});
+    const revoked=row({id:"revoked",estimates:[e("r",1,"ACCEPTED",{decisions:[{disposition:"ACCEPTED",decidedAt:decision,createdAt:decision},{disposition:"REVOKED",decidedAt:d("2026-12-07"),createdAt:d("2026-12-07")}]})]});
+    const expired=row({id:"expired",estimates:[e("expired-e",1,"ACCEPTED",{expiresAt:d("2026-12-03")})]});
+    const tied=row({id:"tied",estimates:[e("tied-e",1,undefined,{decisions:[{disposition:"ACCEPTED",decidedAt:decision,createdAt:decision},{disposition:"DECLINED",decidedAt:decision,createdAt:decision}]})]});
+    const report=projectReconPerformance([prior,revoked,expired,tied],[],from,to,now);
+    expect(metric(report,"customer-approval-any")).toMatchObject({value:0,eligible:3,verified:1,previous:0,previousEligible:1,previousVerified:1});
+    expect(report.priorMetrics.find(m=>m.key==="prior-customer-approval-any")?.details[0].note).toContain("no recorded decision");
+    expect(metric(report,"inventory-approval-any")).toMatchObject({value:null,denominator:0});
   });
 });
 describe("M5 historical cohort reconciliation",()=>{

@@ -31,6 +31,8 @@ type Props = {
   number: string;
   vehicle: string;
   vin?: string | null;
+  color?: string | null;
+  customerName?: string | null;
   stock: string;
   location: string;
   owner: string;
@@ -48,6 +50,8 @@ type Props = {
   canViewAttachments?: boolean;
   canUploadAttachments?: boolean;
   canViewParts?: boolean;
+  canViewPartsOverview?: boolean;
+  canViewOverview?: boolean;
   canViewPartsInvoice?: boolean;
   rapid?: boolean;
   repairJobId?: string;
@@ -73,8 +77,8 @@ type Props = {
 };
 
 export function RepairWorkflowFrame({
-  repairOrderId, vehicleId, number, vehicle, vin, stock, location, owner, concern, inventoryRecon,
-  current, selected, closed, returnTo, returnLabel, auxiliary, activeTool, canCompose, canEditEstimate, canViewAttachments, canUploadAttachments, canViewParts, canViewPartsInvoice, rapid, repairJobId, repairAction,
+  repairOrderId, vehicleId, number, vehicle, vin, color, customerName, stock, location, owner, concern, inventoryRecon,
+  current, selected, closed, returnTo, returnLabel, auxiliary, activeTool, canCompose, canEditEstimate, canViewAttachments, canUploadAttachments, canViewParts, canViewPartsOverview, canViewOverview, canViewPartsInvoice, rapid, repairJobId, repairAction,
   inventoryStage, customerOwned, repairPath, workRouting, canChoosePath, chosenPath, shopView, advisorRepairTab, stageOpen = true, custody, target, vendorAmount, nextAction, inlineNextAction, suppressFooterAction, recordedWork, stepStatus, children,
 }: Props) {
   const router = useRouter();
@@ -113,7 +117,7 @@ export function RepairWorkflowFrame({
         else setPathOpen(true);
       }}>{actionLabel}</button>
     : <Link className={styles.primaryAction} href={actionHref}>{actionLabel}</Link>;
-  const activeToolLabel = activeTool === "attachments" ? "Documents & photos" : activeTool === "partsOperations" ? "Parts Operations" : activeTool === "partsInvoice" ? "Parts receipt / invoice" : recordTools.find(([tool]) => tool === activeTool)?.[1];
+  const activeToolLabel = activeTool === "roOverview" ? "RO Overview" : activeTool === "partsOverview" ? "Parts Overview" : activeTool === "attachments" ? "Documents & photos" : activeTool === "partsOperations" ? "Parts Operations" : activeTool === "partsInvoice" ? "Parts receipt / invoice" : recordTools.find(([tool]) => tool === activeTool)?.[1];
   const stageToolHref = (tool: string) => repairReviewHref(repairOrderId, stageOpen ? selected : undefined, { ...context, tool, workflow, ...taskContext });
   const attachmentUploadHref = `${stageToolHref("attachments")}#repair-order-attachments`;
   const rapidHref = repairReviewHref(repairOrderId, undefined, { ...context, workflow: "rapid" });
@@ -218,7 +222,7 @@ export function RepairWorkflowFrame({
           {canViewAttachments && canUploadAttachments && <Link className={styles.cameraShortcut} href={attachmentUploadHref} aria-label="Attach documents or take photos" title="Attach documents or take photos"><Camera size={20} aria-hidden="true" /> Attach document / photo</Link>}
         </div>
         <strong>{vehicle} · {number}</strong>
-        <p>{inventoryRecon ? "Inventory recon" : "Customer repair"} · {stock} · VIN {vin || "not recorded"}</p>
+        <p>{inventoryRecon ? "Inventory recon" : "Customer repair"} · {stock} · VIN {vin || "not recorded"} · Color {color || "not recorded"}{!inventoryRecon && <> · Customer {customerName || "not recorded"}</>}</p>
         {canEditEstimate && !closed && <Link className="button button-secondary" href={`/prototype/repair-explorer?${new URLSearchParams({ repairOrderId, editEstimate: "1", returnTo: workOrderReturn })}`}>Edit estimate</Link>}
       </div>
       {workRouting ? <div className={styles.routingAnchor}>{pathButton}{pathOptions}</div>
@@ -233,6 +237,8 @@ export function RepairWorkflowFrame({
       }}>
         <summary ref={trigger}>Tools <span aria-hidden="true">⋮</span></summary>
         <nav aria-label="Repair order tools">
+          {canViewOverview && <Link aria-current={activeTool === "roOverview" ? "page" : undefined} href={stageToolHref("roOverview") + "#repair-workflow-action"}>RO Overview</Link>}
+          {canViewPartsOverview && <Link aria-current={activeTool === "partsOverview" ? "page" : undefined} href={stageToolHref("partsOverview") + "#repair-workflow-action"}>Parts Overview</Link>}
           {canViewPartsInvoice && <Link aria-current={activeTool === "partsInvoice" ? "page" : undefined} href={stageToolHref("partsInvoice")}>Parts receipt / invoice</Link>}
           {shortcutLinks(true)}
           {!closed && <>

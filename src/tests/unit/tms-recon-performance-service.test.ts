@@ -43,7 +43,7 @@ describe("TMS recon performance read boundary",()=>{
   });
   it("shows VIN, color and verified customer name only within authorized vehicle identity scope",async()=>{
     const openedAt=new Date("2026-12-01T15:00:00Z"),vin="1HGCM82633A004352";
-    const r={id:"ro",vehicleId:"vehicle",serviceVisitId:"visit",customerId:"customer",repairOrderNumber:"RO-1",origin:"CUSTOMER_REPAIR",stage:"CHECK_IN",operatingState:"ACTIVE",openedAt,stageStartedAt:openedAt,closedAt:null,locationId:"a",location:{name:"Shop A"},vehicle:{year:2020,make:"Honda",model:"Pilot",vin,color:"Blue"},customer:{organizationId:"org",displayName:"Verified Customer"},serviceVisit:{locationId:"a",promisedAt:null,origin:"CUSTOMER_REPAIR",vehicleId:"vehicle",customerId:"customer",customer:{organizationId:"org"}},tmsReconTrack:null,shopReconLifecycle:null,closureEvents:[],repairJobs:[],estimateVersions:[],vendorWorks:[],tmsReconMilestones:[],originalComebackCases:[]};
+    const r={id:"ro",vehicleId:"vehicle",serviceVisitId:"visit",customerId:"customer",repairOrderNumber:"RO-1",origin:"CUSTOMER_REPAIR",stage:"CHECK_IN",operatingState:"ACTIVE",openedAt,stageStartedAt:openedAt,closedAt:null,locationId:"a",location:{name:"Shop A"},vehicle:{year:2020,make:"Honda",model:"Pilot",vin,color:"Blue"},customer:{organizationId:"org",displayName:"Verified Customer"},serviceVisit:{organizationId:"org",locationId:"a",promisedAt:null,origin:"CUSTOMER_REPAIR",vehicleId:"vehicle",customerId:"customer",customer:{organizationId:"org"}},tmsReconTrack:null,shopReconLifecycle:null,closureEvents:[],repairJobs:[],estimateVersions:[],vendorWorks:[],tmsReconMilestones:[],originalComebackCases:[]};
     const alternate={...r,id:"other",locationId:"b",location:{name:"Shop B"},customer:{organizationId:"org",displayName:"Mismatched Customer"},serviceVisit:{...r.serviceVisit,locationId:"b",vehicleId:"other-vehicle"}};
     mock.orders.mockResolvedValue([r,alternate]);
     const report=await getReconPerformance(user,normalizePerformanceQuery({}),now);
@@ -53,6 +53,17 @@ describe("TMS recon performance read boundary",()=>{
     mock.evaluate.mockImplementation(({capability})=>({allowed:capability!=="VEHICLE_OPERATIONS_VIEW"}));
     const restricted=await getReconPerformance(user,normalizePerformanceQuery({}),now);
     expect(JSON.stringify(restricted)).not.toContain(vin);
+  });
+  it("includes period estimate presentations independently of RO completion and rejects inconsistent authorization association",async()=>{
+    const openedAt=new Date("2026-11-01T15:00:00Z"),presentedAt=new Date("2026-12-01T15:00:00Z"),decidedAt=new Date("2026-12-02T15:00:00Z");
+    const r={id:"ro",vehicleId:"vehicle",customerId:"customer",repairOrderNumber:"RO-1",origin:"CUSTOMER_REPAIR",stage:"CANCELLED",operatingState:"CANCELLED",openedAt,closedAt:null,locationId:"a",location:{name:"Shop A"},vehicle:{year:2020,make:"Honda",model:"Pilot"},customer:{organizationId:"org",displayName:"Customer"},serviceVisit:{organizationId:"org",locationId:"a",promisedAt:null,origin:"CUSTOMER_REPAIR",vehicleId:"vehicle",customerId:"customer",customer:{organizationId:"org"}},tmsReconTrack:null,shopReconLifecycle:null,closureEvents:[],repairJobs:[],estimateVersions:[{id:"estimate",version:1,status:"PRESENTED",presentedAt,createdAt:presentedAt,expiresAt:new Date("2027-01-01"),authorizations:[{repairOrderId:"wrong-ro",disposition:"ACCEPTED",decidedAt,createdAt:decidedAt}]}],vendorWorks:[],tmsReconMilestones:[],originalComebackCases:[]};
+    mock.orders.mockResolvedValue([r]);
+    const report=await getReconPerformance(user,normalizePerformanceQuery({days:"30"}),now);
+    expect(mock.orders).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({OR:expect.arrayContaining([expect.objectContaining({estimateVersions:expect.objectContaining({some:expect.objectContaining({organizationId:"org",status:{not:"DRAFT"},presentedAt:expect.any(Object)})})})])})}));
+    expect(report.state==="COMPLETE"&&report.projection.all.find(m=>m.key==="customer-approval-any")).toMatchObject({value:null,eligible:1,verified:0});
+    mock.orders.mockResolvedValue([{...r,serviceVisit:{...r.serviceVisit,customerId:"wrong"}}]);
+    const mismatched=await getReconPerformance(user,normalizePerformanceQuery({days:"30"}),now);
+    expect(mismatched.state==="COMPLETE"&&mismatched.projection.all.find(m=>m.key==="customer-approval-any")).toMatchObject({value:null,eligible:0,verified:0});
   });
   it("limits cost evidence to permission-checked inventory locations and supports customer-only reporting",async()=>{
     mock.evaluate.mockImplementation(({locationId,capability})=>({allowed:locationId==="a"&&capability!=="INVENTORY_COST_VIEW"}));

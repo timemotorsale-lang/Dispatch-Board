@@ -38,8 +38,8 @@ describe("authorization data scoping and routing",()=>{
     expect(result.rows.every(r=>!("serviceVisit" in r.order))).toBe(true);
     expect(result.showClaims).toBe(false);expect(result.showParts).toBe(false);expect(m.purchases).not.toHaveBeenCalled();
     const authorization=result.rows.find(r=>r.kind==="customer")!;
-    expect(new URL(authorization.href,"http://localhost").searchParams.get("repairOrderId")).toBe("ro");
-    expect(new URL(authorization.href,"http://localhost").searchParams.get("step")).toBe("authorization");
+    expect(new URL(authorization.href!,"http://localhost").searchParams.get("repairOrderId")).toBe("ro");
+    expect(new URL(authorization.href!,"http://localhost").searchParams.get("step")).toBe("authorization");
     expect(result.rows.find(r=>r.kind==="vendor")?.href).toContain("work=vendor");
   });
   it("only includes current draft purchases linked to the same location under existing purchase approval policy",async()=>{
@@ -57,8 +57,35 @@ describe("authorization data scoping and routing",()=>{
     expect((await readReconAuthorizations(actor,{})).rows.some(r=>r.kind==="parts")).toBe(false);
     expect(m.purchases).not.toHaveBeenCalled();
   });
+  it("searches closed orders only on demand and excludes historical decisions from live queues",async()=>{
+    const empty=await readReconAuthorizations(actor,{queue:"history"});
+    expect(empty.rows).toEqual([]);expect(m.orders).not.toHaveBeenCalled();
+    const history={...order,closedAt:new Date("2026-12-26"),stage:"CLOSED",estimateVersions:[
+      {...order.estimateVersions[0],lineItems:[{key:"labor"},{key:"part"}],authorizations:[
+        {id:"dec-2",repairOrderId:"ro",disposition:"PARTIAL",decidedAt:new Date("2026-12-26"),authorizedLineKeys:["labor"],decisionActorType:"CUSTOMER"},
+        {id:"bad",repairOrderId:"other",disposition:"ACCEPTED",decidedAt:new Date("2026-12-26"),authorizedLineKeys:["labor","part"]}]},
+      {...order.estimateVersions[0],version:1,status:"SUPERSEDED",lineItems:[{key:"labor"}],authorizations:[
+        {id:"dec-1",repairOrderId:"ro",disposition:"DECLINED",decidedAt:new Date("2026-12-25"),authorizedLineKeys:[],decisionActorType:"CUSTOMER"}]}]};
+    m.orders.mockResolvedValue([history]);
+    const result=await readReconAuthorizations(actor,{queue:"history",q:"RO-123"});
+    expect(m.orders).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({organizationId:"org",locationId:{in:["site"]},AND:expect.any(Array)})}));
+    expect(m.orders.mock.calls.at(-1)?.[0].select.estimateVersions.take).toBeUndefined();
+    const estimates=result.rows.filter(row=>row.kind==="customer");
+    expect(estimates.map(row=>row.id)).toEqual(["historical-estimate-dec-1","historical-estimate-dec-2"]);
+    expect(estimates.every(row=>row.historical&&!row.pending&&!row.amountVisible&&row.amount===null&&!row.href)).toBe(true);
+    expect(estimates[1].scopeSummary).toEqual({approved:1,notApproved:1});
+    expect(m.purchases).not.toHaveBeenCalled();
+    // Even if a returned candidate has a masked VIN, exact search cannot reveal it.
+    expect((await readReconAuthorizations(actor,{queue:"history",q:order.vehicle.vin})).rows).toEqual([]);
+    m.cap.mockReturnValue({allowed:true});m.estimate.mockReturnValue(true);
+    const full=await readReconAuthorizations(actor,{queue:"history",q:order.vehicle.vin});
+    const approved=full.rows.find(row=>row.id==="historical-estimate-dec-2")!;
+    expect(approved.amount).toBe(60000);expect(approved.href).toContain("tool=history");
+    m.constrained.mockImplementation((_grants,capability)=>capability==="REPAIR_ORDER_VIEW");
+    expect((await readReconAuthorizations(actor,{queue:"history",q:"RO-123"})).rows.find(r=>r.kind==="customer")?.href).toBeNull();
+  });
   it("does not treat mismatched service visit relations or consent locations as authoritative",async()=>{
-    m.orders.mockResolvedValue([order,{...order,id:"mismatch",serviceVisit:{...order.serviceVisit,locationId:"another"}}]);
+    m.orders.mockResolvedValue([order,{...order,id:"mismatch",serviceVisit:{...order.serviceVisit,locationId:"another"}},{...order,id:"wrong-customer",serviceVisit:{...order.serviceVisit,customerId:"different"}},{...order,id:"wrong-org",customer:{...order.customer,organizationId:"other"}}]);
     m.consents.mockResolvedValue([{subjectId:"ro",locationId:"another",resultSnapshot:{consentReference:"r",diagnosticFeeCents:0,concernSummary:"Test concern"},createdAt:new Date()}]);
     const result=await readReconAuthorizations(actor,{});
     expect(result.rows.every(r=>r.order.id==="ro")).toBe(true);

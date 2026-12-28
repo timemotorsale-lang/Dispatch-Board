@@ -5,10 +5,30 @@ export const authorizationPath = "/recon-board/authorizations";
 export const authorizationQueues = [
   ["all", "Needs decision"], ["diagnostic", "Diagnostic consent"], ["customer", "Customer estimates"],
   ["inventory", "Inventory estimates"], ["vendor", "Outside vendors"], ["parts", "Parts purchasing"],
-  ["recorded", "Recorded decisions"],
+  ["recorded", "Recorded decisions"], ["history", "Closed RO history"],
 ] as const;
 export type AuthorizationKind = "diagnostic" | "customer" | "inventory" | "vendor" | "parts";
 export type Decision = { status: string; pending: boolean; action: string; step?: "estimate" | "authorization" };
+
+/** Historical decisions describe what was recorded, not present authority. */
+export function recordedAuthorizationStatus(disposition:string) {
+  const labels:Record<string,string>={ACCEPTED:"Approved",PARTIAL:"Partially approved",DECLINED:"Declined",DEFERRED:"Deferred",REVOKED:"Revoked",EXPIRED:"Expired"};
+  return labels[disposition] ?? "Unrecognized recorded decision";
+}
+
+/** Counts use exact line keys on this revision; ambiguous legacy evidence is not a count. */
+export function authorizationScopeSummary(lineItems:unknown,authorizedLineKeys:unknown,disposition:string) {
+  if(!Array.isArray(lineItems)||!Array.isArray(authorizedLineKeys))return null;
+  const keys=lineItems.map(line=>line&&typeof line==="object"&&typeof line.key==="string"?line.key:null);
+  if(keys.some(key=>!key)||new Set(keys).size!==keys.length||new Set(authorizedLineKeys).size!==authorizedLineKeys.length||authorizedLineKeys.some(key=>typeof key!=="string"||!keys.includes(key)))return null;
+  if(!["ACCEPTED","PARTIAL"].includes(disposition)&&authorizedLineKeys.length)return null;
+  return {approved:authorizedLineKeys.length,notApproved:keys.length-authorizedLineKeys.length};
+}
+
+export function matchesAuthorizationHistoryIdentity(query:string,order:{repairOrderNumber:string;vehicle:{vin:string|null;vinSuffix:string|null}}) {
+  const value=query.trim().toUpperCase();
+  return Boolean(value&&[order.repairOrderNumber,order.vehicle.vin,order.vehicle.vinSuffix].some(field=>field?.toUpperCase()===value));
+}
 
 export function diagnosticDecision(origin:string, source:unknown, concern:string, snapshot:unknown):Decision|null {
   if (origin !== "CUSTOMER_REPAIR" || !requiresDiagnosticAuthorization(source)) return null;
@@ -67,7 +87,8 @@ export function authorizationUrl(query: ReturnType<typeof workspaceQuery>, chang
   if(value.page>1) params.set("page",String(value.page));
   return authorizationPath+(params.size?"?"+params.toString():"");
 }
-export function matchesAuthorizationQueue(row:{kind:AuthorizationKind;pending:boolean}, key:string) {
+export function matchesAuthorizationQueue(row:{kind:AuthorizationKind;pending:boolean;historical?:boolean}, key:string) {
+  if(row.historical)return key==="history";
   return key==="all"?row.pending:key==="recorded"?!row.pending:row.kind===key&&row.pending;
 }
 export function filterAuthorizationRows<T extends {kind:AuthorizationKind;pending:boolean;status:string;detail:string;order: Parameters<typeof identitySearch>[0]&{ownerUser:{id:string;name:string}|null}}>(

@@ -1,0 +1,11 @@
+.overview{display:grid;gap:10px;min-width:0;color:var(--ink,inherit)}
+.header,.sectionHeading{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.header h2,.sectionHeading h3{margin:0 0 4px;font-size:1rem}.header h2{font-size:1.3rem}
+.identity,.actions{display:flex;gap:6px 14px;flex-wrap:wrap;align-items:center}.identity{font-size:.82rem;color:var(--muted);margin:4px 0;overflow-wrap:anywhere}.actions a{white-space:normal}
+.counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr));gap:1px;margin:0;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--line)}
+.counts div{padding:8px;background:var(--surface-strong)}.counts dt{font-size:.75rem;color:var(--muted)}.counts dd{font-size:1.25rem;font-weight:700;margin:2px 0 0}
+.section{display:grid;gap:7px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--surface-strong);min-width:0}
+.section p{margin:0;font-size:.85rem}.sectionHeading a{font-size:.85rem;font-weight:650;text-decoration:underline}
+.tableWrap{overflow-x:auto;min-width:0}.tableWrap table{width:100%;border-collapse:collapse;text-align:left;font-size:.83rem;min-width:530px}.tableWrap th,.tableWrap td{padding:7px;vertical-align:top;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.tableWrap th{font-size:.75rem;color:var(--muted)}.tableWrap tbody tr:last-child td{border-bottom:0}
+.status{border:1px solid var(--line);border-radius:5px;padding:2px 5px;display:inline-block;font-size:.75rem;font-weight:600}.tableWrap small,.events small{display:block;color:var(--muted);margin-top:3px;line-height:1.4}.note{font-size:.82rem;color:var(--muted)}.section summary{cursor:pointer;font-weight:600;font-size:.85rem}.events{padding-left:20px;margin:7px 0}.events li{margin:5px 0;font-size:.83rem}
+@media(max-width:650px){.tableWrap table{min-width:0}.tableWrap thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.tableWrap table,.tableWrap tbody,.tableWrap tr,.tableWrap td{display:block}.tableWrap tr{padding:5px 0;border-bottom:1px solid var(--line)}.tableWrap td{padding:3px 0;border:0}}

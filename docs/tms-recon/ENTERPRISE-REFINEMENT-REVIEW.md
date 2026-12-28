@@ -70,3 +70,28 @@ Baseline: 27c47f9 on `codex/vehicle-recon-refinement`; one working-tree candidat
 - **Navigation:** user-facing product name is TMS Shop & Recon; URLs and existing rollout flags retained.
 - **Benchmark:** Shopmonkey's per-service approval and consent methods; Tekmetric's approval/decline audit and vehicle job history. Borrowed workflow principles, not proprietary user interfaces.
 - **Review:** 90 focused unit tests across 10 suites passed, scoped application/type test check and focused lint passed on the final candidate; browser confirmed authenticated Authorizations, Customer Shop, Warranty & Comebacks, and Find/add navigation to the intake form on localhost:3000. The local fixture had no eligible released/QC-passed original job to exercise a full comeback case in the browser. Full browser mutation regression and full CI are not claimed. Independent review addressed constrained access, identity, scope and retry safety. No schema migration, live data modification, external communication, commit, push, merge or deployment.
+
+## Next approved implementation standard
+
+The owner-approved next refinement is governed by [TMS Shop & Recon — Enterprise Operational Excellence Implementation V2.0](ENTERPRISE-OPERATIONAL-EXCELLENCE-IMPLEMENTATION-V2.0.md). Implementation is in progress; the specification remains the approval baseline. The following evidence records the working-tree candidate, not final acceptance.
+
+## V2.0 implementation checkpoint (December 27, 2026)
+
+Branch `codex/vehicle-recon-refinement`, baseline `a766027`. Owner amendment: retain the original RO Workbench and Parts Workflow; add optional RO Overview and Parts Overview links in Tools. No commit, merge, production deployment, schema migration or external communication. The original canonical workflows remain the execution surface.
+
+| ID / phase | Implemented in this candidate | Outstanding acceptance / implementation |
+|---|---|---|
+| V2-01 / 1 | Standalone compact RO Overview; precise RO context and return links; VIN, color and customer; current action and canonical tools. | Full mobile, keyboard and navigation walkthrough. |
+| V2-02 / 1 | Original concern plus audited additional intake concerns, actor and timestamp, explicit unlinked disposition; link to existing add-concern intake. | Per-concern disposition and durable estimate/job links. |
+| V2-03 / 2 | RO Parts Overview for recorded demand, readiness, POs, supplier commitments, receipt, discrepancy, custody, returns and recovery; canonical parts actions and scoped global Parts Operations shortcut. | Comprehensive organization-wide lifecycle queue, pagination and financial reconciliation. |
+| V2-04 / 2 | Compact assigned-job workstation, current before next, scoped labor clock and recorded parts readiness, canonical job actions. | Stateful lifecycle browser tests and complete technician workflow validation. |
+| V2-05 / 2 | Contextual service appointment planning link to existing calendar. | Persisted appointment-to-intake/RO transfer and end-to-end validation. |
+| V2-06 / 2 | Latest recorded inspection and findings with link to canonical estimate. | Deduplicated finding-to-estimate line transfer and acceptance tests. |
+| V2-07 / 3 | Closed-RO decision history lookup with exact identity, location and capability checks; current authorization remains governed. | Comprehensive historic procurement/vendor decision events and browser acceptance. |
+| V2-08 / 3 | Contextual vendor work and dependencies through original vendor tools. | Complete internal vendor delivery, invoice and lifecycle integration. External portal remains conditional. |
+| V2-09 / 1 | Database-paged 20-row same-vehicle/customer/work-type service history with authorized location scope. | Deferred recommendation transfer with original provenance. |
+| V2-10 / 3 | Contextual advisor notes, customer promise, billing and handoff links to canonical records. | Dedicated communication and delivery lifecycle, follow-up acceptance. |
+| V2-11 / 4 | Any/full/partial estimate conversion for customer and inventory cohorts, explicit denominators and prior-period comparisons. | Reconciled revenue, GP, average RO and full reporting acceptance. |
+| V2-12 / 1+4 | Exact identity and constrained-grant boundaries, paged service history, contextual returns. | Broad directory scaling, cross-device preferences, full accessibility, browser and performance regression. |
+
+Verification: 110 focused unit tests across 10 suites passed. Authenticated HTTP checks on isolated local fixture returned original RO Workbench and both new tools for manager; sales received unavailable responses, technician could open RO Overview but not Parts Overview. Browser launch was blocked by local browser sandbox, so visual interactive/mobile acceptance is not claimed. Independent reviewers identified and corrected scope and identity leaks, with original workbench preserved. Full CI and V2 acceptance have not been completed. The candidate is intentionally uncommitted pending owner review and completion of remaining scope.

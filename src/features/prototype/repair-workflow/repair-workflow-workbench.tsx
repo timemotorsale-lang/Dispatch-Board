@@ -1,4 +1,5 @@
 import { PlannedOutsideVendor } from "./planned-outside-vendor";
+import { exactOverviewIdentity, getROOverviewAccess } from "@/server/tms-recon/ro-overview-access";
 import { RepairPartsInvoice } from "./repair-parts-invoice";
 import { canViewRepairPartsInvoice, getRepairPartsInvoice } from "@/server/repair-parts-invoice/service";
 import Link from "next/link";
@@ -519,7 +520,7 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
   }
   const repairJobId = order.repairJobs.find(job => job.id === params.repairJobId)?.id;
   const repairAction = params.repairAction === "progress" ? "progress" as const : undefined;
-  const [tool, customerOwned, attachments, partsAccess] = await Promise.all([
+  const [tool, customerOwned, attachments, partsAccess, overviewAccess] = await Promise.all([
     stageOpen && !attachmentsOpen && !partsOperationsOpen && !partsInvoiceOpen ? renderTool().catch(() => <p role="alert">This tool could not load for the selected RO. Check your role, location access and application setup, then retry. No other vehicle was substituted.</p>) : null,
     order.origin === "INVENTORY_RECON" ? isCustomerOwnedForInventoryLifecycle(order.vehicle.id, order.organizationId) : false,
     getRepairOrderAttachments(user, order, attachmentsOpen).catch(() => null),
@@ -528,6 +529,7 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
         evaluateVehicleCapability({ actor: user, capability, grants, locationId }).allowed;
       return { parts: can("PARTS_VIEW", null) && can("PARTS_VIEW", order.locationId) && can("REPAIR_ORDER_VIEW", null), invoice: canViewRepairPartsInvoice(can, order.locationId), editEstimate: can("REPAIR_ORDER_MANAGE", order.locationId) };
     }).catch(() => ({ parts: false, invoice: false, editEstimate: false })),
+    getROOverviewAccess(user, order).catch(() => null),
   ]);
   const partsHub = repairReviewHref(order.id, params.step ? selected : undefined, { ...context, tool: "partsOperations", repairJobId, repairAction });
   const purchaseUrl = `/vehicles/service-close-parts?${new URLSearchParams({ repairOrderId: order.id, view: "recon-task", returnTo: partsHub, returnLabel: "Back to repair parts tools" })}`;
@@ -561,6 +563,8 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
     number={order.repairOrderNumber}
     vehicle={[order.vehicle.year, order.vehicle.make, order.vehicle.model].filter(Boolean).join(" ") || order.vehicle.vehicleNumber}
     vin={order.vehicle.vin}
+    color={order.vehicle.color}
+    customerName={order.origin === "CUSTOMER_REPAIR" && exactOverviewIdentity(order) ? order.customer?.displayName : undefined}
     stock={order.inventoryUnit?.inventoryNumber ?? order.vehicle.vehicleNumber}
     location={order.location.name}
     owner={order.ownerUser.name}
@@ -593,6 +597,8 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
     canViewAttachments={attachments?.canView}
     canUploadAttachments={attachments?.canUpload}
     canViewParts={partsAccess.parts && !closed}
+    canViewPartsOverview={Boolean(overviewAccess?.parts)}
+    canViewOverview={Boolean(overviewAccess?.overview)}
     canViewPartsInvoice={partsAccess.invoice}
     repairJobId={repairJobId}
     repairAction={repairAction}

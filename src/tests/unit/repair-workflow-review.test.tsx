@@ -279,3 +279,19 @@ it("shows the exact repair rollout blocker and disables submission without givin
   expect(render(false,true)).toContain("Review Vehicle Operations settings");
   expect(render(true,false)).toMatch(/<button type="submit">Start repair/);
 });
+
+it("adds permission-aware overview links without replacing original parts workflow and preserves exact repair context", () => {
+  const stepStatus = Object.fromEntries(repairWorkflowSteps.map(step => [step, "Not recorded"])) as Record<RepairWorkflowStep, string>;
+  const props = { repairOrderId:"ro-42", vehicleId:"v-42", number:"RO-42", vehicle:"Toyota", vin:"SYNTHETICVIN", color:"Gray", customerName:"Test Customer", stock:"42", location:"Shop", owner:"Advisor", concern:"Noise", inventoryRecon:false, current:"repair", selected:"repair", closed:false, repairJobId:"job-1", returnTo:"/recon-board?view=list", stepStatus } as const;
+  const html = renderToStaticMarkup(<RepairWorkflowFrame {...props} canViewOverview canViewPartsOverview canViewParts><p>Original repair controls</p></RepairWorkflowFrame>);
+  expect(html).toContain("RO Overview");
+  expect(html).toContain("Parts Overview");
+  expect(html).toContain("tool=partsOperations");
+  expect(html).toContain("tool=roOverview&amp;repairJobId=job-1");
+  expect(html).toContain("Color Gray");
+  expect(html).toContain("Test Customer");
+  expect(html).toContain("Original repair controls");
+  const denied = renderToStaticMarkup(<RepairWorkflowFrame {...props}><p>Original repair controls</p></RepairWorkflowFrame>);
+  expect(denied).not.toContain("tool=roOverview");
+  expect(denied).not.toContain("tool=partsOverview");
+});

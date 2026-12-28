@@ -106,7 +106,7 @@ function boardUrl(path: string, query: ReconBoardQuery, page: number, view: "boa
   return `${path}?${params}`;
 }
 
-export function ReconBoard({ board, tv = false, initialView = "board", alertsEnabled=false, preferenceScope, searchResults=false, customerShop=false, customerTools=[] }: { board: ReconBoardProjection; tv?: boolean; initialView?: "board" | "list"; workload?:Awaited<ReturnType<typeof getReconWorkload>>; alertsEnabled?:boolean; preferenceScope?: string; searchResults?:boolean;customerShop?:boolean;customerTools?:{label:string;href:string}[] }) {
+export function ReconBoard({ board, tv = false, initialView = "board", alertsEnabled=false, preferenceScope, searchResults=false, customerShop=false, customerTools=[], canViewPartsWorkspace=false }: { board: ReconBoardProjection; tv?: boolean; initialView?: "board" | "list"; workload?:Awaited<ReturnType<typeof getReconWorkload>>; alertsEnabled?:boolean; preferenceScope?: string; searchResults?:boolean;customerShop?:boolean;customerTools?:{label:string;href:string}[];canViewPartsWorkspace?:boolean }) {
   const router = useRouter();
   const view = searchResults ? "list" : initialView;
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -263,7 +263,7 @@ export function ReconBoard({ board, tv = false, initialView = "board", alertsEna
       <Link href="/recon-board" aria-current={!customerShop?"page":undefined}>Work Queues</Link>
       <Link href="/recon-board/customer-shop" aria-current={customerShop?"page":undefined}>Customer Shop</Link>
       <Link href="/recon-board/authorizations">Authorizations</Link><Link href="/recon-board/dispatch">Shop Dispatch</Link>
-      <Link href="/recon-board/vendors">Outside Vendors</Link>
+      {canViewPartsWorkspace&&<Link href="/vehicles/parts-operations?view=overview&returnTo=%2Frecon-board&returnLabel=Back+to+TMS+Shop+%26+Recon">Parts Operations</Link>}<Link href="/recon-board/vendors">Outside Vendors</Link>
       <Link href="/recon-board/performance">Performance</Link>
     </nav>}
     {customerShop && <nav className={styles.customerTools} aria-label="Customer shop tools"><span className={styles.meta}>Service tools</span><Link className={styles.button} href="/recon-board/authorizations">Authorizations</Link>{customerTools.map(tool=><Link key={tool.href} className={styles.button} href={tool.href}>{tool.label}</Link>)}{<Link className={styles.button} href={queueUrl("stage:CHECK_IN")}>Intake & inspections</Link>}<Link className={styles.button} href={queueUrl("stage:REPAIR")}>Customer repair jobs</Link></nav>}

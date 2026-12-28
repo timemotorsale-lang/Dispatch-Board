@@ -1,3 +1,4 @@
+import { isRoutePermittedForUser } from "@/server/auth/navigation";
 import { prisma } from "@/server/db/client";
 import { getTmsReconReadScope, hasConstrainedReconGrant } from "./read-service";
 import { evaluateVehicleCapability, type VehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
@@ -5,6 +6,7 @@ import type { AuthenticatedUser } from "@/server/auth/store";
 import { normalizeReconSettings } from "./settings";
 import { allowedDispatch,getReconWorkload } from "./workload-service";
 import { isManager } from "@/server/policies/access";
+import { projectAssignedLabor } from "@/features/tms-recon/dispatch-workstation";
 import { dispatchQueue, vendorQueue, workspaceQuery, dispatchQueues, vendorQueues, matchesWorkspaceSearch, projectWorkspaceIdentity, identitySearch, type WorkspaceParams } from "./production-workspace-domain";
 
 const orderSelect={id:true,repairOrderNumber:true,origin:true,locationId:true,vehicleId:true,customerId:true,closedAt:true,targetAt:true,
@@ -18,8 +20,11 @@ async function context(actor:AuthenticatedUser,params:WorkspaceParams,queues:rea
   const locationIds=query.location?[query.location]:scope.locationIds;
   const organizationId=scope.organizationId;
   const orderWhere={organizationId, locationId:{in:locationIds},vehicle:{organizationId},serviceVisit:{organizationId,locationId:{in:scope.locationIds}}};
-  const allowed=(capability:VehicleCapability,locationId:string)=>!hasConstrainedReconGrant(scope.grants,capability,locationId,now)&&evaluateVehicleCapability({actor:scope.user,grants:scope.grants,capability,locationId,now}).allowed;
-  return {now,scope,query,locations,locationIds,organizationId,orderWhere,allowed};
+  const allowed=(capability:VehicleCapability,locationId:string|null)=>!hasConstrainedReconGrant(scope.grants,capability,locationId,now)&&evaluateVehicleCapability({actor:scope.user,grants:scope.grants,capability,locationId,now}).allowed;
+  // The classic Parts Operations landing reads organization-wide procurement.
+  // Only expose that destination when every location and the global grant are verified.
+  const canOpenParts=isRoutePermittedForUser(actor,"/vehicles/parts-operations")&&scope.hasFullRepairScope&&allowed("PARTS_VIEW",null)&&scope.locationIds.every(id=>allowed("PARTS_VIEW",id));
+  return {now,scope,query,locations,locationIds,organizationId,orderWhere,allowed,canOpenParts};
 }
 export async function readShopDispatch(actor:AuthenticatedUser,params:WorkspaceParams) {
   const c=await context(actor,params,dispatchQueues);
@@ -30,6 +35,7 @@ export async function readShopDispatch(actor:AuthenticatedUser,params:WorkspaceP
       select:{id:true,jobNumber:true,description:true,status:true,partsRequired:true,executionBlockerReason:true,laborGuideMinutes:true,updatedAt:true,
         repairOrder:{select:orderSelect},partDemands:{where:{organizationId},select:{partId:true,status:true,quantityRequired:true,quantityReserved:true}},
         partCustodyEvents:{where:{organizationId},select:{partId:true,type:true,quantity:true}},
+        laborClocks:{where:{organizationId},select:{technicianUserId:true,state:true,accumulatedMinutes:true}},
         dispatches:{where:{organizationId,locationId:{in:locationIds},...active},select:{locationId:true,status:true,technicianUserId:true,position:true,technicianUser:{select:{name:true}}}},
         _count:{select:{dispatches:{where:active}}}},orderBy:[{updatedAt:"desc"},{id:"asc"}]}),
     prisma.tmsReconSettings.findMany({where:{organizationId,locationId:{in:locationIds}}})
@@ -42,11 +48,14 @@ export async function readShopDispatch(actor:AuthenticatedUser,params:WorkspaceP
     const mine=!assignmentIssue&&assigned.some(d=>d.technicianUserId===scope.user.id);
     const dispatch=assigned.length===1&&!assignmentIssue?assigned[0]:null;
     const clearStaff=dispatchLocations.includes(job.repairOrder.locationId)||mine;
-    return { ...job,repairOrder:projectWorkspaceIdentity(job.repairOrder,organizationId,c.allowed("VEHICLE_OPERATIONS_VIEW",job.repairOrder.locationId)),queue:dispatchQueue(job),assignmentIssue,mine,
+    const {laborClocks,...record}=job;
+    const assignedLabor=projectAssignedLabor(laborClocks,dispatch?.technicianUserId??null,clearStaff&&!assignmentIssue);
+    return { ...record,assignedLabor,repairOrder:projectWorkspaceIdentity(job.repairOrder,organizationId,c.allowed("VEHICLE_OPERATIONS_VIEW",job.repairOrder.locationId)),queue:dispatchQueue(job),assignmentIssue,mine,
       assignment:dispatch?{status:dispatch.status,name:clearStaff?dispatch.technicianUser.name:null,position:dispatch.position}:null,
-      canDispatch:dispatchLocations.includes(job.repairOrder.locationId),canViewParts:c.allowed("PARTS_VIEW",job.repairOrder.locationId) };
+      canDispatch:dispatchLocations.includes(job.repairOrder.locationId),canViewParts:c.allowed("PARTS_VIEW",job.repairOrder.locationId),
+      canOpenJobParts:c.allowed("REPAIR_ORDER_VIEW",null)&&c.allowed("PARTS_VIEW",null)&&c.allowed("PARTS_VIEW",job.repairOrder.locationId) };
   }).filter(j=>(!query.mine||j.mine)&&matchesWorkspaceSearch(query.q,[...identitySearch(j.repairOrder),j.jobNumber,j.description,j.assignment?.name]));
-  return {rows,query,locations:c.locations,workload,dispatchLocations};
+  return {rows,query,locations:c.locations,workload,dispatchLocations,canOpenParts:c.canOpenParts};
 }
 export async function readOutsideVendors(actor:AuthenticatedUser,params:WorkspaceParams) {
   const c=await context(actor,params,vendorQueues),{query,organizationId,orderWhere}=c;
@@ -63,9 +72,11 @@ export async function readOutsideVendors(actor:AuthenticatedUser,params:Workspac
     const queue=vendorQueue(w);
     return {...w,repairOrder:projectWorkspaceIdentity(w.repairOrder,organizationId,c.allowed("VEHICLE_OPERATIONS_VIEW",location)),queue,estimateAmountCents:financial?w.estimateAmountCents:null,approvedAmountCents:financial?w.approvedAmountCents:null,supplementalAmountCents:financial?w.supplementalAmountCents:null,
       financial,canViewParts,canApprove:isManager(c.scope.user),
+      canViewEvidence:c.allowed("REPAIR_ORDER_VIEW",location)&&c.allowed("VEHICLE_EVIDENCE_VIEW",location),
+      canOpenPartsOverview:c.allowed("REPAIR_ORDER_VIEW",null)&&c.allowed("PARTS_VIEW",null)&&canViewParts,
       canEdit:w.plannedOutsideVendor&&queue!=="history"&&financial&&canViewParts&&c.allowed("REPAIR_ORDER_MANAGE",location)&&(!w.events.length)&&!/dealership qc failed|follow-up repair scope/i.test(w.lastUpdateSummary+" "+w.nextAction)&&
         (w.status!=="WAITING_PARTS"||canViewParts)};
   });
   const selected=query.work?rows.find(w=>w.id===query.work):undefined;
-  return {rows:rows.filter(w=>(!query.mine||w.repairOrder.ownerUser?.id===c.scope.user.id)&&matchesWorkspaceSearch(query.q,[...identitySearch(w.repairOrder),w.vendorName,w.scope,w.sentFrom,w.currentLocation])),selected,query,locations:c.locations};
+  return {rows:rows.filter(w=>(!query.mine||w.repairOrder.ownerUser?.id===c.scope.user.id)&&matchesWorkspaceSearch(query.q,[...identitySearch(w.repairOrder),w.vendorName,w.scope,w.sentFrom,w.currentLocation])),selected,query,locations:c.locations,canOpenParts:c.canOpenParts};
 }

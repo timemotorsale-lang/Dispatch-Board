@@ -22,9 +22,9 @@ type Inspection={id:string;version:number;disposition:string;inspectedAt:Date};
 type LaborClock={technicianUserId:string;state:string;startedAt:Date|null;finishedAt:Date|null;accumulatedMinutes:number};
 type LaborEvent={technicianUserId:string;eventType:string;occurredAt:Date;correctionMinutes:number|null};
 type Job={id:string;jobNumber:string;status:string;laborGuideMinutes:number;qcPassedAt:Date|null;inspections:Inspection[];clocks:LaborClock[];events:LaborEvent[]};
-export type PerformanceOrder={id:string;reference:string;label:string;locationId:string;location:string;origin:string;stage:string;operatingState:string;openedAt:Date;closedAt:Date|null;promisedAt:Date|null;stageStartedAt?:Date;vehicleId?:string;arrivedAt?:Date|null;targetAt?:Date;originalPromise?:{at:Date;recordedAt:Date}|null;customerPromiseHistory?:CustomerPromiseHistory;
+export type PerformanceOrder={id:string;reference:string;label:string;locationId:string;location:string;origin:string;stage:string;operatingState:string;openedAt:Date;closedAt:Date|null;promisedAt:Date|null;stageStartedAt?:Date;vehicleId?:string;arrivedAt?:Date|null;targetAt?:Date;originalPromise?:{at:Date;recordedAt:Date}|null;customerPromiseHistory?:CustomerPromiseHistory;approvalIdentityVerified?:boolean;
   track:TrackEvidence|null;lifecycle:Lifecycle|null;closure:{type:string;resultingStage:string;keysVerified:boolean;occurredAt:Date}|null;
-  jobs:Job[];estimates:Array<{id:string;presentedAt:Date;decisions:Array<{disposition:string;decidedAt:Date}>}>;
+  jobs:Job[];estimates:Array<{id:string;presentedAt:Date;version?:number;status?:string;createdAt?:Date;expiresAt?:Date;associationConflict?:boolean;decisions:Array<{disposition:string;decidedAt:Date;createdAt?:Date}>}>;
   vendors:Array<{id:string;vendorId?:string|null;vendorName?:string;sentAt:Date|null;returnedAt:Date|null;status:string;expectedReturnAt?:Date|null;events:Array<{toStatus:string;occurredAt:Date}>}>;
   milestones:Array<{kind:string;status:string;scopeVersion:number;startedAt:Date|null;finishedAt:Date|null;evidenceReferences:unknown}>;
   comebackCases:Array<{id:string;caseNumber:string;originalRepairJobId:string;reportedAt:Date}>;
@@ -123,6 +123,25 @@ function recordedApprovalMinutes(row:PerformanceOrder,end:Date) {
     if(!first)return null;spans.push({start:e.presentedAt,end:first.decidedAt});
   }
   return minutesOf(spans);
+}
+/** One presented-quote RO per period (latest presented revision by period end).
+ * The latest valid recorded decision on that exact revision is measured, not a
+ * prior approval on superseded work or a later decision outside the cohort. */
+function estimateApprovalOutcome(row:PerformanceOrder,start:Date,end:Date) {
+  if(row.approvalIdentityVerified===false)return null;
+  const candidates=row.estimates.filter(e=>e.status!=="DRAFT"&&inPeriod(e.presentedAt,start,end)&&(!valid(e.createdAt)||e.createdAt<end));
+  if(!candidates.length)return null;
+  const sorted=[...candidates].sort((a,b)=>+b.presentedAt-+a.presentedAt||(b.version??0)-(a.version??0));
+  const selected=sorted[0],ambiguous=sorted.length>1&&+sorted[1].presentedAt===+selected.presentedAt&&sorted[1].version===selected.version;
+  const note=`Estimate${selected.version!==undefined?` v${selected.version}`:""}`;
+  const invalid=row.estimates.length>200||ambiguous||!valid(row.openedAt)||selected.presentedAt<row.openedAt||!valid(selected.createdAt)||!valid(selected.expiresAt)||selected.expiresAt<=selected.presentedAt||selected.associationConflict||!["PRESENTED","SUPERSEDED","EXPIRED"].includes(selected.status??"")||selected.decisions.length>200||selected.decisions.some(d=>!valid(d.decidedAt)||!valid(d.createdAt)||d.decidedAt<selected.presentedAt);
+  if(invalid)return {at:selected.presentedAt,outcome:null,note:note+": decision evidence unavailable or conflicting"};
+  const decisions=selected.decisions.filter(d=>d.decidedAt<end&&d.createdAt!<end).sort((a,b)=>+b.decidedAt-+a.decidedAt);
+  const latest=decisions[0];
+  if(!latest)return {at:selected.presentedAt,outcome:"NO_DECISION",note:note+": no recorded decision by period end (not a decline)"};
+  if((["ACCEPTED","PARTIAL"].includes(latest.disposition)&&latest.decidedAt>selected.expiresAt!)||!["ACCEPTED","PARTIAL","DECLINED","DEFERRED","REVOKED","EXPIRED"].includes(latest.disposition)||decisions.some(d=>+d.decidedAt===+latest.decidedAt&&d.disposition!==latest.disposition))return {at:latest.decidedAt,outcome:null,note:note+": ambiguous or unknown recorded decision"};
+  const label=({ACCEPTED:"fully approved",PARTIAL:"partially approved",DECLINED:"declined",DEFERRED:"deferred",REVOKED:"revoked",EXPIRED:"expired"} as Record<string,string>)[latest.disposition];
+  return {at:latest.decidedAt,outcome:latest.disposition,note:note+": "+label+" as of period end"};
 }
 function recordedVendorMinutes(row:PerformanceOrder,end:Date){
   if(!row.vendors.length||row.vendors.length>200)return null;
@@ -224,6 +243,18 @@ export function projectReconPerformance(orders:PerformanceOrder[],units:Performa
     const measure=origin==="CUSTOMER_REPAIR"?current.filter(({exit})=>exit.customerHandover):current;
     const priorMeasure=origin==="CUSTOMER_REPAIR"?previous.filter(({exit})=>exit.customerHandover):previous;
     productionMetrics.push(baseline(metric(key+"-elapsed",origin==="INVENTORY_RECON"?"Days in recon (RO level)":"Customer repair turnaround","MINUTES",arrivalDuration(measure),"Median actual service arrival to "+(origin==="CUSTOMER_REPAIR"?"verified customer handover":"verified shop exit")+"; elapsed calendar time, distinct ROs."),metric("prior-"+key,"Prior elapsed","MINUTES",arrivalDuration(priorMeasure),"")));
+  }
+  const approvalMetrics:PerformanceMetric[]=[];
+  for(const [key,label,origin] of [["inventory","Inventory","INVENTORY_RECON"],["customer","Customer shop","CUSTOMER_REPAIR"]] as const) {
+    const details=(start:Date,end:Date,qualifying:string[])=>distinctOrders.flatMap(r=>{
+      if(r.origin!==origin)return [];
+      const evidence=estimateApprovalOutcome(r,start,end);
+      return evidence?[orderDetail(r,evidence.outcome===null?null:Number(qualifying.includes(evidence.outcome)),evidence.note,evidence.at)]:[];
+    });
+    for(const [metricKey,metricLabel,qualifying] of [["approval-any","Any estimate approval",["ACCEPTED","PARTIAL"]],["approval-full","Full estimate approval",["ACCEPTED"]],["approval-partial","Partial estimate approval",["PARTIAL"]]] as const) {
+      const description=`${label}: ${metricLabel.toLowerCase()} recorded by period end / ROs with an eligible presented estimate and non-conflicting evidence in the period. One latest presented revision recorded by period end per RO; late-entered decisions are excluded from that period. Pending/no-decision, deferred, declined, expired and revoked are not approvals. Drafts, mismatched identity and conflicting evidence excluded from the denominator; not billed revenue or authorization for work.`;
+      approvalMetrics.push(baseline(metric(`${key}-${metricKey}`,`${label}: ${metricLabel}`,"RATE",details(from,to,[...qualifying]),description,"rate"),metric("prior",metricLabel,"RATE",details(baselineFrom,from,[...qualifying]),"","rate")));
+    }
   }
   const byVehicle=new Map<string,PerformanceOrder>();
   for(const r of open)if(r.vehicleId&&!byVehicle.has(r.vehicleId))byVehicle.set(r.vehicleId,r);
@@ -348,7 +379,7 @@ export function projectReconPerformance(orders:PerformanceOrder[],units:Performa
   }
   const vendorMetrics=[...vendorCohorts].sort((a,b)=>a[1].name.localeCompare(b[1].name)).map(([key,b])=>metric("vendor-duration-"+key,b.name,"MINUTES",b.details,"Median elapsed sent-to-return interval per outside-vendor assignment returned in selected period; verified return event required."));
   const columnMetrics=[checkInMetric,stageMetrics[2],stageMetrics[3],...milestoneMetrics,stageMetrics[4],stageMetrics[5]];
-  return {metrics,productionMetrics,inventoryMetrics,stageBottlenecks,vendorMetrics,aging,t2lMetrics,stageMetrics:[...stageMetrics,...milestoneMetrics],columnMetrics,waitMetrics,quality,technicians,all:[...metrics,...productionMetrics,...inventoryMetrics,...stageBottlenecks,...vendorMetrics,...aging,...t2lMetrics,...stageMetrics,checkInMetric,...milestoneMetrics,...waitMetrics,...quality,...technicians.flatMap(t=>[t.labor,t.efficiency])],priorMetrics};
+  return {metrics,productionMetrics,approvalMetrics,inventoryMetrics,stageBottlenecks,vendorMetrics,aging,t2lMetrics,stageMetrics:[...stageMetrics,...milestoneMetrics],columnMetrics,waitMetrics,quality,technicians,all:[...metrics,...productionMetrics,...approvalMetrics,...inventoryMetrics,...stageBottlenecks,...vendorMetrics,...aging,...t2lMetrics,...stageMetrics,checkInMetric,...milestoneMetrics,...waitMetrics,...quality,...technicians.flatMap(t=>[t.labor,t.efficiency])],priorMetrics};
 }
 export const PERFORMANCE_MINUTE_MS=minute;
 export const PERFORMANCE_DAY_MS=day;

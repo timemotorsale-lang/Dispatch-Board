@@ -1,8 +1,9 @@
+import { evaluateVehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
 import { isRoutePermittedForUser } from "@/server/auth/navigation";
 import { canWorkInsuranceClaims } from "@/server/claims-workspace/service";
 import { notFound } from "next/navigation";
 import { requireCurrentUser } from "@/server/auth/current-user";
-import { canReadTmsReconBoard, getTmsReconBoard, getTmsReconReadScope } from "@/server/tms-recon/read-service";
+import { canReadTmsReconBoard, getTmsReconBoard, getTmsReconReadScope, hasConstrainedReconGrant } from "@/server/tms-recon/read-service";
 import { normalizeReconBoardQuery } from "@/server/tms-recon/projection";
 import { prisma } from "@/server/db/client";
 import { normalizeReconSettings } from "@/server/tms-recon/settings";
@@ -25,9 +26,11 @@ export async function renderReconPage(searchParams: Promise<Record<string, strin
   const board=await getTmsReconBoard(user,{...query,customerShop,page:Number.isSafeInteger(page)&&page>0?page:1,priorityOverrideLocations});
   const tools = customerShop ? [
     {label:"Insurance claims / warranty recovery",href:"/vehicles/claims-desk",allowed:canWorkInsuranceClaims(user)},
+    {label:"Plan service appointment",href:"/appointments?view=calendar&action=new&purpose=repair&returnTo=%2Frecon-board%2Fcustomer-shop",allowed:board.canCreate},
     {label:"Labor Guide",href:"/diagnostics/labor-guide?returnTo=%2Frecon-board%2Fcustomer-shop",allowed:true},
     {label:"Diagnostics",href:"/diagnostics",allowed:true},
     {label:"Comebacks & repair concerns",href:"/vehicles/comebacks",allowed:true},
   ].filter(tool=>tool.allowed&&isRoutePermittedForUser(user,tool.href)).map(({label,href})=>({label,href})) : [];
-  return <ReconBoard customerShop={customerShop} customerTools={tools} searchResults={searchResults || Boolean(board.query.queue) || (customerShop && Boolean(board.query.q))} preferenceScope={scope.organizationId+":"+user.id} board={board} workload={workload} alertsEnabled={reconInternalAlertsEnabled()} initialView={params.view === "board" ? "board" : "list"} />;
+  const canViewPartsWorkspace = isRoutePermittedForUser(user,"/vehicles/parts-operations") && scope.hasFullRepairScope && [null, ...scope.locationIds].every(locationId => !hasConstrainedReconGrant(scope.grants,"PARTS_VIEW",locationId,new Date()) && evaluateVehicleCapability({actor:user, grants:scope.grants, locationId, capability:"PARTS_VIEW"}).allowed);
+  return <ReconBoard canViewPartsWorkspace={canViewPartsWorkspace} customerShop={customerShop} customerTools={tools} searchResults={searchResults || Boolean(board.query.queue) || (customerShop && Boolean(board.query.q))} preferenceScope={scope.organizationId+":"+user.id} board={board} workload={workload} alertsEnabled={reconInternalAlertsEnabled()} initialView={params.view === "board" ? "board" : "list"} />;
 }

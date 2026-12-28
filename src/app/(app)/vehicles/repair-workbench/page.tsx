@@ -3,6 +3,10 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { RepairWorkflowWorkbench } from "@/features/prototype/repair-workflow/repair-workflow-workbench";
+import { findReconRepairPath } from "@/lib/recon-repair-paths";
+import { getROOverviewAccess } from "@/server/tms-recon/ro-overview-access";
+import { ROOverview } from "@/features/tms-recon/ro-overview";
+import { ROPartsOverview } from "@/features/tms-recon/ro-parts-overview";
 import { RepairRecordedWork } from "@/features/prototype/repair-workflow/repair-recorded-work";
 import { safeLaborGuideReturnTo } from "@/lib/repair-explorer-context";
 import { AdvisorRepairOrderStatusView } from "@/features/advisor/advisor-repair-order-status-view";
@@ -17,7 +21,7 @@ import { getRepairOrderDiagnosticsBridge } from "@/server/diagnostics/service";
 import { prisma } from "@/server/db/client";
 import { isManager } from "@/server/policies/access";
 import { getRepairOrderCreateOptions, listRepairOrders } from "@/server/repair-order/service";
-import { repairReviewHref } from "@/lib/repair-workflow-review";
+import { repairReviewHref, repairWorkflowSteps, type RepairWorkflowStep } from "@/lib/repair-workflow-review";
 import { getRepairResume, resumedLaborGuideHref } from "@/server/repair-order/resume-service";
 import { getShopPlanningDetail } from "@/server/shop-planning/service";
 import { readManagerWorkspaceContext } from "@/lib/manager-workspace-context";
@@ -31,6 +35,7 @@ import { listPendingServiceHandoffs } from "@/server/repair-order/task-handoff";
 type PageProps = {
   searchParams?: Promise<{
     contextError?: string;
+    historyPage?: string;
     step?: string;
     repairJobId?: string;
     repairAction?: string;
@@ -188,6 +193,16 @@ export default async function RepairWorkbenchPage({ searchParams }: PageProps) {
         <p style={{ whiteSpace: "pre-wrap" }}>{source.concern}</p>
       </article>)}
     </section> : null;
+    const overviewContext = { returnTo, returnLabel, reconPath: findReconRepairPath(params.reconPath)?.value, workflow: params.workflow === "shop" ? "shop" as const : params.workflow === "rapid" ? "rapid" as const : undefined };
+    const overviewStep = repairWorkflowSteps.includes(params.step as RepairWorkflowStep) ? params.step as RepairWorkflowStep : undefined;
+    if (tool === "roOverview" || tool === "partsOverview") {
+      const access = await getROOverviewAccess(user, order).catch(() => null);
+      if (!access?.overview || (tool === "partsOverview" && !access.parts)) return <RepairWorkbenchUnavailable message="This overview is unavailable for the selected role or record. Return to the original repair workbench." returnTo={repairReviewHref(order.id, overviewStep, overviewContext)} />;
+      if (tool === "roOverview") {
+        return <div className="page-stack"><ROOverview user={user} order={order} context={overviewContext} historyPage={params.historyPage} access={access} canCompose={canOpenAdvisorTools} backStep={overviewStep} repairJobId={params.repairJobId} repairAction={params.repairAction === "progress" ? "progress" : undefined} /></div>;
+      }
+      return <div className="page-stack"><ROPartsOverview user={user} repairOrderId={order.id} order={order} {...overviewContext} identityVisible={access.identity} backStep={overviewStep} repairJobId={params.repairJobId} repairAction={params.repairAction === "progress" ? "progress" : undefined} /></div>;
+    }
     if (tool === "history") {
       return <RepairWorkflowWorkbench {...context} supportingTool={<>{handoffSources}<RepairRecordedWork order={order} /></>} />;
     }
