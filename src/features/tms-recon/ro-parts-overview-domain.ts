@@ -26,4 +26,3 @@ export function partsOverviewLines(value: unknown): { partId: string; quantity: 
     return [{ partId: line.partId, quantity: integer(line.quantity), damagedQuantity: integer(line.damagedQuantity) }];
   });
 }
-

@@ -718,11 +718,6 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
     return cleanDescription(line.split(/\s+-\s+|\s+\$|,\s*vendor/i)[0] ?? line);
   }
 
-  const vendorKey = (value: string) => value
-    .split(/\s+(?:request[\s_-]*quote|quote|phone|contact)\b/i)[0]
-    .replace(/[^a-z0-9]/gi, "")
-    .toUpperCase();
-
   function partLabel(partId?: string) {
     const part = model.parts.find((item) => item.id === partId);
     return part ? `${part.partNumber ?? part.id}${part.description ? ` — ${part.description}` : ""}` : partId ?? "Unknown part";
@@ -762,15 +757,6 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
     const generatedPartNumber = partNumberFrom(description);
     const existingPart = model.parts.find((part) => part.partNumber?.toUpperCase() === generatedPartNumber || part.description?.toUpperCase() === description.toUpperCase());
     return existingPart?.id ?? await createPartFromDescription(description);
-  }
-
-  async function ensureVendor(name: string) {
-    const existingVendor = model.vendors.find((vendorItem) => vendorKey(vendorItem.name ?? vendorItem.code ?? "") === vendorKey(name));
-    if (existingVendor) return existingVendor.id;
-    const response = await request({ action: "CREATE_VENDOR", code: partNumberFrom(name).slice(0, 20), defaultReturnTerms: "Return authorization required", defaultWarranty: "Vendor warranty per invoice", name, paymentTerms: "Net 30", reason: "Create vendor from simple parts note.", reliabilityBasisPoints: 9000 });
-    const id = response.result?.id ?? response.id;
-    if (!id) throw new Error(`Created ${name}, but the new vendor ID was not returned.`);
-    return id as string;
   }
 
   async function ensureStockLocationFor(locationId: string) {

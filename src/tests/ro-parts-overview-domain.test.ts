@@ -17,5 +17,3 @@ describe("RO parts overview", () => {
     expect(partsOverviewLines({ quantity: 3 })).toEqual([]);
   });
 });
-
-

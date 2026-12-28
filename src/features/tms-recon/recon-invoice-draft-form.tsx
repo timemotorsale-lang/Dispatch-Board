@@ -14,7 +14,7 @@ export function ReconInvoiceDraftForm({vendorId,workId,workVersion,description}:
     const data=await response.json();if(!response.ok)throw new Error(data.error||"Invoice could not be recorded. Retry the same request.");
     setMessage(`Draft ${form.number} saved. It is not payable until manager review and posting.`);setForm({number:"",issueDate:"",dueDate:"",description,amount:"",tax:"0",sourceReference:""});key.current=crypto.randomUUID();router.refresh();
   }catch(e){setError(e instanceof Error?e.message:"Could not save. Your entries remain here.");}finally{setBusy(false);}}
-  return <details><summary>Receive actual vendor bill</summary><p>Record an invoice already received for this visit. The vendor, vehicle and RO are linked automatically. Enter the actual billed amount, not the repair estimate.</p><form onSubmit={save} className={styles.filters}>
+  return <details><summary>Receive actual vendor bill</summary><p>Record an invoice already received for this visit. The vendor, vehicle and RO are linked automatically. Enter the actual billed amount, not the repair estimate. The approved repair subtotal is before tax; enter only separately stated tax documented on the original invoice for manager review.</p><form onSubmit={save} className={styles.filters}>
     <label>Invoice number<input required maxLength={100} value={form.number} disabled={!ready||busy} onChange={e=>change("number",e.target.value)}/></label>
     <label>Invoice date<input type="date" required value={form.issueDate} disabled={!ready||busy} onChange={e=>change("issueDate",e.target.value)}/></label>
     <label>Payment due date<input type="date" required value={form.dueDate} disabled={!ready||busy} onChange={e=>change("dueDate",e.target.value)}/></label>

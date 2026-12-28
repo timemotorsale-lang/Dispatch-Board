@@ -10,6 +10,7 @@ const config = [{
     ".next-local*/**",
     ".next-review/**",
     ".next-runtime/**",
+    "tmp/**",
     "test-results/**",
     "apps/dealership/.next/**",
     "apps/dealership/test-results/**",

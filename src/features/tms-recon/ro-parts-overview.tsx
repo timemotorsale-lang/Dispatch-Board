@@ -77,4 +77,3 @@ export async function ROPartsOverview({ user, repairOrderId, returnTo, returnLab
     <section className={styles.section} aria-label="Returns and recoveries"><div className={styles.sectionHeading}><h3>Returns, cores & warranty recovery</h3>{!closed && <Link href={`${tools}&action=return#repair-parts-returns`}>Open use & return</Link>}</div>{recoveries.length ? <div className={styles.tableWrap} role="region" aria-label="Recovery records" tabIndex={0}><table><thead><tr><th>Part / type</th><th>Supplier</th><th>Quantity / status</th><th>Deadline</th></tr></thead><tbody>{recoveries.map(r => <tr key={r.id}><td>{r.part.partNumber}<small>{label(r.type)}</small></td><td>{r.vendor?.name || empty}</td><td>{r.quantity} · {status(r.status)}</td><td>{date(r.deadlineAt)}</td></tr>)}</tbody></table></div> : <p>No linked return or recovery cases recorded.</p>}</section>
   </section>;
 }
-

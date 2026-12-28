@@ -6,8 +6,8 @@ const runner = readFileSync("scripts/run-tms-recon-ci.sh", "utf8");
 const image = readFileSync("scripts/recon-ci.Dockerfile", "utf8");
 
 describe("Recon native CI isolation", () => {
-  it("runs all five suites without needing host elevation or host network access", () => {
-    expect(workflow).toContain("suite: [domain, browser-interactions, browser-journeys, browser-analytics, browser-off]");
+  it("runs all six suites without needing host elevation or host network access", () => {
+    expect(workflow).toContain("suite: [domain, browser-interactions, browser-journeys, browser-analytics, browser-invoice, browser-off]");
     expect(workflow).toContain("git archive HEAD | docker build");
     expect(workflow).toContain("docker create --network none");
     expect(workflow).toContain(".HostConfig.NetworkMode");
@@ -26,7 +26,9 @@ describe("Recon native CI isolation", () => {
     expect(runner).toContain("npm run db:seed");
     expect(runner).toContain("node scripts/recon-ci-fixtures.mjs");
     expect(runner).toContain("vitest.mjs run src/tests/unit/tms-recon-");
-    expect(runner.match(/npm run test:e2e --/g)).toHaveLength(4);
+    expect(runner.match(/npm run test:e2e --/g)).toHaveLength(5);
+    expect(runner).toContain("browser-interactions|browser-journeys|browser-analytics|browser-invoice) schema=dispatch_board_e2e_tms_recon_m2visual");
+    expect(runner).toMatch(/browser-invoice\)\s+npm run test:e2e -- src\/tests\/e2e\/recon-vendor-invoice-handoff\.spec\.ts --workers=1 --retries=0 --max-failures=1 --trace=retain-on-failure/);
     for (const flag of ["TMS_RECON_SMS_SENDING", "TMS_RECON_EMAIL_SENDING", "TMS_RECON_SMS_CALLBACKS", "TMS_RECON_EMAIL_CALLBACKS", "COLLECTIONS_SMS_SENDING", "COLLECTIONS_EMAIL_SENDING"]) {
       expect(runner).toContain(flag + "=OFF");
     }

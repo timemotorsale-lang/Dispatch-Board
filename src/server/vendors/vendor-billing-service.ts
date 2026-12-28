@@ -37,6 +37,34 @@ async function invoice(db: Tx, vendorId: string, id: unknown, version?: unknown)
   return document;
 }
 const applied = (doc: { allocations: Array<{ amountCents: number }> }) => doc.allocations.reduce((sum,a) => sum + a.amountCents,0);
+// Vendor-wide read access is not permission to change a contextual bill's
+// financial state. Corrections require management at every affected store,
+// even where a second accepted-work/QC review is not appropriate.
+const reconInvoicePrefix = "RECON_WORK_INVOICE:";
+type ExactReconInvoice = { actor: AuthenticatedUser; workJobId: string; workId: string };
+async function assertReconDocumentManagement(db: Tx, vendorId: string, actor: AuthenticatedUser, document: Pick<Awaited<ReturnType<typeof invoice>>, "id" | "direction" | "kind" | "lines" | "sourceReference">): Promise<ExactReconInvoice | undefined> {
+  const jobIds = [...new Set(document.lines.flatMap(line => line.workJobId ? [line.workJobId] : []))].sort();
+  const contextualJobs: { id: string; workId: string }[] = [];
+  for (const id of jobIds) {
+    const job = await db.vendorWorkJob.findFirst({ where: { id, organizationId, vendorId } });
+    if (!job) throw new VendorBillingError("A linked work ticket could not be verified. Review this invoice before continuing.", 409);
+    await linkedReconContext(db, vendorId, job, actor, true);
+    if (job.jobNumber.startsWith(reconTicketPrefix)) contextualJobs.push({ id, workId: job.jobNumber.slice(reconTicketPrefix.length) });
+  }
+  const links = await db.vendorRecordLink.findMany({ where: { organizationId, vendorId, recordType: "OTHER", recordId: document.id, relationshipType: { startsWith: reconInvoicePrefix } }, select: { relationshipType: true }, take: 2 });
+  if (!contextualJobs.length && !links.length) return;
+  const job = contextualJobs[0];
+  if (contextualJobs.length !== 1 || links.length !== 1 || links[0].relationshipType !== reconInvoicePrefix + job.workId || document.direction !== "PAYABLE" || document.kind !== "INVOICE" || document.lines.some(line => line.workJobId !== job.id)) {
+    throw new VendorBillingError("This invoice does not have an exact Recon vendor visit link and consistent work lines. Reconcile the existing record before financial changes.", 409);
+  }
+  if (!document.sourceReference?.trim()) throw new VendorBillingError("The exact vendor invoice needs an original invoice or document reference. Reconcile the existing record before financial changes.", 409);
+  return { actor, workJobId: job.id, workId: job.workId };
+}
+async function assertReconSettlementManagement(db: Tx, vendorId: string, actor: AuthenticatedUser, allocations: { documentId: string }[]) {
+  for (const id of [...new Set(allocations.map(allocation => allocation.documentId))].sort()) {
+    await assertReconDocumentManagement(db, vendorId, actor, await invoice(db, vendorId, id));
+  }
+}
 async function matchWork(db: Tx, vendorId: string, document: Awaited<ReturnType<typeof invoice>>,actor:AuthenticatedUser) {
   if (document.direction !== "PAYABLE") return;
   for (const line of document.lines) {
@@ -51,11 +79,15 @@ async function matchWork(db: Tx, vendorId: string, document: Awaited<ReturnType<
     }else if(review.identityBasis!=="REGISTRY"||!review.vehicleId)throw new VendorBillingError("Review the vehicle identity before posting.");
     const allLines = await db.vendorBillingLine.findMany({ where: { organizationId, vendorId, workJobId: job.id, document: { status: { in: ["POSTED","DISPUTED"] }, id: { not: document.id } } } });
     const current = document.lines.filter(l => l.workJobId === job.id).reduce((sum,l) => sum + l.amountCents,0);
+    // Recon approvals cover the cumulative work subtotal. Separately stated
+    // tax from the original invoice may increase the payable total; it is
+    // preserved with source reference and manager approval in the post event.
     if (allLines.reduce((sum,l) => sum + l.amountCents,0) + current > review.approvedAmountCents) throw new VendorBillingError(`The billed total exceeds the approved work amount for ${job.jobNumber}. Review any supplement first.`);
   }
 }
-async function createDocument(db: Tx, vendorId: string, actorId: string, raw: Record<string, unknown>, extra: { agreementId?: string; periodKey?: string; kind?: string; status?: string } = {}, existing?: Awaited<ReturnType<typeof invoice>>, actor?:AuthenticatedUser) {
+async function createDocument(db: Tx, vendorId: string, actorId: string, raw: Record<string, unknown>, extra: { agreementId?: string; periodKey?: string; kind?: string; status?: string } = {}, existing?: Awaited<ReturnType<typeof invoice>>, reconInvoice?: ExactReconInvoice) {
   const direction = billingDirection(raw.direction), lines = normalizeBillingLines(raw.lines), taxCents = billingCents(raw.tax || "0",true);
+  if (reconInvoice && (direction !== "PAYABLE" || lines.some(line => line.workJobId !== reconInvoice.workJobId))) throw new VendorBillingError("Keep every line attached to the exact Recon vendor visit. Void the draft if the visit was wrong.", 409);
   if (direction !== "PAYABLE" && lines.some(line => line.purchaseItem || line.purchaseAccount)) throw new VendorBillingError("Purchase items apply to bills we owe only.");
   const amountCents = lines.reduce((sum,line) => sum + line.amountCents,0) + taxCents;
   if (amountCents > 1000000000) throw new VendorBillingError("The total including tax exceeds $10,000,000.");
@@ -65,8 +97,8 @@ async function createDocument(db: Tx, vendorId: string, actorId: string, raw: Re
     const job=await db.vendorWorkJob.findFirst({where:{id:line.workJobId,organizationId,vendorId,status:{not:"CANCELLED"}}});
     if(!job)throw new VendorBillingError("Choose a work ticket belonging to this vendor.");
     if(typeof job.jobNumber==="string"&&job.jobNumber.startsWith(reconTicketPrefix)){
-      if(!actor)throw new VendorBillingError("Open the exact Recon vendor visit to receive this bill.",403);
-      await linkedReconContext(db,vendorId,job,actor);
+      if(!reconInvoice || job.id!==reconInvoice.workJobId || job.jobNumber!==reconTicketPrefix+reconInvoice.workId)throw new VendorBillingError("Open the exact Recon vendor visit to receive this bill. Ordinary invoices cannot be attached to contextual tickets.",403);
+      await linkedReconContext(db,vendorId,job,reconInvoice.actor);
     }
   }
   const values = { direction, number, normalizedNumber: number.normalize("NFKC").replace(/\s+/g, "").toLocaleUpperCase("en-US"), title: billingText(raw.title,"Description",300), issueDate: date(issueDate), dueDate: date(dueDate), amountCents, taxCents, sourceReference: billingText(raw.sourceReference,"Agreement or original document reference",500), unmatchedReason: billingText(raw.unmatchedReason,"Non-work bill explanation",1000,true), };
@@ -131,7 +163,7 @@ export async function commandVendorBilling(user: AuthenticatedUser | null,vendor
       let detail:unknown;
       if(action==="CREATE_RECON_DRAFT") {
         const prepared=await prepareReconDraft(db,user,vendorId,raw);
-        const created=await createDocument(db,vendorId,user.id,prepared.values,{},undefined,user);
+        const created=await createDocument(db,vendorId,user.id,prepared.values,{},undefined,{actor:user,workJobId:prepared.workJobId,workId:prepared.workId});
         await linkReconDraft(db,{vendorId,actorId:user.id,documentId:created.id,workId:prepared.workId,orderNumber:prepared.orderNumber});
         detail={...created,reconWorkId:prepared.workId,workJobId:prepared.workJobId};
       }else if(action==="CREATE_DOCUMENT") {
@@ -183,18 +215,16 @@ export async function commandVendorBilling(user: AuthenticatedUser | null,vendor
         if(!Number.isInteger(raw.version))throw new VendorBillingError("Refresh the invoice version.",409);
         const before=await invoice(db,vendorId,raw.documentId,raw.version);
         if(before.status!=="DRAFT")throw new VendorBillingError("Only drafts can be edited. Posted invoices require an adjustment.",409);
+        const reconInvoice=await assertReconDocumentManagement(db,vendorId,user,before);
         if(raw.direction!==before.direction)throw new VendorBillingError("The billing direction cannot change on an existing draft.");
         const batchLink=await db.vendorRecordLink.findFirst({where:{organizationId,vendorId,recordType:"OTHER",recordId:before.id,OR:[{relationshipType:{startsWith:"INVOICE_BATCH:"}},{relationshipType:{startsWith:"RECON_WORK_INVOICE:"}}]}});
         if(batchLink)await validateReconDraftEdit(db,vendorId,batchLink.relationshipType,raw,user);
         if(batchLink?.relationshipType.startsWith("INVOICE_BATCH:"))for(const line of normalizeBillingLines(raw.lines))if(line.workJobId&&!await db.vendorWorkJob.findFirst({where:{id:line.workJobId,organizationId,vendorId,batchId:batchLink.relationshipType.slice("INVOICE_BATCH:".length),status:{not:"CANCELLED"}}}))throw new VendorBillingError("This invoice belongs to a batch. Match edited work lines to that batch's tickets.");
-        detail={before,after:await createDocument(db,vendorId,user.id,raw,{},before,user)};
+        detail={before,after:await createDocument(db,vendorId,user.id,raw,{},before,reconInvoice)};
       } else if(["POST_DOCUMENT","DISPUTE_DOCUMENT","RESOLVE_DISPUTE","VOID_DRAFT"].includes(action)){
         if(!Number.isInteger(raw.version))throw new VendorBillingError("Refresh the invoice version.",409);
         const doc=await invoice(db,vendorId,raw.documentId,raw.version);
-        for(const line of doc.lines)if(line.workJobId){
-          const job=await db.vendorWorkJob.findFirst({where:{id:line.workJobId,organizationId,vendorId}});
-          if(job)await linkedReconContext(db,vendorId,job,user);
-        }
+        await assertReconDocumentManagement(db,vendorId,user,doc);
         const reason=billingText(raw.reason,"Review note",1000,action==="POST_DOCUMENT");
         if(action==="POST_DOCUMENT") {if(doc.status!=="DRAFT")throw new VendorBillingError("Only a draft can be approved and posted.",409);await matchWork(db,vendorId,doc,user);}
         if(action==="DISPUTE_DOCUMENT"&&doc.status!=="POSTED")throw new VendorBillingError("Choose a posted invoice to dispute.",409);
@@ -289,6 +319,7 @@ export async function commandVendorBilling(user: AuthenticatedUser | null,vendor
           if(action==="OFFSET"&&doc.agreement?.kind==="COMPANY_LOAN")throw new VendorBillingError("Company loan principal cannot be offset against vendor bills. Record the loan receipt and repair payment separately.");
           if(action==="PAYMENT"&&raw.repairBatch===true&&(doc.kind!=="INVOICE"||!doc.lines.some(line=>line.workJobId)))throw new VendorBillingError("Select only approved invoices linked to repair work for this batch.");
           if(action==="RECEIPT"&&raw.loanPrincipal===true&&(doc.kind!=="OPENING_BALANCE"||doc.agreement?.kind!=="COMPANY_LOAN"))throw new VendorBillingError("Apply the principal receipt to an open company loan balance.");
+          await assertReconDocumentManagement(db,vendorId,user,doc);
           if(["PAYMENT","OFFSET"].includes(action)&&doc.direction==="PAYABLE")await matchWork(db,vendorId,doc,user);
           if(action==="RECEIPT"&&doc.direction!=="RECEIVABLE"||action==="PAYMENT"&&doc.direction!=="PAYABLE")throw new VendorBillingError("The payment direction does not match this invoice.");
           if(effectiveDate<iso(doc.issueDate))throw new VendorBillingError("A payment before invoice issue must be recorded as unapplied cash first.");
@@ -308,6 +339,10 @@ export async function commandVendorBilling(user: AuthenticatedUser | null,vendor
         if(!settlement||await db.vendorBillingSettlement.findUnique({where:{reversalOfId:settlement.id}}))throw new VendorBillingError("Choose a payment record that has not been reversed.");
         const doc=await invoice(db,vendorId,raw.documentId),amountCents=billingCents(raw.amount);
         if(doc.status!=="POSTED"||doc.direction!==(settlement.kind==="RECEIPT"?"RECEIVABLE":"PAYABLE"))throw new VendorBillingError("Choose an approved invoice matching this payment direction.");
+        // Applying cash changes both the destination invoice and the existing
+        // settlement; honor any contextual allocation already on that record.
+        await assertReconDocumentManagement(db,vendorId,user,doc);
+        await assertReconSettlementManagement(db,vendorId,user,settlement.allocations);
         if(settlement.kind==="PAYMENT")await matchWork(db,vendorId,doc,user);
         if(amountCents>settlement.amountCents-settlement.allocations.reduce((s,a)=>s+a.amountCents,0)||amountCents>doc.amountCents-applied(doc))throw new VendorBillingError("The allocation exceeds available payment or invoice balance.",409);
         const allocationDate=billingDate(raw.date);
@@ -317,13 +352,15 @@ export async function commandVendorBilling(user: AuthenticatedUser | null,vendor
       } else if(action==="REVERSE_SETTLEMENT"){
         const original=await db.vendorBillingSettlement.findFirst({where:{id:billingText(raw.settlementId,"Payment record",150),organizationId,vendorId},include:{allocations:true}});
         if(!original||original.kind==="REVERSAL"||await db.vendorBillingSettlement.findUnique({where:{reversalOfId:original.id}}))throw new VendorBillingError("This payment record cannot be reversed again.",409);
+        await assertReconSettlementManagement(db,vendorId,user,original.allocations);
         const reversalDate=billingDate(raw.date);
         if(reversalDate>chicagoDate()||reversalDate<iso(original.date)||original.allocations.some(a=>iso(a.effectiveDate)>reversalDate))throw new VendorBillingError("Use a reversal date on or after the original payment and allocations, and no later than today.");
         detail=await db.vendorBillingSettlement.create({data:{organizationId,vendorId,kind:"REVERSAL",date:date(reversalDate),amountCents:original.amountCents,reference:billingText(raw.reference,"Reversal reference",300),reason:billingText(raw.reason,"Reversal reason",1000),createdById:user.id,reversalOfId:original.id,allocations:{create:original.allocations.map(a=>({documentId:a.documentId,amountCents:-a.amountCents,effectiveDate:date(reversalDate)}))}}});
       } else if(action==="RECONCILE"){
-        const original=await db.vendorBillingSettlement.findFirst({where:{id:billingText(raw.settlementId,"Payment record",150),organizationId,vendorId}});
+        const original=await db.vendorBillingSettlement.findFirst({where:{id:billingText(raw.settlementId,"Payment record",150),organizationId,vendorId},include:{allocations:true}});
         if(!original||!["RECEIPT","PAYMENT"].includes(original.kind)||await db.vendorBillingSettlement.findUnique({where:{reversalOfId:original.id}}))throw new VendorBillingError("Only an unreversed receipt or payment can be reconciled to bank evidence.");
         if(original.reconciledAt)throw new VendorBillingError("This payment already has reconciliation evidence. Review its history before correcting it.",409);
+        await assertReconSettlementManagement(db,vendorId,user,original.allocations);
         detail=await db.vendorBillingSettlement.update({where:{id:original.id},data:{reconciledAt:new Date(),reconciliationReference:billingText(raw.reference,"Bank statement evidence",500)}});
       } else throw new VendorBillingError("Choose a supported vendor billing action.");
       await db.vendorBillingEvent.create({data:{organizationId,vendorId,commandKey,requestHash,action,actorId:user.id,detail:JSON.parse(JSON.stringify(detail)) as Prisma.InputJsonValue}});

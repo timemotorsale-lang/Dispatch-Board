@@ -62,7 +62,7 @@ test("exact vendor invoice draft, blocked early approval, QC verification and ca
   await panel.getByLabel("Invoice date").fill(past.toISOString().slice(0,10));
   await panel.getByLabel("Payment due date").fill(future.slice(0,10));
   await panel.getByLabel("Actual billed work").fill(concern);
-  await panel.getByLabel("Subtotal (USD)").fill("90.00");
+  await panel.getByLabel("Subtotal (USD)").fill("100.00");
   await panel.getByLabel("Tax (USD)").fill("4.00");
   await panel.getByLabel("Original invoice or document reference").fill("Synthetic original invoice "+tag);
   const responsePromise=page.waitForResponse(r=>r.url().endsWith("/api/vendors/"+billing.id+"/billing")&&r.request().method()==="POST",{timeout:45000});
@@ -70,7 +70,7 @@ test("exact vendor invoice draft, blocked early approval, QC verification and ca
   const response=await responsePromise;expect(response.ok(),await response.text()).toBe(true);
   await expect(panel.getByText("Review and post draft")).toBeVisible({timeout:30000});
   const record=await prisma.vendorBillingDocument.findFirstOrThrow({where:{vendorId:billing.id,number:tag},include:{lines:true}});
-  expect(record).toMatchObject({status:"DRAFT",amountCents:9400});
+  expect(record).toMatchObject({status:"DRAFT",amountCents:10400,taxCents:400,sourceReference:"Synthetic original invoice "+tag,lines:[expect.objectContaining({amountCents:10000})]});
   const ticket=await prisma.vendorWorkJob.findUniqueOrThrow({where:{id:record.lines[0].workJobId!}});
   expect(ticket.jobNumber).toBe("RECON-VENDOR-"+workId);
   const ordinary=await page.request.get("/api/vendors/"+billing.id);
@@ -113,9 +113,11 @@ test("exact vendor invoice draft, blocked early approval, QC verification and ca
   await dialog.getByLabel("Work has actually been accepted / passed dealership QC.").check();
   await dialog.getByRole("button",{name:"Review work and approved amount"}).click();
   await expect(dialog.getByRole("button",{name:"Approve and post invoice"})).toBeVisible({timeout:30000});
+  await expect(dialog.getByText("Approved repair subtotal is before tax.",{exact:false})).toBeVisible();
   expect((await prisma.vendorBillingDocument.findUniqueOrThrow({where:{id:record.id}})).status).toBe("DRAFT");
   await dialog.getByRole("button",{name:"Approve and post invoice"}).click();
   await expect.poll(async()=> (await prisma.vendorBillingDocument.findUniqueOrThrow({where:{id:record.id}})).status,{timeout:30000}).toBe("POSTED");
+  expect(await prisma.vendorBillingDocument.findUniqueOrThrow({where:{id:record.id}})).toMatchObject({amountCents:10400,taxCents:400,sourceReference:"Synthetic original invoice "+tag,approvedById:manager.id});
   expect(await prisma.vendorBillingWorkReview.findFirstOrThrow({where:{workJobId:ticket.id}})).toMatchObject({vehicleId:vehicle.id,repairOrderId:id,approvedAmountCents:10000,accepted:true});
   await page.getByRole("link",{name:"Back to outside vendor work"}).click();
   await expect(panel.getByText("POSTED",{exact:false})).toBeVisible({timeout:30000});

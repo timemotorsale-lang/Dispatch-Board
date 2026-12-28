@@ -54,7 +54,7 @@ for (const engine of (process.env.RECON_ACCEPTANCE_ZOOM_ONLY==="1"?[]:selected))
           record(engine,`reflow ${width} ${path}`,geometry.document<=geometry.viewport,geometry);
           if(width!==320){
             const result=await new AxeBuilder({page}).withTags(["wcag2a","wcag2aa","wcag21aa"]).analyze();
-            record(engine,`axe ${width} ${path}`,result.violations.length===0,result.violations.map(v=>({id:v.id,nodes:v.nodes.length,example:v.nodes[0]?.target}))); 
+            record(engine,`axe ${width} ${path}`,result.violations.length===0,result.violations.map(v=>({id:v.id,nodes:v.nodes.length,example:v.nodes[0]?.target})));
           }
         }
       } catch(error) { record(engine,`route ${path}`,false,String(error)); }
