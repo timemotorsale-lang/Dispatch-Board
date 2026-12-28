@@ -1,0 +1,144 @@
+import { randomInt, randomUUID } from "node:crypto";
+import { expect, test } from "@playwright/test";
+import { INITIAL_MINNEAPOLIS_LOCATION as location } from "@/server/appointments/location-foundation";
+import { prisma } from "@/server/db/client";
+import { isValidVin } from "@/lib/vin";
+import { prepareIsolatedRepairWorkday } from "./helpers/synthetic-workday";
+
+test("repair workbench permits independent stage reporting and identity corrections on the same vehicle and RO", async ({ page }) => {
+  test.setTimeout(240_000);
+  page.setDefaultTimeout(30_000);
+
+  const database = new URL(process.env.DATABASE_URL ?? "");
+  if (database.hostname !== "127.0.0.1" || !database.searchParams.get("schema")?.startsWith("dispatch_board_e2e_")) throw new Error("Use an isolated browser test database.");
+  const vinTail = String(randomInt(100000, 999999));
+  const vin = Array.from("0123456789X", digit => `1G1ZE5ST${digit}GF${vinTail}`).find(isValidVin)!;
+  const tag = `CORRECT-${randomUUID().slice(0, 8)}`;
+  const manager = await prisma.user.findUniqueOrThrow({ where: { email: "morgan.manager@local.test" } });
+  const advisor = await prisma.user.findUniqueOrThrow({ where: { email: "alex.advisor@local.test" } });
+  const site = { organizationId: location.organizationId, locationId: location.id };
+  for (const code of ["VEHICLE_OPERATIONS_MASTER", "SHOP_OPERATIONS", "PARTS_OPERATIONS", "VEHICLE_REGISTRY"]) {
+    const where = { ...site, code };
+    const flag = await prisma.vehicleOperationsFeatureFlag.findFirst({ where });
+    if (flag) await prisma.vehicleOperationsFeatureFlag.update({ where: { id: flag.id }, data: { mode: "GENERAL", rolloutPercent: 100, allowedUserIds: [] } });
+    else await prisma.vehicleOperationsFeatureFlag.create({ data: { ...where, mode: "GENERAL", rolloutPercent: 100, allowedUserIds: [] } });
+  }
+  const customer = await prisma.customer.create({ data: { organizationId: site.organizationId, customerNumber: tag, displayName: `Synthetic customer ${tag}` } });
+  const vehicle = await prisma.vehicle.create({ data: { organizationId: site.organizationId, vehicleNumber: tag, year: 2026, make: "Chevrolet", model: "Malibu", color: "Gray", vinState: "NON_VIN_EXCEPTION", nonVinReason: "Isolated test", vinValidationSource: "SYNTHETIC_E2E" } });
+  await prisma.vehicleRelationship.create({ data: { organizationId: site.organizationId, vehicleId: vehicle.id, customerId: customer.id, relationshipType: "CUSTOMER_OWNER", effectiveFrom: new Date(), sourceCode: "SYNTHETIC_E2E" } });
+  for (const code of ["VEHICLE_OPERATIONS_MASTER", "VEHICLE_REGISTRY"]) {
+    const where = { organizationId: site.organizationId, locationId: null, code };
+    const flag = await prisma.vehicleOperationsFeatureFlag.findFirst({ where });
+    if (flag) await prisma.vehicleOperationsFeatureFlag.update({ where: { id: flag.id }, data: { mode: "GENERAL", rolloutPercent: 100, allowedUserIds: [] } });
+    else await prisma.vehicleOperationsFeatureFlag.create({ data: { ...where, mode: "GENERAL", rolloutPercent: 100, allowedUserIds: [] } });
+  }
+  const yesterday = new Date(Date.now() - 86_400_000);
+  const intake = { ...site, vehicleId: vehicle.id, customerId: customer.id, origin: "CUSTOMER_REPAIR", intakeSource: "WALK_IN" } as const;
+  const visit = await prisma.serviceVisit.create({ data: { ...intake, arrivedAt: yesterday, concernSummary: "Synthetic correction verification", consentStatus: "DOCUMENTED", consentReference: "Synthetic written consent", consentedAt: yesterday, transportMode: "DROP_OFF", createdByUserId: manager.id } });
+  const order = await prisma.repairOrder.create({ data: { ...intake, serviceVisitId: visit.id, repairOrderNumber: tag, openedAt: yesterday, stageStartedAt: yesterday, ownerUserId: manager.id, targetAt: new Date(), nextAction: "Legacy estimate stage", stage: "ESTIMATE" } });
+  expect((await page.request.post("/api/auth/login", { data: { email: manager.email, password: "dispatch123!" } })).ok()).toBe(true);
+  const list = `/vehicles/repair-workbench?view=all&query=${tag}`;
+  await prepareIsolatedRepairWorkday(page, list);
+  await page.goto(list);
+  await expect(page.getByText("VIN not recorded / unverified", { exact: true })).toBeVisible({ timeout: 30_000 });
+  const disclosure = page.getByLabel(new RegExp(`Vehicle details for ${tag}`));
+  await disclosure.click();
+  await expect(page.getByText("Gray", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("Full VIN", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("link", { name: `Edit details for ${tag}` }).click();
+  await expect(page.getByRole("heading", { name: "Correct repair order details" })).toBeVisible({ timeout: 30_000 });
+  const identity = page.locator("section").filter({ has: page.getByRole("heading", { name: "Vehicle identity", exact: true }) }).last();
+  await identity.getByLabel("Model year").fill("2016");
+  await identity.getByLabel("Full VIN").fill(vin);
+  await identity.getByLabel("Correction reason").fill("Correct incorrectly entered model year");
+  await identity.getByRole("button", { name: "Save vehicle correction" }).click();
+  await expect(identity.getByRole("status")).toContainText("Correction saved", { timeout: 30_000 });
+  expect((await prisma.vehicle.findUniqueOrThrow({ where: { id: vehicle.id } })).year).toBe(2016);
+  expect(await prisma.repairOrderTaskLink.count({ where: { repairOrderId: order.id } })).toBe(0);
+  await page.reload();
+  await expect(page.getByLabel("Model year")).toHaveValue("2016", { timeout: 30_000 });
+  const owner = page.locator("section").filter({ has: page.getByRole("heading", { name: "Responsible staff", exact: true }) }).last();
+  await owner.getByLabel("Responsible staff member").selectOption(advisor.id);
+  await owner.getByLabel("Correction reason").fill("Reassign service advisor responsibility");
+  await owner.getByRole("button", { name: "Save owner correction" }).click();
+  await expect(owner.getByRole("status")).toContainText("Correction saved", { timeout: 30_000 });
+  expect((await prisma.repairOrder.findUniqueOrThrow({ where: { id: order.id } })).ownerUserId).toBe(advisor.id);
+  await page.reload();
+  await expect(owner.getByLabel("Responsible staff member")).toHaveValue(advisor.id, { timeout: 30_000 });
+  const stage = page.locator("section").filter({ has: page.getByRole("heading", { name: "Recorded stage / next action", exact: true }) }).last();
+  await expect(stage.getByLabel("Correct stage").locator('option[value="parts"]')).toBeEnabled();
+  const initial = await prisma.repairOrder.findUniqueOrThrow({ where: { id: order.id } });
+  await stage.getByLabel("Correct stage").selectOption("parts");
+  await stage.getByLabel("Correction reason").fill("Parts operations in progress; older paperwork is incomplete");
+  await stage.getByRole("button", { name: "Save stage correction" }).click();
+  await expect(stage.getByRole("status")).toContainText("Correction saved", { timeout: 30_000 });
+  await page.reload();
+  await expect(stage.getByLabel("Correct stage")).toHaveValue("parts", { timeout: 30_000 });
+  const before = await prisma.repairOrder.findUniqueOrThrow({ where: { id: order.id } });
+  expect(before.stage).toBe(initial.stage);
+  expect(before.nextAction).toBe(initial.nextAction);
+  expect(before.stageStartedAt).toEqual(initial.stageStartedAt);
+  expect(before.vehicleId).toBe(vehicle.id);
+  expect(before.serviceVisitId).toBe(visit.id);
+  expect(await prisma.repairAuthorization.count({ where: { repairOrderId: order.id } })).toBe(0);
+  expect(await prisma.repairOrderStateEvent.count({ where: { repairOrderId: order.id, version: before.version } })).toBe(0);
+  await page.goto(list);
+  await expect(page.getByText("Parts operations", { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: new RegExp(`Open ${tag} for`) }).click();
+  await expect(page.getByText("Staff-reported stage", { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open reported stage" })).toHaveAttribute("href", /tool=partsOperations/);
+  await expect(page.getByRole("region", { name: "Next action" })).toBeVisible();
+  await page.goto(list);
+  await page.getByRole("link", { name: `Edit details for ${tag}` }).click();
+  await stage.getByLabel("Correct stage").selectOption("repair");
+  await stage.getByLabel("Correction reason").fill("Confirm repair is the reported stage");
+  await stage.getByRole("button", { name: "Save stage correction" }).click();
+  await expect(stage.getByRole("status")).toContainText("Correction saved");
+  await page.reload();
+  await expect(stage.getByLabel("Correct stage")).toHaveValue("repair");
+  await stage.getByLabel("Correct stage").selectOption("auto");
+  await stage.getByLabel("Correction reason").fill("Restore automatic tracking");
+  await stage.getByRole("button", { name: "Save stage correction" }).click();
+  await expect(stage.getByRole("status")).toContainText("Correction saved");
+  await page.reload();
+  await expect(stage.getByLabel("Correct stage")).toHaveValue("");
+  const savedVehicle = await prisma.vehicle.findUniqueOrThrow({ where: { id: vehicle.id } });
+  expect(savedVehicle.vin).toBe(vin);
+  await page.goto(list);
+  await expect(page.getByText(`VIN · ${vinTail}`, { exact: true })).toBeVisible({ timeout: 30_000 });
+  await page.getByLabel(new RegExp(`Vehicle details for ${tag}`)).click();
+  await expect(page.getByText(vin, { exact: true })).toBeVisible();
+  const related = { organizationId: site.organizationId, repairOrderId: order.id };
+  const estimate = await prisma.repairEstimateVersion.create({ data: {
+    ...related, version: 1, lineItems: [{ key: "labor-1", type: "LABOR", description: "Synthetic bracket", quantity: 1, unitPriceCents: 1500, laborGuideMinutes: 15 }],
+    laborSubtotalCents: 1500, partsSubtotalCents: 0, feeSubtotalCents: 0, taxCents: 0, discountCents: 0, totalCents: 1500,
+    taxBoundary: "Synthetic fixture", expiresAt: new Date(Date.now() + 86_400_000), presentedAt: yesterday, presentationChannel: "INTERNAL", authorUserId: manager.id,
+  } });
+  await prisma.repairAuthorization.create({ data: {
+    ...related, estimateVersionId: estimate.id, disposition: "ACCEPTED", channel: "IN_PERSON", authorizedLineKeys: ["labor-1"],
+    authorizedAmountCents: 1500, decisionActorType: "CUSTOMER", decisionActorName: customer.displayName, decidedByUserId: manager.id, reason: "Synthetic approved estimate fixture", decidedAt: yesterday,
+  } });
+  await page.getByRole("link", { name: `Edit details for ${tag}` }).click();
+  await stage.getByLabel("Correct stage").selectOption("parts");
+  await stage.getByLabel("Correction reason").fill("Reconcile saved approval with parts readiness");
+  await stage.getByRole("button", { name: "Save stage correction" }).click();
+  await expect(stage.getByRole("status")).toContainText("Correction saved", { timeout: 30_000 });
+  await page.goto(list);
+  await expect(page.getByText("Parts operations", { exact: true })).toBeVisible({ timeout: 30_000 });
+  expect(await prisma.repairAuthorization.count({ where: related })).toBe(1);
+  expect(await prisma.repairJob.count({ where: related })).toBe(0);
+  expect((await page.request.post("/api/auth/login", { data: { email: "casey.mechanic@local.test", password: "dispatch123!" } })).ok()).toBe(true);
+  const deniedVehicle = await page.request.post(`/api/repair-orders/${order.id}/corrections`, { data: { kind: "vehicle", expectedVersion: savedVehicle.version, idempotencyKey: randomUUID(), reason: "Unauthorized identity attempt", year: 2020, make: savedVehicle.make, model: savedVehicle.model, color: savedVehicle.color, vin: savedVehicle.vin, licensePlate: savedVehicle.licensePlate } });
+  expect(deniedVehicle.status()).toBe(403);
+  expect((await prisma.vehicle.findUniqueOrThrow({ where: { id: vehicle.id } })).year).toBe(2016);
+  expect((await prisma.repairOrder.findUniqueOrThrow({ where: { id: order.id } })).ownerUserId).toBe(advisor.id);
+  expect((await page.request.post("/api/auth/login", { data: { email: "pat.parts@local.test", password: "dispatch123!" } })).ok()).toBe(true);
+  const endpoint = `/api/repair-orders/${order.id}/corrections`;
+  const permission = await page.request.get(endpoint);
+  expect(permission.ok()).toBe(true);
+  const permissionData = await permission.json();
+  expect(permissionData.canEditStage).toBe(false);
+  const deniedStage = await page.request.post(endpoint, { data: { kind: "stage", stage: "repair", expectedVersion: permissionData.version, reason: "Synthetic forbidden stage report", idempotencyKey: randomUUID() } });
+  expect(deniedStage.status()).toBe(403);
+  expect((await prisma.repairOrder.findUniqueOrThrow({ where: { id: order.id } })).version).toBe(permissionData.version);
+});

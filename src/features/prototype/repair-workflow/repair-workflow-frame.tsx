@@ -13,6 +13,7 @@ import { RepairTaskNavigationContext, type RepairTaskNavigation } from "./repair
 import { RepairResearchPanel } from "@/features/inventory/repair-research-panel";
 import { customerInventoryLifecycleNotice, customerRepairShopNotice, inventoryLifecycleHref, shopReconLifecycleHref } from "@/lib/vehicle-lifecycle-links";
 import styles from "./repair-workflow.module.css";
+import { repairVinSuffix, reportedStageLabels, type ReportedStage } from "@/lib/repair-vehicle-identity";
 
 const recordTools = [
   ["progress", "Progress / Updates"],
@@ -47,6 +48,8 @@ type Props = {
   activeTool?: string;
   canCompose?: boolean;
   canEditEstimate?: boolean;
+  canCorrectRecord?: boolean;
+  reportedStage?: ReportedStage;
   canViewAttachments?: boolean;
   canUploadAttachments?: boolean;
   canViewParts?: boolean;
@@ -78,7 +81,7 @@ type Props = {
 
 export function RepairWorkflowFrame({
   repairOrderId, vehicleId, number, vehicle, vin, color, customerName, stock, location, owner, concern, inventoryRecon,
-  current, selected, closed, returnTo, returnLabel, auxiliary, activeTool, canCompose, canEditEstimate, canViewAttachments, canUploadAttachments, canViewParts, canViewPartsOverview, canViewOverview, canViewPartsInvoice, rapid, repairJobId, repairAction,
+  current, selected, closed, returnTo, returnLabel, auxiliary, activeTool, canCompose, canEditEstimate, canCorrectRecord, reportedStage, canViewAttachments, canUploadAttachments, canViewParts, canViewPartsOverview, canViewOverview, canViewPartsInvoice, rapid, repairJobId, repairAction,
   inventoryStage, customerOwned, repairPath, workRouting, canChoosePath, chosenPath, shopView, advisorRepairTab, stageOpen = true, custody, target, vendorAmount, nextAction, inlineNextAction, suppressFooterAction, recordedWork, stepStatus, children,
 }: Props) {
   const router = useRouter();
@@ -221,8 +224,9 @@ export function RepairWorkflowFrame({
           <h1>{rapid ? "Rapid Shop Repair" : shopView ? "Repair stages" : "Repair Workbench"}</h1>
           {canViewAttachments && canUploadAttachments && <Link className={styles.cameraShortcut} href={attachmentUploadHref} aria-label="Attach documents or take photos" title="Attach documents or take photos"><Camera size={20} aria-hidden="true" /> Attach document / photo</Link>}
         </div>
-        <strong>{vehicle} · {number}</strong>
+        <strong>{vehicle} · {repairVinSuffix(vin)} · {number}</strong>
         <p>{inventoryRecon ? "Inventory recon" : "Customer repair"} · {stock} · VIN {vin || "not recorded"} · Color {color || "not recorded"}{!inventoryRecon && <> · Customer {customerName || "not recorded"}</>}</p>
+        {canCorrectRecord && !closed && <Link className="button button-secondary" href={stageToolHref("corrections")}>Edit vehicle / owner / stage</Link>}
         {canEditEstimate && !closed && <Link className="button button-secondary" href={`/prototype/repair-explorer?${new URLSearchParams({ repairOrderId, editEstimate: "1", returnTo: workOrderReturn })}`}>Edit estimate</Link>}
       </div>
       {workRouting ? <div className={styles.routingAnchor}>{pathButton}{pathOptions}</div>
@@ -237,6 +241,7 @@ export function RepairWorkflowFrame({
       }}>
         <summary ref={trigger}>Tools <span aria-hidden="true">⋮</span></summary>
         <nav aria-label="Repair order tools">
+          {canCorrectRecord && !closed && <Link href={stageToolHref("corrections")}>Correct RO details</Link>}
           {canViewOverview && <Link aria-current={activeTool === "roOverview" ? "page" : undefined} href={stageToolHref("roOverview") + "#repair-workflow-action"}>RO Overview</Link>}
           {canViewPartsOverview && <Link aria-current={activeTool === "partsOverview" ? "page" : undefined} href={stageToolHref("partsOverview") + "#repair-workflow-action"}>Parts Overview</Link>}
           {canViewPartsInvoice && <Link aria-current={activeTool === "partsInvoice" ? "page" : undefined} href={stageToolHref("partsInvoice")}>Parts receipt / invoice</Link>}
@@ -276,6 +281,10 @@ export function RepairWorkflowFrame({
       {shortcutLinks()}
       {rapid ? <Link href={shopHref}>Full repair stages</Link> : !closed && <Link href={rapidHref}>Rapid Shop Repair</Link>}
     </nav>
+    {reportedStage && !closed && <div className={styles.nextAction}>
+      <div><small>Staff-reported stage</small> <strong>{reportedStageLabels[reportedStage]}</strong><p>Required workflow actions remain below.</p></div>
+      <Link className="button button-secondary" href={reportedStage === "parts" ? stageToolHref("partsOperations") : repairReviewHref(repairOrderId, reportedStage, { returnTo, returnLabel, workflow })}>Open reported stage</Link>
+    </div>}
     <div className={shopView ? styles.workflowBar : styles.overview}>
       <VehicleWorkflowSwitch inventoryHref={inventoryHref} shopHref={lifecycleHref}
         inventoryUnavailableReason={inventoryUnavailableReason}
@@ -288,7 +297,7 @@ export function RepairWorkflowFrame({
           <h2>{actionLabel}</h2>
           {nextAction?.detail && <p>{nextAction.detail}</p>}
         </div>
-        {!inlineNextAction && actionControl}
+        <div className={styles.nextActionControls}>{!inlineNextAction && actionControl}{canCorrectRecord && !closed && <Link className="button button-secondary" href={stageToolHref("corrections")}>Correct stage</Link>}</div>
       </section>}
     </div>
 

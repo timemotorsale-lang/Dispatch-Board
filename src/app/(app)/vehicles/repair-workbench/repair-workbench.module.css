@@ -336,3 +336,19 @@
   .order { grid-template-columns: minmax(0, 1fr); }
   .orderMeta { grid-column: 1; grid-row: auto; justify-items: start; }
 }
+
+.orderIdentity summary { cursor: pointer; display: grid; gap: 4px; list-style: none; }
+.orderIdentity summary::-webkit-details-marker { display: none; }
+.orderIdentity summary strong { display: flex; align-items: start; gap: 5px; }
+.orderIdentity summary strong svg { flex: none; margin-top: 2px; }
+.orderIdentity[open] summary strong svg { transform: rotate(180deg); }
+.orderIdentity summary:focus-visible { outline: 2px solid #527de0; outline-offset: 4px; border-radius: 3px; }
+.vinSuffix { font-weight: 800; font-size: .85rem; color: #526b92; font-variant-numeric: tabular-nums; }
+.vehicleDetails { display: grid; gap: 6px; border-top: 1px solid #8091a455; margin: 6px 0 0; padding-top: 8px; }
+.vehicleDetails dt { color: inherit; opacity: .75; font-size: .75rem; }
+.vehicleDetails dd { margin: 0; font-size: .83rem; overflow-wrap: anywhere; }
+.order { cursor: default; }
+.orderActions { display: flex; flex-direction: column; gap: 5px; align-items: stretch; }
+.orderActions a { min-width: 0; justify-content: center; gap: 4px; white-space: nowrap; padding: 6px 8px; }
+:global(html[data-app-theme="dark"]) .vinSuffix { color: #bfcee0; }
+@media (max-width: 720px) { .orderActions { flex-direction: row; } .orderActions a { flex: 1; } }

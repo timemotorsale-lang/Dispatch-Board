@@ -5,7 +5,7 @@ import type { AuthenticatedUser } from "@/server/auth/store";
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
 import { prisma } from "@/server/db/client";
 import { createEnterpriseCommandRepository } from "@/server/enterprise-command/repository";
-import { evaluateVehicleCapability, type VehicleCapabilityGrantRecord, type VehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
+import { evaluateVehicleCapability, hasConstrainedReconGrant, type VehicleCapabilityGrantRecord, type VehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
 import { assertRepairReadEntry, readableRepairLocations } from "@/server/repair-order/read-access";
 import { projectReconBoard, normalizeReconBoardQuery, type ReconBoardQuery, type ReconBoardProjection, type ReconSource } from "./projection";
 
@@ -16,15 +16,7 @@ import { readPriorityOverride } from "./priority-overrides";
 import { evaluateVehicleOperationsFeature } from "@/server/enterprise-command/service";
 import { inventoryShopStageCapability, canCompleteShopReconStage } from "@/server/shop-recon/policy";
 export function tmsReconBoardEnabled() { return process.env.TMS_RECON_BOARD === "LIVE"; }
-export function hasConstrainedReconGrant(grants:VehicleCapabilityGrantRecord[],capability:VehicleCapability,locationId:string|null,now=new Date()) {
-  const legacyInventory = ["INVENTORY_INTAKE_EDIT","INVENTORY_ACQUISITION_MANAGE","INVENTORY_RECON_MANAGE","INVENTORY_READINESS_VERIFY","INVENTORY_PUBLISH_MANAGE","INVENTORY_RELEASE_MANAGE","INVENTORY_COST_VIEW"].includes(capability);
-  return grants.some(grant=>
-    (grant.capability===capability || (legacyInventory&&grant.capability==="INVENTORY_UNIT_MANAGE")) &&
-    (!grant.locationId || grant.locationId===locationId) &&
-    grant.validFrom<=now && (!grant.validTo || grant.validTo>=now) &&
-    grant.constraints != null && (typeof grant.constraints !== "object" || Array.isArray(grant.constraints) || Object.keys(grant.constraints).length>0)
-  );
-}
+export { hasConstrainedReconGrant } from "@/server/enterprise-command/vehicle-capabilities";
 export async function getTmsReconReadScope(actor: AuthenticatedUser | null, now=new Date()) {
   if (!tmsReconBoardEnabled()) throw new Error("TMS Recon workspace is disabled.");
   const organizationId = INITIAL_ORGANIZATION.id;

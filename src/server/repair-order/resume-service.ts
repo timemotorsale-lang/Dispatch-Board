@@ -16,7 +16,7 @@ const orderSelect = {
   operatingState: true, stateReason: true, ownerUser: { select: { name: true } },
   origin: true, serviceVisit: { select: { sourceSnapshot: true, concernSummary: true } },
   releaseAuthorization: { select: { id: true } },
-  inspectionVersions: { take: 1, select: { id: true } },
+  inspectionVersions: { where: { status: "COMPLETED" }, take: 1, select: { id: true, status: true } },
   diagnosisVersions: { take: 1, select: { id: true } },
   estimateVersions: {
     take: 1, orderBy: { version: "desc" },
