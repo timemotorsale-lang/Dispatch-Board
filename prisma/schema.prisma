@@ -5171,7 +5171,7 @@ model ServiceVisit {
   inventoryUnitId     String?
   origin              RepairOrderOrigin
   intakeSource        RepairOrderIntakeSource
-  arrivedAt           DateTime
+  arrivedAt           DateTime?
   concernSummary      String
   promisedAt          DateTime?
   promiseNotes        String?
@@ -6947,7 +6947,10 @@ model RepairVendorWork {
   estimateAmountCents     Int?
   approvedAmountCents     Int?
   supplementalAmountCents Int?
-  sentAt                  DateTime
+  sentAt                  DateTime?
+  plannedOutsideVendor    Boolean                    @default(false)
+  plannedPartsList        String?
+  plannedPartsRequired    Boolean?
   sentFrom                String
   directFromSource        Boolean                    @default(false)
   expectedReturnAt        DateTime?

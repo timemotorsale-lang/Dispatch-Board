@@ -49,3 +49,9 @@ tmp/autobody/browser-fixture.json
 /.next-local-review-*/
 
 /.next-retail-home-preview/
+
+# Local Recon review artifacts (never ship fixture data or generated bundles).
+/.next-recon-*/
+/.tmp-receipt-check.json
+/tmp/
+deploy/docker/**/__pycache__/

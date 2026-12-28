@@ -19,13 +19,13 @@ async function main() {
   const site = await db.location.findFirstOrThrow({ where: { code: "TMS-MSP-01" }, select: { id: true, organizationId: true } });
   const manager = await db.user.findUniqueOrThrow({ where: { email: "morgan.manager@local.test" }, select: { id: true } });
   // Migrations deliberately ship global rollout flags OFF. Only these synthetic
-  // schemas activate the four workflows required by the canonical repair tests.
-  const flags = ["VEHICLE_OPERATIONS_MASTER", "SHOP_OPERATIONS", "PARTS_OPERATIONS", "RETAIL_INVENTORY"];
+  // schemas activate the five workflows required by the canonical repair tests.
+  const flags = ["VEHICLE_OPERATIONS_MASTER", "SHOP_OPERATIONS", "PARTS_OPERATIONS", "RETAIL_INVENTORY", "INVENTORY_INTAKE"];
   const result = await db.vehicleOperationsFeatureFlag.updateMany({
     where: { organizationId: site.organizationId, locationId: null, code: { in: flags } },
     data: { mode: "GENERAL", rolloutPercent: 100 },
   });
-  if (result.count !== flags.length) throw new Error("Expected all four synthetic rollout flags.");
+  if (result.count !== flags.length) throw new Error("Expected all five synthetic rollout flags.");
   if (process.env.RECON_CI_SUITE !== "browser-analytics") return;
 
   // Analytics smoke expects at least one open RO, even when this runner's DB

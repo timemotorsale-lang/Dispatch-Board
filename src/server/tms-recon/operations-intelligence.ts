@@ -46,10 +46,16 @@ export const DEFAULT_RECON_CALENDAR: OperationalCalendarInput = {
 function dateKey(day: number) { return new Date(day).toISOString().slice(0,10); }
 export function createOperationalCalendar(input: OperationalCalendarInput = DEFAULT_RECON_CALENDAR) {
   const format = new Intl.DateTimeFormat("en-CA", {timeZone: input.timezone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+  // The immutable calendar is reused within one projection. Cache timezone conversions
+  // and repeated interval totals; do not reuse across calendar policies or requests.
+  const partCache = new Map<number,{day:number;wall:number}>();
   const parts = (instant: number) => {
+    const cached=partCache.get(instant);if(cached)return cached;
     const p = Object.fromEntries(format.formatToParts(new Date(instant)).map(part => [part.type, Number(part.value)]));
     const day = Date.UTC(p.year,p.month-1,p.day);
-    return {day, wall: day + (p.hour*60+p.minute)*minuteMs};
+    const value={day,wall:day+(p.hour*60+p.minute)*minuteMs};
+    if(partCache.size<4096)partCache.set(instant,value);
+    return value;
   };
   const windows = input.windows.map(window => ({...window}));
   if (windows.some(w => !Number.isInteger(w.weekday) || w.weekday < 0 || w.weekday > 6 || !Number.isInteger(w.opensAtMinute) || w.opensAtMinute < 0 || w.opensAtMinute >= 1440 || !Number.isInteger(w.closesAtMinute) || w.closesAtMinute < 0 || w.closesAtMinute > 1440 || w.opensAtMinute === w.closesAtMinute)) throw new Error("Invalid operating window.");
@@ -83,12 +89,21 @@ export function createOperationalCalendar(input: OperationalCalendarInput = DEFA
     if(start.getTime()===end.getTime())return [];
     const result:OperationalSpan[]=[];
     // Previous local date covers an overnight shift that started before the first date.
-    for(let day=parts(+start).day-dayMs;day<=parts(+end).day;day+=dayMs) {
+    const lastDay=parts(+end).day;
+    for(let day=parts(+start).day-dayMs;day<=lastDay;day+=dayMs) {
       for(const span of dailySpans(day)){const intersection=clip(span,bounds);if(intersection)result.push(intersection);}
     }
     return unionOperationalSpans(result);
   }
-  return { timezone:input.timezone, localDate:(at:Date)=>dateKey(parts(+at).day), intervals, minutes:(start:Date,end:Date)=>spanMinutes(intervals(start,end)) };
+  const minuteCache=new Map<string,number>();
+  function minutes(start:Date,end:Date) {
+    const key=`${+start}:${+end}`;
+    const cached=minuteCache.get(key);if(cached!==undefined)return cached;
+    const result=spanMinutes(intervals(start,end));
+    if(minuteCache.size<4096)minuteCache.set(key,result);
+    return result;
+  }
+  return { timezone:input.timezone, localDate:(at:Date)=>dateKey(parts(+at).day), intervals, minutes };
 }
 export type OperationalCalendar = ReturnType<typeof createOperationalCalendar>;
 export type ActivityKind = "ACTIVE"|"PARTS_WAIT"|"APPROVAL_WAIT"|"VENDOR_WAIT"|"PAUSED"|"OTHER_WAIT"|"UNKNOWN_WAIT"|"IDLE";
@@ -139,6 +154,32 @@ export function deriveOperationalClocks(input:OperationalClockInput) {
   const netStageIntervals=stageBusinessMinutes!==null&&pausePolicyKnown&&start!<=stageStart! ? subtractSpans(calendar!.intervals(stageStart!,end),qualifyingPauses):null;
   const t2lMinutes=isDate(input.acquiredAt)&&isDate(input.frontlineAt)&&input.acquiredAt<=input.frontlineAt&&input.frontlineAt<=(input.asOf??end)?elapsed(input.acquiredAt,input.frontlineAt):null;
   return {totalElapsedMinutes,stageElapsedMinutes,stageBusinessMinutes,stageNetBusinessMinutes:netStageIntervals===null?null:spanMinutes(netStageIntervals),activeOperationalMinutes:complete?spanMinutes(subtractSpans(byKind("ACTIVE"),delays)):null,partsWaitMinutes:typedWaitsComplete?spanMinutes(byKind("PARTS_WAIT")):null,approvalWaitMinutes:typedWaitsComplete?spanMinutes(byKind("APPROVAL_WAIT")):null,vendorWaitMinutes:typedWaitsComplete?spanMinutes(byKind("VENDOR_WAIT")):null,pausedMinutes:complete?spanMinutes(byKind("PAUSED")):null,combinedDelayMinutes:complete?spanMinutes(delays):null,laborMinutes:typeof input.laborMinutes==="number"&&Number.isFinite(input.laborMinutes)&&input.laborMinutes>=0?input.laborMinutes:null,t2lMinutes,activityCoverage:complete?"COMPLETE":"INCOMPLETE"} as const;
+}
+/** Current-stage advisory exceptions. Only published canonical progress or stage
+ * entry resets the no-progress clock; draft saves/overrides and generic updates
+ * do not. A failed QC or rework transition is recorded progress, not closure. */
+const reconProgressTypes = new Set(["INITIALIZED","STAGE_EVIDENCE_PUBLISHED","STAGE_COMPLETED","STAGE_MOVED","SCOPE_CHANGE_RESOLVED","QC_FAILED_REWORK","QC_PASSED","RELEASED"]);
+export function assessReconStagePolicy(input:{
+  stage:string;stageStart:Date|null;targetAt:Date|null;now:Date;events:readonly {eventType:string;occurredAt:Date;fromStage:string|null;toStage?:string|null}[];
+  calendar:OperationalCalendar;stageClock:"BUSINESS"|"CALENDAR"|"BOTH";stallBusinessMinutes:number|null;atRiskPercent:number;completed?:boolean;
+}) {
+  const {stageStart,targetAt,now,calendar,stageClock,stallBusinessMinutes,atRiskPercent}=input;
+  const validStart=isDate(stageStart)&&isDate(now)&&stageStart<=now;
+  const calendarMinutes=validStart?elapsed(stageStart,now):null;
+  const businessMinutes=validStart?calendar.minutes(stageStart,now):null;
+  // Both shows both readings; business remains the operational sort.
+  const stagePolicyMinutes=stageClock==="CALENDAR"?calendarMinutes:businessMinutes;
+  const recentProgress=validStart?input.events.filter(event=>reconProgressTypes.has(event.eventType)&&isDate(event.occurredAt)&&event.occurredAt>=stageStart&&event.occurredAt<=now&&(event.toStage===input.stage||event.toStage==null&&event.fromStage===input.stage)).sort((a,b)=>+b.occurredAt-+a.occurredAt)[0]?.occurredAt??null:null;
+  // Newest 501 events are retained by the board reader. If they are all drafts,
+  // earlier omitted published progress is possible: do not fabricate inactivity.
+  const progress=recentProgress??(validStart&&input.events.length<501?stageStart:null);
+  const stallMinutes=progress?calendar.minutes(progress,now):null;
+  const targetMinutes=validStart&&isDate(targetAt)&&targetAt>stageStart?(stageClock==="CALENDAR"?elapsed(stageStart,targetAt):calendar.minutes(stageStart,targetAt)):null;
+  // At-risk only while an actual, valid target remains ahead; no synthetic
+  // target or customer promise is inferred from an advisory ratio.
+  const atRisk=!input.completed&&targetMinutes!==null&&targetMinutes>0&&stagePolicyMinutes!==null&&isDate(targetAt)&&targetAt>now&&stagePolicyMinutes*100>=targetMinutes*atRiskPercent;
+  const stalled=!input.completed&&stallBusinessMinutes!==null&&stallMinutes!==null&&stallMinutes>=stallBusinessMinutes;
+  return {stageClock,stagePolicyMinutes,atRisk,stalled,lastProgressAt:progress?.toISOString()??null,stallMinutes,stallThresholdMinutes:stallBusinessMinutes};
 }
 export const RECON_SAFETY_CODES = new Set(["BLK-SAFE-VEHICLE_HAZARD","BLK-SAFE-MOVEMENT_RESTRICTED","Z12_QUARANTINE"]);
 export type ReconPriorityOverride = { reason:string; expiresAt:Date; authorized:boolean; tier:number };

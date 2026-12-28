@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 import { buildReconBudgetSummary, formatMoneyCents } from "@/lib/recon-budget";
+import { inspectionEstimateDraft, inspectionEstimateFindings, INSPECTION_ESTIMATE_PREFIX, transferredFindingIdentities } from "@/lib/inspection-estimate-transfer";
 import { copyEstimateForRevision, type RevisableEstimate } from "@/lib/estimate-revision";
 import { estimateControlsScope, initialEstimatePricing, type EstimateControls } from "@/lib/labor-guide-controls";
 import { flattenLaborOperationTaxonomy } from "@/server/diagnostics/labor-operation-taxonomy";
@@ -54,10 +55,10 @@ type Order = {
     targetAt: string | null;
     version: number;
   } | null;
-  serviceVisit: { arrivedAt: string; concernSummary: string };
+  serviceVisit: { arrivedAt: string | null; concernSummary: string };
   advisorUpdates: AdvisorUpdate[];
   vendorWorks: RepairVendorWork[];
-  inspectionVersions: Array<{ id: string; version: number; summary: string; completedAt: string }>;
+  inspectionVersions: Array<{ id: string; version: number; summary: string; completedAt: string; items?: unknown }>;
   diagnosisVersions: Array<{ id: string; version: number; cause: string; proposedCorrection: string; uncertainty: string; technicianUser: { name: string } }>;
   estimateVersions: Array<RevisableEstimate & { status: string; totalCents: number; expiresAt: string; authorizations: Array<{ id: string; disposition: string; authorizedLineKeys: string[]; authorizedAmountCents: number; decisionActorName: string }> }>;
   repairJobs: Array<{ id: string; jobNumber: string; authorizationId?: string; authorizedLineKey: string; description: string; status: string; readinessReasonCodes: string[]; partDemands: Array<{ part: { partNumber: string }; quantityRequired: number; quantityReserved: number }> }>;
@@ -313,6 +314,11 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
   const reviewLines = estimateLines.length ? estimateLines : pendingLine ? [pendingLine] : [];
   const draftSubtotal = reviewLines.reduce((total, line) => total + line.unitPriceCents * line.quantity, 0);
   const estimateTotal = draftSubtotal + estimate.taxCents - estimate.discountCents;
+  const latestInspection = selected?.inspectionVersions[0];
+  const transferableFindings = inspectionEstimateFindings(latestInspection);
+  const persistedInspectionKeys = new Set([...(latestEstimate?.lineItems.map(line => line.key) ?? []), ...estimateLines.map(line => line.key)]);
+  const transferredIdentities = transferredFindingIdentities(selected?.inspectionVersions ?? [], persistedInspectionKeys);
+  const [confirmedFreeFindingKey, setConfirmedFreeFindingKey] = useState<string | null>(null);
   const latestDiagnosis = selected?.diagnosisVersions[0];
   const latestDecision = latestEstimate?.authorizations[0];
   const accepted = latestEstimate && latestDecision && ["ACCEPTED", "PARTIAL"].includes(latestDecision.disposition) ? { ...latestDecision, estimate: latestEstimate } : undefined;
@@ -604,6 +610,7 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
   }
 
   function resetEstimateDraft(lineKey = nextEstimateLineKey()) {
+    setConfirmedFreeFindingKey(null);
     setEstimate((value) => ({
       ...createEstimateDraft(value.presentedAt, value.expiresAt, lineKey),
       presentationChannel: value.presentationChannel,
@@ -617,6 +624,10 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
     const nextLine = pendingEstimateLine(estimate, nextEstimateLineKey());
     if (!nextLine) {
       setNotice(estimate.lineType === "LABOR" ? "Enter a description and what should be done for the labor line." : "Enter a description for this line.");
+      return;
+    }
+    if (nextLine.key.startsWith(INSPECTION_ESTIMATE_PREFIX) && nextLine.unitPriceCents === 0 && confirmedFreeFindingKey !== nextLine.key) {
+      setNotice("Enter a price or explicitly confirm this finding is a no-charge estimate line.");
       return;
     }
     if (!Number.isInteger(nextLine.quantity) || nextLine.quantity <= 0 || !Number.isInteger(nextLine.unitPriceCents) || nextLine.unitPriceCents < 0) {
@@ -637,6 +648,7 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
   }
 
   function editEstimateLine(line: Line) {
+    setConfirmedFreeFindingKey(null);
     setEstimate((value) => ({
       ...value,
       lineKey: line.key,
@@ -785,6 +797,11 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
   async function submitEstimate(correctedLines?: Line[]) {
     if (revisionSource && !revisionReason.trim()) {
       setNotice("Enter the reason for revising this estimate before saving.");
+      return;
+    }
+    if (!correctedLines && estimate.lineKey.startsWith(INSPECTION_ESTIMATE_PREFIX) && estimate.unitPriceCents === 0 && confirmedFreeFindingKey !== estimate.lineKey) {
+      setNotice("Enter a price or explicitly confirm this finding is a no-charge estimate line.");
+      focusEstimateDetails(estimateLineDetails.current);
       return;
     }
     if (!correctedLines && estimateLines.length && (estimate.description.trim() || estimate.plannedCorrection.trim())) {
@@ -1126,7 +1143,7 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
       const vendor = activeVendorWork(order);
       setVendorWork((value) => ({ ...value, expectedReturnAt: "", nextFollowUpAt: "", scope: order.serviceVisit.concernSummary, sentAt: time, vendorName: vendor?.vendorName ?? "" }));
       setVendorProgress(seedVendorProgress(vendor, order));
-      setInspection((value) => ({ ...value, startedAt: local(order.serviceVisit.arrivedAt), completedAt: time }));
+      setInspection((value) => ({ ...value, startedAt: local(order.serviceVisit.arrivedAt ?? order.updatedAt), completedAt: time }));
       setEstimate((value) => ({ ...value, presentedAt: time }));
       setAuthorization((value) => ({ ...value, decidedAt: time, confirmJobReplacement: false }));
       setRepairProgress((value) => ({ ...value, customerVisibleSummary: "", internalNotes: "", nextContactAt: time, promiseAt: order.inventoryUnit?.targetAt ? local(order.inventoryUnit.targetAt) : "", nextAction: order.inventoryUnit?.nextAction ?? "Continue repair and record the next progress update." }));
@@ -1207,7 +1224,7 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
 
     <section className={styles.orderBar}>
       <label><span>Active repair order</span><select value={selected?.id ?? ""} onChange={(event) => choose(event.target.value)}>{model.repairOrders.map((order) => <option key={order.id} value={order.id}>{order.repairOrderNumber} · {order.vehicle.vehicleNumber} · {format(order.stage)}</option>)}</select></label>
-      {selected ? <><div className={styles.vehicleIcon}><CarFront /></div><div className={styles.orderIdentity}><span>{orderPathLabel}</span><h2>{vehicleLabel(selected)}</h2><p>{selected.vehicle.vin ? `VIN ${selected.vehicle.vin}` : selected.vehicle.vehicleNumber} · {selected.repairOrderNumber} · version {selected.version}</p></div><dl><div><dt>Current gate</dt><dd>{format(selected.stage)}</dd></div><div><dt>Responsible party</dt><dd>{selected.customer?.displayName ?? selected.inventoryUnit?.inventoryNumber ?? "Internal inventory"}</dd></div><div><dt>Arrival</dt><dd>{new Date(selected.serviceVisit.arrivedAt).toLocaleString()}</dd></div></dl></> : null}
+      {selected ? <><div className={styles.vehicleIcon}><CarFront /></div><div className={styles.orderIdentity}><span>{orderPathLabel}</span><h2>{vehicleLabel(selected)}</h2><p>{selected.vehicle.vin ? `VIN ${selected.vehicle.vin}` : selected.vehicle.vehicleNumber} · {selected.repairOrderNumber} · version {selected.version}</p></div><dl><div><dt>Current gate</dt><dd>{format(selected.stage)}</dd></div><div><dt>Responsible party</dt><dd>{selected.customer?.displayName ?? selected.inventoryUnit?.inventoryNumber ?? "Internal inventory"}</dd></div><div><dt>Arrival</dt><dd>{selected.serviceVisit.arrivedAt ? new Date(selected.serviceVisit.arrivedAt).toLocaleString() : "Not yet received"}</dd></div></dl></> : null}
     </section>
 
     {selected ? <>
@@ -1444,6 +1461,19 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
               </div> : null}
               {reconBudget ? <div className={styles.concern}><span>{reconBudget.source === "TAI" ? "TAI recon budget guardrail" : "Recon budget guardrail"}</span><p>{reconBudget.status === "OVER_BUDGET" ? "This estimate is already beyond the current recon spend target. Review the scope, labor source, and approval path before releasing more work." : reconBudget.status === "CAUTION" ? "This vehicle is getting close to its current recon budget. Tighten the estimate and confirm the next approval before moving forward." : "There is still recon spend room available for this vehicle. Keep the estimate anchored to real labor, parts, and vendor work."}</p><p>Budget {formatMoneyCents(reconBudget.estimatedReconBudgetCents)} · committed {formatMoneyCents(reconBudget.committedSpendCents)} · remaining {formatMoneyCents(reconBudget.remainingBudgetCents)}</p></div> : null}
               {!vendorPath && focusStep !== 3 ? <section className={styles.simpleCard} aria-label="Simple estimate builder"><span className={styles.simpleEyebrow}>Simple estimate lines</span><h3>Add the repair lines, edit them if needed, then present the estimate</h3><p>Keep this stage simple. Add plain estimate lines like R &amp; R brake vacuum pump, repair and paint front bumper cover, sublet alignment, or teardown. The full labor guide is still available when staff needs deeper research.</p><div className={styles.simpleActions}>{directPath || vendorNeedsInternalCompletion ? <button className={styles.primaryAction} disabled={busy} onClick={() => void createFastApprovedRepairJob()} type="button">{busy ? "Creating completion job..." : vendorNeedsInternalCompletion ? "Create/open completion job" : "Create/open repair job"}</button> : null}<Link className={styles.primaryAction} href={laborGuideHref}>Open full Labor Guide</Link></div><label className={styles.laborGuideHelper}><span>Quick search for a common repair area</span><input placeholder="Example: brake vacuum pump, bumper, paint, teardown" value={laborGuideQuery} onChange={(event) => setLaborGuideQuery(event.target.value)} /></label>{quickEstimateOptions.length ? <div className={styles.estimateQuickPicks}>{quickEstimateOptions.map((option) => <button disabled={busy} key={option.key} onClick={() => applyLaborGuideOption(option)} type="button">{option.title}</button>)}</div> : null}</section> : null}
+              {!vendorPath && transferableFindings.length > 0 && <section className={styles.simpleCard} aria-label="Recorded findings for estimate">
+                <h3>Transfer inspection findings · v{latestInspection!.version}</h3><p>Select a recorded finding to prefill the estimate line. Review the operation, time and price before adding it; no charge or authorization is created automatically.</p>
+                {transferableFindings.map(finding => {
+                  const included = transferredIdentities.has(finding.itemIdentity);
+                  return <div key={finding.key} className={styles.simpleActions}><span><strong>{finding.label} · {format(finding.result)}</strong>{finding.notes && ` — ${finding.notes}`}</span><button type="button" disabled={busy || included || Boolean(estimate.description.trim() || estimate.plannedCorrection.trim())} onClick={() => {
+                    setConfirmedFreeFindingKey(null);
+                    setEstimate(value => ({ ...value, ...inspectionEstimateDraft(finding) }));
+                    focusEstimateDetails(estimateLineDetails.current);
+                    setNotice("Recorded finding loaded. Enter the proposed correction, labor time and price, or choose an appropriate line type before saving.");
+                  }}>{included ? "Already in estimate" : "Use finding"}</button></div>;
+                })}
+                {estimate.description.trim() && <small>Finish or clear the current line before transferring another finding.</small>}
+              </section>}
               <details open={focusStep === 3 || undefined} ref={estimateLineDetails} className={styles.estimateEntryCard} aria-label="Add work to estimate">
                 <summary>{focusStep === 3 ? "Estimate line · labor, part or fee" : "Estimate line details"}</summary>
                 <header>
@@ -1463,6 +1493,7 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
                   <Field label="Unit price ($)">
                     <input min="0" step="0.01" inputMode="decimal" type="number" value={estimate.unitPriceCents / 100} onChange={(event) => setEstimate((value) => ({ ...value, unitPriceCents: Math.round(Number(event.target.value) * 100) }))} />
                   </Field>
+                  {estimate.lineKey.startsWith(INSPECTION_ESTIMATE_PREFIX) && estimate.unitPriceCents === 0 && <label><input type="checkbox" checked={confirmedFreeFindingKey === estimate.lineKey} onChange={event => setConfirmedFreeFindingKey(event.target.checked ? estimate.lineKey : null)} /> Confirm this is a no-charge line.</label>}
                   <Field label="What is being added?" wide>
                     <input placeholder="Example: R & R brake vacuum pump" required={!estimateLines.length} value={estimate.description} onChange={(event) => setEstimate((value) => ({ ...value, description: event.target.value }))} />
                   </Field>
@@ -1482,7 +1513,7 @@ export function ShopPlanningWorkspace({ initial, returnTo, vendorFollowUp = fals
                 <details className={styles.advancedDetails}>
                   <summary>Pricing and estimate terms</summary>
                   <FormGrid>
-                    <Field label="Line key"><input required value={estimate.lineKey} onChange={(event) => setEstimate((value) => ({ ...value, lineKey: event.target.value }))} /></Field>
+                    <Field label="Line key"><input required readOnly={estimate.lineKey.startsWith(INSPECTION_ESTIMATE_PREFIX)} value={estimate.lineKey} onChange={(event) => setEstimate((value) => ({ ...value, lineKey: event.target.value }))} /></Field>
                     <Field label="Work type code"><input value={estimate.workTypeCode} onChange={(event) => setEstimate((value) => ({ ...value, workTypeCode: event.target.value }))} /></Field>
                     <Field label="Tax ($)"><input min="0" step="0.01" type="number" value={estimate.taxCents / 100} onChange={(event) => setEstimate((value) => ({ ...value, taxCents: Math.round(Number(event.target.value) * 100) }))} /></Field>
                     <Field label="Discount ($)"><input min="0" step="0.01" type="number" value={estimate.discountCents / 100} onChange={(event) => setEstimate((value) => ({ ...value, discountCents: Math.round(Number(event.target.value) * 100) }))} /></Field>

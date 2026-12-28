@@ -1,3 +1,4 @@
+import {normalizeReconSettings} from "@/server/tms-recon/settings";
 import {hashEnterpriseCommand} from "@/server/enterprise-command/domain";
 import { describe,it,expect } from "vitest";
 import { projectReconPerformance,verifiedFrontline,trackAt,historicalStageMinutes,type PerformanceOrder,type PerformanceUnit } from "@/server/tms-recon/performance-domain";
@@ -15,7 +16,7 @@ describe("TMS recon evidence performance",()=>{
     expect(metric(report,"completed").value).toBe(1);expect(metric(report,"turnaround").value).toBe(2880);expect(metric(report,"unverified-closure").value).toBe(1);expect(metric(report,"open").value).toBe(1);expect(metric(report,"age-D16_30").recordCount).toBe(1);expect(metric(report,"on-time").value).toBe(100);expect(metric(report,"vendor-wait").value).toBeNull();
   });
   it("deduplicates unit cycles, separates scope conflicts and only accepts verified physical/internal/digital availability",()=>{
-    const good=unit(),bad=unit({id:"unit2",events:good.events.slice(0,1)}),mixed=unit({id:"unit3",orders:[...good.orders,{openedAt:open,track,lifecycleScopeVersion:2}]}),noDigital=unit({id:"unit4",events:good.events.map(e=>e.version===2?{...e,snapshot:{...e.snapshot,digitalAvailable:false}}:e)});
+    const good=unit(),bad=unit({id:"unit2",events:good.events.slice(0,1)}),mixed=unit({id:"unit3",orders:[...good.orders,{openedAt:open,track,lifecycleScopeVersion:2}]}),noDigital=unit({id:"unit4",events:good.events.map(e=>e.version===2?{...e,snapshot:{...(e.snapshot as Record<string,unknown>),digitalAvailable:false}}:e)});
     expect(verifiedFrontline(noDigital,now)).toBeNull();
     const report=projectReconPerformance([], [good,good,bad,mixed,noDigital],from,to,now);
     expect(metric(report,"t2l-RAPID")).toMatchObject({value:2880,verified:1,eligible:3});expect(metric(report,"slowest-RAPID").recordCount).toBe(1);expect(metric(report,"t2l-UNCLASSIFIED").verified).toBe(1);expect(metric(report,"t2l-FULL").value).toBeNull();
@@ -76,6 +77,38 @@ describe("TMS recon evidence performance",()=>{
     const legacy={...reopened,id:"legacy-reopened",lifecycle:{...lifecycle,stage:"DIAGNOSIS"}};
     const report=projectReconPerformance([reopened,other,legacy],[],from,to,now);
     expect(metric(report,"open").value).toBe(2);expect(metric(report,"open").details.map(d=>d.targetId)).toEqual([reopened.id,legacy.id]);expect(metric(report,"completed").value).toBe(0);
+  });
+});
+describe("V2 approval reporting",()=>{
+  const present=d("2026-12-02"), expires=d("2027-01-01"), decision=d("2026-12-04");
+  const e=(id:string,version:number,disposition?:string,overrides:Partial<PerformanceOrder["estimates"][number]>={}):PerformanceOrder["estimates"][number]=>({id,version,status:"PRESENTED",presentedAt:present,createdAt:present,expiresAt:expires,decisions:disposition?[{disposition,decidedAt:decision,createdAt:decision}]:[],...overrides});
+  it("deduplicates by RO, uses exact latest presented revision, and separates full, partial, and uncertain evidence",()=>{
+    const full=row({id:"full",estimates:[e("full-e",1,"ACCEPTED")]});
+    const revised=row({id:"revised",estimates:[e("old",1,"ACCEPTED",{status:"SUPERSEDED"}),e("new",2)]});
+    const part=row({id:"part",estimates:[e("part-e",1,"PARTIAL")]});
+    const declined=row({id:"declined",estimates:[e("declined-e",1,"DECLINED")]});
+    const conflict=row({id:"conflict",estimates:[e("bad",1,"ACCEPTED",{associationConflict:true})]});
+    const late=row({id:"late",estimates:[e("late-e",1,"ACCEPTED",{decisions:[{disposition:"ACCEPTED",decidedAt:decision,createdAt:d("2026-12-29")}]})]});
+    const draft=row({id:"draft",estimates:[e("draft-e",1,undefined,{status:"DRAFT"})]});
+    const inventory=row({id:"inventory",origin:"INVENTORY_RECON",estimates:[e("inventory-e",1,"ACCEPTED")]});
+    const report=projectReconPerformance([full,full,revised,part,declined,conflict,late,draft,inventory],[],from,to,now);
+    expect(metric(report,"customer-approval-any")).toMatchObject({value:40,eligible:6,verified:5,numerator:2,denominator:5});
+    expect(metric(report,"customer-approval-full")).toMatchObject({value:20,numerator:1,denominator:5});
+    expect(metric(report,"customer-approval-partial")).toMatchObject({value:20,numerator:1,denominator:5});
+    expect(metric(report,"inventory-approval-full")).toMatchObject({value:100,denominator:1});
+    expect(metric(report,"customer-approval-any").details.find(x=>x.id==="revised")?.note).toContain("v2: no recorded decision");
+    expect(metric(report,"customer-approval-any").details.find(x=>x.id==="late")?.value).toEqual(0);
+  });
+  it("keeps prior-period decisions stable, excludes conflicting and expired approval evidence, and preserves empty denominators",()=>{
+    const earlier=d("2026-11-12"),priorDecision=d("2026-11-15");
+    const prior=row({id:"prior",openedAt:d("2026-11-01"),estimates:[e("prior-e",1,undefined,{presentedAt:earlier,createdAt:earlier,decisions:[{disposition:"ACCEPTED",decidedAt:priorDecision,createdAt:d("2026-12-01")}]})]});
+    const revoked=row({id:"revoked",estimates:[e("r",1,"ACCEPTED",{decisions:[{disposition:"ACCEPTED",decidedAt:decision,createdAt:decision},{disposition:"REVOKED",decidedAt:d("2026-12-07"),createdAt:d("2026-12-07")}]})]});
+    const expired=row({id:"expired",estimates:[e("expired-e",1,"ACCEPTED",{expiresAt:d("2026-12-03")})]});
+    const tied=row({id:"tied",estimates:[e("tied-e",1,undefined,{decisions:[{disposition:"ACCEPTED",decidedAt:decision,createdAt:decision},{disposition:"DECLINED",decidedAt:decision,createdAt:decision}]})]});
+    const report=projectReconPerformance([prior,revoked,expired,tied],[],from,to,now);
+    expect(metric(report,"customer-approval-any")).toMatchObject({value:0,eligible:3,verified:1,previous:0,previousEligible:1,previousVerified:1});
+    expect(report.priorMetrics.find(m=>m.key==="prior-customer-approval-any")?.details[0].note).toContain("no recorded decision");
+    expect(metric(report,"inventory-approval-any")).toMatchObject({value:null,denominator:0});
   });
 });
 describe("M5 historical cohort reconciliation",()=>{
@@ -153,5 +186,72 @@ describe("M5 historical cohort reconciliation",()=>{
       expect(m.details.map(d=>[d.targetId,d.value]),key).toEqual([["complete-timeline",value],["gap",null]]);
     }
     expect(report.stageMetrics.slice(0,6).reduce((sum,m)=>sum+(m.value??0),0)).toBe(600);
+  });
+});
+
+describe("Enterprise recon production intelligence",()=>{
+  const closed=(id:string,origin:string,arrivedAt:Date|null):PerformanceOrder=>row({id,origin,vehicleId:"v-"+id,closedAt:exit,stage:"CLOSED",operatingState:"CLOSED",closure:{type:"CLOSED",resultingStage:"CLOSED",keysVerified:true,occurredAt:exit},arrivedAt});
+  it("separates inventory and customer turnaround, and counts unique open vehicles rather than ROs",()=>{
+    const inventory=closed("inventory","INVENTORY_RECON",d("2026-12-02")),customer=closed("customer","CUSTOMER_REPAIR",open),missing=closed("missing","INVENTORY_RECON",null);
+    const report=projectReconPerformance([inventory,customer,missing,row({id:"open1",vehicleId:"same"}),row({id:"open2",vehicleId:"same"})],[],from,to,now);
+    expect(metric(report,"inventory-throughput").value).toBe(2);
+    expect(metric(report,"inventory-elapsed")).toMatchObject({value:1440,eligible:2,verified:1});
+    expect(metric(report,"customer-throughput").value).toBe(1);
+    expect(metric(report,"customer-elapsed")).toMatchObject({value:2880,eligible:1,verified:1});
+    expect(metric(report,"open").value).toBe(2);
+    expect(metric(report,"open-vehicles").value).toBe(1);
+  });
+  it("uses distinct current stage and customer promise deadlines, without claiming missing histories are verified",()=>{
+    const history={state:"ORIGINAL" as const,version:0,originalPromiseAt:exit.toISOString(),currentPromiseAt:exit.toISOString(),revisions:[]};
+    const targetMiss=row({id:"target",origin:"INVENTORY_RECON",targetAt:exit});
+    const promiseMiss=row({id:"promise",targetAt:d("2026-12-30"),customerPromiseHistory:history});
+    const noHistory=row({id:"unknown",targetAt:d("2026-12-30")});
+    const report=projectReconPerformance([targetMiss,promiseMiss,noHistory],[],from,to,now);
+    expect(metric(report,"stage-target-overdue").details.map(d=>d.targetId)).toEqual(["target"]);
+    expect(metric(report,"promise-overdue").details.map(d=>d.targetId)).toEqual(["promise"]);
+    expect(metric(report,"open-stage-unrecorded").value).toBe(3);
+  });
+  it("keeps unknown readiness in the eligible denominator and excludes reserved and closed cycles",()=>{
+    const ready=unit({lifecycleStage:"FRONTLINE_READY",operatingState:"ACTIVE",workflowStage:"POST_RELEASE_VERIFICATION",workflowState:"COMPLETED"});
+    const unknown=unit({...ready,id:"unknown",events:[]});
+    const blocked=unit({...ready,id:"blocked",operatingState:"BLOCKED"});
+    const reserved=unit({...ready,id:"reserved",lifecycleStage:"RESERVED_DEAL_PENDING"});
+    const closed=unit({...ready,id:"closed",closedAt:d("2026-12-05")});
+    const report=projectReconPerformance([], [ready,ready,unknown,blocked,reserved,closed],from,to,now);
+    const result=metric(report,"frontline-readiness");
+    expect(result).toMatchObject({value:100/3,eligible:3,verified:2,numerator:1,denominator:3});
+    expect(result.details.map(d=>[d.targetId,d.value])).toEqual([["unit1",1],["unknown",null],["blocked",0]]);
+    const suspended=unit({...ready,id:"suspended",workflowStage:"HOLD",workflowState:"SUSPENDED",events:[...ready.events,{version:3,commandType:"SUSPEND",toStage:"HOLD",toState:"SUSPENDED",occurredAt:d("2026-12-04"),snapshot:{}}]});
+    expect(metric(projectReconPerformance([], [suspended],from,to,now),"frontline-readiness").value).toBe(0);
+  });
+  it("keeps recorded incurred cost and estimate ledgers separate and never treats missing, conflicting or unauthorized data as zero",()=>{
+    const cost={id:"cost1",status:"INCURRED",currency:"USD",amountCents:25000,observedAt:exit,incurredAt:exit,recoveredAt:null,reference:"invoice 1"};
+    const good=unit({costEntries:[cost,{...cost,id:"cost2",status:"ESTIMATED",amountCents:90000,incurredAt:null,reference:"estimate 1"},{...cost,id:"void",status:"VOID",amountCents:50000}]});
+    const missing=unit({id:"missing",costEntries:[]}),restricted=unit({id:"restricted"});
+    const invalid=unit({id:"invalid",costEntries:[cost,{...cost,id:"duplicate"}]});
+    const report=projectReconPerformance([], [good,missing,restricted,invalid],from,to,now);
+    expect(metric(report,"recon-incurred-cost")).toMatchObject({value:25000,unit:"USD_CENTS",eligible:3,verified:1});
+    expect(metric(report,"recon-estimated-cost")).toMatchObject({value:90000,eligible:3,verified:1});
+    expect(metric(report,"recon-incurred-cost").details.map(d=>d.value)).toEqual([25000,null,null]);
+  });
+  it("drills into vendor turnaround only when return evidence verifies custody",()=>{
+    const assignment={vendorId:"v",vendorName:"Vendor",sentAt:open,returnedAt:exit,status:"RETURNED",events:[{toStatus:"RETURNED",occurredAt:exit}]};
+    const report=projectReconPerformance([row({vendors:[{...assignment,id:"good"},{...assignment,id:"unknown",events:[]} ]})],[],from,to,now);
+    expect(metric(report,"vendor-duration-v")).toMatchObject({value:2880,eligible:2,verified:1});
+    expect(metric(report,"vendor-duration-v").details.map(d=>d.value)).toEqual([2880,null]);
+  });
+});
+describe("Current stage reporting clocks",()=>{
+  it("separates staffed versus elapsed stage snapshots and counts configured advisory exceptions",()=>{
+    const fromStage=new Date("2026-12-22T15:00:00Z"),asOf=new Date("2026-12-23T20:00:00Z"),target=new Date("2026-12-23T22:00:00Z");
+    const valid=row({id:"valid",lifecycle:{id:"life",scopeVersion:1,stage:"DIAGNOSIS",operatingState:"ACTIVE",stageStartedAt:fromStage,targetAt:target,events:[]}});
+    const unknown=row({id:"unknown"});
+    const report=projectReconPerformance([valid,unknown],[],from,to,asOf,new Map(),new Map([["a",normalizeReconSettings({})]]));
+    expect(metric(report,"open-stage-calendar-age")).toMatchObject({value:1740,eligible:2,verified:1});
+    expect(metric(report,"open-stage-business-age")).toMatchObject({value:840,eligible:2,verified:1});
+    expect(metric(report,"stalled").value).toBe(1);
+    expect(metric(report,"at-risk").value).toBe(1);
+    const disabled=projectReconPerformance([valid],[],from,to,asOf,new Map(),new Map([["a",normalizeReconSettings({stallBusinessMinutes:null})]]));
+    expect(metric(disabled,"stalled").value).toBe(0);
   });
 });

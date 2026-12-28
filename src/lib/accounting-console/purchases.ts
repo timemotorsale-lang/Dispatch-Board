@@ -18,11 +18,12 @@ export const purchaseItems: ReadonlyArray<{ id: string; label: string; account: 
 
 export const billFilters = ["WORK", "REVIEW", "UNPAID", "OVERDUE", "PAID", "ALL"] as const;
 export type BillFilter = typeof billFilters[number];
-export const vendorPurchaseActions = ["receive", "review", "pay", "payments", "batch"] as const;
-export type VendorPurchaseIntent = { action: typeof vendorPurchaseActions[number]; billId?: string };
-export function vendorPurchaseHref(vendorId: string, action: VendorPurchaseIntent["action"], billId?: string) {
+export const vendorPurchaseActions = ["receive", "review", "post", "pay", "payments", "batch"] as const;
+export type VendorPurchaseIntent = { action: typeof vendorPurchaseActions[number]; billId?: string; reconWorkId?: string };
+export function vendorPurchaseHref(vendorId: string, action: VendorPurchaseIntent["action"], billId?: string, reconWorkId?: string) {
   const params = new URLSearchParams({ purchaseAction: action });
   if (billId) params.set("billId", billId);
+  if (reconWorkId) params.set("reconWorkId", reconWorkId);
   return vendorSectionHref(vendorId, "billing") + "?" + params + "#vendor-billing";
 }
 export type PurchaseBill = {

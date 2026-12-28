@@ -1,3 +1,4 @@
+import { expandReconCard } from "./helpers/expand-recon-card";
 import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 import { prisma } from "@/server/db/client";
@@ -118,7 +119,7 @@ test("M1 independent board with scoped canonical orders, TV redaction and mobile
   await login(page, manager.email);
   await prepareIsolatedRepairWorkday(page, "/recon-board");
   await page.goto("/recon-board");
-  await expect(page.getByRole("heading", { name: "TMS Recon", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "TMS Shop & Recon", exact: true })).toBeVisible();
   await expect(page.getByTestId("recon-totals")).toBeVisible();
   const baseline = Number((await page.getByTestId("recon-total-count").innerText()).replace(/,/g, ""));
   expect(Number.isFinite(baseline)).toBe(true);
@@ -131,29 +132,38 @@ test("M1 independent board with scoped canonical orders, TV redaction and mobile
   // M2 deliberately creates 105 higher-priority orders in this same schema.
   // Verify the full-board total above, then locate this unique fixture through
   // the same full-scope search staff use, rather than assuming page-one ranking.
-  const scopedPath = `/recon-board?${new URLSearchParams({ q: fixture.tag })}`;
+  const scopedPath = `/recon-board?${new URLSearchParams({ q: fixture.tag, view: "board" })}`;
   await page.goto(scopedPath);
   await expect(page.getByTestId("recon-total-count")).toHaveText(String(orders.length));
   const board = page.getByTestId("recon-board");
   for (const column of ["Check-in", "Approval", "Repair", "Cosmetic", "Detail", "QC & Photos", "Done"]) {
     await expect(board.getByRole("heading", { name: column, exact: true })).toBeVisible();
   }
-  for (const lane of ["Rapid Recon", "Full Recon", "Customer Repair", "Unclassified"]) {
+  for (const lane of ["Inventory Vehicles", "Customer Vehicles"]) {
     await expect(board.getByRole("heading", { name: lane, exact: true })).toBeVisible();
   }
   for (const order of orders) {
     const card = page.getByTestId(`recon-card-${order.id}`);
     await expect(card).toHaveCount(1);
+    await expandReconCard(card);
     await expect(card).toContainText(order.repairOrderNumber);
   }
   const approvalCard = page.getByTestId(`recon-card-${fixture.approval.id}`);
+  await expandReconCard(approvalCard);
   await expect(approvalCard).toContainText("2019 Honda Pilot");
+  await expandReconCard(approvalCard);
   await expect(approvalCard).toContainText("Authorization");
+  await expandReconCard(approvalCard);
   await expect(approvalCard).toContainText("$9,314.27");
+  await expandReconCard(approvalCard);
   await expect(approvalCard).toContainText(manager.name);
+  await expandReconCard(approvalCard);
   await expect(approvalCard).toContainText(fixture.nextActionMarker);
+  await expandReconCard(page.getByTestId(`recon-card-${fixture.quality.id}`));
   await expect(page.getByTestId(`recon-card-${fixture.quality.id}`)).toContainText("Quality Control");
+  await expandReconCard(page.getByTestId(`recon-card-${fixture.inventory.id}`));
   await expect(page.getByTestId(`recon-card-${fixture.inventory.id}`)).toContainText("Inspection");
+  await expandReconCard(approvalCard);
   const classicHref = await approvalCard.getByRole("link", { name: "Open in Classic", exact: true }).getAttribute("href");
   const classic = new URL(classicHref!, page.url());
   expect(classic.pathname).toBe("/vehicles/repair-workbench");
@@ -162,7 +172,10 @@ test("M1 independent board with scoped canonical orders, TV redaction and mobile
   await page.screenshot({ path: testInfo.outputPath("recon-desktop.png"), fullPage: true });
 
   // The dedicated TV route must redact at the server, not merely hide fields with CSS.
-  const tvHref = await page.getByRole("link", { name: "TV mode", exact: true }).getAttribute("href");
+  await page.getByTestId("recon-board").getByText("More", { exact: true }).click();
+  const tvLink = page.getByRole("link", { name: "TV mode", exact: true });
+  await expect(tvLink).toBeVisible();
+  const tvHref = await tvLink.getAttribute("href");
   expect(new URL(tvHref!, page.url()).pathname).toBe("/recon-board/tv");
   // TV intentionally shows unfiltered, paginated orders. Visit every real page
   // and verify server redaction even on the page where our private fixture lands.
@@ -241,9 +254,10 @@ test("M1 independent board with scoped canonical orders, TV redaction and mobile
   // Follow the actual link to the original order; no new RO is created by reading the prototype.
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(scopedPath);
+  await expandReconCard(page.getByTestId(`recon-card-${fixture.approval.id}`));
   await page.getByTestId(`recon-card-${fixture.approval.id}`).getByRole("link", { name: "Open in Classic", exact: true }).click();
   await expect(page).toHaveURL(url => url.pathname === "/vehicles/repair-workbench" && url.searchParams.get("repairOrderId") === fixture.approval.id, { timeout: 60_000 });
-  const back = page.getByRole("link", { name: /Back to TMS Recon/ }).first();
+  const back = page.getByRole("link", { name: /Back to TMS Shop & Recon/ }).first();
   await expect(back).toBeVisible({ timeout: 30_000 });
   await back.click();
   await expect(page).toHaveURL(url => url.pathname === "/recon-board" && url.searchParams.get("page") === "1" && url.searchParams.get("q") === fixture.tag, { timeout: 30_000 });
@@ -265,5 +279,5 @@ test("OFF board and TV are inaccessible to authenticated staff while Classic rem
   }
   const classic = await page.goto("/vehicles/repair-workbench?view=all");
   expect(classic?.ok()).toBe(true);
-  await expect(page.getByRole("link", { name: "TMS Recon", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "TMS Shop & Recon", exact: true })).toHaveCount(0);
 });

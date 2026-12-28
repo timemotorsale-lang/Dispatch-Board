@@ -9,6 +9,7 @@ const input = { organizationId: "org-1", repairOrderId: "ro-1", actorUserId: "ad
 function fixture() {
   const previous = { id: "ro-1", organizationId: "org-1", repairJobs: [{ id: "job-1", jobNumber: "J001", status: "AUTHORIZED" }, { id: "job-passed", jobNumber: "J002", status: "QC_PASSED" }], vendorWorks: [], shopReconLifecycle: null, stage: "REPAIR", operatingState: "ACTIVE", ownerUserId: "advisor", locationId: "loc-1", targetAt: at };
   const tx = {
+    partReceivingDiscrepancy: { count: vi.fn().mockResolvedValue(0) },
     repairJob: { findMany: vi.fn().mockResolvedValue([previous.repairJobs[0]]), updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
     repairJobLaborClock: { findMany: vi.fn().mockResolvedValue([{ id: "clock-1", repairJobId: "job-1", technicianUserId: "tech", lastResumedAt: new Date("2026-10-29T14:50:00Z"), accumulatedMinutes: 20 }]), update: vi.fn() },
     repairJobLaborEvent: { create: vi.fn() },
@@ -63,6 +64,7 @@ describe("graceful repair-order closure", () => {
     await expect(createRepairOrderRepository(db as never).closeNoWork(command, { actorUserId: "advisor", occurredAt: at, reason: input.reason })).rejects.toMatchObject({ code: "VENDOR_CLOSEOUT_REQUIRED", action: { href: "/vehicles/repair-workbench?repairOrderId=ro-1&fullDetails=1#vendor-repair-progress" } });
     expect(tx.repairOrder.update).not.toHaveBeenCalled();
   });
+  it("refuses closure with pending direct receiving discrepancies before writes",async()=>{const {tx}=fixture();tx.partReceivingDiscrepancy.count.mockResolvedValue(1);await expect(closeOutstandingRepairWork(tx as never,input)).rejects.toMatchObject({code:"PARTS_RECONCILIATION_REQUIRED"});expect(tx.repairJob.findMany).not.toHaveBeenCalled();});
   it("refuses inconsistent stock without closing the RO", async () => {
     const { db, tx } = fixture();
     tx.partStockBalance.updateMany.mockResolvedValue({ count: 0 });

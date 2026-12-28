@@ -1,3 +1,4 @@
+import {isDirectDamageSource,replacementLines,recordDamageAction,validateReplacementTransition,type DamageAction} from "./vendor-direct-recovery";
 import { assertCurrentRepairAuthorization } from "@/lib/repair-authorization-current";
 import { checkReconPurchaseApproval } from "./procurement-budget";
 import { serviceInvoiceBalance } from "@/lib/service-billing";
@@ -9,6 +10,9 @@ import { executeAggregateMutation, toJson, type AggregateTx } from "@/server/ent
 import type { EnterpriseCommandCommitInput } from "@/server/enterprise-command/repository";
 import { assertPartStockLocationWritable } from "@/server/parts-ledger/count-freeze";
 import { assertIndependentPartsApproval, normalizePurchaseTransition, receiptLineConsumedQuantities, type PurchaseLine, type ReceiptLine, type ReceivedPartOutcome, type TransferLine } from "./domain";
+import { vendorDeliveryEventsWithLegacy, deliveredForDemand, vendorDeliveryEvidence, legacyVendorDeliveries } from "./vendor-delivery";
+import {reconcileVendorLegacyDelivery,type VendorLegacyReconciliation} from "./vendor-legacy-reconciliation";
+import { DIRECT_RECEIPT_PREFIX, recordDirectVendorReceipt, resolveDirectVendorReceipt, type DirectVendorResolution, type DirectVendorReceipt } from "./vendor-direct-receiving";
 import { assertPurchaseOrderDuplicateGate, type PurchaseOrderDuplicateGateFact } from "./purchase-order-control";
 
 type StockMovement = {
@@ -379,7 +383,7 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
           tx.repairPartDemand.findMany({ where: { organizationId: command.organizationId, partId: { in: linePartIds }, status: { in: ["OPEN", "PARTIALLY_RESERVED"] } }, select: { id: true, partId: true, repairOrder: { select: { repairOrderNumber: true } } } }),
           tx.partPurchaseOrder.findMany({ where: { organizationId: command.organizationId, status: { in: ["DRAFT", "APPROVED", "ISSUED", "ACKNOWLEDGED", "PARTIALLY_RECEIVED"] } }, select: { id: true, lines: true, purchaseOrderNumber: true, status: true } }),
           tx.partReceipt.findMany({ where: { organizationId: command.organizationId }, orderBy: { receivedAt: "desc" }, take: 250, select: { id: true, lines: true, purchaseOrder: { select: { purchaseOrderNumber: true } } } }),
-          tx.partCustodyEvent.findMany({ where: { organizationId: command.organizationId, sourceType: "PART_RECEIPT_LINE", type: { in: ["ISSUE", "INSTALL"] } }, select: { sourceId: true, quantity: true } }),
+          tx.partCustodyEvent.findMany({ where: { organizationId: command.organizationId, sourceType: "PART_RECEIPT_LINE", type: { in: ["ISSUE", "INSTALL", "VENDOR_SHIP"] } }, select: { sourceId: true, quantity: true } }),
           tx.partRecoveryCase.findMany({ where: { organizationId: command.organizationId, partId: { in: linePartIds }, status: { notIn: ["CREDITED", "WRITTEN_OFF"] } }, select: { id: true, partId: true, sourceReference: true, status: true, type: true } }),
         ]);
         const consumedByReceiptLine = receiptLineConsumedQuantities(custodyEvents);
@@ -416,9 +420,11 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
       return executeAggregateMutation(database, command, "vehicle-operations.parts", async (tx, version) => {
         const record = await tx.partPurchaseOrder.findFirst({ where: { id: purchaseOrderId, organizationId: command.organizationId } });
         if (!record) throw new Error("Purchase order was not found.");
+        if(["CLOSED","CANCELLED"].includes(data.toStatus)){if(await tx.partReceivingDiscrepancy.count({where:{organizationId:command.organizationId,status:"OPEN",receipt:{purchaseOrderId:record.id,stockLocation:{code:{startsWith:DIRECT_RECEIPT_PREFIX}}}}}))throw new Error("Resolve direct vendor receipt exceptions before changing this purchase order.");}
         normalizePurchaseTransition({ ...data, idempotencyKey: command.idempotencyKey, reason: command.reason, occurredAt: data.occurredAt.toISOString() }, record.status);
         if (data.toStatus === "APPROVED" && !data.allowFinalAuthoritySelfApproval) throw new Error("Only a manager can approve a restricted purchase order.");
-        if (record.status === "DRAFT" && data.toStatus === "ISSUED" && await purchaseApprovalRequired(tx, command.organizationId)) throw new Error("Manager approval is required before issuing this purchase order.");
+        if (record.status === "DRAFT" && data.toStatus === "ISSUED" && (replacementLines(record.lines).length>0 || await purchaseApprovalRequired(tx, command.organizationId))) throw new Error("Manager approval is required before issuing this purchase order.");
+        if(["APPROVED","ISSUED"].includes(data.toStatus))await validateReplacementTransition(tx,command,record,data.occurredAt);
         const procurementBudget = data.toStatus === "APPROVED" ? await checkReconPurchaseApproval(tx, {
           organizationId: command.organizationId, purchaseOrderId: record.id,
           requisitionId: record.requisitionId, managerAuthority: data.allowFinalAuthoritySelfApproval === true,
@@ -432,10 +438,26 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
       return executeAggregateMutation(database, command, "vehicle-operations.parts", async (tx, version) => {
         const record = await tx.partPurchaseOrder.findFirst({ where: { id: purchaseOrderId, organizationId: command.organizationId, status: { notIn: ["CLOSED", "CANCELLED"] } } });
         if (!record) throw new Error("Only an open purchase order may be corrected.");
+        if(replacementLines(record.lines).length)throw new Error("Cancel and recreate the linked replacement instead of revising its source.");
+        if(await tx.partReceivingDiscrepancy.count({where:{organizationId:command.organizationId,status:"OPEN",receipt:{purchaseOrderId:record.id,stockLocation:{code:{startsWith:DIRECT_RECEIPT_PREFIX}}}}}))throw new Error("Resolve direct vendor receipt exceptions before changing this purchase order.");
         const status = ["DRAFT", "APPROVED"].includes(record.status) ? "DRAFT" : record.status;
         const next = await tx.partPurchaseOrder.update({ where: { id: record.id }, data: { lines: toJson(data.lines), orderedTotalCents: total(data.lines), status, version } });
         return { previous: record, result: { approvalInvalidated: record.status === "APPROVED", id: next.id, orderedTotalCents: next.orderedTotalCents, status: next.status, version } };
       });
+    },
+
+    reconcileLegacyVendorDelivery(command:EnterpriseCommandCommitInput,data:VendorLegacyReconciliation){
+      return executeAggregateMutation(database,command,"vehicle-operations.parts",tx=>reconcileVendorLegacyDelivery(tx,command,data));
+    },
+    directVendorReceipt(command: EnterpriseCommandCommitInput, data: DirectVendorReceipt, receiptId: string) {
+      return executeAggregateMutation(database, command, "vehicle-operations.parts", (tx, version) => recordDirectVendorReceipt(tx,command,version,data,receiptId));
+    },
+
+    directVendorDamageAction(command:EnterpriseCommandCommitInput,data:DamageAction,id:string){
+      return executeAggregateMutation(database,command,"vehicle-operations.parts",tx=>recordDamageAction(tx,command,data,id));
+    },
+    resolveDirectVendorReceipt(command:EnterpriseCommandCommitInput,data:DirectVendorResolution){
+      return executeAggregateMutation(database,command,"vehicle-operations.parts",(tx,version)=>resolveDirectVendorReceipt(tx,command,version,data));
     },
 
     receivePurchaseOrder(command: EnterpriseCommandCommitInput, purchaseOrderId: string, data: { strictRemaining?: boolean; invoiceReference: string | null; lines: ReceiptLine[]; packingSource: string; reason: string; receiptId: string; receivedAt: Date; receivedByUserId: string; stockLocationId: string }) {
@@ -443,11 +465,13 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
         const approvalRequired = await purchaseApprovalRequired(tx, command.organizationId);
         const order = await tx.partPurchaseOrder.findFirst({ where: { id: purchaseOrderId, organizationId: command.organizationId }, include: { receipts: true } });
         if (!order || !["DRAFT", "APPROVED", "ISSUED", "ACKNOWLEDGED", "PARTIALLY_RECEIVED"].includes(order.status)) throw new Error("Open purchase order was not found.");
+        if(replacementLines(order.lines).length)throw new Error("Use direct vendor receipt for this replacement purchase order.");
         if (approvalRequired && order.status === "DRAFT") throw new Error("Manager approval is required before receiving this purchase order.");
         const stockLocation = await tx.partStockLocation.findFirst({ where: { id: data.stockLocationId, organizationId: command.organizationId, locationId: order.locationId, isActive: true } });
-        if (!stockLocation) throw new Error("Receipt stock location must be active at the purchase-order location.");
+        if (!stockLocation || stockLocation.code.startsWith(DIRECT_RECEIPT_PREFIX)) throw new Error("Receipt stock location must be active at the purchase-order location.");
+        if(await tx.partReceivingDiscrepancy.count({where:{organizationId:command.organizationId,status:"OPEN",receipt:{purchaseOrderId:order.id,stockLocation:{code:{startsWith:DIRECT_RECEIPT_PREFIX}}}}}))throw new Error("Resolve the direct vendor receipt exception before receiving more on this order.");
         const ordered = order.lines as PurchaseLine[], priorLines = order.receipts.flatMap((item) => item.lines as ReceiptLine[]);
-        if (data.strictRemaining) {
+        if (data.strictRemaining || order.receipts.some(receipt => receipt.reason === "Confirm supplier delivery directly to outside repair vendor; no dealership stock received.")) {
           const parts = new Set<string>();
           for (const line of data.lines) {
             const matching = ordered.filter((item) => item.partId === line.partId);
@@ -475,8 +499,8 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
 
     resolveDiscrepancy(command: EnterpriseCommandCommitInput, discrepancyId: string, data: { occurredAt: Date; resolution: string; resolvedByUserId: string }) {
       return executeAggregateMutation(database, command, "vehicle-operations.parts", async (tx, version) => {
-        const record = await tx.partReceivingDiscrepancy.findFirst({ where: { id: discrepancyId, organizationId: command.organizationId, status: "OPEN" } });
-        if (!record) throw new Error("Open receiving discrepancy was not found.");
+        const record = await tx.partReceivingDiscrepancy.findFirst({ where: { id: discrepancyId, organizationId: command.organizationId, status: "OPEN",receipt:{stockLocation:{code:{not:{startsWith:DIRECT_RECEIPT_PREFIX}}}} } });
+        if (!record) throw new Error("Open receiving discrepancy was not found. Use Outside Vendors for direct delivery exceptions.");
         const next = await tx.partReceivingDiscrepancy.update({ where: { id: record.id }, data: { resolution: data.resolution, resolvedAt: data.occurredAt, resolvedByUserId: data.resolvedByUserId, status: "RESOLVED", version } });
         return { previous: record, result: { id: next.id, status: next.status, version } };
       });
@@ -491,7 +515,7 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
             purchaseOrder: { organizationId, locationId: command.locationId!, requisition: { demand: { repairOrder: { id: data.repairOrderId, organizationId, locationId: command.locationId!, closedAt: null, stage: { notIn: ["CLOSED", "CANCELLED"] } } } } },
             stockLocation: { organizationId, locationId: command.locationId!, isActive: true, type: { not: "DAMAGED" } },
           },
-          include: { purchaseOrder: { select: { vendorId: true } } },
+          include: { purchaseOrder: { select: { vendorId: true, status:true, requisition:{select:{demand:{select:{id:true,organizationId:true,repairOrderId:true,repairJobId:true,repairJobReference:true,status:true,partId:true,quantityRequired:true,quantityReserved:true}}}} } } },
         });
         if (!receipt) throw new Error("An open repair order and its receipt at an active receiving location are required.");
         if (data.occurredAt < receipt.receivedAt) throw new Error("Outcome time cannot precede receiving.");
@@ -510,7 +534,7 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
             select: { id: true },
           }),
           tx.partCustodyEvent.aggregate({
-            where: { organizationId, sourceType: "PART_RECEIPT_LINE", type: { in: ["INSTALL", "ISSUE"] }, OR: [{ sourceId: source }, { sourceId: { startsWith: `${source}:` } }] },
+            where: { organizationId, sourceType: "PART_RECEIPT_LINE", type: { in: ["INSTALL", "ISSUE", "VENDOR_SHIP"] }, OR: [{ sourceId: source }, { sourceId: { startsWith: `${source}:` } }] },
             _sum: { quantity: true },
           }),
           tx.partRecoveryCase.aggregate({
@@ -526,6 +550,29 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
           throw new Error("The receipt bin does not have enough unallocated stock.");
         }
 
+        if (data.outcome === "VENDOR_DELIVERY") {
+          const demand = receipt.purchaseOrder.requisition?.demand;
+          const work = await tx.repairVendorWork.findFirst({where:{id:data.vendorWorkId,organizationId,repairOrderId:data.repairOrderId,status:"WAITING_PARTS",approvalStatus:"APPROVED",returnedAt:null,plannedOutsideVendor:true,plannedPartsRequired:true,sentAt:{lte:data.occurredAt}},select:{id:true,vendorName:true,vendorId:true}});
+                    const order = await tx.repairOrder.findFirst({where:{id:data.repairOrderId,organizationId,locationId:command.locationId!,closedAt:null},select:{vehicleId:true,customerId:true,origin:true,locationId:true,vehicle:{select:{id:true,organizationId:true}},customer:{select:{id:true,organizationId:true}},serviceVisit:{select:{organizationId:true,locationId:true,vehicleId:true,customerId:true,origin:true}}}});
+          if(!order || order.vehicle.organizationId!==organizationId || order.vehicle.id!==order.vehicleId || order.serviceVisit.organizationId!==organizationId || order.serviceVisit.vehicleId!==order.vehicleId || order.serviceVisit.locationId!==order.locationId || order.serviceVisit.origin!==order.origin || order.serviceVisit.customerId!==order.customerId || (order.customerId && (order.customer?.id!==order.customerId || order.customer.organizationId!==organizationId))) throw new Error("Repair order identity could not be verified.");
+          const competingWork = await tx.repairVendorWork.count({where:{organizationId,repairOrderId:data.repairOrderId,status:{notIn:["CANCELLED","COMPLETED","RETURNED","QC_REQUIRED"]}}});
+          if(!work || competingWork !== 1 || data.occurredAt>new Date()) throw new Error("Choose the single approved outside repair that actually has the vehicle, awaiting parts. Delivery time cannot be in the future.");
+          const custody=await tx.vehicleCustodyEvent.findFirst({where:{organizationId,vehicleId:order.vehicleId},orderBy:[{occurredAt:"desc"},{createdAt:"desc"},{id:"desc"}],select:{sourceReference:true,custodianType:true,custodianId:true,locationId:true,occurredAt:true}});
+          if(!custody||custody.sourceReference!==work.id||custody.custodianType!=="VENDOR"||custody.custodianId!==work.vendorId||custody.locationId!==command.locationId||custody.occurredAt>data.occurredAt) throw new Error("Confirm the vehicle is in the selected vendor custody before recording delivery.");
+          if(!["RECEIVED","PARTIALLY_RECEIVED","CLOSED"].includes(receipt.purchaseOrder.status) || !demand || demand.organizationId!==organizationId || demand.repairOrderId!==data.repairOrderId || demand.partId!==line.partId || demand.repairJobId || demand.repairJobReference || demand.status==="CANCELLED") throw new Error("The receipt must match an active non-job parts demand on this repair order.");
+          if(demand.quantityReserved!==0 || data.quantity>stock.onHandQuantity-stock.allocatedQuantity) throw new Error("The required unallocated stock is not available. Reconcile reservations before confirming vendor delivery.");
+          const discrepancy = await tx.partReceivingDiscrepancy.findFirst({where:{organizationId,status:"OPEN",OR:[{receiptId:receipt.id},{receipt:{purchaseOrder:{requisition:{demand:{id:demand.id}}},stockLocation:{code:{startsWith:DIRECT_RECEIPT_PREFIX}}}}]},select:{id:true}});
+          if(discrepancy) throw new Error("Resolve the receiving discrepancy before delivering the part.");
+          if(await legacyVendorDeliveries(tx,organizationId,data.repairOrderId)) throw new Error("Historical unlinked vendor deliveries require stock reconciliation; do not enter the same parts a second time.");
+          const prior = deliveredForDemand(await vendorDeliveryEventsWithLegacy(tx,organizationId,data.repairOrderId,work.id),demand);
+          if(data.quantity>demand.quantityRequired-prior) throw new Error("Quantity exceeds the outstanding vendor parts demand.");
+          const unitCostCents=stock.averageCostCents;
+          // Physical handoff removes stock but is neither installation nor a financial posting.
+          await moveStock(tx,command,{actorUserId:command.actorUserId,movementType:"ISSUE",occurredAt:data.occurredAt,partId:line.partId,quantityDelta:-data.quantity,reason:data.reason,sourceId:custodySourceId,sourceType:"PART_RECEIPT_LINE",stockLocationId:receipt.stockLocationId,unitCostCents});
+          const event=await tx.partCustodyEvent.create({data:{id:command.subjectId,organizationId,actorUserId:command.actorUserId,correlationId:command.correlationId,type:"VENDOR_SHIP",partId:line.partId,fromStockLocationId:receipt.stockLocationId,quantity:data.quantity,unitCostCents,sourceId:custodySourceId,sourceType:"PART_RECEIPT_LINE",reason:data.reason,evidence:toJson(vendorDeliveryEvidence(work.id,demand.id,data.receiver,data.deliveryReference)),occurredAt:data.occurredAt}});
+          if(prior+data.quantity===demand.quantityRequired) await tx.repairPartDemand.update({where:{id:demand.id},data:{status:"RELEASED",version:{increment:1}}});
+          return {result:{id:event.id,outcome:data.outcome,status:"DELIVERED",remainingQuantity:remaining-data.quantity,vendorWorkId:work.id,demandId:demand.id}};
+        }
         if (data.outcome === "RETURN") {
           const record = await tx.partRecoveryCase.create({ data: {
             id: command.subjectId, organizationId, createdByUserId: command.actorUserId,
@@ -590,6 +637,7 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
 
     recordCustody(command: EnterpriseCommandCommitInput, data: { actorUserId: string; evidence: string[]; occurredAt: Date; partId: string; quantity: number; reason: string; repairJobId: string | null; reservationId: string | null; sourceId: string; stockLocationId: string; type: "ISSUE" | "INSTALL" | "UNUSED_RETURN" | "VENDOR_SHIP"; unitCostCents: number }) {
       return executeAggregateMutation(database, command, "vehicle-operations.parts", async (tx) => {
+        if(data.type==="VENDOR_SHIP") throw new Error("Use receipt-linked parts delivery in Outside Vendors.");
         const [costBalance, costPart] = await Promise.all([tx.partStockBalance.findUnique({ where: { partId_stockLocationId: { partId: data.partId, stockLocationId: data.stockLocationId } } }), tx.part.findFirst({ where: { id: data.partId, organizationId: command.organizationId }, select: { standardCostCents: true } })]);
         if (!costPart) throw new Error("Canonical part was not found.");
         const unitCostCents = costBalance?.averageCostCents || costPart.standardCostCents;
@@ -640,6 +688,7 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
 
     createRecovery(command: EnterpriseCommandCommitInput, data: { createdByUserId: string; deadlineAt: Date; expectedCreditCents: number; partId: string; quantity: number; reason: string; sourceReference: string; type: "CORE" | "WARRANTY" | "VENDOR_RETURN"; vendorId: string | null }) {
       return executeAggregateMutation(database, command, "vehicle-operations.parts", async (tx) => {
+        if(isDirectDamageSource(data.sourceReference))throw new Error("Use the governed direct damage follow-up.");
         const part = await tx.part.findFirst({ where: { id: data.partId, organizationId: command.organizationId } });
         if (!part) throw new Error("Recovery part was not found.");
         if (data.vendorId && !await tx.partVendor.findFirst({ where: { id: data.vendorId, organizationId: command.organizationId } })) throw new Error("Recovery vendor was not found.");
@@ -652,6 +701,7 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
       return executeAggregateMutation(database, command, "vehicle-operations.parts", async (tx, version) => {
         const record = await tx.partRecoveryCase.findFirst({ where: { id: recoveryId, organizationId: command.organizationId }, include: { part: true } });
         if (!record) throw new Error("Part recovery case was not found.");
+        if(isDirectDamageSource(record.sourceReference))throw new Error("Direct vendor credits cannot be changed using warehouse recovery.");
         if (data.toStatus === "WRITTEN_OFF") assertIndependentPartsApproval("RECOVERY_WRITE_OFF", record.createdByUserId, data.actorUserId);
         if (data.toStatus === "SHIPPED") {
           if (!data.stockLocationId) throw new Error("Recovery shipment requires a stock location.");

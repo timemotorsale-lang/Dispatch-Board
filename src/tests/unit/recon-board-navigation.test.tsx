@@ -24,7 +24,7 @@ function user(roles: string[]): AuthenticatedUser {
     roles, duties: { direct: [], roleDefaults: [], all: [] } };
 }
 
-describe("TMS Recon independent navigation", () => {
+describe("TMS Shop &amp; Recon independent navigation", () => {
   beforeEach(() => {
     pathname = "/vehicles";
     query = new URLSearchParams();
@@ -42,7 +42,7 @@ describe("TMS Recon independent navigation", () => {
   it.each(["General Manager", "Mechanic", "Service Advisor", "Operations Coordinator"])(
     "renders board links in desktop and mobile navigation for eligible %s", (role) => {
       const markup = renderToStaticMarkup(<AppShell tmsReconNavigation user={user([role])}><section>Existing workspace</section></AppShell>);
-      expect(markup.match(/aria-label="TMS Recon"/g)).toHaveLength(2);
+      expect(markup.match(/aria-label="TMS Shop &amp; Recon"/g)).toHaveLength(2);
       expect(markup.match(/href="\/recon-board"/g)).toHaveLength(2);
     }
   );
@@ -50,7 +50,7 @@ describe("TMS Recon independent navigation", () => {
   it("retains the direct mobile link in standalone Sales", () => {
     pathname = "/sales";
     const markup = renderToStaticMarkup(<AppShell tmsReconNavigation user={user(["General Manager"])}><section>Sales</section></AppShell>);
-    expect(markup).toContain('aria-label="TMS Recon"');
+    expect(markup).toContain('aria-label="TMS Shop &amp; Recon"');
     expect(markup).toContain('href="/recon-board"');
   });
 
@@ -61,10 +61,10 @@ describe("TMS Recon independent navigation", () => {
     expect(markup).not.toContain("app-frame-console-sidebar");
     expect(markup).not.toContain('aria-label="Advisor Workspace navigation"');
     expect(markup).not.toContain('aria-label="Return to Advisor workspace"');
-    expect(markup).toContain("TMS Recon");
-    expect(markup.match(/aria-label="TMS Recon"[^>]*aria-current="page"/g)).toHaveLength(2);
+    expect(markup).toContain("TMS Shop &amp; Recon");
+    expect(markup.match(/aria-label="TMS Shop &amp; Recon"[^>]*aria-current="page"/g)).toHaveLength(2);
     expect(getDefaultLandingRoute(advisor)).toBe("/vehicles/advisor");
-    expect(getAppBreadcrumb(pathname, "overview", true, "home")).toEqual([{ label: "TMS Recon" }]);
+    expect(getAppBreadcrumb(pathname, "overview", true, "home")).toEqual([{ label: "TMS Shop & Recon" }]);
   });
 
   it("requires the optional server-verified grant to preserve exact board return targets", () => {
@@ -77,7 +77,7 @@ describe("TMS Recon independent navigation", () => {
       expect(resolvePostLoginRoute(actor, "/recon-board")).toBe(fallback);
       expect(resolvePostLoginRoute(actor, "/recon-board?lane=customer", null, true)).toBe("/recon-board?lane=customer");
       expect(resolvePostLoginRoute(actor, "/recon-board/tv", null, true)).toBe("/recon-board/tv");
-      for(const route of ["/recon-board/performance?days=90","/recon-board/alerts","/recon-board/communications","/recon-board/settings"]){
+      for(const route of ["/recon-board/performance?days=90","/recon-board/alerts","/recon-board/communications","/recon-board/settings","/recon-board/dispatch","/recon-board/vendors"]){
         expect(resolvePostLoginRoute(actor,route,null,true)).toBe(route);
         expect(resolvePostLoginRoute(actor,route)).toBe(fallback);
       }

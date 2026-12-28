@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
 import { normalizeEnterpriseCommand } from "@/server/enterprise-command/domain";
@@ -7,8 +7,9 @@ import { evaluateVehicleOperationsFeature } from "@/server/enterprise-command/se
 import { assertVehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
 import { assertRepairReadEntry, readableRepairLocations } from "@/server/repair-order/read-access";
 import { assertAuthenticatedUser, isManager } from "@/server/policies/access";
-import { normalizeAdvisorUpdate,normalizeComebackCreate,normalizeComebackTransition,normalizeDeliveryReadiness,normalizePresence,normalizeProductionRequest,normalizeRepairVendor,normalizeVendorWorkCreate,normalizeVendorWorkReassign,normalizeVendorWorkUpdate } from "./domain";
+import { normalizeAdvisorUpdate,normalizeComebackCreate,normalizeComebackLink,normalizeComebackTransition,normalizeDeliveryReadiness,normalizePresence,normalizeProductionRequest,normalizeRepairVendor,normalizeVendorWorkCreate,normalizeVendorWorkReassign,normalizeVendorWorkUpdate } from "./domain";
 import { createShopCompletionRepository,type ShopCompletionRepository } from "./repository";
+import { canReadComebackFields, redactComebackIdentity, redactComebackCost } from "./comeback-access";
 import { buildShopReconProjection } from "@/server/shop-recon/projection";
 type Dependencies={enforceRollout?:boolean;foundationRepository?:EnterpriseCommandRepository;now?:()=>Date;organizationId?:string;repository?:ShopCompletionRepository};
 function deps(input:Dependencies){return{enforceRollout:input.enforceRollout??true,foundationRepository:input.foundationRepository??createEnterpriseCommandRepository(),now:input.now??(()=>new Date()),organizationId:input.organizationId??INITIAL_ORGANIZATION.id,repository:input.repository??createShopCompletionRepository()};}
@@ -93,45 +94,71 @@ export async function recordAdvisorUpdate(actor:AuthenticatedUser|null,repairOrd
 export async function listRepairVendors(actor:AuthenticatedUser|null,input:Dependencies={}){const context=deps(input);await authorize(actor,false,null,context);return context.repository.listRepairVendors(context.organizationId);}
 export async function createRepairVendor(actor:AuthenticatedUser|null,value:unknown,input:Dependencies={}){const context=deps(input),data=normalizeRepairVendor(value),user=await authorize(actor,true,null,{...context,enforceRollout:false}),id=randomUUID();return context.repository.createRepairVendor(command({actorUserId:user.id,commandType:"CREATE_REPAIR_VENDOR",expectedVersion:0,idempotencyKey:data.idempotencyKey,locationId:null,organizationId:context.organizationId,payload:payload(data),reason:data.reason,subjectId:id,subjectType:"REPAIR_VENDOR"}),{...data,createdByUserId:user.id});}
 export async function createRepairVendorWork(actor:AuthenticatedUser|null,repairOrderId:string,value:unknown,input:Dependencies={}){const context=deps(input),data=normalizeVendorWorkCreate(value),view=await model(context),order=view.repairOrders.find(x=>x.id===repairOrderId);if(!order)throw new Error("Repair order was not found.");await authorize(actor,true,order.locationId,{...context,enforceRollout:false});const active=order.vendorWorks.find(work=>!["RETURNED","QC_REQUIRED","COMPLETED","CANCELLED"].includes(work.status));if(active&&!data.allowParallelVendorWork)return{duplicate:true,result:{id:active.id,status:active.status,vendorName:active.vendorName,version:active.version}};const user=assertAuthenticatedUser(actor),version=await context.repository.aggregateVersion(context.organizationId,"REPAIR_ORDER",order.id),vendorWorkId=randomUUID();return context.repository.createVendorWork(command({actorUserId:user.id,commandType:"CREATE_REPAIR_VENDOR_WORK",expectedVersion:version,idempotencyKey:data.idempotencyKey,locationId:order.locationId,organizationId:context.organizationId,payload:payload({...data,vendorWorkId}),reason:data.reason,subjectId:order.id,subjectType:"REPAIR_ORDER"}),{...data,createdByUserId:user.id});}
-export async function updateRepairVendorWork(actor:AuthenticatedUser|null,repairOrderId:string,vendorWorkId:string,value:unknown,input:Dependencies={}){const context=deps(input),data=normalizeVendorWorkUpdate(value),view=await model(context),order=view.repairOrders.find(x=>x.id===repairOrderId&&x.vendorWorks.some(work=>work.id===vendorWorkId));if(!order)throw new Error("Outside repair work was not found.");const user=await authorize(actor,true,order.locationId,{...context,enforceRollout:false}),version=await context.repository.aggregateVersion(context.organizationId,"REPAIR_ORDER",order.id);return context.repository.updateVendorWork(command({actorUserId:user.id,commandType:"UPDATE_REPAIR_VENDOR_WORK",expectedVersion:version,idempotencyKey:data.idempotencyKey,locationId:order.locationId,organizationId:context.organizationId,payload:payload({...data,vendorWorkId}),reason:data.reason,subjectId:order.id,subjectType:"REPAIR_ORDER"}),{...data,actorUserId:user.id,vendorWorkId});}
+export async function updateRepairVendorWork(actor:AuthenticatedUser|null,repairOrderId:string,vendorWorkId:string,value:unknown,input:Dependencies={}){const context=deps(input),data=normalizeVendorWorkUpdate(value),view=await model(context),order=view.repairOrders.find(x=>x.id===repairOrderId&&x.vendorWorks.some(work=>work.id===vendorWorkId));if(!order)throw new Error("Outside repair work was not found.");const user=await authorize(actor,true,order.locationId,{...context,enforceRollout:false}),version=await context.repository.aggregateVersion(context.organizationId,"REPAIR_ORDER",order.id);return context.repository.updateVendorWork(command({actorUserId:user.id,commandType:"UPDATE_REPAIR_VENDOR_WORK",expectedVersion:version,idempotencyKey:data.idempotencyKey,locationId:order.locationId,organizationId:context.organizationId,payload:payload({...data,vendorWorkId}),reason:data.reason,subjectId:order.id,subjectType:"REPAIR_ORDER"}),{...data,actorCanApprove:isManager(user),actorUserId:user.id,vendorWorkId});}
 export async function reassignRepairVendorWork(actor:AuthenticatedUser|null,repairOrderId:string,vendorWorkId:string,value:unknown,input:Dependencies={}){const context=deps(input),data=normalizeVendorWorkReassign(value),view=await model(context),order=view.repairOrders.find(x=>x.id===repairOrderId&&x.vendorWorks.some(work=>work.id===vendorWorkId));if(!order)throw new Error("Outside repair work was not found.");const user=await authorize(actor,true,order.locationId,{...context,enforceRollout:false}),version=await context.repository.aggregateVersion(context.organizationId,"REPAIR_ORDER",order.id);return context.repository.reassignVendorWork(command({actorUserId:user.id,commandType:"REASSIGN_REPAIR_VENDOR_WORK",expectedVersion:version,idempotencyKey:data.idempotencyKey,locationId:order.locationId,organizationId:context.organizationId,payload:payload({...data,vendorWorkId}),reason:data.reason,subjectId:order.id,subjectType:"REPAIR_ORDER"}),{...data,actorUserId:user.id,vendorWorkId});}
 export async function evaluateDeliveryReadiness(actor:AuthenticatedUser|null,repairOrderId:string,value:unknown,input:Dependencies={}){const context=deps(input),data=normalizeDeliveryReadiness(value),view=await model(context),order=view.repairOrders.find(x=>x.id===repairOrderId);if(!order)throw new Error("Repair order was not found.");const user=await authorize(actor,true,order.locationId,context),version=await context.repository.aggregateVersion(context.organizationId,"REPAIR_ORDER",order.id);return context.repository.delivery(command({actorUserId:user.id,commandType:"EVALUATE_DELIVERY_READINESS",expectedVersion:version,idempotencyKey:data.idempotencyKey,locationId:order.locationId,organizationId:context.organizationId,payload:payload(data),reason:data.reason,subjectId:order.id,subjectType:"REPAIR_ORDER"}),{...data,evaluatorUserId:user.id});}
 export async function findRepairComebackOrder(actor:AuthenticatedUser|null,number:string,input:Dependencies={}){
   const context=deps(input),now=context.now();
   const {user,grants}=await assertRepairReadEntry(actor,context.organizationId,context.foundationRepository,now);
-  const locations=readableRepairLocations(user,grants,await context.repository.comebackLocations(context.organizationId),now);
+  const locations=readableRepairLocations(user,grants,await context.repository.comebackLocations(context.organizationId),now).filter(locationId=>canReadComebackFields(user,grants,"REPAIR_ORDER_VIEW",locationId,now));
+  if(!locations.length)throw new Error("Vehicle capability required: REPAIR_ORDER_VIEW (NO_ACCESSIBLE_LOCATION).");
   return context.repository.findComebackOrderByNumber(context.organizationId,locations,number.trim().slice(0,100));
 }
-export async function getRepairComebackWorkspace(actor:AuthenticatedUser|null,repairOrderId?:string,input:Dependencies={}){
+export async function getRepairComebackWorkspace(actor:AuthenticatedUser|null,repairOrderId?:string,input:Dependencies={},search=""){
   const context=deps(input), now=context.now();
   const {user,grants}=await assertRepairReadEntry(actor,context.organizationId,context.foundationRepository,now);
-  const locations=readableRepairLocations(user,grants,await context.repository.comebackLocations(context.organizationId),now);
+  const locations=readableRepairLocations(user,grants,await context.repository.comebackLocations(context.organizationId),now).filter(locationId=>canReadComebackFields(user,grants,"REPAIR_ORDER_VIEW",locationId,now));
+  if(!locations.length)throw new Error("Vehicle capability required: REPAIR_ORDER_VIEW (NO_ACCESSIBLE_LOCATION).");
   if(repairOrderId){
     const location=await context.repository.findRepairOrderLocation(context.organizationId,repairOrderId);
     if(!location||!locations.includes(location.locationId)) throw new Error("Vehicle capability required: REPAIR_ORDER_VIEW (NO_ACCESSIBLE_LOCATION).");
   }
-  return context.repository.comebackWorkspace(context.organizationId,locations,repairOrderId);
+  const flags=context.enforceRollout?await context.foundationRepository.listFeatureFlags(context.organizationId):[];
+  const manageableLocations=locations.filter(locationId=>canReadComebackFields(user,grants,"REPAIR_ORDER_MANAGE",locationId,now)&&(!context.enforceRollout||evaluateVehicleOperationsFeature(flags,"SHOP_OPERATIONS",user.id,locationId).executable));
+  const identityLocations=locations.filter(locationId=>canReadComebackFields(user,grants,"VEHICLE_OPERATIONS_VIEW",locationId,now));
+  const billingLocations=locations.filter(locationId=>canReadComebackFields(user,grants,"SERVICE_BILLING_VIEW",locationId,now));
+  const model=await context.repository.comebackWorkspace(context.organizationId,locations,repairOrderId,search.trim().slice(0,100),identityLocations);
+  return {...model,repairOrders:model.repairOrders.map(order=>redactComebackIdentity(order,identityLocations)),comebacks:model.comebacks.map(record=>({...redactComebackCost(record,billingLocations),originalRepairOrder:redactComebackIdentity(record.originalRepairOrder,identityLocations)})),manageableLocations,billingLocations};
+}
+async function authorizeComeback(actor:AuthenticatedUser|null,locationId:string,context:ReturnType<typeof deps>,manage:boolean,financial=false){
+  const user=await authorize(actor,manage,locationId,context,manage);
+  const grants=await context.foundationRepository.listCapabilityGrants(user.id,context.organizationId),now=context.now();
+  if(!canReadComebackFields(user,grants,"REPAIR_ORDER_VIEW",locationId,now)||manage&&!canReadComebackFields(user,grants,"REPAIR_ORDER_MANAGE",locationId,now))throw new Error("Vehicle capability required: unrestricted repair-order access.");
+  if(financial&&!canReadComebackFields(user,grants,"SERVICE_BILLING_VIEW",locationId,now))throw new Error("Vehicle capability required: SERVICE_BILLING_VIEW for financial review.");
+  return user;
 }
 export async function createRepairComeback(actor:AuthenticatedUser|null,originalRepairJobId:string,value:unknown,input:Dependencies={}){
   const context=deps(input),data=normalizeComebackCreate(value);
   await assertRepairReadEntry(actor,context.organizationId,context.foundationRepository,context.now());
   const source=await context.repository.findComebackJob(context.organizationId,originalRepairJobId);
   if(!source)throw new Error("Original repair job was not found.");
-  const order=source.repairOrder,user=await authorize(actor,true,order.locationId,context),id=randomUUID();
+  const order=source.repairOrder,user=await authorizeComeback(actor,order.locationId,context,true,data.estimatedCostCents>0);
+  const id="comeback-"+createHash("sha256").update(JSON.stringify([context.organizationId,user.id,data.idempotencyKey])).digest("hex").slice(0,32);
   if(!order.releaseAuthorization||data.reportedAt<order.releaseAuthorization.authorizedAt||data.reportedAt.getTime()>context.now().getTime()+60_000)throw new Error("Reported time must be after release authorization and not in the future.");
   if(data.followUpRepairOrderId){
     const followUp=await context.repository.findRepairOrderLocation(context.organizationId,data.followUpRepairOrderId);
     if(!followUp)throw new Error("Follow-up repair order was not found.");
-    await authorize(actor,false,followUp.locationId,context,false);
+    await authorizeComeback(actor,followUp.locationId,context,false);
   }
   return context.repository.createComeback(command({actorUserId:user.id,commandType:"CREATE_REPAIR_COMEBACK",expectedVersion:0,idempotencyKey:data.idempotencyKey,locationId:order.locationId,organizationId:context.organizationId,payload:payload({...data,originalRepairJobId}),reason:data.reason,subjectId:id,subjectType:"COMEBACK_CASE"}),{...data,createdByUserId:user.id});
+}
+export async function attachRepairComebackOrder(actor:AuthenticatedUser|null,caseId:string,value:unknown,input:Dependencies={}){
+  const context=deps(input),data=normalizeComebackLink(value);
+  await assertRepairReadEntry(actor,context.organizationId,context.foundationRepository,context.now());
+  const source=await context.repository.findComebackOriginal(context.organizationId,caseId);
+  if(!source)throw new Error("Comeback case was not found.");
+  const locationId=source.originalRepairOrder.locationId,user=await authorizeComeback(actor,locationId,context,true);
+  const followUp=await context.repository.findRepairOrderLocation(context.organizationId,data.followUpRepairOrderId);
+  if(!followUp)throw new Error("Follow-up repair order was not found.");
+  await authorizeComeback(actor,followUp.locationId,context,false);
+  return context.repository.attachComebackOrder(command({actorUserId:user.id,commandType:"LINK_COMEBACK_FOLLOW_UP_ORDER",expectedVersion:data.expectedVersion,idempotencyKey:data.idempotencyKey,locationId,organizationId:context.organizationId,payload:payload(data),reason:data.reason,subjectId:caseId,subjectType:"COMEBACK_CASE"}),{...data,actorUserId:user.id});
 }
 export async function transitionRepairComeback(actor:AuthenticatedUser|null,caseId:string,value:unknown,input:Dependencies={}){
   const context=deps(input),data=normalizeComebackTransition(value);
   await assertRepairReadEntry(actor,context.organizationId,context.foundationRepository,context.now());
   const source=await context.repository.findComebackOriginal(context.organizationId,caseId);
   if(!source)throw new Error("Comeback case was not found.");
-  const locationId=source.originalRepairOrder.locationId,user=await authorize(actor,true,locationId,context),version=await context.repository.aggregateVersion(context.organizationId,"COMEBACK_CASE",caseId);
+  const locationId=source.originalRepairOrder.locationId,user=await authorizeComeback(actor,locationId,context,true,true),version=data.expectedVersion??await context.repository.aggregateVersion(context.organizationId,"COMEBACK_CASE",caseId);
   return context.repository.transitionComeback(command({actorUserId:user.id,commandType:"TRANSITION_REPAIR_COMEBACK",expectedVersion:version,idempotencyKey:data.idempotencyKey,locationId,organizationId:context.organizationId,payload:payload(data),reason:data.reason,subjectId:caseId,subjectType:"COMEBACK_CASE"}),{...data,actorUserId:user.id});
 }
 export async function recordTechnicianPresence(actor:AuthenticatedUser|null,value:unknown,input:Dependencies={}){const context=deps(input),data=normalizePresence(value),user=await authorize(actor,true,data.locationId,context),id=randomUUID();return context.repository.presence(command({actorUserId:user.id,commandType:"RECORD_TECHNICIAN_PRESENCE",expectedVersion:0,idempotencyKey:data.idempotencyKey,locationId:data.locationId,organizationId:context.organizationId,payload:payload(data),reason:data.reason,subjectId:id,subjectType:"TECHNICIAN_PRESENCE"}),{...data,recordedByUserId:user.id});}

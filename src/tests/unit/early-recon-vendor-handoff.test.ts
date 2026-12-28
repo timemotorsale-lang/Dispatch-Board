@@ -4,7 +4,7 @@ import { normalizeEnterpriseCommand } from "@/server/enterprise-command/domain";
 import { normalizeVendorWorkCreate } from "@/server/shop-completion/domain";
 import { createShopCompletionRepository } from "@/server/shop-completion/repository";
 
-const order = { id: "order-1", organizationId: "org-1", origin: "INVENTORY_RECON", stage: "INTAKE", locationId: "store-1", vehicleId: "vehicle-1", inventoryUnitId: "unit-1" };
+const order = { id: "order-1", organizationId: "org-1", origin: "INVENTORY_RECON", stage: "INTAKE", locationId: "store-1", vehicleId: "vehicle-1", inventoryUnitId: "unit-1", serviceVisit: { arrivedAt: new Date("2026-07-14T14:00:00Z") } };
 const vendorHandoff = normalizeVendorWorkCreate({
   earlyReconInventoryUnitId: "unit-1", allowParallelVendorWork: true,
   reason: "Record the actual outside vendor handoff.", scope: "Recalibrate the front camera.",

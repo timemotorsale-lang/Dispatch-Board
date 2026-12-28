@@ -202,6 +202,12 @@ The backup and restore procedures in
 [DOCKER_DEPLOYMENT.md](DOCKER_DEPLOYMENT.md) apply unchanged; include both
 Compose files, or use the `dc` helper, when running those commands.
 
+**TMS Shop & Recon migration compatibility:** for releases containing planned outside-
+vendor intake, follow the [production rollback compatibility gate](tms-recon/PRODUCTION-ROLLBACK-COMPATIBILITY.md)
+before selecting an older application image. A successful health endpoint or
+`recon_mode: OFF` alone does not make a pre-migration image safe against
+recorded planned visits.
+
 ## 8. Verification
 
 From another authorized Tailscale device:

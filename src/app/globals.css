@@ -33329,3 +33329,7 @@ html[data-app-theme="dark"] .app-content :where(
   .app-frame[data-workspace-nav]:has(.sic-reference-v2) .sic-footer { left: 0; }
   .app-sidebar > .workspace-navigation-desktop { display: none; }
 }
+
+/* Validated VIN with unavailable external decoding is actionable, not a failed intake. */
+.sic-notice.warning{border-color:#e4c77b;color:#78530a;background:#fff9e8;flex-wrap:wrap}
+.sic-notice.warning button{margin-left:auto;border:1px solid #d6b66e;border-radius:5px;background:#fff;color:#78530a;padding:5px 10px;font:inherit;cursor:pointer}

@@ -40,7 +40,7 @@ export function MobileToolsNavigation({ showHome = true, standalone = false, ret
   return <nav className={`${styles.toolbar} ${standalone ? styles.standalone : ""} ${tmsReconNavigation ? styles.reconEnabled : ""}`} aria-label="Mobile home and capture tools">
     {showHome ? <Link aria-label="Mobile home" className={styles.home} href={MOBILE_HOME_HREF} prefetch={false}><House aria-hidden="true" size={19} /><span>Home</span></Link> : null}
     {retailDmsNavigation && <Link aria-label="Retail DMS" aria-current={pathname === RETAIL_DMS_HREF ? "page" : undefined} className={styles.home} href={RETAIL_DMS_HREF} prefetch={false}><Store aria-hidden="true" size={19} /><span>Retail DMS</span></Link>}
-    {tmsReconNavigation && <Link aria-label="TMS Recon" aria-current={isTmsReconBoardPath(pathname) ? "page" : undefined} className={styles.home} href="/recon-board" prefetch={false}><Wrench aria-hidden="true" size={19} /><span>TMS Recon</span></Link>}
+    {tmsReconNavigation && <Link aria-label="TMS Shop & Recon" aria-current={isTmsReconBoardPath(pathname) ? "page" : undefined} className={styles.home} href="/recon-board" prefetch={false}><Wrench aria-hidden="true" size={19} /><span>TMS Shop & Recon</span></Link>}
     <details className={styles.launcher} ref={detailsRef}>
       <summary aria-label="Scan and capture"><Camera aria-hidden="true" size={19} /><span>Capture</span><ChevronDown aria-hidden="true" size={16} /></summary>
       <div className={styles.panel}>

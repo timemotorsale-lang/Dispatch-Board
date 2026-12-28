@@ -13,3 +13,7 @@ export function intakeDraftMatchesConcern(
   // matches the incoming request exactly; otherwise retain the fresh intake.
   return draft.form?.concernSummary === incoming;
 }
+
+export function serviceIntakeDraftStorageKey(userId?: string, ...context: (string | undefined)[]) {
+  return userId ? "service-intake-draft-v2:" + JSON.stringify([userId, ...context.map(value => value ?? "")]) : null;
+}

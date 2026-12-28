@@ -18,16 +18,16 @@ export class ReconTransitionError extends Error {
 }
 
 function safeReturnTo(value: unknown) {
-  if (typeof value !== "string" || value.length > 2000 || !/^\/recon-board(?:\?|$)/.test(value)) return "/recon-board";
+  if (typeof value !== "string" || value.length > 2000 || !/^\/recon-board(?:\/search)?(?:\?|$)/.test(value)) return "/recon-board";
   const url = new URL(value, "https://dispatch.invalid");
-  if (url.pathname !== "/recon-board" || url.hash) return "/recon-board";
+  if (!["/recon-board","/recon-board/search"].includes(url.pathname) || url.hash) return "/recon-board";
   const raw = Object.fromEntries(url.searchParams);
   const query = normalizeReconBoardQuery(raw);
   const params = new URLSearchParams();
   for (const [key, entry] of Object.entries(query)) if (entry !== undefined) params.set(key, entry === true ? "1" : String(entry));
   if (/^[1-9][0-9]{0,5}$/.test(raw.page ?? "")) params.set("page", raw.page);
   if (raw.view === "list") params.set("view","list");
-  return `/recon-board${params.size ? `?${params}` : ""}`;
+  return `${url.pathname}${params.size ? `?${params}` : ""}`;
 }
 
 export function normalizeReconTransition(value: unknown) {

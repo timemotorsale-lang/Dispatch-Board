@@ -152,7 +152,7 @@ export function createInventoryUnitRepository(database: PrismaClient = prisma) {
     },
     async getCreateOptions(organizationId: string) {
       const [vehicles, locations, users] = await Promise.all([
-        database.vehicle.findMany({ where: { organizationId, status: "ACTIVE", mergedIntoVehicleId: null, inventoryUnits: { none: { closedAt: null } } }, orderBy: { vehicleNumber: "asc" }, select: { id: true, vehicleNumber: true, vin: true, stockNumber: true, year: true, make: true, model: true } }),
+        database.vehicle.findMany({ where: { organizationId, status: "ACTIVE", mergedIntoVehicleId: null, inventoryUnits: { none: { closedAt: null } } }, orderBy: { vehicleNumber: "asc" }, select: { id: true, vehicleNumber: true, vin: true, stockNumber: true, year: true, make: true, model: true, color: true } }),
         database.location.findMany({ where: { organizationId }, orderBy: { name: "asc" }, select: { id: true, code: true, name: true } }),
         database.user.findMany({ where: { isActive: true }, orderBy: { name: "asc" }, select: { id: true, name: true, email: true } })
       ]);

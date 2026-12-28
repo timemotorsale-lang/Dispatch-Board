@@ -269,7 +269,7 @@ function baseVendorSelect(whereSql: Prisma.Sql) {
       updater."name" AS "updatedByUserName",
       updater."email" AS "updatedByUserEmail",
       (SELECT COUNT(*) FROM "VendorNote" note WHERE note."vendorId" = v."id") AS "noteCount",
-      (SELECT COUNT(*) FROM "VendorRecordLink" link WHERE link."vendorId" = v."id") AS "linkedRecordCount"
+      (SELECT COUNT(*) FROM "VendorRecordLink" link WHERE link."vendorId" = v."id" AND NOT starts_with(link."relationshipType", 'RECON_WORK_')) AS "linkedRecordCount"
     FROM "Vendor" v
     LEFT JOIN "User" owner ON owner."id" = v."ownerUserId"
     LEFT JOIN "User" creator ON creator."id" = v."createdByUserId"
@@ -343,7 +343,7 @@ async function getVendorProfile(organizationId: string, vendorIdInput: string) {
     prisma.$queryRaw<VendorRecordLinkRow[]>(Prisma.sql`
       SELECT "id", "recordType", "recordId", "labelSnapshot", "relationshipType", "createdAt"
       FROM "VendorRecordLink"
-      WHERE "organizationId" = ${organizationId} AND "vendorId" = ${vendorIdInput}
+      WHERE "organizationId" = ${organizationId} AND "vendorId" = ${vendorIdInput} AND NOT starts_with("relationshipType", 'RECON_WORK_')
       ORDER BY "createdAt" DESC
       LIMIT 25
     `),
@@ -382,7 +382,7 @@ async function getVendorProfile(organizationId: string, vendorIdInput: string) {
         job."createdAt"
       FROM "VendorWorkJob" job
       LEFT JOIN "VendorInvoiceBatch" batch ON batch."id" = job."batchId"
-      WHERE job."organizationId" = ${organizationId} AND job."vendorId" = ${vendorIdInput}
+      WHERE job."organizationId" = ${organizationId} AND job."vendorId" = ${vendorIdInput} AND job."jobNumber" NOT LIKE 'RECON-VENDOR-%'
       ORDER BY job."serviceDate" DESC, job."createdAt" DESC
       LIMIT 75
     `),
@@ -757,6 +757,7 @@ export function createVendorRepository() {
       job: NormalizedVendorWorkJobInput;
     }) {
       const id = vendorId();
+      if(input.jobNumber.startsWith("RECON-VENDOR-"))throw new Error("Recon work ticket numbers are reserved for the governed vendor invoice workflow.");
       const status = input.openBatchId ? "BATCHED" : "READY_FOR_BATCH";
       await prisma.$executeRaw(Prisma.sql`
         INSERT INTO "VendorWorkJob" (
@@ -810,7 +811,7 @@ export function createVendorRepository() {
           "updatedAt" = CURRENT_TIMESTAMP
         WHERE "organizationId" = ${input.organizationId}
           AND "vendorId" = ${input.vendorId}
-          AND "id" = ${input.jobId}
+          AND "id" = ${input.jobId} AND "jobNumber" NOT LIKE 'RECON-VENDOR-%'
       `);
       const rows = await prisma.$queryRaw<VendorWorkJobRecord[]>(Prisma.sql`
         SELECT
@@ -830,7 +831,7 @@ export function createVendorRepository() {
         LEFT JOIN "VendorInvoiceBatch" batch ON batch."id" = job."batchId"
         WHERE job."organizationId" = ${input.organizationId}
           AND job."vendorId" = ${input.vendorId}
-          AND job."id" = ${input.jobId}
+          AND job."id" = ${input.jobId} AND job."jobNumber" NOT LIKE 'RECON-VENDOR-%'
         LIMIT 1
       `);
       return rows[0] ?? null;

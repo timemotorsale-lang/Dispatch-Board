@@ -1,3 +1,4 @@
+import { expandReconCard } from "./helpers/expand-recon-card";
 import { randomUUID } from "node:crypto";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { prisma } from "@/server/db/client";
@@ -121,7 +122,7 @@ async function seedScope(managerId: string, mechanicId: string, withFiller = tru
 }
 
 function boardPath(params: Record<string, string>) {
-  return `/recon-board?${new URLSearchParams(params)}`;
+  return `/recon-board?${new URLSearchParams({view:"board",...params})}`;
 }
 function cardFor(page: Page, id: string) { return page.getByTestId(`recon-card-${id}`); }
 // Native mouse drag with both ends positioned before pressing the button. A tall
@@ -174,7 +175,107 @@ test("M2 full-scope search, role-safe filters and Classic round trip", async ({ 
   await expect(cardFor(page, fixture.target.id)).toBeVisible();
   await expect(cardFor(page, fixture.otherOwner.id)).toBeVisible();
   await expect(cardFor(page, fixture.restricted.id)).toBeVisible();
+  await expect(page).toHaveURL(/\/recon-board\/search\?/);
+  await expect(page.getByRole("region",{name:"Repair order search results"})).toBeVisible();
   await expect(page.getByTestId("recon-total-count")).toHaveText("3");
+  // Customer Shop is a server-enforced scope, not a user-selected inventory filter.
+  await page.goto("/recon-board/customer-shop?" + new URLSearchParams({q:fixture.vehicle.stockNumber!,vehicleType:"INVENTORY_RECON",view:"list"}));
+  await expect(page.getByTestId("recon-total-count")).toHaveText("3");
+  await expect(cardFor(page,fixture.target.id)).toBeVisible();
+  await expect(page.getByRole("link",{name:"New customer intake"})).toHaveAttribute("href",/intakeSource=WALK_IN/);
+  await expect(page.getByRole("link",{name:"Clear",exact:true})).toHaveAttribute("href",/^\/recon-board\/customer-shop\?/);
+  await page.goto("/recon-board/search?" + new URLSearchParams({q:fixture.vehicle.stockNumber!,view:"list"}));
+  const resultCard=cardFor(page,fixture.target.id);
+  await expect(resultCard).toContainText(fixture.vin.slice(-6));
+  // Personal presentation preference persists after reload, never hides identity/action.
+  const beforeMenu=await resultCard.boundingBox();
+  await page.getByRole("button",{name:"Columns",exact:true}).click();
+  expect(await resultCard.boundingBox()).toEqual(beforeMenu);
+  await page.getByRole("checkbox",{name:"Owner",exact:true}).uncheck();
+  await expect(resultCard.locator('[data-list-column="owner"]')).toHaveCount(0);
+  await expect(resultCard).toContainText(fixture.vin.slice(-6));
+  await page.reload();
+  await expect(resultCard.locator('[data-list-column="owner"]')).toHaveCount(0);
+  await page.getByRole("button",{name:"Columns",exact:true}).click();
+  await expect(page.getByRole("checkbox",{name:"Owner",exact:true})).not.toBeChecked();
+  await page.getByRole("button",{name:"Reset columns",exact:true}).click();
+  await expect(resultCard.locator('[data-list-column="owner"]')).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("checkbox",{name:"Owner",exact:true})).not.toBeVisible();
+
+  await resultCard.getByRole("link",{name:"Open RO",exact:true}).click();
+  await expect(page).toHaveURL(url=>url.pathname==="/vehicles/repair-workbench"&&url.searchParams.get("repairOrderId")===fixture.target.id,{timeout:60000});
+  await page.getByRole("link",{name:/Back to TMS Shop & Recon/}).first().click();
+  // The cold CI dev server can compile workbench background routes during this return.
+  await expect(page).toHaveURL(url=>url.pathname==="/recon-board/search"&&url.searchParams.get("q")===fixture.vehicle.stockNumber,{timeout:60000});
+  await expect(resultCard).toBeVisible();
+  await page.goto(boardPath({q:fixture.vehicle.stockNumber!,mine:"1",view:"list"}));
+  await expect(page.getByRole("region",{name:"Repair order list"})).toBeVisible();
+  await expect(page.getByRole("region",{name:"My Work priority queue"})).toHaveCount(0);
+  await page.goto(boardPath({q:fixture.vehicle.stockNumber!,view:"list",vehicleType:"CUSTOMER_REPAIR"}));
+  await expect(page.getByRole("region",{name:"Repair order list"})).toBeVisible();
+  // A filtered dashboard count must open the exact same population on its own page.
+  const filteredBoard=boardPath({q:fixture.vehicle.stockNumber!,view:"list",vehicleType:"CUSTOMER_REPAIR"});
+  for(const label of ["Open","Needs Attention","Blocked","Overdue","Awaiting approval","Ready to assign","Ready for QC","Completed"]) {
+    await page.goto(filteredBoard);
+    const metric=page.locator(`[data-metric="${label}"]`);
+    const count=await metric.locator("strong").innerText();
+    await metric.click();
+    await expect(page.getByRole("region",{name:"Repair order work queue"})).toBeVisible();
+    await expect(page.getByTestId("recon-total-count")).toHaveText(count);
+    await expect(page).toHaveURL(url=>url.pathname==="/recon-board/search"&&url.searchParams.get("q")===fixture.vehicle.stockNumber);
+    if(Number(count)===0) await expect(page.getByText("No repair orders match this view.")).toBeVisible();
+    await page.getByRole("link",{name:"Back to TMS Shop & Recon",exact:true}).click();
+    await expect(page).toHaveURL(url=>url.pathname==="/recon-board"&&url.searchParams.get("view")==="list");
+  }
+  await page.locator('[data-metric="Open"]').click();
+  await expect(page.getByRole("region",{name:"Repair order work queue"})).toBeVisible();
+  await expect(resultCard).toBeVisible();
+  await resultCard.getByRole("link",{name:"Open RO",exact:true}).click();
+  await expect(page).toHaveURL(url=>url.pathname==="/vehicles/repair-workbench"&&url.searchParams.get("repairOrderId")===fixture.target.id,{timeout:60000});
+  await page.getByRole("link",{name:/Back to TMS Shop & Recon/}).first().click();
+  await expect(page).toHaveURL(url=>url.pathname==="/recon-board/search"&&url.searchParams.get("queue")==="open",{timeout:60000});
+  await expect(resultCard).toBeVisible();
+  await page.getByRole("link",{name:"Back to TMS Shop & Recon",exact:true}).click();
+  await expect(page.getByRole("region",{name:"Repair order list"})).toBeVisible();
+  const tone=await resultCard.getAttribute("data-tone");
+  expect(tone).toBeTruthy();
+  await page.locator(`a[data-tone="${tone}"]`).click();
+  await expect(page).toHaveURL(url=>url.searchParams.get("queue")===`tone:${tone}`);
+  await expect(resultCard).toBeVisible();
+  await page.getByRole("link",{name:"Back to TMS Shop & Recon",exact:true}).click();
+  await expect(page.getByRole("region",{name:"Repair order list"})).toBeVisible();
+  const exceptionNav=page.getByRole("navigation",{name:"Exception groups"});
+  for(const name of [/^Approval pending /,/^QC review /]) {
+    await page.locator('[data-metric="Needs Attention"]').click();
+    const link=exceptionNav.getByRole("link",{name});
+    const count=(await link.innerText()).match(/\((\d+)\)/)![1];
+    await link.click();
+    await expect(page.getByRole("region",{name:"Repair order work queue"})).toBeVisible();
+    await expect(page.getByTestId("recon-total-count")).toHaveText(count);
+    await page.goto(filteredBoard);
+  }
+  const stage=page.getByRole("link",{name:/^Check-in work queue/});
+  const stageCount=(await stage.innerText()).match(/\d+$/)![0];
+  await stage.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("recon-total-count")).toHaveText(stageCount);
+  await expect(page.getByRole("region",{name:"Repair order work queue"})).toBeVisible();
+  await page.getByRole("link",{name:"Back to TMS Shop & Recon",exact:true}).click();
+  await expect(page.getByRole("region",{name:"Repair order list"})).toBeVisible();
+  await page.setViewportSize({width:390,height:844});
+  await expect(page.getByRole("link",{name:/^Repair work queue/})).toBeVisible();
+  await page.setViewportSize({width:1440,height:900});
+  await expect(resultCard.getByRole("button",{name:/^Expand /})).toHaveAttribute("aria-expanded","false");
+  await expect(resultCard.getByRole("link",{name:"Open in Classic"})).toHaveCount(0);
+  await expandReconCard(resultCard);
+  await expect(resultCard.getByRole("link",{name:"Open in Classic"})).toBeVisible();
+  await resultCard.getByRole("button",{name:/^Collapse /}).click();
+  await expect(resultCard.getByRole("link",{name:"Open in Classic"})).toHaveCount(0);
+  await page.setViewportSize({width:390,height:844});
+  await expect(resultCard.getByRole("link",{name:"Open RO",exact:true})).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2)).toBe(true);
+  await page.setViewportSize({width:1440,height:900});
   for (const query of [fixture.vin, fixture.vin.slice(-7), "2019 Honda Pilot", fixture.customer.displayName]) {
     await page.goto(boardPath({ q: query, lane: "CUSTOMER_REPAIR" }));
     await expect(cardFor(page, fixture.target.id)).toBeVisible();
@@ -190,6 +291,7 @@ test("M2 full-scope search, role-safe filters and Classic round trip", async ({ 
   await expect(cardFor(page, fixture.otherOwner.id)).toBeVisible();
   await expect(cardFor(page, fixture.target.id)).toHaveCount(0);
   await expect(page.getByTestId("recon-total-count")).toHaveText("1");
+  await expandReconCard(cardFor(page, fixture.otherOwner.id));
   const classicLink = cardFor(page, fixture.otherOwner.id).getByRole("link", { name: "Open in Classic", exact: true });
   const classicUrl = new URL((await classicLink.getAttribute("href"))!, page.url());
   const returned = new URL(classicUrl.searchParams.get("returnTo")!, page.url());
@@ -210,7 +312,7 @@ test("M2 full-scope search, role-safe filters and Classic round trip", async ({ 
   await intakeMenu.click();
   await classicLink.click();
   await expect(page).toHaveURL(url => url.pathname === "/vehicles/repair-workbench" && url.searchParams.get("repairOrderId") === fixture.otherOwner.id, { timeout: 30000 });
-  await page.getByRole("link", { name: /Back to TMS Recon/ }).first().click();
+  await page.getByRole("link", { name: /Back to TMS Shop & Recon/ }).first().click();
   await expect(cardFor(page, fixture.otherOwner.id)).toBeVisible({timeout:30000});
   await expect(cardFor(page, fixture.target.id)).toHaveCount(0);
 
@@ -239,7 +341,7 @@ test("M2 drag, keyboard alternative, persistence and four appearance/viewport ch
     await expect(mobile.getByRole("dialog", { name: "Operating rhythm reminder" })).toBeHidden();
     await mobile.screenshot({ path: testInfo.outputPath("m2-desktop-my-work.png") });
 
-    await mobile.getByRole("link", {name:"All work",exact:true}).click();
+    await mobile.getByRole("link", {name:"All vehicles",exact:true}).click();
     const active = cardFor(mobile, fixture.target.id);
     await expect(mobile).toHaveURL(url=>!url.searchParams.has("mine"),{timeout:30000});
     await expect(mobile.getByRole("region",{name:"My Work priority queue"})).toHaveCount(0,{timeout:30000});
@@ -247,12 +349,14 @@ test("M2 drag, keyboard alternative, persistence and four appearance/viewport ch
     await expect(active).toHaveAttribute("draggable","true",{timeout:30000});
     const initial = await prisma.shopReconLifecycle.findUniqueOrThrow({ where: { id: fixture.lifecycle.id } });
     expect(initial.stage).toBe("DIAGNOSIS");
+    await expandReconCard(active);
     await expect(active).toContainText("Diagnosis");
-    const forbiddenDrop = mobile.locator('[aria-label^="Customer Repair"][aria-label$="Done"]');
+    const forbiddenDrop = mobile.locator('[aria-label^="Customer Vehicles"][aria-label$="Done"]');
     await dragCardToCell(mobile, active, forbiddenDrop, "unavailable");
     const refusal = mobile.getByTestId("recon-board").getByRole("alert");
     await expect(refusal).toContainText("Move refused");
     await expect(refusal.getByRole("link", { name: "Open resolution" })).toBeVisible();
+    await expandReconCard(active);
     await expect(active).toContainText("Diagnosis");
     const endpoint = `/api/recon-board/${fixture.target.id}/transition`;
     const refused = await mobile.request.post(endpoint, { data: {
@@ -284,6 +388,7 @@ test("M2 drag, keyboard alternative, persistence and four appearance/viewport ch
     await mobile.setViewportSize({ width: 390, height: 844 });
     await active.scrollIntoViewIfNeeded();
     await mobile.screenshot({ path: testInfo.outputPath("m2-mobile-my-work.png") });
+    await expandReconCard(active);
     const advance = active.getByRole("button", { name: "Advance current step", exact: true });
     await advance.focus();
     await advance.press("Enter");
@@ -327,12 +432,13 @@ test("M2 drag, keyboard alternative, persistence and four appearance/viewport ch
     await expectTint(13);
     await active.scrollIntoViewIfNeeded();
     await mobile.screenshot({ path: testInfo.outputPath("m2-desktop-light.png") });
-    const destination = mobile.locator('[aria-label^="Customer Repair"][aria-label$="Approval"]');
+    const destination = mobile.locator('[aria-label^="Customer Vehicles"][aria-label$="Approval"]');
     await expect(active).toHaveAttribute("draggable", "true");
     await mobile.evaluate(() => { const observer = new MutationObserver(() => { if (document.querySelector('[data-drop-target="eligible"]')) document.documentElement.dataset.reconHighlightObserved = "true"; }); observer.observe(document.body,{subtree:true,attributes:true,attributeFilter:["data-drop-target"]}); });
     await dragCardToCell(mobile, active, destination, "eligible");
     await expect(mobile.locator("html")).toHaveAttribute("data-recon-highlight-observed","true");
     await expect(mobile.getByRole("form", { name: "Confirm repair stage transition" })).toBeVisible();
+    await expandReconCard(active);
     await expect(active).toContainText("Diagnosis");
     expect(await prisma.shopReconLifecycle.findUniqueOrThrow({ where: { id: fixture.lifecycle.id } })).toEqual(initial);
     await mobile.getByLabel("Transition reason").fill("Synthetic M2 verified diagnosis completion");
@@ -344,10 +450,12 @@ test("M2 drag, keyboard alternative, persistence and four appearance/viewport ch
     expect(response.ok(), await response.text()).toBe(true);
     const body = response.request().postDataJSON();
     expect(new URL(response.url()).pathname).toBe(endpoint);
+    await expandReconCard(active);
     await expect(active).toContainText("Findings & Repair Plan");
     await expect(destination.getByTestId(`recon-card-${fixture.target.id}`)).toBeVisible();
     await mobile.reload();
     await expect(destination.getByTestId(`recon-card-${fixture.target.id}`)).toBeVisible();
+    await expandReconCard(active);
     await expect(active).toContainText("Findings & Repair Plan");
     await active.scrollIntoViewIfNeeded();
     await mobile.screenshot({ path: testInfo.outputPath("m2-mobile-transition-completed.png") });
@@ -409,19 +517,20 @@ test("M2 saved filters, user isolation, return position and priority queue", asy
   await expect(page).toHaveURL(url=>url.searchParams.get("lane")==="CUSTOMER_REPAIR"&&url.searchParams.get("owner")===manager.id&&!url.searchParams.has("q"));
   await page.goto(boardPath({q:fixture.vehicle.stockNumber!,lane:"CUSTOMER_REPAIR",owner:manager.id}));
   await expect(card).toBeVisible();
-  const fullLane=page.getByRole("button",{name:/Full Recon/});
+  const fullLane=page.getByRole("button",{name:/Inventory Vehicles/});
   if(await fullLane.getAttribute("aria-expanded")==="true") await fullLane.click();
   await expect(fullLane).toHaveAttribute("aria-expanded","false");
   await fullLane.click();
   await expect(fullLane).toHaveAttribute("aria-expanded","true");
+  await expandReconCard(card);
   const classic=card.getByRole("link",{name:"Open in Classic",exact:true});
   await classic.click();
   await expect(page).toHaveURL(url=>url.pathname==="/vehicles/repair-workbench"&&url.searchParams.get("repairOrderId")===fixture.otherOwner.id,{timeout:30000});
   const stored=await page.evaluate(()=>Object.entries(sessionStorage).find(([k])=>k.startsWith("tms-recon:v1:")&&k.endsWith(":position"))?.[1]);
   expect(stored).toBeTruthy();
   const position=JSON.parse(stored!);
-  expect(position.collapsed.FULL).toBe(false);
-  await page.getByRole("link",{name:/Back to TMS Recon/}).first().click();
+  expect(position.collapsed.INVENTORY_RECON).toBe(false);
+  await page.getByRole("link",{name:/Back to TMS Shop & Recon/}).first().click();
   await expect(card).toBeVisible({timeout:30000});
   await expect(fullLane).toHaveAttribute("aria-expanded","true");
   await expect.poll(()=>page.evaluate(()=>Object.entries(sessionStorage).some(([k])=>k.startsWith("tms-recon:v1:")&&k.endsWith(":position")))).toBe(false);

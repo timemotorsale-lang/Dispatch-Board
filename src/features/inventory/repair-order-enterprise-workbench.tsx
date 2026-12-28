@@ -89,7 +89,7 @@ type RepairOrderWorkbenchOrder = {
   location: { id: string; name: string };
   serviceVisit: {
     appointmentId: string | null;
-    arrivedAt: string;
+    arrivedAt: string | null;
     concernSummary: string;
     consentStatus: string;
     createdByUser?: { id: string; name: string } | null;
@@ -141,7 +141,7 @@ type RepairOrderWorkbenchOrder = {
     nextAction: string;
     nextFollowUpAt: string | Date | null;
     scope: string;
-    sentAt: string | Date;
+    sentAt: string | Date | null;
     sentFrom: string;
     status: string;
     supplementalAmountCents: number | null;

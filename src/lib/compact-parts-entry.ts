@@ -31,7 +31,7 @@ export function compactReceiptRemaining(model: CompactPartsEntryModel, receiptId
   const source = `${receiptId}:${lineIndex}`;
   const scoped = `RO:${po.repairOrderId}|RECEIPT:${source}|`;
   const matches = (value: string) => value === source || value.startsWith(`${source}:`) || value.startsWith(scoped);
-  const used = (model.custodyEvents ?? []).filter(item => matches(item.sourceId) && ["INSTALL", "ISSUE"].includes(item.type)).reduce((sum, item) => sum + item.quantity, 0);
+  const used = (model.custodyEvents ?? []).filter(item => matches(item.sourceId) && ["INSTALL", "ISSUE", "VENDOR_SHIP"].includes(item.type)).reduce((sum, item) => sum + item.quantity, 0);
   const returns = (model.recoveries ?? []).filter(item => matches(item.sourceReference)).reduce((sum, item) => sum + item.quantity, 0);
   return Math.max(0, line.quantity - (line.damagedQuantity ?? 0) - used - returns);
 }

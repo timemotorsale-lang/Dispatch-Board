@@ -16,6 +16,14 @@ const options = {
 };
 
 describe("enterprise service intake workspace", () => {
+  it("retains appointment details without treating the schedule as actual arrival", () => {
+    const html = renderToStaticMarkup(<ServiceIntakeWorkspace initialAppointmentId="appointment-1" initialAppointmentNumber="APT-001" initialCustomerId="customer-1" initialVehicleId="vehicle-1" initialLocationId="location-1" initialConcernSummary="Brake inspection appointment" initialTimestamp="2026-10-29T12:00:00.000Z" options={options} />);
+    expect(html).toContain("Appointment APT-001");
+    expect(html).toContain("Jordan Customer");
+    expect(html).toContain("Brake inspection appointment");
+    expect(html).toContain("Confirm the vehicle has actually arrived");
+  });
+
   it("prefills a verified CRM repair customer, vehicle and concern without duplicate entry", () => {
     const html = renderToStaticMarkup(<ServiceIntakeWorkspace initialCustomerId="customer-1" initialVehicleId="vehicle-1" initialConcernSummary="CRM repair: inspect brake vibration." initialTimestamp="2026-10-29T12:00:00.000Z" options={options} />);
     expect(html).toContain("Jordan Customer");
@@ -51,10 +59,10 @@ describe("enterprise service intake workspace", () => {
   it("links inventory establishment and acquisition review to the existing canonical vehicle", () => {
     const html = renderToStaticMarkup(<ServiceIntakeWorkspace initialTimestamp="2026-08-02T07:00:00.000Z" initialVehicleId="vehicle-1" initialVehicleRelationship="DEALERSHIP_INVENTORY" options={options} />);
     expect(html).toContain('href="/vehicles/acquisition-appraisal?vehicleId=vehicle-1&amp;returnTo=%2Fvehicles%2Frepair-orders%3FintakeSource%3DINVENTORY_RECON%26vehicleId%3Dvehicle-1"');
-    expect(html).toContain('href="/vehicles/inventory/units?vehicleId=vehicle-1&amp;returnTo=%2Fvehicles%2Frepair-orders%3FintakeSource%3DINVENTORY_RECON%26vehicleId%3Dvehicle-1"');
-    expect(html).toContain("open its canonical inventory cycle and confirm acquisition");
-    expect(html).toContain("Use this existing vehicle; do not add a duplicate.");
-    expect(html).toContain("An existing inventory unit for this vehicle is required.");
+    expect(html).toContain('href="/vehicles/vehicle-1/intake?returnTo=%2Fvehicles%2Frepair-orders%3FintakeSource%3DINVENTORY_RECON%26vehicleId%3Dvehicle-1"');
+    expect(html).toContain("Confirm acquisition for this selected vehicle");
+    expect(html).toContain("without selecting the vehicle again");
+    expect(html).toContain("Establish inventory before creating recon work");
   });
 
   it("does not accept another vehicle's inventory unit for recon readiness", () => {
@@ -220,21 +228,21 @@ describe("enterprise service intake workspace", () => {
   });
 
   it("shows open RO history without auto-matching a stale incoming concern", () => {
-    const matchingOptions = { ...options, repairOrders: [{ closedAt: null, customer: { displayName: "Jordan Customer" }, id: "ro-existing", openedAt: "2026-08-01T10:00:00.000Z", operatingState: "ACTIVE", repairOrderNumber: "RO-EXISTING", serviceVisit: { concernSummary: "Check engine light is on" }, stage: "INTAKE", vehicle: options.vehicles[0] }] };
+    const matchingOptions = { ...options, repairOrders: [{ closedAt: null, customer: { displayName: "Jordan Customer" }, id: "ro-existing", openedAt: "2026-08-01T10:00:00.000Z", operatingState: "ACTIVE", repairOrderNumber: "RO-EXISTING", serviceVisit: { concernSummary: "Check engine light is on" }, stage: "INTAKE", vehicle: options.vehicles[0], version: 1 }] };
     const html = renderToStaticMarkup(<ServiceIntakeWorkspace initialConcernSummary="Customer reports a check engine warning lamp." initialTimestamp="2026-08-02T07:00:00.000Z" initialVehicleId="vehicle-1" options={matchingOptions} />);
 
     expect(html).toContain("VIN / canonical vehicle match");
     expect(html).not.toContain("Customer reports a check engine warning lamp.");
     expect(html).not.toContain("Same open concern detected");
     expect(html).toContain("RO-EXISTING");
-    expect(html).toContain("Continue existing repair order");
+    expect(html).toContain("Review / add concern to existing RO");
     expect(html).toContain("This intake keeps one open repair order per vehicle.");
     expect(html).not.toContain("Duplicate RO blocked");
     expect(html).toContain("Repair-order decision");
   });
 
   it("keeps the footer on the first missing requirement before stale repair work can be matched", () => {
-    const matchingOptions = { ...options, repairOrders: [{ closedAt: null, customer: { displayName: "Jordan Customer" }, id: "ro-existing", openedAt: "2026-08-01T10:00:00.000Z", operatingState: "ACTIVE", repairOrderNumber: "RO-EXISTING", serviceVisit: { concernSummary: "Check engine light is on" }, stage: "INTAKE", vehicle: options.vehicles[0] }] };
+    const matchingOptions = { ...options, repairOrders: [{ closedAt: null, customer: { displayName: "Jordan Customer" }, id: "ro-existing", openedAt: "2026-08-01T10:00:00.000Z", operatingState: "ACTIVE", repairOrderNumber: "RO-EXISTING", serviceVisit: { concernSummary: "Check engine light is on" }, stage: "INTAKE", vehicle: options.vehicles[0], version: 1 }] };
     const html = renderToStaticMarkup(<ServiceIntakeWorkspace initialConcernSummary="Customer reports a check engine warning lamp." initialTimestamp="2026-08-02T07:00:00.000Z" initialVehicleId="vehicle-1" options={matchingOptions} />);
 
     expect(html).not.toContain("Customer reports a check engine warning lamp.");
@@ -243,11 +251,11 @@ describe("enterprise service intake workspace", () => {
   });
 
   it("directs a different concern to the existing order without offering a duplicate", () => {
-    const matchingOptions = { ...options, repairOrders: [{ closedAt: null, customer: { displayName: "Jordan Customer" }, id: "ro-existing", openedAt: "2026-08-01T10:00:00.000Z", operatingState: "ACTIVE", repairOrderNumber: "RO-EXISTING", serviceVisit: { concernSummary: "Check engine light is on" }, stage: "INTAKE", vehicle: options.vehicles[0] }] };
+    const matchingOptions = { ...options, repairOrders: [{ closedAt: null, customer: { displayName: "Jordan Customer" }, id: "ro-existing", openedAt: "2026-08-01T10:00:00.000Z", operatingState: "ACTIVE", repairOrderNumber: "RO-EXISTING", serviceVisit: { concernSummary: "Check engine light is on" }, stage: "INTAKE", vehicle: options.vehicles[0], version: 1 }] };
     const html = renderToStaticMarkup(<ServiceIntakeWorkspace initialConcernSummary="Customer reports vibration above highway speed." initialTimestamp="2026-08-02T07:00:00.000Z" initialVehicleId="vehicle-1" options={matchingOptions} />);
 
     expect(html).toContain("This intake keeps one open repair order per vehicle.");
-    expect(html).toContain("Continue existing repair order");
+    expect(html).toContain("Review / add concern to existing RO");
     expect(html).not.toContain("Create separate RO for this concern");
     expect(html).toContain("Repair-order decision");
   });
@@ -263,7 +271,7 @@ describe("enterprise service intake workspace", () => {
     expect(created).toContain("/vehicles/repair-workbench?repairOrderId=ro-123&amp;step=authorization");
     expect(created).not.toContain("Build estimate in Labor Guide");
 
-    expect(reused).toContain("The new concern and custody details are still in intake");
+    expect(reused).toContain("Existing order retained. No new concern, authorization or custody was recorded");
     expect(reused).toContain("Return to intake details");
     expect(reused).toContain('href="/vehicles/repair-workbench?repairOrderId=ro-123"');
     expect(reused).not.toContain("Build estimate in Labor Guide");

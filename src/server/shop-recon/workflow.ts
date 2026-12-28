@@ -130,7 +130,7 @@ type OrderEvidence = {
   operatingState: string;
   stateReason: string | null;
   stageStartedAt?: Date | string;
-  serviceVisit: { arrivedAt?: Date | string; keysReceivedCount?: number };
+  serviceVisit: { arrivedAt?: Date | string | null; keysReceivedCount?: number };
   inspectionVersions?: unknown[];
   diagnosisVersions?: unknown[];
   estimateVersions: Array<{ status: string; authorizations: Array<{ disposition: string }> }>;

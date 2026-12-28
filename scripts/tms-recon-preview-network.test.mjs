@@ -33,3 +33,12 @@ test("preview permits only read-only NHTSA lookups and confines redirects", asyn
   ]) await assert.rejects(fetch(url, init), /External network unavailable/);
   assert.equal(calls.length, 4);
 });
+
+test("offline preview rejects NHTSA before the transport is called but retains loopback", async () => {
+  const calls = [];
+  const fetch = createReviewFetch(async (...args) => { calls.push(args); return { ok: true }; }, { allowNhtsa: false });
+  await assert.rejects(fetch("https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValues/1HGCM82633A004352?format=json"), /Live NHTSA is disabled/);
+  await assert.rejects(fetch("https://api.nhtsa.gov/recalls/recallsByVehicle?make=HONDA&model=ACCORD&modelYear=2003"), /Live NHTSA is disabled/);
+  await fetch("http://localhost:3000/api/health");
+  assert.equal(calls.length, 1);
+});

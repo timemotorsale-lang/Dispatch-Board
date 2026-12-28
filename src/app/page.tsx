@@ -150,7 +150,7 @@ export default async function HomePage({ searchParams }: { searchParams?: Promis
   const manager = user ? isManager(user) : false;
   const displayName = user?.name?.split(" ")[0] ?? "Team";
   const reconNavigation = await canReadTmsReconBoard(user).catch(() => false);
-  const reconCard: MobileCard = { accent: "blue", description: "Repair and reconditioning board.", href: "/recon-board", icon: Wrench, label: "TMS Recon" };
+  const reconCard: MobileCard = { accent: "blue", description: "Repair and reconditioning board.", href: "/recon-board", icon: Wrench, label: "TMS Shop & Recon" };
   const visibleSections = sections
     .map((section) => ({
       ...section,
@@ -211,7 +211,7 @@ export default async function HomePage({ searchParams }: { searchParams?: Promis
         </header>
 
         <nav aria-label="Primary workspace links" className={styles.desktopGrid}>
-          {[...(reconNavigation ? [{ description: reconCard.description, href: reconCard.href, label: "Open TMS Recon", title: reconCard.label, tone: "primary" }] : []), ...desktopLinks].map((link) => (
+          {[...(reconNavigation ? [{ description: reconCard.description, href: reconCard.href, label: "Open TMS Shop & Recon", title: reconCard.label, tone: "primary" }] : []), ...desktopLinks].map((link) => (
             <Link className={styles.desktopCard} data-tone={link.tone} href={link.href} key={link.href}>
               <span>{link.title}</span>
               <strong>{link.label}</strong>

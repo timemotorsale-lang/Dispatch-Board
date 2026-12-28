@@ -1,5 +1,6 @@
 import { RECON_COLUMNS, RECON_LANES } from "./projection";
 
+export type ReconStageClock = "BUSINESS"|"CALENDAR"|"BOTH";
 export type ReconSettings = {
   rapidCapCents: number;
   rapidPartsBusinessDays: number;
@@ -9,6 +10,9 @@ export type ReconSettings = {
   groupRoutineAlerts: boolean;
   afterHoursQcEscalation: boolean;
   doneRetentionDays: number;
+  stageClock: ReconStageClock;
+  stallBusinessMinutes: number | null;
+  atRiskPercent: number;
   amberPercent: number;
   redPercent: number;
   timezone: "America/Chicago";
@@ -20,6 +24,7 @@ export type ReconSettings = {
 export const DEFAULT_RECON_SETTINGS: ReconSettings = {
   rapidCapCents: 100000, rapidPartsBusinessDays: 3, customerCapacityPercent: 40,
   advisoryActiveOrdersPerWorker: 2, approvalEscalationMinutes: [240,480], groupRoutineAlerts:false, afterHoursQcEscalation:false, doneRetentionDays: 7,
+  stageClock:"BUSINESS", stallBusinessMinutes:540, atRiskPercent:80,
   amberPercent:100, redPercent:150, timezone:"America/Chicago",
   businessWindows:[1,2,3,4,5].map(weekday=>({weekday, opensAtMinute:540, closesAtMinute:1080})),
   holidays:[], dispatcherFallbackMinute:570, targetsBusinessMinutes:{},
@@ -42,6 +47,9 @@ export function normalizeReconSettings(input:unknown):ReconSettings {
   if(typeof v.groupRoutineAlerts!=="boolean"||typeof v.afterHoursQcEscalation!=="boolean") throw new ReconSettingsValidationError("Alert settings must be true or false.");
   const first=bounded(v.approvalEscalationMinutes[0],"First escalation",1,10080), second=bounded(v.approvalEscalationMinutes[1],"Second escalation",1,20160);
   if(second<=first) throw new ReconSettingsValidationError("Second escalation must occur after the first.");
+  if(v.stageClock!=="BUSINESS"&&v.stageClock!=="CALENDAR"&&v.stageClock!=="BOTH")throw new ReconSettingsValidationError("Unrecognized stage reporting clock.");
+  const stallBusinessMinutes=v.stallBusinessMinutes===null?null:bounded(v.stallBusinessMinutes,"Stalled business minutes",1,525600);
+  const atRiskPercent=bounded(v.atRiskPercent,"At-risk target",1,99);
   const amberPercent=bounded(v.amberPercent,"Amber target",1,1000), redPercent=bounded(v.redPercent,"Red target",1,1000);
   if(redPercent<amberPercent) throw new ReconSettingsValidationError("Red threshold cannot precede amber.");
   if(!Array.isArray(v.businessWindows) || v.businessWindows.length>28 || !v.businessWindows.length) throw new ReconSettingsValidationError("At least one valid business window is required.");
@@ -54,5 +62,5 @@ export function normalizeReconSettings(input:unknown):ReconSettings {
   const targetsBusinessMinutes:Record<string,number>={};
   const targetKeys=new Set(RECON_LANES.flatMap(l=>RECON_COLUMNS.map(c=>`${l.key}:${c.key}`)));
   for(const [key,value] of Object.entries(object(v.targetsBusinessMinutes))) {if(!targetKeys.has(key))throw new ReconSettingsValidationError("Invalid lane/column target."); targetsBusinessMinutes[key]=bounded(value,"Target minutes",1,525600);}
-  return {rapidCapCents:bounded(v.rapidCapCents,"Rapid cap",0,100000000), rapidPartsBusinessDays:bounded(v.rapidPartsBusinessDays,"Rapid parts days",1,30),customerCapacityPercent:bounded(v.customerCapacityPercent,"Customer capacity percent",0,100),advisoryActiveOrdersPerWorker:bounded(v.advisoryActiveOrdersPerWorker,"Advisory WIP",1,50),approvalEscalationMinutes:[first,second],groupRoutineAlerts:v.groupRoutineAlerts,afterHoursQcEscalation:v.afterHoursQcEscalation,doneRetentionDays:bounded(v.doneRetentionDays,"Done retention",1,90),amberPercent,redPercent,timezone:"America/Chicago",businessWindows,holidays,dispatcherFallbackMinute:bounded(v.dispatcherFallbackMinute,"Dispatcher fallback",0,1439),targetsBusinessMinutes};
+  return {rapidCapCents:bounded(v.rapidCapCents,"Rapid cap",0,100000000), rapidPartsBusinessDays:bounded(v.rapidPartsBusinessDays,"Rapid parts days",1,30),customerCapacityPercent:bounded(v.customerCapacityPercent,"Customer capacity percent",0,100),advisoryActiveOrdersPerWorker:bounded(v.advisoryActiveOrdersPerWorker,"Advisory WIP",1,50),approvalEscalationMinutes:[first,second],groupRoutineAlerts:v.groupRoutineAlerts,afterHoursQcEscalation:v.afterHoursQcEscalation,doneRetentionDays:bounded(v.doneRetentionDays,"Done retention",1,90),stageClock:v.stageClock,stallBusinessMinutes,atRiskPercent,amberPercent,redPercent,timezone:"America/Chicago",businessWindows,holidays,dispatcherFallbackMinute:bounded(v.dispatcherFallbackMinute,"Dispatcher fallback",0,1439),targetsBusinessMinutes};
 }

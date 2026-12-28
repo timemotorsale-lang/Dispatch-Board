@@ -1,4 +1,6 @@
+import {normalizeDamageAction} from "./vendor-direct-recovery";
 import { createHash, randomUUID } from "node:crypto";
+import { hasConstrainedReconGrant } from "@/server/tms-recon/read-service";
 import { partsProcurementType, recordedReconBudget } from "@/lib/parts-procurement";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
@@ -32,6 +34,8 @@ import {
   object,
   required,
 } from "./domain";
+import {normalizeVendorLegacyReconciliation,LEGACY_VENDOR_COMMAND,LEGACY_VENDOR_SUBJECT} from "./vendor-legacy-reconciliation";
+import { normalizeDirectVendorReceipt, normalizeDirectVendorResolution } from "./vendor-direct-receiving";
 import { createServiceClosePartsRepository, type ServiceClosePartsRepository } from "./repository";
 
 type Dependencies = { repairOrderId?: string; enforceRollout?: boolean; foundationRepository?: EnterpriseCommandRepository; now?: () => Date; organizationId?: string; repository?: ServiceClosePartsRepository };
@@ -132,12 +136,65 @@ export async function executeServiceClosePartsCommand(actor: AuthenticatedUser |
     const version = await context.repository.aggregateVersion(context.organizationId, "PARTS_OPERATIONS", subjectType, subjectId);
     return context.repository.setPurchaseApprovalPolicy(command({ actorUserId: user.id, commandType: action, domain: "PARTS_OPERATIONS", expectedVersion: version, idempotencyKey: required(raw.idempotencyKey, "Idempotency key", 200), organizationId: context.organizationId, payload: { required: raw.required }, reason: raw.required ? "Require manager approval for parts purchases." : "Allow parts purchases without manager approval.", subjectId, subjectType }), raw.required);
   }
+  if(action===LEGACY_VENDOR_COMMAND){
+    const data=normalizeVendorLegacyReconciliation(raw);
+    const site=await context.repository.repairOrderSite(context.organizationId,data.repairOrderId);
+    if(!site)throw new Error("Repair order was not found.");
+    const user=await authorize(actor,"PARTS_OPERATIONS",true,site.locationId,{...context,enforceRollout:true});
+    if(!isManager(user))throw new Error("Only a manager can reconcile historical vendor delivery evidence.");
+    const grants=await context.foundationRepository.listCapabilityGrants(user.id,context.organizationId);
+    for(const capability of ["PARTS_MANAGE","PARTS_VIEW","REPAIR_ORDER_VIEW"] as const){
+      if(hasConstrainedReconGrant(grants,capability,site.locationId,context.now()))throw new Error("Unconstrained location capability required.");
+      assertVehicleCapability({actor:user,capability,grants,locationId:site.locationId,now:context.now()});
+    }
+    return context.repository.reconcileLegacyVendorDelivery(command({actorUserId:user.id,commandType:action,domain:"PARTS_OPERATIONS",expectedVersion:0,idempotencyKey:data.idempotencyKey,locationId:site.locationId,organizationId:context.organizationId,payload:payload(data),reason:data.reason,subjectId:data.legacyEventId,subjectType:LEGACY_VENDOR_SUBJECT}),data);
+  }
+  if(action==="CREATE_DIRECT_VENDOR_REPLACEMENT"||action==="RECORD_DIRECT_VENDOR_CREDIT"){
+    if(!isManager(assertAuthenticatedUser(actor)))throw new Error("Manager approval is required for damage follow-up.");
+    const data=normalizeDamageAction(raw,action==="RECORD_DIRECT_VENDOR_CREDIT");
+    const po=await context.repository.purchaseOrderById(context.organizationId,data.purchaseOrderId);
+    if(!po)throw new Error("Purchase order was not found.");
+    const user=await authorize(actor,"PARTS_OPERATIONS",true,po.locationId,{...context,enforceRollout:true});
+    const grants=await context.foundationRepository.listCapabilityGrants(user.id,context.organizationId);
+    for(const capability of ["PARTS_MANAGE","PARTS_VIEW","REPAIR_ORDER_VIEW"] as const){
+      if(hasConstrainedReconGrant(grants,capability,po.locationId,context.now()))throw new Error("Unconstrained location capability required.");
+      assertVehicleCapability({actor:user,capability,grants,locationId:po.locationId,now:context.now()});
+    }
+    const prior=await context.repository.commandReceipt(context.organizationId,action,data.idempotencyKey,"PARTS_OPERATIONS");
+    const version=prior?.expectedVersion??await context.repository.aggregateVersion(context.organizationId,"PARTS_OPERATIONS","DIRECT_VENDOR_DAMAGE",data.receiptId);
+    return context.repository.directVendorDamageAction(command({actorUserId:user.id,commandType:action,domain:"PARTS_OPERATIONS",expectedVersion:version,idempotencyKey:data.idempotencyKey,locationId:po.locationId,organizationId:context.organizationId,payload:payload(data),reason:data.reason,subjectId:data.receiptId,subjectType:"DIRECT_VENDOR_DAMAGE"}),data,procurementCommandId(context.organizationId,action,data.idempotencyKey));
+  }
+  if (action === "RECEIVE_DIRECT_VENDOR_PART" || action === "RESOLVE_DIRECT_VENDOR_RECEIPT") {
+    const authenticated=assertAuthenticatedUser(actor);
+    if(action==="RESOLVE_DIRECT_VENDOR_RECEIPT"&&!isManager(authenticated))throw new Error("Only a manager can resolve direct vendor receipt exceptions.");
+    const data=action==="RESOLVE_DIRECT_VENDOR_RECEIPT"?normalizeDirectVendorResolution(raw):normalizeDirectVendorReceipt(raw);
+    const po=await context.repository.purchaseOrderById(context.organizationId,data.purchaseOrderId);
+    if(!po)throw new Error("Purchase order was not found.");
+    const user=await authorize(actor,"PARTS_OPERATIONS",true,po.locationId,{...context,enforceRollout:true});
+    const grants=await context.foundationRepository.listCapabilityGrants(user.id,context.organizationId);
+    for(const capability of ["PARTS_MANAGE","PARTS_VIEW","REPAIR_ORDER_VIEW"] as const){
+      if(hasConstrainedReconGrant(grants,capability,po.locationId,context.now()))throw new Error("Unconstrained location capability required for direct vendor receiving.");
+      assertVehicleCapability({actor:user,capability,grants,locationId:po.locationId,now:context.now()});
+    }
+    const prior=await context.repository.commandReceipt(context.organizationId,action,data.idempotencyKey,"PARTS_OPERATIONS");
+    const version=prior?.expectedVersion??await context.repository.aggregateVersion(context.organizationId,"PARTS_OPERATIONS","PART_PURCHASE_ORDER",po.id);
+    const commandData="reportException" in data&&!data.reportException?{purchaseOrderId:data.purchaseOrderId,repairOrderId:data.repairOrderId,vendorWorkId:data.vendorWorkId,partId:data.partId,quantity:data.quantity,receiver:data.receiver,deliveryReference:data.deliveryReference,receivedAt:data.receivedAt,idempotencyKey:data.idempotencyKey,confirmedUndamagedAtOrderedCost:true,reason:data.reason}:data;
+    const input=command({actorUserId:user.id,commandType:action,domain:"PARTS_OPERATIONS",expectedVersion:version,idempotencyKey:data.idempotencyKey,locationId:po.locationId,organizationId:context.organizationId,payload:payload(commandData),reason:data.reason,subjectId:po.id,subjectType:"PART_PURCHASE_ORDER"});
+    return "receiptId" in data?context.repository.resolveDirectVendorReceipt(input,data):context.repository.directVendorReceipt(input,data,procurementCommandId(context.organizationId,action,data.idempotencyKey));
+  }
   if (action === "RECORD_RECEIVED_PART_OUTCOME") {
     assertAuthenticatedUser(actor);
     const data = normalizeReceivedPartOutcome(raw);
     const site = await context.repository.receivedPartSite(context.organizationId, data.receiptId, data.repairOrderId);
     if (!site) throw new Error("Receipt does not belong to this repair order.");
     const user = await authorize(actor, "PARTS_OPERATIONS", true, site.locationId, { ...context, enforceRollout: true });
+    if (data.outcome === "VENDOR_DELIVERY") {
+      const grants = await context.foundationRepository.listCapabilityGrants(user.id, context.organizationId);
+      for(const capability of ["PARTS_MANAGE","PARTS_VIEW","REPAIR_ORDER_VIEW"] as const) {
+        if (hasConstrainedReconGrant(grants,capability,site.locationId,context.now())) throw new Error("Vehicle capability required: unconstrained permissions for receipt-linked vendor delivery.");
+        assertVehicleCapability({actor:user,capability,grants,locationId:site.locationId,now:context.now()});
+      }
+    }
     return context.repository.recordReceivedPartOutcome(command({
       organizationId: context.organizationId, locationId: site.locationId, actorUserId: user.id,
       domain: "PARTS_OPERATIONS", commandType: action, subjectType: "PART_RECEIPT_OUTCOME",

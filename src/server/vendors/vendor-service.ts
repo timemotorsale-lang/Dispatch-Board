@@ -230,7 +230,7 @@ function toListItem(vendor: Awaited<ReturnType<VendorRepository["listVendors"]>>
 
 function toProfile(vendor: NonNullable<Awaited<ReturnType<VendorRepository["getVendor"]>>>): VendorProfile {
   return {
-    ...toListItem({ ...vendor, _count: { vendorNotes: vendor.vendorNotes.length, recordLinks: vendor.recordLinks.length } }),
+    ...toListItem({ ...vendor, _count: { vendorNotes: vendor.vendorNotes.length, recordLinks: vendor.recordLinks.filter(link=>!link.relationshipType.startsWith("RECON_WORK_")).length } }),
     addressSummary: vendor.addressSummary,
     billingExpandedByDefault: vendor.billingExpandedByDefault,
     websiteOrPortalUrl: vendor.websiteOrPortalUrl,
@@ -254,7 +254,7 @@ function toProfile(vendor: NonNullable<Awaited<ReturnType<VendorRepository["getV
       type: activity.type,
       createdAt: toVendorLocalTimestamp(activity.createdAt)
     })),
-    recordLinks: vendor.recordLinks.map((link) => ({
+    recordLinks: vendor.recordLinks.filter(link=>!link.relationshipType.startsWith("RECON_WORK_")).map((link) => ({
       id: link.id,
       labelSnapshot: link.labelSnapshot,
       recordId: link.recordId,
@@ -275,7 +275,7 @@ function toProfile(vendor: NonNullable<Awaited<ReturnType<VendorRepository["getV
       uploadedByUser: toUserSummary(document.uploadedByUser),
       viewHref: `/api/vendors/${vendor.id}/documents/${document.id}`
     })),
-    workJobs: vendor.workJobs.map(toWorkJobModel)
+    workJobs: vendor.workJobs.filter(job=>!job.jobNumber.startsWith("RECON-VENDOR-")).map(toWorkJobModel)
   };
 }
 
