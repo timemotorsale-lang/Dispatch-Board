@@ -62,7 +62,8 @@ export function reconBoardWhere(organizationId: string, locationIds: string[], n
 export async function getTmsReconBoard(actor: AuthenticatedUser | null, options: ReconBoardQuery & {page?:number;pageSize?:number;tv?:boolean;priorityOverrideLocations?:string[];customerShop?:boolean} = {}): Promise<ReconBoardProjection> {
   const now = new Date();
   const {user,grants,organizationId,locationIds,hasFullRepairScope} = await getTmsReconReadScope(actor,now);
-  const settingsRows=await prisma.tmsReconSettings.findMany({where:{organizationId,locationId:{in:locationIds}}});
+  const settingsRows=await prisma.tmsReconSettings.findMany({where:{organizationId,locationId:{in:locationIds}},select:{locationId:true,config:true,version:true}});
+  const locationSet=new Set(locationIds);
   const settingsRowsByLocation=new Map(settingsRows.map(row=>[row.locationId,row]));
   const settingsByLocation=new Map(locationIds.map(id=>[id,normalizeReconSettings(settingsRowsByLocation.get(id)?.config??{})]));
   const retentionDays=Math.max(7,...Array.from(settingsByLocation.values(),s=>s.doneRetentionDays));
@@ -102,29 +103,43 @@ export async function getTmsReconBoard(actor: AuthenticatedUser | null, options:
   const overrides=new Map(overrideRows.map(row=>[row.subjectId,row]));
   const eligiblePromiseRows=rows.filter(r=>r.origin==="CUSTOMER_REPAIR"&&r.customerId&&r.customerId===r.serviceVisit.customerId&&r.locationId===r.serviceVisit.locationId&&r.serviceVisit.origin==="CUSTOMER_REPAIR"&&r.serviceVisit.vehicleId===r.vehicleId&&r.serviceVisit.customer?.organizationId===organizationId);
   const promiseHistories=await readCustomerPromiseHistories(prisma,organizationId,eligiblePromiseRows.map(r=>({id:r.id,locationId:r.locationId,serviceVisitId:r.serviceVisitId,customerId:r.customerId!,openedAt:r.openedAt,originalPromiseAt:r.serviceVisit.promisedAt})),now);
-  const allowed=(capability:VehicleCapability,locationId:string|null)=>!hasConstrainedReconGrant(grants,capability,locationId,now)&&evaluateVehicleCapability({actor:user,grants,locationId,capability,now}).allowed;
+  // All calls to this helper use the same actor, grants and instant and only a
+  // location/capability scope. Resource-constrained estimate access stays separate.
+  const permissionCache=new Map<string|null,Map<VehicleCapability,boolean>>();
+  const allowed=(capability:VehicleCapability,locationId:string|null)=>{
+    let byCapability=permissionCache.get(locationId);
+    if(!byCapability){byCapability=new Map();permissionCache.set(locationId,byCapability);}
+    const cached=byCapability.get(capability);if(cached!==undefined)return cached;
+    const result=!hasConstrainedReconGrant(grants,capability,locationId,now)&&evaluateVehicleCapability({actor:user,grants,locationId,capability,now}).allowed;
+    byCapability.set(capability,result);return result;
+  };
   const safeRows = rows.map(row => {
     const promise=promiseHistories.get(row.id);
     const customerPromise=row.origin==="CUSTOMER_REPAIR"?{state:promise?.state??"UNAVAILABLE" as const,version:promise?.version??0,currentPromiseAt:promise?.currentPromiseAt??null,originalPromiseAt:promise?.originalPromiseAt??null,canView:Boolean(promise)}:undefined;
-    const inventory = row.inventoryUnit?.organizationId === organizationId && locationIds.includes(row.inventoryUnit.locationId) ? row.inventoryUnit : null;
+    const inventory = row.inventoryUnit?.organizationId === organizationId && locationSet.has(row.inventoryUnit.locationId) ? row.inventoryUnit : null;
     const track=row.tmsReconTrack?.organizationId===organizationId&&row.tmsReconTrack.locationId===row.locationId?row.tmsReconTrack:null;
     const evidence=trackById.get(row.id);
     const validEvidence=evidence&&(!evidence.shopReconLifecycle||(evidence.shopReconLifecycle.organizationId===organizationId&&evidence.shopReconLifecycle.locationId===row.locationId));
     const trackOverlay=track?{track:track.track,version:track.version,stale:!validEvidence||currentTrackBasis(evidence,organizationId,settingsRowsByLocation.get(row.locationId)?.version??0,now).evidenceFingerprint!==track.evidenceFingerprint}:undefined;
     const lifecycle=row.shopReconLifecycle?.organizationId===organizationId&&row.shopReconLifecycle.locationId===row.locationId?row.shopReconLifecycle:null;
     const estimates=row.estimateVersions.map(estimate=>({...estimate,authorizations:estimate.authorizations.filter(a=>a.repairOrderId===row.id)}));
-    const milestoneRows=(row.tmsReconMilestones??[]).filter(m=>m.locationId===row.locationId&&m.lifecycleId===lifecycle?.id);
-    const kinds=["COSMETIC","DETAIL"] as const;
-    const scopeFor=(kind:typeof kinds[number])=>resolveMilestoneScope({kind,origin:row.origin,scopeVersion:lifecycle?.scopeVersion??0,estimate:estimates[0],vendors:row.vendorWorks,reviewedNotRequired:false,priorNotRequired:false});
-    const scopes={COSMETIC:scopeFor("COSMETIC"),DETAIL:scopeFor("DETAIL")};
-    const acks=lifecycle?requiredQcAcknowledgements({milestones:milestoneRows,scopeVersion:lifecycle.scopeVersion,scopes}):[];
-    const milestones=lifecycle?kinds.flatMap(kind=>{const m=milestoneRows.find(item=>item.kind===kind);if(!m)return scopes[kind].requiredScope===true?[{kind,status:"REQUIRED" as const,version:0,scopeChanged:false}]:[];return [{kind,status:m.status,version:m.version,scopeChanged:acks.some(a=>a.kind===kind)&&!( ["REQUIRED","IN_PROGRESS","BLOCKED","REOPENED"].includes(m.status))||m.scopeVersion!==lifecycle.scopeVersion}];}):[];
+    // Without an authorized lifecycle there is no milestone overlay; avoid hashing
+    // estimate/vendor scope for every legacy row solely to discard the result.
+    const milestones=(()=>{
+      if(!lifecycle)return [];
+      const milestoneRows=(row.tmsReconMilestones??[]).filter(m=>m.locationId===row.locationId&&m.lifecycleId===lifecycle.id);
+      const kinds=["COSMETIC","DETAIL"] as const;
+      const scopeFor=(kind:typeof kinds[number])=>resolveMilestoneScope({kind,origin:row.origin,scopeVersion:lifecycle.scopeVersion,estimate:estimates[0],vendors:row.vendorWorks,reviewedNotRequired:false,priorNotRequired:false});
+      const scopes={COSMETIC:scopeFor("COSMETIC"),DETAIL:scopeFor("DETAIL")};
+      const acks=requiredQcAcknowledgements({milestones:milestoneRows,scopeVersion:lifecycle.scopeVersion,scopes});
+      return kinds.flatMap(kind=>{const m=milestoneRows.find(item=>item.kind===kind);if(!m)return scopes[kind].requiredScope===true?[{kind,status:"REQUIRED" as const,version:0,scopeChanged:false}]:[];return [{kind,status:m.status,version:m.version,scopeChanged:acks.some(a=>a.kind===kind)&&!( ["REQUIRED","IN_PROGRESS","BLOCKED","REOPENED"].includes(m.status))||m.scopeVersion!==lifecycle.scopeVersion}];});
+    })();
     const override=overrides.get(row.id);const priorityOverride=override?.locationId===row.locationId?readPriorityOverride(override.resultSnapshot,override.resultingVersion??0):undefined;
     // Query the latest custody event, not the latest *visible* event. If it
     // belongs to an inaccessible store, redact rather than reporting stale custody.
     const custody=row.vehicle.custodyEvents?.[0];
     const exactVendorCustody=!custody?.locationId&&custody?.custodianType==="VENDOR"&&["TRANSPORT_DELIVERY","CORRECTION"].includes(custody.eventType)&&row.vendorWorks.some(work=>work.id===custody.sourceReference&&work.sentAt&&work.sentAt<=now&&!work.returnedAt);
-    const canViewCustody=Boolean(custody?.locationId&&locationIds.includes(custody.locationId)&&custody.location?.organizationId===organizationId&&allowed("VEHICLE_OPERATIONS_VIEW",custody.locationId)||exactVendorCustody&&allowed("VEHICLE_OPERATIONS_VIEW",row.locationId));
+    const canViewCustody=Boolean(custody?.locationId&&locationSet.has(custody.locationId)&&custody.location?.organizationId===organizationId&&allowed("VEHICLE_OPERATIONS_VIEW",custody.locationId)||exactVendorCustody&&allowed("VEHICLE_OPERATIONS_VIEW",row.locationId));
     const actualLocation=!options.tv&&canViewCustody&&custody
       ? custody.positionLabel?.trim() || (["CUSTOMER","TRANSPORT"].includes(custody.custodianType)||["CHECK_OUT","CUSTOMER_DELIVERY","TRANSPORT_PICKUP"].includes(custody.eventType)?null:custody.location?.name??null)
       : null;
@@ -132,14 +147,19 @@ export async function getTmsReconBoard(actor: AuthenticatedUser | null, options:
       customerName:!options.tv&&row.origin==="CUSTOMER_REPAIR"&&row.customerId&&row.customerId===row.serviceVisit.customerId&&row.serviceVisit.vehicleId===row.vehicleId&&row.serviceVisit.origin==="CUSTOMER_REPAIR"&&row.serviceVisit.locationId===row.locationId&&row.customer?.organizationId===organizationId&&row.serviceVisit.customer?.organizationId===organizationId ? row.customer.displayName:null,
       inventoryNumber:inventory?.inventoryNumber??null,
       inventoryUnit: inventory ? {...inventory,merchandisingPackage:inventory.merchandisingPackage?.organizationId===organizationId ? inventory.merchandisingPackage:null}:null,
-      shopReconLifecycle:row.shopReconLifecycle?.organizationId===organizationId && locationIds.includes(row.shopReconLifecycle.locationId) ? {...row.shopReconLifecycle,version:row.shopReconLifecycle.locationId===row.locationId?row.shopReconLifecycle.version:undefined}:null,
+      shopReconLifecycle:row.shopReconLifecycle?.organizationId===organizationId && locationSet.has(row.shopReconLifecycle.locationId) ? {...row.shopReconLifecycle,version:row.shopReconLifecycle.locationId===row.locationId?row.shopReconLifecycle.version:undefined}:null,
       releaseAuthorization:row.releaseAuthorization?.organizationId===organizationId ? row.releaseAuthorization:null,
     };
   });
   const query=options.tv?{}:normalizeReconBoardQuery(options.customerShop?{...options,vehicleType:"CUSTOMER_REPAIR",lane:undefined}:options);
     const flags=options.tv?[]:await createEnterpriseCommandRepository().listFeatureFlags(organizationId);
 
-  const rollout=(locationId:string)=>evaluateVehicleOperationsFeature(flags,"SHOP_OPERATIONS",user.id,locationId).executable;
+  const rolloutCache=new Map<string,boolean>();
+  const rollout=(locationId:string)=>{
+    const cached=rolloutCache.get(locationId);if(cached!==undefined)return cached;
+    const result=evaluateVehicleOperationsFeature(flags,"SHOP_OPERATIONS",user.id,locationId).executable;
+    rolloutCache.set(locationId,result);return result;
+  };
   return projectReconBoard(safeRows,now,{
     page:options.page,pageSize:options.pageSize,tv:options.tv,query,actorId:user.id,settingsByLocation,
     canOverride:row=>Boolean(options.priorityOverrideLocations?.includes(row.locationId))&&rollout(row.locationId),

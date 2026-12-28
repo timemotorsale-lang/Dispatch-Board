@@ -31,7 +31,7 @@ export async function executeEnterpriseVehicleCommand(actor: AuthenticatedUser |
     throw new Error("Use the customer repair courtesy check to record this command.");
   }
   if (command.subjectType === "REPAIR_CONCERN_REGISTER" || command.commandType === "UPDATE_RO_CONCERN_REGISTER") { throw new Error("Use the repair order concern register to record this command."); }
-  if(command.subjectType==="VENDOR_LEGACY_DELIVERY"||["RECONCILE_VENDOR_LEGACY_DELIVERY","RECEIVE_DIRECT_VENDOR_PART","RESOLVE_DIRECT_VENDOR_RECEIPT"].includes(command.commandType))throw new Error("Use governed Outside Vendors tools to record this command.");
+  if(["VENDOR_LEGACY_DELIVERY","DIRECT_VENDOR_DAMAGE"].includes(command.subjectType)||["RECONCILE_VENDOR_LEGACY_DELIVERY","RECEIVE_DIRECT_VENDOR_PART","RESOLVE_DIRECT_VENDOR_RECEIPT","CREATE_DIRECT_VENDOR_REPLACEMENT","RECORD_DIRECT_VENDOR_CREDIT"].includes(command.commandType))throw new Error("Use governed Outside Vendors tools to record this command.");
   const result = await deps.repository.commit(command);
   return { commandId: result.command.id, correlationId: result.command.correlationId, duplicate: result.duplicate, version: result.version, result: result.command.resultSnapshot };
 }

@@ -17,6 +17,20 @@ describe("TMS Recon read-only board projection",()=>{
     expect(projected.cards).toHaveLength(1);
     expect(projected.cards[0]).toMatchObject({vendorPending:true,nextAction:"Arrange transport and confirm vendor receipt"});
   });
+  it("materializes detail permissions only for visible cards while retaining exact scoped counts and row-specific redaction",()=>{
+    const records=Array.from({length:8},(_,i)=>row(`detail-${i}`,{estimateVersions:[{status:"PRESENTED",totalCents:1000+i,authorizations:[]}]}));
+    const evaluated:string[]=[];
+    const canViewEstimate=(source:ReconSource)=>source.id!=="detail-3";
+    const full=projectReconBoard(records,now,{canViewEstimate,canViewParts:()=>true});
+    const paged=projectReconBoard(records,now,{page:2,pageSize:2,canViewEstimate,canViewParts:source=>{evaluated.push(source.id);return true;}});
+    expect(paged.cards).toEqual(full.cards.slice(2,4));
+    expect(evaluated).toEqual(paged.cards.map(card=>card.id));
+    expect(paged.cards.find(card=>card.id==="detail-3")?.estimateCents).toBeNull();
+    expect(paged.cards.find(card=>card.id==="detail-2")?.estimateCents).toBe(1002);
+    expect(paged.queueCounts).toEqual(full.queueCounts);
+    expect(paged.scopeTotal).toBe(8);
+    expect(paged.totals).toEqual(full.totals);
+  });
   it("groups by canonical origin across pages and retains VIN suffix independently of stock or track",()=>{
     const vehicle={year:2026,make:"Toyota",model:"RAV4",stockNumber:"STOCK-01",vin:"2T36CRAV7TC019842"};
     const rows=[row("rapid",{vehicle,trackOverlay:{track:"RAPID",version:1,stale:false}}),row("full",{trackOverlay:{track:"FULL",version:1,stale:false}}),row("legacy"),row("customer",{origin:"CUSTOMER_REPAIR",vehicle})];

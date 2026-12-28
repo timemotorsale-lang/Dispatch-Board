@@ -1,3 +1,4 @@
+import {isDirectDamageSource,replacementLines,recordDamageAction,validateReplacementTransition,type DamageAction} from "./vendor-direct-recovery";
 import { assertCurrentRepairAuthorization } from "@/lib/repair-authorization-current";
 import { checkReconPurchaseApproval } from "./procurement-budget";
 import { serviceInvoiceBalance } from "@/lib/service-billing";
@@ -422,7 +423,8 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
         if(["CLOSED","CANCELLED"].includes(data.toStatus)){if(await tx.partReceivingDiscrepancy.count({where:{organizationId:command.organizationId,status:"OPEN",receipt:{purchaseOrderId:record.id,stockLocation:{code:{startsWith:DIRECT_RECEIPT_PREFIX}}}}}))throw new Error("Resolve direct vendor receipt exceptions before changing this purchase order.");}
         normalizePurchaseTransition({ ...data, idempotencyKey: command.idempotencyKey, reason: command.reason, occurredAt: data.occurredAt.toISOString() }, record.status);
         if (data.toStatus === "APPROVED" && !data.allowFinalAuthoritySelfApproval) throw new Error("Only a manager can approve a restricted purchase order.");
-        if (record.status === "DRAFT" && data.toStatus === "ISSUED" && await purchaseApprovalRequired(tx, command.organizationId)) throw new Error("Manager approval is required before issuing this purchase order.");
+        if (record.status === "DRAFT" && data.toStatus === "ISSUED" && (replacementLines(record.lines).length>0 || await purchaseApprovalRequired(tx, command.organizationId))) throw new Error("Manager approval is required before issuing this purchase order.");
+        if(["APPROVED","ISSUED"].includes(data.toStatus))await validateReplacementTransition(tx,command,record,data.occurredAt);
         const procurementBudget = data.toStatus === "APPROVED" ? await checkReconPurchaseApproval(tx, {
           organizationId: command.organizationId, purchaseOrderId: record.id,
           requisitionId: record.requisitionId, managerAuthority: data.allowFinalAuthoritySelfApproval === true,
@@ -436,6 +438,7 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
       return executeAggregateMutation(database, command, "vehicle-operations.parts", async (tx, version) => {
         const record = await tx.partPurchaseOrder.findFirst({ where: { id: purchaseOrderId, organizationId: command.organizationId, status: { notIn: ["CLOSED", "CANCELLED"] } } });
         if (!record) throw new Error("Only an open purchase order may be corrected.");
+        if(replacementLines(record.lines).length)throw new Error("Cancel and recreate the linked replacement instead of revising its source.");
         if(await tx.partReceivingDiscrepancy.count({where:{organizationId:command.organizationId,status:"OPEN",receipt:{purchaseOrderId:record.id,stockLocation:{code:{startsWith:DIRECT_RECEIPT_PREFIX}}}}}))throw new Error("Resolve direct vendor receipt exceptions before changing this purchase order.");
         const status = ["DRAFT", "APPROVED"].includes(record.status) ? "DRAFT" : record.status;
         const next = await tx.partPurchaseOrder.update({ where: { id: record.id }, data: { lines: toJson(data.lines), orderedTotalCents: total(data.lines), status, version } });
@@ -450,6 +453,9 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
       return executeAggregateMutation(database, command, "vehicle-operations.parts", (tx, version) => recordDirectVendorReceipt(tx,command,version,data,receiptId));
     },
 
+    directVendorDamageAction(command:EnterpriseCommandCommitInput,data:DamageAction,id:string){
+      return executeAggregateMutation(database,command,"vehicle-operations.parts",tx=>recordDamageAction(tx,command,data,id));
+    },
     resolveDirectVendorReceipt(command:EnterpriseCommandCommitInput,data:DirectVendorResolution){
       return executeAggregateMutation(database,command,"vehicle-operations.parts",(tx,version)=>resolveDirectVendorReceipt(tx,command,version,data));
     },
@@ -459,6 +465,7 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
         const approvalRequired = await purchaseApprovalRequired(tx, command.organizationId);
         const order = await tx.partPurchaseOrder.findFirst({ where: { id: purchaseOrderId, organizationId: command.organizationId }, include: { receipts: true } });
         if (!order || !["DRAFT", "APPROVED", "ISSUED", "ACKNOWLEDGED", "PARTIALLY_RECEIVED"].includes(order.status)) throw new Error("Open purchase order was not found.");
+        if(replacementLines(order.lines).length)throw new Error("Use direct vendor receipt for this replacement purchase order.");
         if (approvalRequired && order.status === "DRAFT") throw new Error("Manager approval is required before receiving this purchase order.");
         const stockLocation = await tx.partStockLocation.findFirst({ where: { id: data.stockLocationId, organizationId: command.organizationId, locationId: order.locationId, isActive: true } });
         if (!stockLocation || stockLocation.code.startsWith(DIRECT_RECEIPT_PREFIX)) throw new Error("Receipt stock location must be active at the purchase-order location.");
@@ -681,6 +688,7 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
 
     createRecovery(command: EnterpriseCommandCommitInput, data: { createdByUserId: string; deadlineAt: Date; expectedCreditCents: number; partId: string; quantity: number; reason: string; sourceReference: string; type: "CORE" | "WARRANTY" | "VENDOR_RETURN"; vendorId: string | null }) {
       return executeAggregateMutation(database, command, "vehicle-operations.parts", async (tx) => {
+        if(isDirectDamageSource(data.sourceReference))throw new Error("Use the governed direct damage follow-up.");
         const part = await tx.part.findFirst({ where: { id: data.partId, organizationId: command.organizationId } });
         if (!part) throw new Error("Recovery part was not found.");
         if (data.vendorId && !await tx.partVendor.findFirst({ where: { id: data.vendorId, organizationId: command.organizationId } })) throw new Error("Recovery vendor was not found.");
@@ -693,6 +701,7 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
       return executeAggregateMutation(database, command, "vehicle-operations.parts", async (tx, version) => {
         const record = await tx.partRecoveryCase.findFirst({ where: { id: recoveryId, organizationId: command.organizationId }, include: { part: true } });
         if (!record) throw new Error("Part recovery case was not found.");
+        if(isDirectDamageSource(record.sourceReference))throw new Error("Direct vendor credits cannot be changed using warehouse recovery.");
         if (data.toStatus === "WRITTEN_OFF") assertIndependentPartsApproval("RECOVERY_WRITE_OFF", record.createdByUserId, data.actorUserId);
         if (data.toStatus === "SHIPPED") {
           if (!data.stockLocationId) throw new Error("Recovery shipment requires a stock location.");

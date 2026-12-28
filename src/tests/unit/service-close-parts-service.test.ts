@@ -34,6 +34,7 @@ function foundation(): EnterpriseCommandRepository {
 }
 
 describe("service close parts service", () => {
+  it.each(["CREATE_DIRECT_VENDOR_REPLACEMENT","RECORD_DIRECT_VENDOR_CREDIT"])("rejects nonmanager %s before lookup",async(action)=>{const lookup=vi.fn();await expect(executeServiceClosePartsCommand({...manager,roles:["Parts"]},{action},{repository:{purchaseOrderById:lookup} as unknown as ServiceClosePartsRepository,foundationRepository:foundation()})).rejects.toThrow("Manager approval");expect(lookup).not.toHaveBeenCalled();});
   it("rejects a nonmanager direct receipt resolution before lookup or mutation",async()=>{const lookup=vi.fn(),resolve=vi.fn();const repository={purchaseOrderById:lookup,resolveDirectVendorReceipt:resolve} as unknown as ServiceClosePartsRepository;await expect(executeServiceClosePartsCommand({...manager,roles:["Parts"]},{action:"RESOLVE_DIRECT_VENDOR_RECEIPT"},{repository,foundationRepository:foundation()})).rejects.toThrow("Only a manager");expect(lookup).not.toHaveBeenCalled();expect(resolve).not.toHaveBeenCalled();});
   it("allows only managers to change the purchasing restriction", async () => {
     const setPurchaseApprovalPolicy = vi.fn().mockResolvedValue({ result: { purchaseApprovalRequired: true } });

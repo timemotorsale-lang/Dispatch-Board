@@ -46,10 +46,16 @@ export const DEFAULT_RECON_CALENDAR: OperationalCalendarInput = {
 function dateKey(day: number) { return new Date(day).toISOString().slice(0,10); }
 export function createOperationalCalendar(input: OperationalCalendarInput = DEFAULT_RECON_CALENDAR) {
   const format = new Intl.DateTimeFormat("en-CA", {timeZone: input.timezone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+  // The immutable calendar is reused within one projection. Cache timezone conversions
+  // and repeated interval totals; do not reuse across calendar policies or requests.
+  const partCache = new Map<number,{day:number;wall:number}>();
   const parts = (instant: number) => {
+    const cached=partCache.get(instant);if(cached)return cached;
     const p = Object.fromEntries(format.formatToParts(new Date(instant)).map(part => [part.type, Number(part.value)]));
     const day = Date.UTC(p.year,p.month-1,p.day);
-    return {day, wall: day + (p.hour*60+p.minute)*minuteMs};
+    const value={day,wall:day+(p.hour*60+p.minute)*minuteMs};
+    if(partCache.size<4096)partCache.set(instant,value);
+    return value;
   };
   const windows = input.windows.map(window => ({...window}));
   if (windows.some(w => !Number.isInteger(w.weekday) || w.weekday < 0 || w.weekday > 6 || !Number.isInteger(w.opensAtMinute) || w.opensAtMinute < 0 || w.opensAtMinute >= 1440 || !Number.isInteger(w.closesAtMinute) || w.closesAtMinute < 0 || w.closesAtMinute > 1440 || w.opensAtMinute === w.closesAtMinute)) throw new Error("Invalid operating window.");
@@ -83,12 +89,21 @@ export function createOperationalCalendar(input: OperationalCalendarInput = DEFA
     if(start.getTime()===end.getTime())return [];
     const result:OperationalSpan[]=[];
     // Previous local date covers an overnight shift that started before the first date.
-    for(let day=parts(+start).day-dayMs;day<=parts(+end).day;day+=dayMs) {
+    const lastDay=parts(+end).day;
+    for(let day=parts(+start).day-dayMs;day<=lastDay;day+=dayMs) {
       for(const span of dailySpans(day)){const intersection=clip(span,bounds);if(intersection)result.push(intersection);}
     }
     return unionOperationalSpans(result);
   }
-  return { timezone:input.timezone, localDate:(at:Date)=>dateKey(parts(+at).day), intervals, minutes:(start:Date,end:Date)=>spanMinutes(intervals(start,end)) };
+  const minuteCache=new Map<string,number>();
+  function minutes(start:Date,end:Date) {
+    const key=`${+start}:${+end}`;
+    const cached=minuteCache.get(key);if(cached!==undefined)return cached;
+    const result=spanMinutes(intervals(start,end));
+    if(minuteCache.size<4096)minuteCache.set(key,result);
+    return result;
+  }
+  return { timezone:input.timezone, localDate:(at:Date)=>dateKey(parts(+at).day), intervals, minutes };
 }
 export type OperationalCalendar = ReturnType<typeof createOperationalCalendar>;
 export type ActivityKind = "ACTIVE"|"PARTS_WAIT"|"APPROVAL_WAIT"|"VENDOR_WAIT"|"PAUSED"|"OTHER_WAIT"|"UNKNOWN_WAIT"|"IDLE";

@@ -1,6 +1,8 @@
 // Repeatable, bounded, authenticated, read-only Recon request soak on the LOCAL synthetic fixture only.
 // Example (PowerShell): set DATABASE_URL to the exact isolated fixture and run
 // node scripts/recon-review-sustained-load.mjs; defaults 12 sessions for 180 seconds.
+// Optional local production-mode preview: RECON_REVIEW_BASE_URL=http://127.0.0.1:3011
+// and RECON_PRODUCTION_MODE=YES, only after verifying the isolated instance.
 // Full response body timing (not browser paint/interaction); login creates local test sessions only.
 import { PrismaClient } from "@prisma/client";
 import { performance } from "node:perf_hooks";
@@ -9,7 +11,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 const base = new URL(process.env.RECON_REVIEW_BASE_URL || "http://127.0.0.1:3000");
 const database = new URL(process.env.DATABASE_URL || "invalid:");
 const schema = "dispatch_board_e2e_tms_recon_refinement";
-if (base.origin !== "http://127.0.0.1:3000" || base.pathname !== "/" || base.username || base.password || base.search || base.hash) throw Error("Use the verified loopback Recon review server only.");
+const productionPreview=base.origin==="http://127.0.0.1:3011"&&process.env.RECON_PRODUCTION_MODE==="YES";
+if ((!productionPreview&&base.origin!=="http://127.0.0.1:3000") || base.pathname !== "/" || base.username || base.password || base.search || base.hash) throw Error("Use the verified loopback Recon review server only.");
 if (database.protocol !== "postgresql:" || database.hostname !== "127.0.0.1" || database.port !== "55627" || database.pathname !== "/recon_refinement_test" || database.searchParams.get("schema") !== schema) throw Error("Use only the verified isolated Recon fixture database.");
 const bounded = (name, fallback, min, max) => {
   const value = Number(process.env[name] ?? fallback);
@@ -44,7 +47,7 @@ try {
     return { ...address, repairOrders: await tx.repairOrder.count(), vehicles: await tx.vehicle.count(), serviceVisits: await tx.serviceVisit.count(), outsideVendorWork: await tx.repairVendorWork.count(), purchaseOrders: await tx.partPurchaseOrder.count() };
   });
 } finally { await db.$disconnect(); }
-output({ fixture, clients, durationSeconds: duration, thinkMs, mode: "local synthetic authenticated SSR document requests, closed loop; timing includes complete HTTP body" });
+output({ fixture, clients, durationSeconds: duration, thinkMs, mode: `${productionPreview?"production-mode preview":"development preview"}; local synthetic authenticated SSR document requests, closed loop; timing includes complete HTTP body` });
 async function request(path, options = {}) {
   // Prevent requests leaving the verified local origin and do not follow redirects.
   if (!path.startsWith("/") || path.startsWith("//")) throw Error("Unexpected path.");

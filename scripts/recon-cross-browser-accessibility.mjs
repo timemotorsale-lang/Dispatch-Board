@@ -20,14 +20,16 @@ const allRoutes = [
 ];
 const routes=allRoutes.filter(([path])=>!process.env.RECON_ACCEPTANCE_ROUTE||process.env.RECON_ACCEPTANCE_ROUTE.split(",").some(part=>path.includes(part)));
 if(!routes.length)throw Error("No matching routes");
-const engines = { chromium, firefox, webkit };
+const engines = { chromium, firefox, webkit, msedge:chromium, chrome:chromium };
 const selected = (process.env.RECON_ACCEPTANCE_ENGINES ?? "chromium,firefox,webkit").split(",");
 let failed = 0;
 function record(engine, check, ok, detail) { if (!ok) failed++; console.log(JSON.stringify({engine,check,ok,detail})); }
 for (const engine of (process.env.RECON_ACCEPTANCE_ZOOM_ONLY==="1"?[]:selected)) {
   let browser;
   try {
-    browser = await engines[engine].launch({headless:true});
+    if(!engines[engine])throw Error(`Unknown browser engine: ${engine}`);
+    const channel=engine==="msedge"||engine==="chrome"?engine:undefined;
+    browser = await engines[engine].launch({headless:true,...(channel?{channel}:{})});
     console.log(JSON.stringify({engine,version:browser.version()}));
     const context = await browser.newContext({viewport:{width:1440,height:900}});
     await context.route("**/*", route => new URL(route.request().url()).origin === base.origin || /^(data:|blob:)/.test(route.request().url()) ? route.continue() : route.abort());
@@ -111,7 +113,3 @@ if (selected.includes("chromium")) {
   finally { await context?.close(); await rm(root,{recursive:true,force:true,maxRetries:3,retryDelay:100}); }
 }
 if(failed) process.exitCode=1;
-
-
-
-

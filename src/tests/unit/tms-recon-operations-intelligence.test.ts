@@ -24,6 +24,19 @@ describe("Recon staffed calendar",()=>{
     const fall=createOperationalCalendar({timezone:"America/Chicago",windows:[{weekday:0,opensAtMinute:60,closesAtMinute:90}]});
     expect(fall.minutes(d("2026-11-01T05:00:00Z"),d("2026-11-01T09:00:00Z"))).toBe(90);
   });
+  it("reuses calendar calculations without sharing mutable intervals or different policy results",()=>{
+    const rangeStart=d("2026-10-31T20:00:30Z"),rangeEnd=d("2026-11-02T16:30:10Z");
+    const input={timezone:"America/Chicago",windows:[{weekday:6,opensAtMinute:22*60,closesAtMinute:6*60},{weekday:1,opensAtMinute:9*60,closesAtMinute:18*60}],closedDates:["2026-11-02"]};
+    const first=createOperationalCalendar(input);
+    const expected=createOperationalCalendar(input).minutes(rangeStart,rangeEnd);
+    expect(expected).toBe(540);
+    expect(first.minutes(rangeStart,rangeEnd)).toBe(expected);
+    const returned=first.intervals(rangeStart,rangeEnd);
+    returned[0].start.setTime(0);
+    expect(first.minutes(new Date(+rangeStart),new Date(+rangeEnd))).toBe(expected);
+    expect(first.intervals(rangeStart,rangeEnd)[0].start.getTime()).toBeGreaterThan(0);
+    expect(createOperationalCalendar({...input,closedDates:[]}).minutes(rangeStart,rangeEnd)).toBeGreaterThan(expected);
+  });
   it("honors effective window dates",()=>{
     const custom=createOperationalCalendar({timezone:"America/Chicago",windows:[{weekday:1,opensAtMinute:540,closesAtMinute:1080,validFrom:"2026-12-22"}]});
     expect(custom.minutes(start,end)).toBe(0);
