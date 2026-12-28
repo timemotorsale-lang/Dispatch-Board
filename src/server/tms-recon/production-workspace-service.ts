@@ -85,7 +85,7 @@ export async function readOutsideVendors(actor:AuthenticatedUser,params:Workspac
   const identity=verified&&original?{organizationId,repairOrderId:original.repairOrder.id,locationId:original.repairOrder.locationId,vehicleId:original.repairOrder.vehicleId,workId:original.id,vendorName:original.vendorName,vendorId:original.vendorId,status:original.status,approvalStatus:original.approvalStatus,sentAt:original.sentAt,returnedAt:original.returnedAt,plannedOutsideVendor:original.plannedOutsideVendor,plannedPartsRequired:original.plannedPartsRequired}:null;
   const canReadDelivery=Boolean(identity&&selected?.canViewParts);
   const canReadInvoice=Boolean(identity&&selected?.financial&&isManager(actor)&&isRoutePermittedForUser(actor,vendorSectionHref("vendor","billing")));
-  const delivery=identity&&canReadDelivery?await readVendorDelivery(identity,c.allowed("PARTS_MANAGE",identity.locationId)).catch(()=>null):null;
+  const delivery=identity&&canReadDelivery?await readVendorDelivery(identity,c.allowed("PARTS_MANAGE",identity.locationId),isManager(actor)).catch(()=>null):null;
   const invoice=identity&&canReadInvoice?await readVendorInvoiceLinks(identity).catch(()=>null):null;
   return {delivery,invoice,deliveryUnavailable:canReadDelivery&&!delivery,invoiceUnavailable:canReadInvoice&&!invoice,rows:rows.filter(w=>(!query.mine||w.repairOrder.ownerUser?.id===c.scope.user.id)&&matchesWorkspaceSearch(query.q,[...identitySearch(w.repairOrder),w.vendorName,w.scope,w.sentFrom,w.currentLocation])),selected,query,locations:c.locations,canOpenParts:c.canOpenParts};
 }

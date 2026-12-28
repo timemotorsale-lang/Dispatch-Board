@@ -9,7 +9,9 @@ import { executeAggregateMutation, toJson, type AggregateTx } from "@/server/ent
 import type { EnterpriseCommandCommitInput } from "@/server/enterprise-command/repository";
 import { assertPartStockLocationWritable } from "@/server/parts-ledger/count-freeze";
 import { assertIndependentPartsApproval, normalizePurchaseTransition, receiptLineConsumedQuantities, type PurchaseLine, type ReceiptLine, type ReceivedPartOutcome, type TransferLine } from "./domain";
-import { vendorDeliveryEvents, deliveredForDemand, vendorDeliveryEvidence, legacyVendorDeliveries } from "./vendor-delivery";
+import { vendorDeliveryEventsWithLegacy, deliveredForDemand, vendorDeliveryEvidence, legacyVendorDeliveries } from "./vendor-delivery";
+import {reconcileVendorLegacyDelivery,type VendorLegacyReconciliation} from "./vendor-legacy-reconciliation";
+import { DIRECT_RECEIPT_PREFIX, recordDirectVendorReceipt, type DirectVendorReceipt } from "./vendor-direct-receiving";
 import { assertPurchaseOrderDuplicateGate, type PurchaseOrderDuplicateGateFact } from "./purchase-order-control";
 
 type StockMovement = {
@@ -439,6 +441,13 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
       });
     },
 
+    reconcileLegacyVendorDelivery(command:EnterpriseCommandCommitInput,data:VendorLegacyReconciliation){
+      return executeAggregateMutation(database,command,"vehicle-operations.parts",tx=>reconcileVendorLegacyDelivery(tx,command,data));
+    },
+    directVendorReceipt(command: EnterpriseCommandCommitInput, data: DirectVendorReceipt, receiptId: string) {
+      return executeAggregateMutation(database, command, "vehicle-operations.parts", (tx, version) => recordDirectVendorReceipt(tx,command,version,data,receiptId));
+    },
+
     receivePurchaseOrder(command: EnterpriseCommandCommitInput, purchaseOrderId: string, data: { strictRemaining?: boolean; invoiceReference: string | null; lines: ReceiptLine[]; packingSource: string; reason: string; receiptId: string; receivedAt: Date; receivedByUserId: string; stockLocationId: string }) {
       return executeAggregateMutation(database, command, "vehicle-operations.parts", async (tx, version) => {
         const approvalRequired = await purchaseApprovalRequired(tx, command.organizationId);
@@ -446,9 +455,9 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
         if (!order || !["DRAFT", "APPROVED", "ISSUED", "ACKNOWLEDGED", "PARTIALLY_RECEIVED"].includes(order.status)) throw new Error("Open purchase order was not found.");
         if (approvalRequired && order.status === "DRAFT") throw new Error("Manager approval is required before receiving this purchase order.");
         const stockLocation = await tx.partStockLocation.findFirst({ where: { id: data.stockLocationId, organizationId: command.organizationId, locationId: order.locationId, isActive: true } });
-        if (!stockLocation) throw new Error("Receipt stock location must be active at the purchase-order location.");
+        if (!stockLocation || stockLocation.code.startsWith(DIRECT_RECEIPT_PREFIX)) throw new Error("Receipt stock location must be active at the purchase-order location.");
         const ordered = order.lines as PurchaseLine[], priorLines = order.receipts.flatMap((item) => item.lines as ReceiptLine[]);
-        if (data.strictRemaining) {
+        if (data.strictRemaining || order.receipts.some(receipt => receipt.reason === "Confirm supplier delivery directly to outside repair vendor; no dealership stock received.")) {
           const parts = new Set<string>();
           for (const line of data.lines) {
             const matching = ordered.filter((item) => item.partId === line.partId);
@@ -541,7 +550,7 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
           const discrepancy = await tx.partReceivingDiscrepancy.findFirst({where:{organizationId,receiptId:receipt.id,status:"OPEN"},select:{id:true}});
           if(discrepancy) throw new Error("Resolve the receiving discrepancy before delivering the part.");
           if(await legacyVendorDeliveries(tx,organizationId,data.repairOrderId)) throw new Error("Historical unlinked vendor deliveries require stock reconciliation; do not enter the same parts a second time.");
-          const prior = deliveredForDemand(await vendorDeliveryEvents(tx,organizationId,work.id),demand);
+          const prior = deliveredForDemand(await vendorDeliveryEventsWithLegacy(tx,organizationId,data.repairOrderId,work.id),demand);
           if(data.quantity>demand.quantityRequired-prior) throw new Error("Quantity exceeds the outstanding vendor parts demand.");
           const unitCostCents=stock.averageCostCents;
           // Physical handoff removes stock but is neither installation nor a financial posting.

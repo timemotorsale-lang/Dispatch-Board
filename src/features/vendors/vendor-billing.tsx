@@ -25,7 +25,8 @@ export function VendorBilling({purchaseIntent,fromPurchases=Boolean(purchaseInte
  async function load(signal?:AbortSignal){setError("");setLoading(true);try{const response=await fetch(endpoint,{cache:"no-store",signal}),data=await response.json();if(!response.ok)throw new Error(data.error);if(signal?.aborted)return;applyModel(data);if(purchaseIntent&&!enteredFromPurchases.current){enteredFromPurchases.current=true;openPurchaseIntent(purchaseIntent,data);}}catch(e){if(!signal?.aborted){onAttentionChange?.("unavailable");setError(e instanceof Error?e.message:"Vendor billing could not be opened.");}}finally{if(!signal?.aborted)setLoading(false);}}
  useEffect(()=>{const controller=new AbortController();void load(controller.signal);return()=>controller.abort();},[endpoint,refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
  useEffect(()=>{if(mode&&!dialog.current?.open)dialog.current?.showModal();},[mode]);
- const savedWorkVehicleId=mode==="REVIEW_WORK"&&form.identityBasis!=="INVOICE_REFERENCE"?model?.jobs.find(j=>j.id===target)?.review?.vehicleId:null;
+ const reviewingJob=mode==="REVIEW_WORK"?model?.jobs.find(j=>j.id===target):undefined;
+ const savedWorkVehicleId=mode==="REVIEW_WORK"&&form.identityBasis!=="INVOICE_REFERENCE"?(reviewingJob?.reconContext?.vehicleId??reviewingJob?.review?.vehicleId):null;
  useEffect(()=>{
   if(!savedWorkVehicleId)return;let active=true;
   void (async()=>{try{const response=await fetch(`/api/crm/v1/deal-identities?type=vehicle&id=${encodeURIComponent(savedWorkVehicleId)}`,{cache:"no-store"});if(!response.ok)throw new Error();const vehicle=await response.json() as DealVehicleChoice;if(active)setSelectedVehicle(current=>current||vehicle);}catch{if(active)setError("The previously linked vehicle could not be loaded. Find and select the correct vehicle below.");}})();
@@ -33,7 +34,7 @@ export function VendorBilling({purchaseIntent,fromPurchases=Boolean(purchaseInte
  },[savedWorkVehicleId,target]);
  function open(next:string,id="",latest=model){approvalReturn.current=null;setMode(next);setTarget(id);setError("");setConfirmed(false);setSelectedVehicle(null);setBatchAmounts({});key.current=crypto.randomUUID();setForm({direction:"RECEIVABLE",kind:"RENT",issueDate:chicagoDate(),dueDate:chicagoDate(),startDate:chicagoDate(),date:chicagoDate(),through:chicagoDate(),tax:"0",documentId:id});setLines([{description:"",amount:"",workJobId:""}]);
   if(next==="EDIT_DOCUMENT") {const d=latest?.documents.find(d=>d.id===id);if(d){setForm({direction:d.direction,number:d.number,title:d.title,issueDate:d.issueDate,dueDate:d.dueDate,tax:(d.taxCents/100).toFixed(2),sourceReference:d.sourceReference,unmatchedReason:d.unmatchedReason});setLines(d.lines.map(l=>({description:l.description,amount:(l.amountCents/100).toFixed(2),workJobId:l.workJobId||"",purchaseItem:l.purchaseItem??"",purchaseAccount:l.purchaseAccount??""})));}}
-  if(next==="REVIEW_WORK"){const job=latest?.jobs.find(j=>j.id===id);const linkedInvoice=latest?.documents.find(d=>d.lines.some(l=>l.workJobId===id)&&/^Vendor document [^:]+:/.test(d.sourceReference));if(job)setForm(current=>({...current,identityBasis:job.review?.identityBasis||"REGISTRY",invoiceVehicleReference:job.vehicle,identityReviewReason:job.review?.identityReviewReason||"",identitySourceDocumentId:job.review?.identitySourceDocumentId||linkedInvoice?.sourceReference.match(/^Vendor document ([^:]+):/)?.[1]||"",invoiceVehicleConfirmed:"false",approvedAmount:job.review?(job.review.approvedAmountCents/100).toFixed(2):job.amountCents===null?"":(job.amountCents/100).toFixed(2)}));}
+  if(next==="REVIEW_WORK"){const job=latest?.jobs.find(j=>j.id===id);const linkedInvoice=latest?.documents.find(d=>d.lines.some(l=>l.workJobId===id)&&/^Vendor document [^:]+:/.test(d.sourceReference));if(job)setForm(current=>({...current,identityBasis:job.reconContext?"REGISTRY":job.review?.identityBasis||"REGISTRY",repairOrderId:job.reconContext?.repairOrderId??job.review?.repairOrderId??"",invoiceVehicleReference:job.vehicle,identityReviewReason:job.review?.identityReviewReason||"",identitySourceDocumentId:job.review?.identitySourceDocumentId||linkedInvoice?.sourceReference.match(/^Vendor document ([^:]+):/)?.[1]||"",invoiceVehicleConfirmed:"false",approvedAmount:job.review?(job.review.approvedAmountCents/100).toFixed(2):job.reconContext?.approvedAmountCents!=null?(job.reconContext.approvedAmountCents/100).toFixed(2):job.amountCents===null?"":(job.amountCents/100).toFixed(2)}));}
  }
  function openPurchaseIntent(intent:VendorPurchaseIntent, data:Model){
   if(intent.action==="receive"){open("RECEIVE_BILL","",data);return;}
@@ -43,6 +44,7 @@ export function VendorBilling({purchaseIntent,fromPurchases=Boolean(purchaseInte
   setPeriod("ALL");setTab(intent.action==="payments"?"Payments":"Invoices");setDirection("PAYABLE");
   if(intent.action==="pay"&&data.canManage&&bill.status==="POSTED"&&bill.balanceCents>0)open("PAYMENT",bill.id,data);
   else if(intent.action==="review"&&data.canManage&&bill.status==="DRAFT")open("EDIT_DOCUMENT",bill.id,data);
+  else if(intent.action==="post"&&data.canManage&&bill.status==="DRAFT")open("POST_DOCUMENT",bill.id,data);
  }
  function showDrafts(side:string){setFocusedBill("");setTab("Invoices");setPeriod("ALL");setDirection(side);setQuery("");setDraftsOnly(true);setPage(1);}
  function reviewInvoiceWork(id:string){const resume={id:target,form:{...form}};open("REVIEW_WORK",id);approvalReturn.current=resume;}
@@ -121,7 +123,7 @@ export function VendorBilling({purchaseIntent,fromPurchases=Boolean(purchaseInte
  const statementHref=printLink(`from=${from==="0001-01-01"?model?.today.slice(0,7)+"-01":from}&through=${period==="ALL"?model?.today:new Date(Date.parse(through)-86400000).toISOString().slice(0,10)}`);
  const title=mode==="REPAIR_BATCH_PAYMENT"?"Record repair batch payment":mode==="COMPANY_LOAN"?"Set up company loan schedule":mode==="LOAN_RECEIPT"?"Record loan principal received":modes[mode];
  return <section id="vendor-billing" className={styles.workspace} aria-label="Vendor billing and agreements"><header className={styles.heading}><h2>Billing & monthly agreements</h2><button type="button" onClick={()=>void load()} disabled={busy}>Refresh</button></header>
-  {fromPurchases&&<p><a href="/legal-accounting/accounting">Back to Accounting Console</a>{focusedBill&&<button type="button" onClick={()=>setFocusedBill("")}>Show all vendor activity</button>}</p>}
+  {fromPurchases&&<p>{purchaseIntent?.reconWorkId?<a href={`/recon-board/vendors?work=${encodeURIComponent(purchaseIntent.reconWorkId)}`}>Back to outside vendor work</a>:<a href="/legal-accounting/accounting">Back to Accounting Console</a>}{focusedBill&&<button type="button" onClick={()=>setFocusedBill("")}>Show all vendor activity</button>}</p>}
   {error&&!mode&&<p role="alert" className={styles.error}>{error}</p>}{loading&&!model&&<p role="status">Opening vendor billing...</p>}
   {model&&<><div className={styles.summary}>{([
    ["They owe us",model.summary.receivableCents],["We owe them",model.summary.payableCents],
@@ -189,7 +191,7 @@ export function VendorBilling({purchaseIntent,fromPurchases=Boolean(purchaseInte
    {mode==="REVIEW_WORK"&&<>
     <p>Ticket: {model.jobs.find(j=>j.id===target)?.number}. Vehicle on ticket: {model.jobs.find(j=>j.id===target)?.vehicle}.</p>
     {approvalReturn.current&&<p>Saving this work review returns you to invoice approval. It does not post the invoice.</p>}
-    {select("identityBasis","How should this vehicle be verified?",[{id:"REGISTRY",label:"Select an existing vehicle record"},{id:"INVOICE_REFERENCE",label:"Use original invoice — historical / non-inventory vehicle"}])}
+    {reviewingJob?.reconContext?<p>Linked repair order: <strong>{reviewingJob.reconContext.orderNumber}</strong>. The vehicle is established by the exact Recon vendor visit.</p>:select("identityBasis","How should this vehicle be verified?",[{id:"REGISTRY",label:"Select an existing vehicle record"},{id:"INVOICE_REFERENCE",label:"Use original invoice — historical / non-inventory vehicle"}])}
     {form.identityBasis==="INVOICE_REFERENCE"?<>
      <p>No vehicle record will be created or linked. This invoice vehicle reference applies only to this vendor work review.</p>
      <p><strong>Vehicle on original invoice: {form.invoiceVehicleReference}</strong></p>
@@ -199,9 +201,9 @@ export function VendorBilling({purchaseIntent,fromPurchases=Boolean(purchaseInte
      {field("identityReviewReason","Why is this vehicle not linked to a registry record?")}
      <label className={styles.check}><input type="checkbox" required checked={form.invoiceVehicleConfirmed==="true"} onChange={e=>edit("invoiceVehicleConfirmed",String(e.target.checked))} />I checked the original invoice and confirm this vehicle reference is correct.</label>
     </>:<>
-     <p>Click Find vehicle, then select the matching vehicle from the results. The ticket description is a search suggestion; it does not establish the vehicle identity.</p>
-     <SharedDealVehiclePicker key={target} initialQuery={model.jobs.find(j=>j.id===target)?.vehicle||""} selected={selectedVehicle} onSelect={vehicle=>{setSelectedVehicle(vehicle);setError("");}} label="Work vehicle" />
-     <p role="status">{selectedVehicle?`Selected vehicle: ${selectedVehicle.label}. Confirm it matches the invoice.`:"No vehicle selected yet. Search by VIN or stock number, or choose the original-invoice option above."}</p>
+     {!reviewingJob?.reconContext&&<p>Click Find vehicle, then select the matching vehicle from the results. The ticket description is a search suggestion; it does not establish the vehicle identity.</p>}
+     {!reviewingJob?.reconContext&&<SharedDealVehiclePicker key={target} initialQuery={model.jobs.find(j=>j.id===target)?.vehicle||""} selected={selectedVehicle} onSelect={vehicle=>{setSelectedVehicle(vehicle);setError("");}} label="Work vehicle" />}
+     <p role="status">{selectedVehicle?`Selected vehicle: ${selectedVehicle.label}. Confirm it matches the invoice.`:reviewingJob?.reconContext?"Loading exact linked vehicle.": "No vehicle selected yet. Search by VIN or stock number, or choose the original-invoice option above."}</p>
     </>}
     {field("approvedAmount","Approved work amount (before separately stated invoice tax)")}
     <p>The amount starts from the recorded ticket or previous approval. Confirm it against the approved estimate or supplement.</p>

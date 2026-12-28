@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks=vi.hoisted(()=>({transaction:vi.fn(),db:{
  $queryRaw:vi.fn(),vendor:{findFirst:vi.fn()},vendorBillingEvent:{findUnique:vi.fn(),create:vi.fn()},
- vendorDocument:{findFirst:vi.fn(),findMany:vi.fn(),create:vi.fn()},vendorBillingDocument:{create:vi.fn()},vendorBillingDueItem:{create:vi.fn()},vendorInvoiceBatch:{findFirst:vi.fn()},vendorWorkJob:{findFirst:vi.fn()},vendorRecordLink:{create:vi.fn()}
+ vendorDocument:{findFirst:vi.fn(),findMany:vi.fn(),create:vi.fn()},vendorBillingDocument:{create:vi.fn()},vendorBillingDueItem:{create:vi.fn()},vendorInvoiceBatch:{findFirst:vi.fn()},vendorWorkJob:{findFirst:vi.fn(),findMany:vi.fn()},vendorRecordLink:{create:vi.fn()}
 }}));
 vi.mock("@/server/db/client",()=>({prisma:{$transaction:mocks.transaction}}));
 import { commandVendorBilling } from "@/server/vendors/vendor-billing-service";
@@ -12,7 +12,7 @@ const fields={action:"CREATE_DOCUMENT",direction:"PAYABLE",commandKey:"stable-in
 beforeEach(()=>{vi.resetAllMocks();mocks.db.vendor.findFirst.mockResolvedValue({id:"vendor-1",status:"ACTIVE"});mocks.db.vendorDocument.create.mockResolvedValue({id:"original-1",title:"INV-100"});mocks.db.vendorBillingDocument.create.mockResolvedValue({id:"bill-1"});
  // Stop after observing the transactional write set; no database or real records are used.
  mocks.transaction.mockImplementation(async(callback: (db:typeof mocks.db)=>Promise<void>)=>{await callback(mocks.db);throw new Error("TRANSACTION_OBSERVED");});
- mocks.db.vendorInvoiceBatch.findFirst.mockResolvedValue({id:"batch-1"});mocks.db.vendorDocument.findMany.mockResolvedValue([]);mocks.db.vendorWorkJob.findFirst.mockResolvedValue({id:"job-1"});
+ mocks.db.vendorInvoiceBatch.findFirst.mockResolvedValue({id:"batch-1"});mocks.db.vendorDocument.findMany.mockResolvedValue([]);mocks.db.vendorWorkJob.findFirst.mockResolvedValue({id:"job-1"});mocks.db.vendorWorkJob.findMany.mockResolvedValue([]);
 });
 describe("scanned invoice transaction",()=>{
  it("requires separate verification before using a calculated tax candidate",async()=>{await expect(commandVendorBilling(user,"vendor-1",{...fields,taxBasis:"CALCULATED_REVIEW",calculatedTaxConfirmed:false},source)).rejects.toThrow("Verify the calculated tax");expect(mocks.db.vendorDocument.create).not.toHaveBeenCalled();});

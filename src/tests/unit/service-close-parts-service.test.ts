@@ -282,7 +282,7 @@ describe("durable procurement replay", () => {
       partRequisition: { findFirst: vi.fn().mockResolvedValue({ id: "req-1", status: "SOURCING", demand: { partId: "part-1", repairOrder: { id: "ro-1", locationId: "site-1" } } }), update: orderUpdate },
       partVendorOffer: { findFirst: vi.fn().mockResolvedValue({ id: "offer-1" }) },
       partPurchaseOrder: { findFirst: vi.fn().mockResolvedValue({ id: "po-1", locationId: "site-1", status: "PARTIALLY_RECEIVED", lines: [{ partId: "part-1", quantity: 3 }], receipts: [{ lines: [{ partId: "part-1", quantity: 2 }] }] }) },
-      partStockLocation: { findFirst: vi.fn().mockResolvedValue({ id: "bin-1" }) },
+      partStockLocation: { findFirst: vi.fn().mockResolvedValue({ id: "bin-1", code: "BIN-1" }) },
       partReceipt: { create: partReceipt, findFirst: receiptFind },
       partCustodyEvent: { findFirst: legacyCustody, aggregate: vi.fn().mockResolvedValue({ _sum: { quantity: 0 } }), create: custody },
       partRecoveryCase: { aggregate: priorReturns, create: recovery },

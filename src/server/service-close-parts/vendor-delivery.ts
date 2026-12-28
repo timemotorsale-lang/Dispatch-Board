@@ -1,3 +1,4 @@
+import {readLegacyVendorDeliveries} from "./vendor-legacy-reconciliation";
 import type { AggregateTx } from "@/server/enterprise-command/aggregate-mutation";
 
 export const vendorWorkDeliveryMarker = (workId: string) => "VENDOR_WORK_DELIVERY:" + workId;
@@ -20,12 +21,18 @@ export function vendorDeliveryEvents(db: Pick<AggregateTx,"partCustodyEvent">, o
 export function vendorDemandRecords(db: Pick<AggregateTx,"repairPartDemand">, organizationId: string, repairOrderId: string) {
   return db.repairPartDemand.findMany({where:{organizationId,repairOrderId,repairJobId:null,repairJobReference:null,part:{organizationId}},select:{id:true,partId:true,quantityRequired:true,quantityReserved:true,status:true,part:{select:{description:true,partNumber:true}}}});
 }
-export function legacyVendorDeliveries(db:Pick<AggregateTx,"partCustodyEvent">,organizationId:string,repairOrderId:string){
-  return db.partCustodyEvent.count({where:{organizationId,type:"VENDOR_SHIP",sourceType:"PART_CUSTODY",sourceId:{startsWith:"RO:"+repairOrderId+"|"}}});
+type DeliveryReadDB=Pick<AggregateTx,"partCustodyEvent"|"enterpriseCommandLedger"|"partCycleCountLine">;
+export async function legacyVendorDeliveries(db:DeliveryReadDB,organizationId:string,repairOrderId:string,workId=""){
+  const count=await db.partCustodyEvent.count({where:{organizationId,type:"VENDOR_SHIP",sourceType:"PART_CUSTODY",sourceId:{startsWith:"RO:"+repairOrderId+"|"}}});
+  return count? (await readLegacyVendorDeliveries(db,organizationId,repairOrderId,workId)).unresolved:0;
 }
-export async function assertVendorPartsDelivered(db: Pick<AggregateTx,"repairPartDemand"|"partCustodyEvent"|"repairVendorWork">, input:{organizationId:string;repairOrderId:string;workId:string;occurredAt:Date}) {
+export async function vendorDeliveryEventsWithLegacy(db:DeliveryReadDB,organizationId:string,repairOrderId:string,workId:string){
+ const [events,legacy]=await Promise.all([vendorDeliveryEvents(db,organizationId,workId),readLegacyVendorDeliveries(db,organizationId,repairOrderId,workId)]);
+ return [...events,...legacy.reconciled];
+}
+export async function assertVendorPartsDelivered(db: DeliveryReadDB & Pick<AggregateTx,"repairPartDemand"|"repairVendorWork">, input:{organizationId:string;repairOrderId:string;workId:string;occurredAt:Date}) {
   const [demands,events,active,legacy] = await Promise.all([vendorDemandRecords(db,input.organizationId,input.repairOrderId),vendorDeliveryEvents(db,input.organizationId,input.workId),
-    db.repairVendorWork.count({where:{organizationId:input.organizationId,repairOrderId:input.repairOrderId,status:{notIn:["CANCELLED","COMPLETED","RETURNED","QC_REQUIRED"]}}}),legacyVendorDeliveries(db,input.organizationId,input.repairOrderId)]);
-  if(legacy) throw new Error("Historical unlinked vendor deliveries require stock reconciliation before release; do not re-enter them as new deliveries.");
-  if(active !== 1 || !vendorDeliveryReady(demands,events.filter(event=>event.occurredAt<=input.occurredAt))) throw new Error("Record the full receipt-linked delivery quantities against the approved vendor work in Outside Vendors. Compare saved parts demands with the approved vendor parts list before releasing repairs.");
+    db.repairVendorWork.count({where:{organizationId:input.organizationId,repairOrderId:input.repairOrderId,status:{notIn:["CANCELLED","COMPLETED","RETURNED","QC_REQUIRED"]}}}),readLegacyVendorDeliveries(db,input.organizationId,input.repairOrderId,input.workId)]);
+  if(legacy.unresolved) throw new Error("Historical unlinked vendor deliveries require stock reconciliation before release; do not re-enter them as new deliveries.");
+  if(active !== 1 || !vendorDeliveryReady(demands,[...events,...legacy.reconciled].filter(event=>event.occurredAt<=input.occurredAt))) throw new Error("Record the full receipt-linked delivery quantities against the approved vendor work in Outside Vendors. Compare saved parts demands with the approved vendor parts list before releasing repairs.");
 }

@@ -20,7 +20,7 @@ async function command(page: Page, url: string, data: Record<string, unknown>) {
 test("a newly checked-in customer repair follows approval, parts, execution, QC and handover in both workspaces", async ({ page }) => {
   const db = new URL(process.env.DATABASE_URL ?? "invalid:");
   const app = new URL(process.env.PLAYWRIGHT_BASE_URL ?? "invalid:");
-  if (db.hostname !== "127.0.0.1" || db.pathname !== "/tms_recon_test" || app.hostname !== "127.0.0.1" || !db.searchParams.get("schema")?.startsWith("dispatch_board_e2e_tms_recon_")) throw new Error("Requires disposable local TMS Recon test schema and server.");
+  if (db.hostname !== "127.0.0.1" || (db.pathname !== "/tms_recon_test" && !(db.port === "55627" && db.pathname === "/recon_refinement_test" && db.searchParams.get("schema") === "dispatch_board_e2e_tms_recon_refinement")) || app.hostname !== "127.0.0.1" || !db.searchParams.get("schema")?.startsWith("dispatch_board_e2e_tms_recon_")) throw new Error("Requires disposable local TMS Recon test schema and server.");
   page.setDefaultTimeout(30_000);
   const tag = `RECON-LIFECYCLE-${randomUUID().slice(0, 8)}`;
   const site = { organizationId: location.organizationId, locationId: location.id };

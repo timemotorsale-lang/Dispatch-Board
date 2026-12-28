@@ -265,3 +265,12 @@ details.alertGroup:not([open]) > :not(summary) { display: none; }
   .columnMove { width:44px; height:44px; }
 }
 :global(html[data-app-theme="dark"]) .workspace .cardLink { color: #d3e5ff !important; text-decoration: underline; }
+
+/* Keep the shared shell controls reachable at tablet widths in Recon. */
+@media (min-width:641px) and (max-width:900px) {
+  :global(.app-frame):has(.workspace) :global(.ccc-topbar) { flex-wrap:wrap; padding-block:5px; }
+  :global(.app-frame):has(.workspace) :global(.topbar-actions) { max-width:100%; }
+  .workRow .savedViews { min-width:0; max-width:100%; }
+  .savedViews label { min-width:0; }
+  .savedViews :is(input,select) { min-width:0; }
+}

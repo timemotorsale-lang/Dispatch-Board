@@ -22,12 +22,12 @@ describe("receipt-linked vendor deliveries",()=>{
     expect(vendorDeliveryReady([demand,{id:"cancelled",partId:"part-1",quantityRequired:1,status:"CANCELLED"}],[event(3),event(1,"work-1","cancelled")])).toBe(false);
   });
   it("enforces current trip, legacy reconciliation and release-time evidence",async()=>{
-    const tx={repairVendorWork:{count:vi.fn().mockResolvedValue(1)},repairPartDemand:{findMany:vi.fn().mockResolvedValue([demand])},partCustodyEvent:{count:vi.fn().mockResolvedValue(0),findMany:vi.fn().mockResolvedValue([event(3)])}};
+    const tx={repairVendorWork:{count:vi.fn().mockResolvedValue(1)},repairPartDemand:{findMany:vi.fn().mockResolvedValue([demand])},partCustodyEvent:{count:vi.fn().mockResolvedValue(0),findMany:vi.fn().mockImplementation(async (args)=>args.where.sourceType==="PART_CUSTODY"?[]:[event(3)])},enterpriseCommandLedger:{findMany:vi.fn().mockResolvedValue([])}};
     const input={organizationId:"org",repairOrderId:"ro-1",workId:"work-1",occurredAt:new Date("2026-12-27T10:00:00Z")};
     await expect(assertVendorPartsDelivered(tx as never,input)).resolves.toBeUndefined();
     expect(tx.partCustodyEvent.findMany.mock.calls[0][0]).toMatchObject({where:{organizationId:"org",type:"VENDOR_SHIP",sourceType:"PART_RECEIPT_LINE",evidence:{array_contains:["VENDOR_WORK_DELIVERY:work-1"]}}});
     await expect(assertVendorPartsDelivered(tx as never,{...input,occurredAt:new Date("2026-12-25T10:00:00Z")})).rejects.toThrow("full receipt-linked");
-    tx.partCustodyEvent.count.mockResolvedValueOnce(1);
+    tx.partCustodyEvent.findMany.mockImplementationOnce(async()=>[event(3)]).mockImplementationOnce(async()=>[{id:"legacy",partId:"part-1",quantity:1}]);
     await expect(assertVendorPartsDelivered(tx as never,input)).rejects.toThrow("Historical");
     tx.repairVendorWork.count.mockResolvedValueOnce(2);
     await expect(assertVendorPartsDelivered(tx as never,input)).rejects.toThrow("full receipt-linked");

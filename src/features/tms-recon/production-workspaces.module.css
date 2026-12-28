@@ -69,3 +69,8 @@
 @media(max-width:740px){.rowActions{flex-direction:row;flex-wrap:wrap;align-items:center;}.scope{width:100%;}}
 
 .vendorToolLinks {display:flex;gap:10px;flex-wrap:wrap;font-size:.83rem;}
+
+@media (min-width:641px) and (max-width:900px) {
+  :global(.app-frame):has(.main) :global(.ccc-topbar) { flex-wrap:wrap; padding-block:5px; }
+  :global(.app-frame):has(.main) :global(.topbar-actions) { max-width:100%; }
+}
