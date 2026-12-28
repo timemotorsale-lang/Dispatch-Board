@@ -1,3 +1,5 @@
+import { readRepairCostRows } from "@/server/diagnostics/repair-cost";
+import { projectCustomerFinancialMetrics } from "./customer-financial-performance";
 import { readCustomerPromiseHistories } from "@/server/repair-order/customer-promise";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { prisma } from "@/server/db/client";
@@ -30,7 +32,8 @@ export async function getReconPerformance(actor:AuthenticatedUser,params:ReturnT
   const to=new Date(+now+1),from=new Date(+to-params.days*PERFORMANCE_DAY_MS),baselineFrom=new Date(+from-params.days*PERFORMANCE_DAY_MS);
   const range={gte:baselineFrom,lt:to};
   const identityIds=new Set(selected.filter(id=>!hasConstrainedReconGrant(grants,"VEHICLE_OPERATIONS_VIEW",id,now)&&evaluateVehicleCapability({actor:user,grants,locationId:id,capability:"VEHICLE_OPERATIONS_VIEW",now}).allowed));
-  const info={locations,params,from,to,baselineFrom,inventoryLocations:inventoryIds.length,costLocations:costIds.length,selectedLocations:selected.length};
+  const billingIds=params.vehicleType==="INVENTORY_RECON"||!isManager(user)?[]:selected.filter(id=>!hasConstrainedReconGrant(grants,"SERVICE_BILLING_VIEW",id,now)&&evaluateVehicleCapability({actor:user,grants,locationId:id,capability:"SERVICE_BILLING_VIEW",now}).allowed);
+  const info={locations,params,from,to,baselineFrom,billingLocations:billingIds.length,inventoryLocations:inventoryIds.length,costLocations:costIds.length,selectedLocations:selected.length};
   if(!selected.length)return {...info,state:"RESTRICTED" as const};
   return prisma.$transaction(async tx=>{
     const rows=await tx.repairOrder.findMany({where:{organizationId,locationId:{in:selected},...(params.vehicleType?{origin:params.vehicleType}:{}),vehicle:{organizationId},serviceVisit:{organizationId,locationId:{in:selected}},OR:[{closedAt:null},{closedAt:range},{closureEvents:{some:{organizationId,occurredAt:range}}},{shopReconLifecycle:{events:{some:{organizationId,occurredAt:range}}}},{qualityInspections:{some:{organizationId,inspectedAt:range}}},{originalComebackCases:{some:{organizationId,reportedAt:range}}},{repairJobs:{some:{organizationId,qcPassedAt:range}}},{estimateVersions:{some:{organizationId,status:{not:"DRAFT"},presentedAt:range}}}]},take:rowLimit+1,orderBy:{id:"asc"},select:{id:true,serviceVisitId:true,customerId:true,vehicleId:true,repairOrderNumber:true,origin:true,stage:true,operatingState:true,openedAt:true,closedAt:true,stageStartedAt:true,targetAt:true,locationId:true,location:{select:{name:true}},vehicle:{select:vehicleSelect},customer:{select:{organizationId:true,displayName:true}},serviceVisit:{select:{organizationId:true,locationId:true,customerId:true,promisedAt:true,arrivedAt:true,origin:true,vehicleId:true,customer:{select:{organizationId:true}}}},tmsReconTrack:{select:trackSelect},
@@ -70,7 +73,13 @@ export async function getReconPerformance(actor:AuthenticatedUser,params:ReturnT
     const technicians=technicianIds.length?await tx.user.findMany({where:{id:{in:technicianIds}},select:{id:true,name:true}}):[];
     const settingsRows=await tx.tmsReconSettings.findMany({where:{organizationId,locationId:{in:selected}},select:{locationId:true,config:true}});
     const settingsByLocation=new Map(settingsRows.map(row=>[row.locationId,normalizeReconSettings(row.config)]));
-    return {...info,state:"COMPLETE" as const,projection:projectReconPerformance(orders,units,from,to,now,new Map(technicians.map(t=>[t.id,t.name])),settingsByLocation),excludedScopeConflicts:rows.length-orders.length};
+    const projection=projectReconPerformance(orders,units,from,to,now,new Map(technicians.map(t=>[t.id,t.name])),settingsByLocation);
+    // Match canonical manager-only billing/cost report access and exact repair identity.
+    const billingSet=new Set(billingIds);
+    const financialIds=orders.filter(o=>o.origin==="CUSTOMER_REPAIR"&&o.approvalIdentityVerified===true&&billingSet.has(o.locationId)&&o.stage==="CLOSED"&&o.operatingState==="CLOSED"&&o.closedAt&&o.closedAt>=from&&o.closedAt<to).map(o=>o.id);
+    const financial=financialIds.length?await readRepairCostRows(tx,organizationId,billingIds,{origin:"CUSTOMER_REPAIR",rateCents:null},from,now,undefined,financialIds):null;
+    const financialMetrics=billingIds.length?projectCustomerFinancialMetrics(orders,financial?.rows??(financialIds.length?null:[]),billingSet,from,to):[];
+    return {...info,state:"COMPLETE" as const,projection:{...projection,financialMetrics,all:[...projection.all,...financialMetrics]},excludedScopeConflicts:rows.length-orders.length};
   },{isolationLevel:"RepeatableRead",timeout:30000});
 }
 export type ReconPerformanceReport=Awaited<ReturnType<typeof getReconPerformance>>;

@@ -1,9 +1,10 @@
 import {describe,it,expect,vi,beforeEach} from "vitest";
 import type {AuthenticatedUser} from "@/server/auth/store";
-const mock=vi.hoisted(()=>({scope:vi.fn(),constrained:vi.fn(),evaluate:vi.fn(),locations:vi.fn(),orders:vi.fn(),units:vi.fn(),events:vi.fn(),users:vi.fn(),settings:vi.fn(),aggregates:vi.fn(),transaction:vi.fn()}));
+const mock=vi.hoisted(()=>({costRows:vi.fn(),scope:vi.fn(),constrained:vi.fn(),evaluate:vi.fn(),locations:vi.fn(),orders:vi.fn(),units:vi.fn(),events:vi.fn(),users:vi.fn(),settings:vi.fn(),aggregates:vi.fn(),transaction:vi.fn()}));
 vi.mock("@/server/tms-recon/read-service",()=>({getTmsReconReadScope:mock.scope,hasConstrainedReconGrant:mock.constrained}));
 vi.mock("@/server/enterprise-command/vehicle-capabilities",()=>({evaluateVehicleCapability:mock.evaluate}));
 vi.mock("@/server/db/client",()=>({prisma:{location:{findMany:mock.locations},$transaction:mock.transaction}}));
+vi.mock("@/server/diagnostics/repair-cost",()=>({readRepairCostRows:mock.costRows}));
 import {getReconPerformance,normalizePerformanceQuery} from "@/server/tms-recon/performance-service";
 const user={id:"user",roles:[],duties:{all:[]}} as unknown as AuthenticatedUser;
 const now=new Date("2026-12-26T15:00:00Z");
@@ -76,5 +77,22 @@ describe("TMS recon performance read boundary",()=>{
     expect(customer.inventoryLocations).toBe(0);
     expect(mock.units).not.toHaveBeenCalled();
     expect(mock.orders).toHaveBeenLastCalledWith(expect.objectContaining({where:expect.objectContaining({origin:"CUSTOMER_REPAIR"})}));
+  });
+  it("restricts actual customer financial evidence to manager, billing scope and exact closed-RO identity",async()=>{
+    const openedAt=new Date("2026-12-01T15:00:00Z"),closedAt=new Date("2026-12-03T15:00:00Z");
+    const manager={...user,roles:["General Manager"]};
+    const row={id:"ro",vehicleId:"vehicle",customerId:"customer",repairOrderNumber:"RO-1",origin:"CUSTOMER_REPAIR",stage:"CLOSED",operatingState:"CLOSED",openedAt,closedAt,locationId:"a",location:{name:"Shop A"},vehicle:{year:2020,make:"Honda",model:"Pilot"},customer:{organizationId:"org",displayName:"Customer"},serviceVisit:{organizationId:"org",locationId:"a",origin:"CUSTOMER_REPAIR",vehicleId:"vehicle",customerId:"customer",customer:{organizationId:"org"},promisedAt:null},tmsReconTrack:null,shopReconLifecycle:null,closureEvents:[],repairJobs:[],estimateVersions:[],vendorWorks:[],tmsReconMilestones:[],originalComebackCases:[]};
+    mock.orders.mockResolvedValue([row,{...row,id:"wrong",serviceVisit:{...row.serviceVisit,vehicleId:"different"}},{...row,id:"other",locationId:"b",serviceVisit:{...row.serviceVisit,locationId:"b"}}]);
+    const ordinary=await getReconPerformance(user,normalizePerformanceQuery({days:"30"}),now);
+    expect(ordinary.state==="COMPLETE"&&ordinary.projection.financialMetrics).toEqual([]);
+    expect(mock.costRows).not.toHaveBeenCalled();
+    mock.scope.mockResolvedValue({organizationId:"org",locationIds:["a","b"],user:manager,grants:[]});
+    mock.costRows.mockResolvedValue({rows:[{id:"ro",net:20000,actual:{status:"VERIFIED",review:{totalCents:12000,contribution:8000}}}]});
+    const report=await getReconPerformance(manager,normalizePerformanceQuery({days:"30"}),now);
+    expect(mock.costRows).toHaveBeenCalledWith(expect.anything(),"org",["a"],{origin:"CUSTOMER_REPAIR",rateCents:null},expect.any(Date),now,undefined,["ro"]);
+    expect(report.state==="COMPLETE"&&report.projection.financialMetrics.find(m=>m.key==="customer-gross-profit")).toMatchObject({value:8000,eligible:1,verified:1});
+    mock.costRows.mockClear();mock.constrained.mockImplementation((_grants,capability)=>capability==="SERVICE_BILLING_VIEW");
+    const restricted=await getReconPerformance(manager,normalizePerformanceQuery({days:"30"}),now);
+    expect(restricted.billingLocations).toBe(0);expect(mock.costRows).not.toHaveBeenCalled();
   });
 });

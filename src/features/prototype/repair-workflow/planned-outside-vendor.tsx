@@ -17,7 +17,7 @@ type Work = {
 const steps = ["Plan & transport", "Vendor inspection / scope & estimate", "Manager approval", "Parts delivered / repair", "Return & dealership QC"];
 const asIso = (value: Date | string | null) => value ? new Date(value).toISOString() : null;
 
-export function PlannedOutsideVendor({ orderId, work, canApprove, partsHref, compact=false }: { orderId: string; work: Work; canApprove: boolean; partsHref: string; compact?:boolean }) {
+export function PlannedOutsideVendor({ orderId, work, canApprove, partsHref, receivedPartsReady, compact=false }: { orderId: string; work: Work; canApprove: boolean; partsHref: string; receivedPartsReady?:boolean; compact?:boolean }) {
   const router = useRouter();
   const [scope, setScope] = useState(work.scope);
   const [estimate, setEstimate] = useState(work.estimateAmountCents == null ? "" : String(work.estimateAmountCents / 100));
@@ -80,7 +80,7 @@ export function PlannedOutsideVendor({ orderId, work, canApprove, partsHref, com
       <button disabled={busy||!notes.trim()} type="button" onClick={()=>void save("APPROVAL_NEEDED","Manager declined the outside repair estimate.","Request a corrected estimate before proceeding.","DECLINED")}>Decline estimate</button>
       <button disabled={busy} type="button" onClick={()=>void save("ESTIMATE_NEEDED","Vendor estimate revision requested.","Record the corrected scope and estimate.","PENDING")}>Request estimate revision</button>
     </>}
-    {work.status==="WAITING_PARTS"&&<><Link href={partsHref}>Open Parts Operations</Link><button disabled={busy||!evidence.trim()} type="button" onClick={()=>void save("AT_VENDOR","Required parts delivered to vendor.","Vendor may start the approved repair.")}>Confirm parts delivered</button></>}
+    {work.status==="WAITING_PARTS"&&<><Link href={partsHref}>Open Parts Operations</Link><Link href={"/recon-board/vendors?work="+encodeURIComponent(work.id)}>Record actual vendor deliveries</Link><button disabled={busy||!evidence.trim()||receivedPartsReady===false} type="button" onClick={()=>void save("AT_VENDOR","Required parts delivered to vendor.","Vendor may start the approved repair.")}>Confirm approved list delivered &amp; resume repair</button></>}
     {work.status==="AT_VENDOR"&&<button disabled={busy} type="button" onClick={()=>void save("READY_FOR_PICKUP","Vendor reports approved repair complete.","Arrange return transportation.")}>Repairs complete · arrange pickup</button>}
     {work.status==="READY_FOR_PICKUP"&&<button disabled={busy} type="button" onClick={()=>void save("RETURN_TRANSPORT","Return transportation started.","Confirm actual dealership receipt.")}>Record return transport</button>}
     {work.status==="RETURN_TRANSPORT"&&<button disabled={busy||!evidence.trim()} type="button" onClick={()=>void save("RETURNED","Vehicle physically returned to dealership.","Record dealership quality control.")}>Confirm vehicle returned</button>}

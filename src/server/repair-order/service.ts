@@ -12,6 +12,7 @@ import { assertAuthenticatedUser } from "@/server/policies/access";
 import { isSameRepairOrderConcern, normalizeInspectionConsent, normalizeRepairOrderControlUpdate, normalizeRepairOrderCreate, normalizeRepairOrderDuplicateClose, normalizeRepairOrderNoWorkClose, repairOrderAge } from "./domain";
 import { createRepairOrderRepository, type RepairOrderRepository } from "./repository";
 import { closeRepairOrderTasks, reconcileRepairOrderOwnerTask } from "./task-bridge";
+import { getAppointmentReadModelById } from "@/server/services/appointment-read-service";
 import { RepairHandoffError, type HandoffClaim } from "./task-handoff-record";
 
 type RepairOrderTaskBridge = {
@@ -78,7 +79,12 @@ export async function recordAdditionalIntakeConcern(actor: AuthenticatedUser | n
   const order = await context.repository.getCloseContext(context.organizationId, id);
   if (!order) throw new Error("Repair order was not found.");
   const user = await authorize(actor, "REPAIR_ORDER_MANAGE", order.locationId, context, true);
-  const data = { customerId, vehicleId, concern };
+  const appointmentId = typeof body.appointmentId === "string" ? body.appointmentId.trim() : "";
+  if (appointmentId) {
+    const appointment = await getAppointmentReadModelById(user, appointmentId);
+    if (appointment.organizationId !== context.organizationId || appointment.locationId !== order.locationId || appointment.visibility.dataAccessLevel !== "LIMITED_DETAIL" || appointment.attendanceStatus !== "CHECKED_IN" || (appointment.category !== "SERVICE" && appointment.purposeCode !== "SERVICE_REPAIR")) throw new Error("A checked-in service appointment at this location is required.");
+  }
+  const data = { customerId, vehicleId, concern, ...(appointmentId ? { appointmentId } : {}) };
   return context.repository.recordAdditionalIntakeConcern(command({actorUserId:user.id, commandType:"RECORD_ADDITIONAL_INTAKE_CONCERN", expectedVersion, idempotencyKey, locationId:order.locationId, organizationId:context.organizationId, subjectId:id, payload:data, reason:"Record an additional reported customer concern for advisor review; no authorization or custody change."}), data);
 }
 

@@ -30,6 +30,7 @@ export async function executeEnterpriseVehicleCommand(actor: AuthenticatedUser |
   if (command.subjectType === courtesyCheckSubjectType || command.commandType === courtesyCheckCommandType) {
     throw new Error("Use the customer repair courtesy check to record this command.");
   }
+  if (command.subjectType === "REPAIR_CONCERN_REGISTER" || command.commandType === "UPDATE_RO_CONCERN_REGISTER") { throw new Error("Use the repair order concern register to record this command."); }
   const result = await deps.repository.commit(command);
   return { commandId: result.command.id, correlationId: result.command.correlationId, duplicate: result.duplicate, version: result.version, result: result.command.resultSnapshot };
 }

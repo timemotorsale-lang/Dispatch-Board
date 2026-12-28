@@ -159,7 +159,7 @@ export function normalizeDiscrepancyResolution(value: unknown) {
 export function normalizeReceivedPartOutcome(value: unknown) {
   const raw = object(value);
   const outcome = required(raw.outcome, "Received part outcome", 20);
-  if (outcome !== "USED" && outcome !== "RETURN") throw new Error("Received part outcome must be USED or RETURN.");
+  if (outcome !== "USED" && outcome !== "RETURN" && outcome !== "VENDOR_DELIVERY") throw new Error("Received part outcome must be USED, RETURN or VENDOR_DELIVERY.");
   if (typeof raw.lineIndex !== "number") throw new Error("Receipt line index must be a whole number.");
   const input = {
     idempotencyKey: required(raw.idempotencyKey, "Idempotency key", 200),
@@ -169,6 +169,9 @@ export function normalizeReceivedPartOutcome(value: unknown) {
     quantity: integer(raw.quantity, "Quantity", 1),
     occurredAt: date(raw.occurredAt, "Outcome time"),
   };
+  if (outcome === "VENDOR_DELIVERY") {
+    return { ...input, outcome, vendorWorkId: required(raw.vendorWorkId,"Outside work ID",100), receiver: required(raw.receiver,"Vendor receiver",200), deliveryReference: required(raw.deliveryReference,"Delivery reference",300), reason:"Record verified receipt-linked delivery to outside repair vendor." } as const;
+  }
   if (outcome === "USED") {
     const evidence = strings(raw.evidence, "Installation evidence");
     if (!evidence.length) throw new Error("Installation evidence is required.");
@@ -185,6 +188,7 @@ export type ReceivedPartOutcome = ReturnType<typeof normalizeReceivedPartOutcome
 export function normalizeCustody(value: unknown) {
   const raw = object(value), type = required(raw.type, "Custody type", 40).toUpperCase();
   if (!["ISSUE", "INSTALL", "UNUSED_RETURN", "VENDOR_SHIP"].includes(type)) throw new Error("Direct custody type is invalid.");
+  if (type === "VENDOR_SHIP") throw new Error("Use receipt-linked parts delivery in Outside Vendors.");
   const evidence = strings(raw.evidence ?? [], "Evidence");
   if (type === "INSTALL" && !evidence.length) throw new Error("Installation evidence is required.");
   return { ...base(raw), evidence, occurredAt: date(raw.occurredAt, "Custody time"), partId: required(raw.partId, "Part ID", 100), quantity: integer(raw.quantity, "Quantity", 1), repairJobId: optional(raw.repairJobId, 100), reservationId: optional(raw.reservationId, 100), sourceId: required(raw.sourceId, "Source ID", 200), stockLocationId: required(raw.stockLocationId, "Stock location ID", 100), type: type as "ISSUE" | "INSTALL" | "UNUSED_RETURN" | "VENDOR_SHIP", unitCostCents: integer(raw.unitCostCents ?? 0, "Unit cost") };

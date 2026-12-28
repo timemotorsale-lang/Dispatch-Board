@@ -85,7 +85,7 @@ export function compactReceivedParts(model: Model, repairOrderId: string): Recei
       const source = `${receipt.id}:${lineIndex}`;
       const returnSource = `RO:${order.id}|RECEIPT:${source}|`;
       const matches = (value: string) => value === source || value.startsWith(`${source}:`) || value.startsWith(returnSource);
-      const usedQuantity = (mapped.custodyEvents ?? []).filter(event => event.partId === line.partId && ["INSTALL", "ISSUE"].includes(event.type) && matches(event.sourceId)).reduce((sum, event) => sum + event.quantity, 0);
+      const usedQuantity = (mapped.custodyEvents ?? []).filter(event => event.partId === line.partId && ["INSTALL", "ISSUE", "VENDOR_SHIP"].includes(event.type) && matches(event.sourceId)).reduce((sum, event) => sum + event.quantity, 0);
       const returnQuantity = (mapped.recoveries ?? []).filter(item => item.partId === line.partId && matches(item.sourceReference)).reduce((sum, item) => sum + item.quantity, 0);
       const part = model.parts.find(item => item.id === line.partId);
       const purchase = model.purchaseOrders.find(item => item.id === po.id)!;
@@ -597,7 +597,7 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
   const openPurchaseOrders = scopedPurchaseOrders.filter((item) => !["CLOSED", "CANCELLED"].includes(item.status ?? ""));
   const purchaseOrdersNeedingApproval = model.purchaseApprovalRequired ? openPurchaseOrders.filter((item) => item.status === "DRAFT") : [];
   const scopedDiscrepancies = model.discrepancies.filter((item) => item.receipt?.purchaseOrder?.requisition?.demand?.repairOrder?.repairOrderNumber === selectedNumber);
-  const scopedCustodyEvents = model.custodyEvents.filter((item) => item.repairJob?.repairOrder?.repairOrderNumber === selectedNumber);
+  const scopedCustodyEvents = model.custodyEvents.filter((item) => item.repairJob?.repairOrder?.repairOrderNumber === selectedNumber || (item.type === "VENDOR_SHIP" && item.sourceType === "PART_RECEIPT_LINE" && scopedReceipts.some(receipt=>item.sourceId?.startsWith(receipt.id+":"))));
   const openRecoveries = model.recoveries.filter((item) => item.sourceReference?.includes(`RO:${selectedOrder?.id}|`) && !["CREDITED", "WRITTEN_OFF"].includes(item.status ?? ""));
   const activeInvoice = selectedOrder?.invoicePackages[0] ?? null;
   const isInternalRecon = partsProcurementType(selectedOrder) === "INVENTORY_RECON";
@@ -718,12 +718,6 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
     return cleanDescription(line.split(/\s+-\s+|\s+\$|,\s*vendor/i)[0] ?? line);
   }
 
-  function vendorFrom(line: string) {
-    const pieces = line.split(/\s+-\s+/).map(cleanDescription).filter(Boolean);
-    const vendorCandidate = pieces.find((piece, index) => index > 0 && !/\$|qty|used|received|return/i.test(piece));
-    return (vendorCandidate ?? "Manual vendor note").split(/\s+(?:request[\s_-]*quote|quote|phone|contact)\b/i)[0].trim();
-  }
-
   const vendorKey = (value: string) => value
     .split(/\s+(?:request[\s_-]*quote|quote|phone|contact)\b/i)[0]
     .replace(/[^a-z0-9]/gi, "")
@@ -829,14 +823,7 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
         if (notUsed) await request({ action: "CREATE_PART_RECOVERY", deadlineAt: future(7), expectedCreditCents: amountFrom(line), partId, quantity: quantityFrom(line), reason: "Automatically open return ticket because the part was marked not used.", sourceReference: `RO:${selectedOrder.id}|${line}`, type: "VENDOR_RETURN", vendorId: null });
       }
     }
-    if (target === "vendor") {
-      const stockLocationId = await ensureStockLocationFor(defaultLocationId);
-      for (const [index, line] of lines.entries()) {
-        const description = descriptionFrom(line), partId = await ensurePart(description), vendorName = vendorFrom(line);
-        await ensureVendor(vendorName);
-        await request({ action: "RECORD_PART_CUSTODY", evidence: [line], occurredAt: now(), partId, quantity: quantityFrom(line), reason: `Delivered part to outside vendor ${vendorName}: ${line}`, repairJobId: selectedOrder.repairJobs?.[0]?.id ?? null, reservationId: null, sourceId: `RO:${selectedOrder.id}|VENDOR-${crypto.randomUUID()}-${index + 1}`, stockLocationId, type: "VENDOR_SHIP", unitCostCents: amountFrom(line) });
-      }
-    }
+    if (target === "vendor") throw new Error("Use Outside Vendors to record actual receipt-linked delivery.");
     if (target === "return") {
       for (const line of lines) {
         const description = descriptionFrom(line), partId = await ensurePart(description);
@@ -1744,6 +1731,7 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
             </div>
             <div className="scp-save-row"><button className="scp-primary-button" disabled={busy || !activeVendorWork || !nextPurchaseOrder || !pickupPlan.assignedTo.trim() || !pickupPlan.pickupAt || !pickupPlan.deliveryAt} type="submit">{busy ? "Saving plan..." : "Save pickup & delivery plan"}<ArrowRight size={16} /></button><span className="scp-save-help">After delivery, confirm the handoff and notify {activeVendorWork?.vendorName ?? "the repair vendor"} to continue repairs.</span></div>
           </form> : null}
+          {activeVendorWork?.status==="WAITING_PARTS"&&<p><a href={"/recon-board/vendors?work="+encodeURIComponent(activeVendorWork.id)}>Record actual receipt-linked delivery in Outside Vendors</a></p>}
           <form aria-busy={busy} className="scp-pickup-plan" onSubmit={(event: FormEvent) => { event.preventDefault(); void run(saveVendorDeliveryProgress, `Vendor repair step saved for ${activeVendorWork?.vendorName ?? "the repair vendor"}.`); }}>
             <header><span>Next move</span><h2>{vendorProgressHeading(activeVendorWork?.status)}</h2><small>{vendorProgressContext(activeVendorWork?.status)}</small></header>
             <div className="scp-progress-context">

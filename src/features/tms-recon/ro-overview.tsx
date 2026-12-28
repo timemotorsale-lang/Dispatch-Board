@@ -1,7 +1,9 @@
 import Link from "next/link";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import type { getShopPlanningDetail } from "@/server/shop-planning/service";
-import { readRecordedAdditionalConcerns } from "@/server/tms-recon/ro-concerns-read";
+import { readROConcernRegister, readRODeferredRecommendations } from "@/server/tms-recon/ro-concern-register";
+import { ROConcernForm } from "./ro-concern-form";
+import { randomUUID } from "node:crypto";
 import { readROVehicleHistory, RO_HISTORY_PAGE_SIZE } from "@/server/tms-recon/ro-vehicle-history";
 import { currentRepairWorkflowStep, repairReviewHref, repairWorkflowLabels, repairWorkflowSteps } from "@/lib/repair-workflow-review";
 import { readableRepairStatus, repairWorkflowEvidence } from "@/lib/repair-workflow-evidence";
@@ -14,7 +16,11 @@ type Order = Awaited<ReturnType<typeof getShopPlanningDetail>>;
 import type { ReconRepairPath } from "@/lib/recon-repair-paths";
 type Context = { reconPath?: ReconRepairPath; returnTo?: string; returnLabel?: string; workflow?: "shop" | "rapid" };
 export async function ROOverview({ user, order, context, historyPage, access, backStep, repairJobId, repairAction, canCompose }: { user: AuthenticatedUser; order: Order; context: Context; historyPage?: string; access: Awaited<ReturnType<typeof getROOverviewAccess>>; backStep?: RepairWorkflowStep; repairJobId?: string; repairAction?: "progress"; canCompose?: boolean }) {
-  const [history, concerns] = await Promise.all([readROVehicleHistory(user, order.id, historyPage).catch(() => null), readRecordedAdditionalConcerns(user, order.id).catch(() => null)]);
+  const [history, concerns] = await Promise.all([readROVehicleHistory(user, order.id, historyPage).catch(() => null), readROConcernRegister(user, order).catch(() => null)]);
+  const deferred = history ? await readRODeferredRecommendations(user,order,history.items.map(item=>item.id)).catch(()=>null) : null;
+  const canEditConcern = access.manage && concerns?.editable;
+  const ownerOptions = [order.ownerUser, ...(user.id === order.ownerUser.id ? [] : [{ id:user.id, name:user.name }])];
+  const formContext = { orderId:order.id, orderVersion:order.version, registerVersion:concerns?.version??0, ownerOptions };
   const current = currentRepairWorkflowStep(order);
   const evidence = repairWorkflowEvidence(order);
   if (order.vendorWorks.some(work => work.plannedOutsideVendor && work.status !== "CANCELLED")) evidence.parts = "Review recorded vendor parts requirements / delivery";
@@ -37,10 +43,23 @@ export async function ROOverview({ user, order, context, historyPage, access, ba
     </dl>
     <div className={styles.next}><div><strong>{order.closedAt ? "Order closed" : "Next recorded action"}</strong><p>{order.closedAt ? formatDate(order.closedAt) : order.nextAction || "Review current repair step"}{order.stateReason && <> · {order.stateReason}</>}</p></div>
       <Link className="button button-primary" href={repairReviewHref(order.id, current, context)}>{order.closedAt ? "Review closeout" : "Open " + repairWorkflowLabels[current]}</Link></div>
-    <section className={styles.section}><h3>Reported concerns</h3><p className={styles.pre}>{order.serviceVisit.concernSummary || "No concern recorded"}</p>
-      {concerns === null ? <p role="status">Additional concern audit history could not be verified.</p> : concerns.length > 0 && <><h4>Additional reported concerns</h4><div className={styles.history}>{concerns.map(concern => <article key={concern.id}><div><strong>Reported · disposition not linked</strong><small>{formatDate(concern.recordedAt)} · Recorded by {concern.recordedBy}</small></div><p>{concern.concern}</p></article>)}</div><p className={styles.muted}>Up to 100 recent saved intake commands. No repair approval or resolution is implied; final disposition remains in the existing repair records.</p></>}
-      {order.serviceVisit.intakeNotes && <details><summary>Saved intake notes / additional concerns</summary><p className={styles.pre}>{order.serviceVisit.intakeNotes}</p></details>}
-      {customer && access.manage && !order.closedAt && !order.releaseAuthorization && !["HANDOFF","CLOSED","CANCELLED"].includes(order.stage) && <Link href={"/vehicles/repair-orders?" + new URLSearchParams({ intakeSource: "WALK_IN", fromOrderId: order.id, returnTo: overview })}>Review / add customer concern through intake</Link>}
+    <section className={styles.section}><h3>Concern tracking</h3>
+      {concerns===null ? <><p className={styles.pre}>{order.serviceVisit.concernSummary||"No concern recorded"}</p><p role="status">Concern tracking unavailable. Original intake is shown; contact an authorized advisor or retry.</p></> : <>
+        {concerns.truncated&&<p role="status">Additional intake history exceeds the current 200-entry view. Existing tracked concerns remain visible; consult the original intake history for further records.</p>}
+        {!concerns.items.length&&<p>No concern recorded.</p>}
+        <div className={styles.concernList}>{concerns.items.map(item=><article key={item.id} className={styles.concernItem}>
+          <div><strong>{item.status}</strong> · {item.source==="INTAKE"?"Original intake":item.source==="ADDITIONAL_INTAKE"?"Additional intake":item.source==="PRIOR_RECOMMENDATION"?"Prior recommendation":"Reported concern"}</div>
+          <p>{item.description}</p>
+          <small>Owner: {item.ownerName} · Next review: {item.reviewDate||"Not set"} · Reported {formatDate(new Date(item.reportedAt))} · {item.reportedBy}</small>
+          {item.prior&&<small>Source: <Link href={repairReviewHref(item.prior.orderId,"estimate",{returnTo:overview,returnLabel:"Back to current RO"})}>{item.prior.orderNumber}</Link> · prior authorization is not carried forward.</small>}
+          {(item.diagnosisId||item.estimateId||item.jobId)&&<div className={styles.pages}>{item.diagnosisId&&<Link href={repairReviewHref(order.id,"diagnosis",{...context,returnTo:overview,returnLabel:"Back to concerns"})}>Diagnosis records</Link>}{item.estimateId&&<Link href={repairReviewHref(order.id,"authorization",{...context,returnTo:overview,returnLabel:"Back to concerns",...(item.estimateId!==concerns.estimate?.id?{tool:"history"}:{})})}>Estimate &amp; decision evidence</Link>}{item.jobId&&<Link href={repairReviewHref(order.id,"repair",{...context,returnTo:overview,returnLabel:"Back to concerns",repairJobId:item.jobId})}>Linked repair job</Link>}</div>}
+          {item.note&&<p>{item.note}</p>}
+          {canEditConcern&&<details><summary>Track concern</summary><ROConcernForm key={item.id+":"+concerns.version} {...formContext} idempotencyKey={randomUUID()} record={item} estimate={concerns.estimate} diagnoses={concerns.diagnoses}/></details>}
+        </article>)}</div>
+        {canEditConcern&&<details><summary>Add a reported concern</summary><ROConcernForm key={"add:"+concerns.version} {...formContext} idempotencyKey={randomUUID()}/></details>}
+        <p className={styles.muted}>Tracking is separate from actual authorization. Decision, job readiness and resolution require linked canonical evidence; a QC pass is not inferred from a note.</p>
+      </>}
+      {order.serviceVisit.intakeNotes && <details><summary>Original saved intake notes</summary><p className={styles.pre}>{order.serviceVisit.intakeNotes}</p></details>}
     </section>
     {order.inspectionVersions[0] && <section className={styles.section}><h3>Latest recorded inspection</h3><p>Version {order.inspectionVersions[0].version} · {formatDate(order.inspectionVersions[0].completedAt)}</p><p className={styles.pre}>{order.inspectionVersions[0].summary}</p>
       <details><summary>Recorded inspection items</summary><div className={styles.history}>{Array.isArray(order.inspectionVersions[0].items) && order.inspectionVersions[0].items.flatMap((item,index) => item && typeof item === "object" && !Array.isArray(item) && typeof item.label === "string" ? [<article key={index}><div><strong>{item.label}</strong><small>{typeof item.result === "string" ? readableRepairStatus(item.result) : "Result not recorded"}</small></div><p>{typeof item.notes === "string" ? item.notes : ""}</p></article>] : [])}</div></details>
@@ -63,6 +82,14 @@ export async function ROOverview({ user, order, context, historyPage, access, ba
           {history.page > 1 && <Link href={overview + "&historyPage=" + (history.page - 1)}>Previous</Link>}
           {history.page * RO_HISTORY_PAGE_SIZE < history.total && <Link href={overview + "&historyPage=" + (history.page + 1)}>Next</Link>}</div>
       </>}
+      <h4>Outstanding prior labor recommendations on this history page</h4>
+      {deferred===null?<p role="status">Prior recommendation evidence could not be verified.</p>:deferred.length===0?<p>No eligible outstanding labor recommendations on this page.</p>:<div className={styles.concernList}>{deferred.map(item=>{
+        const transferred=concerns?.items.some(c=>c.prior?.orderId===item.orderId&&c.prior.estimateId===item.estimateId&&c.prior.lineKey===item.key);
+        return <article key={item.orderId+":"+item.estimateId+":"+item.key} className={styles.concernItem}><div><strong>{item.disposition}</strong> · {item.orderNumber}</div><p>{item.description}</p>
+          {transferred?<small>Already transferred to this RO.</small>:canEditConcern?<details><summary>Transfer recommendation</summary><ROConcernForm key={item.orderId+":"+item.key+":"+concerns?.version} {...formContext} idempotencyKey={randomUUID()} transfer={item}/></details>:<small>Open the current active RO to transfer this recommendation with a fresh review.</small>}
+        </article>;
+      })}</div>}
+      <p className={styles.muted}>Only unapproved labor recommendations on the latest presented estimate of each closed RO are eligible. Prices, parts and prior authorizations are not copied.</p>
     </section>
   </section>;
 }

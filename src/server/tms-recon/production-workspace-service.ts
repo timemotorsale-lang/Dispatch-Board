@@ -1,4 +1,6 @@
 import { isRoutePermittedForUser } from "@/server/auth/navigation";
+import { readVendorDelivery, readVendorInvoiceLinks } from "./vendor-work-details";
+import { vendorSectionHref } from "@/lib/vendor-profile-layout";
 import { prisma } from "@/server/db/client";
 import { getTmsReconReadScope, hasConstrainedReconGrant } from "./read-service";
 import { evaluateVehicleCapability, type VehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
@@ -60,7 +62,7 @@ export async function readShopDispatch(actor:AuthenticatedUser,params:WorkspaceP
 export async function readOutsideVendors(actor:AuthenticatedUser,params:WorkspaceParams) {
   const c=await context(actor,params,vendorQueues),{query,organizationId,orderWhere}=c;
   const work=await prisma.repairVendorWork.findMany({where:{organizationId,repairOrder:orderWhere},
-    select:{id:true,version:true,vendorName:true,scope:true,status:true,approvalStatus:true,sentAt:true,sentFrom:true,directFromSource:true,expectedReturnAt:true,returnedAt:true,currentLocation:true,keysCustodian:true,
+    select:{id:true,version:true,vendorId:true,vendorName:true,scope:true,status:true,approvalStatus:true,sentAt:true,sentFrom:true,directFromSource:true,expectedReturnAt:true,returnedAt:true,currentLocation:true,keysCustodian:true,
       estimateAmountCents:true,approvedAmountCents:true,supplementalAmountCents:true,transportMethod:true,nextFollowUpAt:true,
       plannedOutsideVendor:true,plannedPartsList:true,plannedPartsRequired:true,nextAction:true,lastUpdateSummary:true,
       events:{where:{organizationId,reason:"RECON_VENDOR_QC_FAIL"},select:{id:true},take:1},repairOrder:{select:orderSelect}},
@@ -78,5 +80,12 @@ export async function readOutsideVendors(actor:AuthenticatedUser,params:Workspac
         (w.status!=="WAITING_PARTS"||canViewParts)};
   });
   const selected=query.work?rows.find(w=>w.id===query.work):undefined;
-  return {rows:rows.filter(w=>(!query.mine||w.repairOrder.ownerUser?.id===c.scope.user.id)&&matchesWorkspaceSearch(query.q,[...identitySearch(w.repairOrder),w.vendorName,w.scope,w.sentFrom,w.currentLocation])),selected,query,locations:c.locations,canOpenParts:c.canOpenParts};
+  const original=selected?work.find(w=>w.id===selected.id):undefined;
+  const verified=original&&original.repairOrder.serviceVisit.organizationId===organizationId&&original.repairOrder.serviceVisit.vehicleId===original.repairOrder.vehicleId&&original.repairOrder.serviceVisit.customerId===original.repairOrder.customerId&&original.repairOrder.serviceVisit.origin===original.repairOrder.origin&&original.repairOrder.serviceVisit.locationId===original.repairOrder.locationId&&(!original.repairOrder.customerId||original.repairOrder.customer?.organizationId===organizationId);
+  const identity=verified&&original?{organizationId,repairOrderId:original.repairOrder.id,locationId:original.repairOrder.locationId,vehicleId:original.repairOrder.vehicleId,workId:original.id,vendorName:original.vendorName,vendorId:original.vendorId,status:original.status,approvalStatus:original.approvalStatus,sentAt:original.sentAt,returnedAt:original.returnedAt,plannedOutsideVendor:original.plannedOutsideVendor,plannedPartsRequired:original.plannedPartsRequired}:null;
+  const canReadDelivery=Boolean(identity&&selected?.canViewParts);
+  const canReadInvoice=Boolean(identity&&selected?.financial&&isManager(actor)&&isRoutePermittedForUser(actor,vendorSectionHref("vendor","billing")));
+  const delivery=identity&&canReadDelivery?await readVendorDelivery(identity,c.allowed("PARTS_MANAGE",identity.locationId)).catch(()=>null):null;
+  const invoice=identity&&canReadInvoice?await readVendorInvoiceLinks(identity).catch(()=>null):null;
+  return {delivery,invoice,deliveryUnavailable:canReadDelivery&&!delivery,invoiceUnavailable:canReadInvoice&&!invoice,rows:rows.filter(w=>(!query.mine||w.repairOrder.ownerUser?.id===c.scope.user.id)&&matchesWorkspaceSearch(query.q,[...identitySearch(w.repairOrder),w.vendorName,w.scope,w.sentFrom,w.currentLocation])),selected,query,locations:c.locations,canOpenParts:c.canOpenParts};
 }

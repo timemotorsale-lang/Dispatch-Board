@@ -10,6 +10,9 @@ import { getServiceHandoffIntake } from "@/server/repair-order/task-handoff";
 import { getEarlyReconContext } from "@/server/inventory-execution/early-recon";
 import { repairReviewHref } from "@/lib/repair-workflow-review";
 import Link from "next/link";
+import { getAppointmentReadModelById } from "@/server/services/appointment-read-service";
+import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
+import { prisma } from "@/server/db/client";
 
 function safeReturnTo(value?: string) {
   return value?.startsWith("/") && !value.startsWith("//") && !value.includes("\\") ? value : undefined;
@@ -19,7 +22,7 @@ function safeSearch(value?: string) {
   return typeof value === "string" ? value.trim().slice(0, 120) : "";
 }
 
-export default async function RepairOrderCorePage({ searchParams }: { searchParams?: Promise<{ customerId?: string; reviewWorkbench?: string; concernSummary?: string; earlyRecon?: string; fromAfterSale?: string; fromOrderId?: string; intakeSource?: string; repairOrderId?: string; returnTo?: string; search?: string; serviceHandoff?: string; source?: string; vehicleId?: string }> }) {
+export default async function RepairOrderCorePage({ searchParams }: { searchParams?: Promise<{ appointmentId?: string; customerId?: string; reviewWorkbench?: string; concernSummary?: string; earlyRecon?: string; fromAfterSale?: string; fromOrderId?: string; intakeSource?: string; repairOrderId?: string; returnTo?: string; search?: string; serviceHandoff?: string; source?: string; vehicleId?: string }> }) {
   const user = await requireCurrentUser();
   const params = searchParams ? await searchParams : {};
   if (params.serviceHandoff) {
@@ -80,6 +83,35 @@ export default async function RepairOrderCorePage({ searchParams }: { searchPara
       options={JSON.parse(JSON.stringify(options))}
       returnTo={returnTo}
     />;
+  }
+  if (params.intakeSource === "APPOINTMENT" && params.appointmentId) {
+    const appointment = await getAppointmentReadModelById(user, params.appointmentId).catch(() => null);
+    const back = safeReturnTo(params.returnTo) ?? "/appointments";
+    const unavailable = <section className="panel-card page-stack"><h1>Appointment intake unavailable</h1><p role="status">Confirm the scheduled service appointment, customer, vehicle and location access before intake.</p><Link href={back}>Return to Appointments</Link></section>;
+    if (!appointment || appointment.organizationId !== INITIAL_ORGANIZATION.id || appointment.visibility.dataAccessLevel !== "LIMITED_DETAIL" || (appointment.category !== "SERVICE" && appointment.purposeCode !== "SERVICE_REPAIR")) return unavailable;
+    const customers = appointment.participants.filter(item => item.isPrimary && item.participantType === "CUSTOMER" && item.customerId);
+    const vehicles = appointment.vehicles.filter(item => item.isPrimary);
+    if (customers.length !== 1 || vehicles.length !== 1) return unavailable;
+    const customerId = customers[0].customerId!;
+    const vehicleId = vehicles[0].vehicleId;
+    const linked = await prisma.serviceVisit.findFirst({ where: { OR: [{ appointmentId: appointment.id }, { sourceSnapshot: { path: ["linkedAppointmentIds"], array_contains: [appointment.id] } }], organizationId: appointment.organizationId, locationId: appointment.locationId, customerId, vehicleId, origin: "CUSTOMER_REPAIR" }, select: { repairOrder: { select: { id: true } } } });
+    if (linked?.repairOrder) {
+      const detail = await getRepairOrderDetail(user, linked.repairOrder.id).catch(() => null);
+      if (!detail) return unavailable;
+      redirect(`/vehicles/repair-workbench?${new URLSearchParams({ repairOrderId: detail.id, returnTo: back }).toString()}`);
+    }
+    if (appointment.bookingStatus !== "SCHEDULED" || !["EXPECTED", "CHECKED_IN"].includes(appointment.attendanceStatus)) return unavailable;
+    const allOptions = await getRepairOrderCreateOptions(user, { focusVehicleId: vehicleId }).catch(() => null);
+    const customer = allOptions?.customers.find(item => item.id === customerId);
+    const vehicle = allOptions?.vehicles.find(item => item.id === vehicleId);
+    if (!allOptions || !customer || !vehicle || !allOptions.locations.some(item => item.id === appointment.locationId) || !appointment.startsAt) return unavailable;
+    const options = {
+      ...allOptions, customers: [customer], vehicles: [vehicle], inventoryUnits: [],
+      locations: allOptions.locations.filter(item => item.id === appointment.locationId),
+      repairOrders: allOptions.repairOrders.filter(item => item.vehicle.id === vehicleId),
+      appointments: [{ id: appointment.id, appointmentNumber: appointment.appointmentNumber, title: appointment.title, startsAt: appointment.startsAt, locationId: appointment.locationId, participants: [{ customer }], vehicles: [{ vehicle }] }],
+    };
+    return <ServiceIntakeWorkspace key={appointment.id} currentUserId={user.id} initialAppointmentId={appointment.id} initialAppointmentNumber={appointment.appointmentNumber} initialCustomerId={customerId} initialVehicleId={vehicleId} initialLocationId={appointment.locationId} initialConcernSummary={(appointment.reason ?? appointment.title).slice(0, 2000)} initialTimestamp={new Date().toISOString()} options={JSON.parse(JSON.stringify(options))} returnTo={back} />;
   }
   const search = safeSearch(params.search);
   const requestedIntakeSource = params.intakeSource ?? params.source;

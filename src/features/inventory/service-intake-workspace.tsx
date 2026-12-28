@@ -312,8 +312,8 @@ function isActualArrivalTime(value: string) {
   return Number.isFinite(arrivalTime) && arrivalTime <= Date.now() + 5 * 60_000;
 }
 
-export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = "", initialCustomerId = "", initialLocationId, initialConcernSummary = "", initialTimestamp, initialVehicleId = "", initialVehicleRelationship = "CUSTOMER_VEHICLE", earlyReconPath, earlyReconOrderId, options, returnTo, showAdvisorReturn = false, reviewWorkbench = false, sourceHandoff }: { reviewWorkbench?: boolean; currentUserId?: string; initialArrivalQuery?: string; initialCustomerId?: string; initialLocationId?: string; initialConcernSummary?: string; initialTimestamp: string; initialVehicleId?: string; initialVehicleRelationship?: VehicleRelationshipIntent; earlyReconPath?: IntakeState["executionPath"]; earlyReconOrderId?: string; options: ServiceIntakeOptions; returnTo?: string; showAdvisorReturn?: boolean; sourceHandoff?: { taskId: string; requestToken: string; title: string } }) {
-  const serviceIntakeDraftKey = serviceIntakeDraftStorageKey(currentUserId, initialCustomerId, initialVehicleId, initialVehicleRelationship, returnTo, earlyReconPath, sourceHandoff?.requestToken);
+export function ServiceIntakeWorkspace({ currentUserId, initialAppointmentId, initialAppointmentNumber, initialArrivalQuery = "", initialCustomerId = "", initialLocationId, initialConcernSummary = "", initialTimestamp, initialVehicleId = "", initialVehicleRelationship = "CUSTOMER_VEHICLE", earlyReconPath, earlyReconOrderId, options, returnTo, showAdvisorReturn = false, reviewWorkbench = false, sourceHandoff }: { reviewWorkbench?: boolean; currentUserId?: string; initialAppointmentId?: string; initialAppointmentNumber?: string; initialArrivalQuery?: string; initialCustomerId?: string; initialLocationId?: string; initialConcernSummary?: string; initialTimestamp: string; initialVehicleId?: string; initialVehicleRelationship?: VehicleRelationshipIntent; earlyReconPath?: IntakeState["executionPath"]; earlyReconOrderId?: string; options: ServiceIntakeOptions; returnTo?: string; showAdvisorReturn?: boolean; sourceHandoff?: { taskId: string; requestToken: string; title: string } }) {
+  const serviceIntakeDraftKey = serviceIntakeDraftStorageKey(currentUserId, initialCustomerId, initialVehicleId, initialVehicleRelationship, returnTo, earlyReconPath, sourceHandoff?.requestToken, ...(initialAppointmentId ? [initialAppointmentId] : []));
   const formRef = useRef<HTMLFormElement>(null);
   const concernRef = useRef<HTMLTextAreaElement>(null);
   const repairOrderDecisionRef = useRef<HTMLElement>(null);
@@ -335,7 +335,8 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
   const [customerRecords, setCustomerRecords] = useState(options.customers);
   const [vehicleRecords, setVehicleRecords] = useState(options.vehicles);
   const [repairOrderRecords, setRepairOrderRecords] = useState(options.repairOrders);
-  const [handoffAppointmentId, setHandoffAppointmentId] = useState("");
+  const [handoffAppointmentId, setHandoffAppointmentId] = useState(initialAppointmentId ?? "");
+  const [appointmentArrivalConfirmed, setAppointmentArrivalConfirmed] = useState(false);
   const [drawer, setDrawer] = useState<"customer" | null>(null);
   const [newCustomer, setNewCustomer] = useState({ address: "", displayName: "", email: "", phoneNumber: "", preferredContactMethod: "PHONE" });
   const [customerDrawerMessage, setCustomerDrawerMessage] = useState("");
@@ -772,7 +773,7 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
     if (customer && !customerRecords.some((record) => record.id === customer.id)) setCustomerRecords((records) => [...records, customer]);
     if (vehicle && !vehicleRecords.some((record) => record.id === vehicle.id)) setVehicleRecords((records) => [...records, vehicle]);
     setNewRepairOrderConfirmed(false);
-    if (sourceHandoff) setHandoffAppointmentId(appointment.id);
+    if (sourceHandoff || initialAppointmentId) setHandoffAppointmentId(appointment.id);
     setForm((current) => ({ ...current, customerId: customer?.id ?? current.customerId, vehicleId: vehicle?.id ?? current.vehicleId, locationId: appointment.locationId || current.locationId }));
     setArrivalQuery("");
     setNotice("Appointment context selected. Confirm the concern and live readiness before creating the repair order.");
@@ -1262,8 +1263,21 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
         if (order.customer?.id !== form.customerId || order.vehicle.id !== form.vehicleId || order.locationId !== form.locationId || order.closedAt || order.origin !== "CUSTOMER_REPAIR") throw new Error("Select the customer and vehicle on the existing active repair order before continuing.");
         const concern = form.concernSummary.trim();
         const recordedConcern = Boolean(concern && order.serviceVisit.concernSummary.trim() !== concern);
-        if (recordedConcern) {
-          const payload = { action: "RECORD_ADDITIONAL_INTAKE_CONCERN", customerId: form.customerId, vehicleId: form.vehicleId, concern, expectedVersion: order.version };
+        if (initialAppointmentId) {
+          if (!appointmentArrivalConfirmed || !isActualArrivalTime(form.arrivedAt)) throw new Error("Confirm actual arrival for this appointment before linking it to the active RO.");
+          if (!concern) throw new Error("Confirm the appointment concern first.");
+          const readiness = await evaluateReadiness();
+          const appointment = readiness?.appointment;
+          if (appointment?.id !== initialAppointmentId) throw new Error("The appointment no longer matches this intake. Return to Appointments and review it.");
+          if (appointment.attendanceStatus === "EXPECTED") {
+            const key = `service-intake-check-in-${appointment.id}-${crypto.randomUUID()}`;
+            const response = await fetch("/api/appointments/commands", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ appointmentId: appointment.id, commandType: "CHECK_IN", correlationId: key, expectedAppointmentVersion: appointment.expectedVersion, idempotencyKey: key, payload: {} }) });
+            const body = await response.json().catch(() => ({}));
+            if (!response.ok || !body.accepted) throw new Error(body.error ?? "The appointment could not be checked in.");
+          }
+        }
+        if (recordedConcern || initialAppointmentId) {
+          const payload = { action: "RECORD_ADDITIONAL_INTAKE_CONCERN", customerId: form.customerId, vehicleId: form.vehicleId, concern, expectedVersion: order.version, ...(initialAppointmentId ? { appointmentId: initialAppointmentId } : {}) };
           const signature = JSON.stringify([order.id, payload]);
           if (concernSubmission.current?.signature !== signature) concernSubmission.current = { signature, key: crypto.randomUUID() };
           const response = await fetch("/api/repair-orders/" + encodeURIComponent(order.id), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...payload, idempotencyKey: concernSubmission.current.key }) });
@@ -1355,6 +1369,10 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
   async function submit(event: FormEvent) {
     event.preventDefault();
     setCheckInError("");
+    if (initialAppointmentId && (!appointmentArrivalConfirmed || !isActualArrivalTime(form.arrivedAt) || form.customerId !== initialCustomerId || form.vehicleId !== initialVehicleId || form.locationId !== initialLocationId || form.vehicleRelationship !== "CUSTOMER_VEHICLE")) {
+      setCheckInError("Confirm actual arrival and the original appointment customer, vehicle and location before check-in.");
+      return;
+    }
     if (customerCheckIn && openVehicleOrders.length) {
       if (form.customerId && existingRepairOrderToOpen && form.concernSummary.trim() && !conflictingOpenOrder) await openExistingRepairOrder(existingRepairOrderToOpen.id);
       else setCheckInError("Review the existing active RO and confirm the matching customer and location before recording additional work.");
@@ -1401,6 +1419,7 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
       const freshReadiness = isDealershipInventory ? null : await evaluateReadiness();
       if (isCustomerVehicle && !freshReadiness) throw new Error("A current service-readiness evaluation is required before check-in.");
       const appointment = freshReadiness?.appointment ?? null;
+      if (initialAppointmentId && appointment?.id !== initialAppointmentId) throw new Error("The selected appointment is no longer eligible. Return to Appointments and review it before check-in.");
       if (sourceHandoff && appointment && appointment.id !== handoffAppointmentId) {
         throw new Error("Select the correct appointment before accepting this Service handoff.");
       }
@@ -1517,7 +1536,7 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
     <div className="sic-layout">
       <main className="sic-main">
         <section className="sic-card sic-identity sic-find-arrival">
-          {earlyReconPath ? <header><div><h2>Inventory vehicle</h2><p>Record actual shop or vendor arrival here. The receiving checklist remains open separately.</p></div></header> : <>
+          {initialAppointmentId ? <header><div><h2>Appointment {initialAppointmentNumber}</h2><p>Customer, vehicle and location retained from the scheduled visit. Confirm actual arrival before creating or updating a repair order.</p></div></header> : earlyReconPath ? <header><div><h2>Inventory vehicle</h2><p>Record actual shop or vendor arrival here. The receiving checklist remains open separately.</p></div></header> : <>
           <header><span>1</span><div><h2>{isDealershipInventory ? "Find Dealership Vehicle or Inventory Unit" : "Find Customer, Vehicle, or Appointment"}</h2><p>{isDealershipInventory ? "Search canonical vehicle and inventory records before creating internal recon work. No customer is required." : "Search canonical records before creating work. No match? Create the missing record without leaving intake."}</p></div></header>
           <section className="sic-relationship-intent" aria-label="Vehicle relationship to dealership"><div><small>First, identify the relationship</small><strong>Who is this vehicle being handled for?</strong></div><div><button className={isCustomerVehicle ? "active" : ""} onClick={() => chooseVehicleRelationship("CUSTOMER_VEHICLE")} type="button"><UserRound /><span><b>Customer vehicle</b><small>Customer required</small></span></button><button className={isDealershipInventory ? "active inventory" : ""} onClick={() => chooseVehicleRelationship("DEALERSHIP_INVENTORY")} type="button"><CarFront /><span><b>Dealership inventory</b><small>No customer required</small></span></button><button className={form.vehicleRelationship === "TRADE_ACQUISITION" ? "active" : ""} onClick={() => chooseVehicleRelationship("TRADE_ACQUISITION")} type="button"><ClipboardCheck /><span><b>Trade / acquisition</b><small>Appraisal required</small></span></button><button className={form.vehicleRelationship === "OWNERSHIP_UNCONFIRMED" ? "active" : ""} onClick={() => chooseVehicleRelationship("OWNERSHIP_UNCONFIRMED")} type="button"><ShieldAlert /><span><b>Ownership unconfirmed</b><small>Document custody</small></span></button></div></section>
           {!canCompleteRelationshipIntake ? <div className="sic-relationship-route"><ShieldAlert /><div><strong>{form.vehicleRelationship === "TRADE_ACQUISITION" ? "Inventory cannot begin before governed acquisition" : "Ownership must be established before work is created"}</strong><span>{form.vehicleRelationship === "TRADE_ACQUISITION" ? "Continue through appraisal and financial acquisition; that workflow creates the eligible inventory unit once authority is confirmed." : "Record custody and ownership evidence. Do not create a customer or dealership inventory record merely to bypass this decision."}</span></div><Link href={form.vehicleRelationship === "TRADE_ACQUISITION" ? acquisitionHref : selectedVehicle ? `/vehicles/360/${selectedVehicle.id}` : "/vehicles"}>{form.vehicleRelationship === "TRADE_ACQUISITION" ? "Continue to Acquisition Review" : "Open Vehicle Records"}</Link></div> : null}
@@ -1542,8 +1561,8 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
           </section> : null}
           </>}
           <div className="sic-selected-arrival">
-            {isCustomerVehicle ? <article className={selectedCustomer ? "selected" : ""}><UserRound /><div><small>Customer</small><strong>{selectedCustomer?.displayName ?? "Select customer"}</strong><span>{selectedCustomer?.phoneNumber ?? selectedCustomer?.email ?? "Search or add a canonical customer"}</span></div>{selectedCustomer ? <button onClick={() => update("customerId", "")} type="button">Change</button> : null}</article> : <article className="selected inventory"><CarFront /><div><small>Relationship</small><strong>Dealership inventory</strong><span>Internal work · customer not required</span></div></article>}
-            <article className={selectedVehicle ? "selected" : ""}><CarFront /><div><small>Vehicle</small><strong>{selectedVehicle ? vehicleLabel(selectedVehicle) : "Select vehicle"}</strong><span>{selectedVehicle ? [selectedVehicle.color, selectedVehicle.vin ?? selectedVehicle.licensePlate].filter(Boolean).join(" · ") || "Search or add a canonical vehicle" : "Search or add a canonical vehicle"}</span></div>{selectedVehicle && !earlyReconPath ? <button onClick={() => update("vehicleId", "")} type="button">Change</button> : null}</article>
+            {isCustomerVehicle ? <article className={selectedCustomer ? "selected" : ""}><UserRound /><div><small>Customer</small><strong>{selectedCustomer?.displayName ?? "Select customer"}</strong><span>{selectedCustomer?.phoneNumber ?? selectedCustomer?.email ?? "Search or add a canonical customer"}</span></div>{selectedCustomer && !initialAppointmentId ? <button onClick={() => update("customerId", "")} type="button">Change</button> : null}</article> : <article className="selected inventory"><CarFront /><div><small>Relationship</small><strong>Dealership inventory</strong><span>Internal work · customer not required</span></div></article>}
+            <article className={selectedVehicle ? "selected" : ""}><CarFront /><div><small>Vehicle</small><strong>{selectedVehicle ? vehicleLabel(selectedVehicle) : "Select vehicle"}</strong><span>{selectedVehicle ? [selectedVehicle.color, selectedVehicle.vin ?? selectedVehicle.licensePlate].filter(Boolean).join(" · ") || "Search or add a canonical vehicle" : "Search or add a canonical vehicle"}</span></div>{selectedVehicle && !earlyReconPath && !initialAppointmentId ? <button onClick={() => update("vehicleId", "")} type="button">Change</button> : null}</article>
             {isDealershipInventory ? <article className={selectedInventoryUnit ? "selected inventory" : ""}><ClipboardCheck /><div><small>Inventory unit</small><strong>{selectedInventoryUnit?.inventoryNumber ?? "Inventory unit required"}</strong><span>{selectedInventoryUnit ? "Active dealership inventory" : "Required before internal recon"}</span></div></article> : <article className={readiness?.appointment ? "selected appointment" : ""}><CalendarClock /><div><small>Appointment</small><strong>{readiness?.appointment?.appointmentNumber ?? "No appointment matched"}</strong><span>{readiness?.appointment?.startsAt ? new Date(readiness.appointment.startsAt).toLocaleString() : "Walk-in readiness will apply"}</span></div></article>}
           </div>
           {selectedVehicle ? <section className="sic-vehicle-color-editor" aria-label="Vehicle color">
@@ -1629,6 +1648,7 @@ export function ServiceIntakeWorkspace({ currentUserId, initialArrivalQuery = ""
 
         <section className="sic-card sic-custody-card">
           <header><div><h2>{isDealershipInventory ? "Repair arrival & custody" : "Visit & Custody"}</h2><p>{isDealershipInventory ? "Establish arrival, keys, location, and accountable internal custody." : "Establish arrival, keys, and customer transportation."}</p></div></header>
+          {initialAppointmentId && <label><input checked={appointmentArrivalConfirmed} onChange={event => setAppointmentArrivalConfirmed(event.target.checked)} type="checkbox" /> Confirm the vehicle has actually arrived for this appointment.</label>}
           {earlyReconPath && !plannedOutsideVendor && <label><input checked={earlyArrivalConfirmed} onChange={event => setEarlyArrivalConfirmed(event.target.checked)} required={!usesOutsideVendor} type="checkbox" /> {usesOutsideVendor ? "The vehicle has arrived at the selected outside vendor." : "The vehicle has arrived at the shop."}</label>}
           {plannedOutsideVendor ? <p role="status">Planning only. Record actual vendor receipt after delivery; no arrival or custody is recorded now.</p> : null}
           <div className="sic-custody-row">

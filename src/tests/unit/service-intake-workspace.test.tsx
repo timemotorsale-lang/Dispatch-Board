@@ -16,6 +16,14 @@ const options = {
 };
 
 describe("enterprise service intake workspace", () => {
+  it("retains appointment details without treating the schedule as actual arrival", () => {
+    const html = renderToStaticMarkup(<ServiceIntakeWorkspace initialAppointmentId="appointment-1" initialAppointmentNumber="APT-001" initialCustomerId="customer-1" initialVehicleId="vehicle-1" initialLocationId="location-1" initialConcernSummary="Brake inspection appointment" initialTimestamp="2026-10-29T12:00:00.000Z" options={options} />);
+    expect(html).toContain("Appointment APT-001");
+    expect(html).toContain("Jordan Customer");
+    expect(html).toContain("Brake inspection appointment");
+    expect(html).toContain("Confirm the vehicle has actually arrived");
+  });
+
   it("prefills a verified CRM repair customer, vehicle and concern without duplicate entry", () => {
     const html = renderToStaticMarkup(<ServiceIntakeWorkspace initialCustomerId="customer-1" initialVehicleId="vehicle-1" initialConcernSummary="CRM repair: inspect brake vibration." initialTimestamp="2026-10-29T12:00:00.000Z" options={options} />);
     expect(html).toContain("Jordan Customer");

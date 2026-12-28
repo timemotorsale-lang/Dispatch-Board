@@ -1,3 +1,4 @@
+import { INSPECTION_ESTIMATE_PREFIX, inspectionKeySource, validateInspectionEstimateSources } from "@/lib/inspection-estimate-transfer";
 import { reconVendorQcFail, reconVendorReviewCreated } from "@/server/shop-completion/domain";
 import { assertDiagnosticAuthorization, requiresDiagnosticAuthorization } from "@/server/repair-order/diagnostic-authorization";
 import type { DocumentCustomerDetails } from "@/lib/service-document-review";
@@ -436,6 +437,17 @@ export function createShopPlanningRepository(database:PrismaClient=prisma){retur
       const vendorBasis=diagnosis||staffQuote?null:await tx.repairVendorWork.findFirst({where:{repairOrderId:command.subjectId,status:{in:[...activeVendorStatuses]},approvalStatus:{in:[...approvedVendorStatuses]},vendorName:{not:""},scope:{not:""}},orderBy:{updatedAt:"desc"},select:{id:true,approvalStatus:true,vendorName:true}});
       if(!staffQuote&&!diagnosis&&!vendorBasis)throw new Error("Presenting this estimate needs a recorded repair basis: mechanical diagnosis, in-house bodywork/direct repair scope, or an approved outside-vendor workflow with vendor, scope, and approval saved.");
       const latest=await tx.repairEstimateVersion.findFirst({where:{repairOrderId:command.subjectId},orderBy:{version:"desc"}});
+      const inspectionLines = data.lineItems.filter(line => line.key.startsWith(INSPECTION_ESTIMATE_PREFIX));
+      if (inspectionLines.length) {
+        const previousKeys = new Set(Array.isArray(latest?.lineItems) ? (latest.lineItems as unknown as EstimateLine[]).map(line => line.key) : []);
+        const ids = [...inspectionLines.map(line => line.key), ...previousKeys].flatMap(key => inspectionKeySource(key) ?? []);
+        const [sources, latestInspection] = await Promise.all([
+          tx.vehicleInspectionVersion.findMany({ where: { organizationId: command.organizationId, repairOrderId: command.subjectId, id: { in: ids } }, select: { id: true, version: true, items: true }}),
+          tx.vehicleInspectionVersion.findFirst({ where: { organizationId: command.organizationId, repairOrderId: command.subjectId }, orderBy: { version: "desc" }, select: { id: true } })
+        ]);
+        validateInspectionEstimateSources(inspectionLines, sources, latestInspection?.id, previousKeys);
+      }
+
       if(data.chargeRevisionFrom){if(latest?.id!==data.chargeRevisionFrom)throw new EnterpriseCommandConflictError("A newer estimate exists. Reload before changing charges.","VERSION_CONFLICT");if(await tx.serviceInvoice.findFirst({where:{organizationId:command.organizationId,repairOrderId:command.subjectId,status:"POSTED"},select:{id:true}}))throw new Error("An issued invoice cannot be repriced.");}
       if (latest && !data.chargeRevisionFrom && await tx.serviceInvoice.findFirst({where:{organizationId:command.organizationId,repairOrderId:command.subjectId,status:"POSTED"},select:{id:true}})) throw new Error("An issued invoice cannot be repriced. Use billing adjustments.");
       if(data.documentReview) {

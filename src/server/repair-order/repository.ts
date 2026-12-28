@@ -50,7 +50,12 @@ const detailInclude = { vehicle: { select: vehicleSelect }, customer: { select: 
 
 export function createRepairOrderRepository(database: PrismaClient = prisma) { return {
   readLocations(organizationId: string) { return database.location.findMany({ where: { organizationId }, select: { id: true } }); },
-  findByAppointment(organizationId: string, appointmentId: string) { return database.repairOrder.findFirst({ where: { organizationId, serviceVisit: { appointmentId } }, select: { id: true, locationId: true, repairOrderNumber: true, stage: true, operatingState: true, version: true } }); },
+  async findByAppointment(organizationId: string, appointmentId: string) {
+    const appointment = await database.appointment.findFirst({ where: { id: appointmentId, organizationId }, select: { locationId: true, participants: { where: { participantType: "CUSTOMER", isPrimary: true }, take: 2, select: { customerId: true } }, vehicles: { where: { isPrimary: true }, take: 2, select: { vehicleId: true } } } });
+    if (!appointment || appointment.participants.length !== 1 || !appointment.participants[0].customerId || appointment.vehicles.length !== 1) return null;
+    const identity = { organizationId, locationId: appointment.locationId, customerId: appointment.participants[0].customerId, vehicleId: appointment.vehicles[0].vehicleId, origin: "CUSTOMER_REPAIR" as const };
+    return database.repairOrder.findFirst({ where: { ...identity, serviceVisit: { ...identity, OR: [{ appointmentId }, { sourceSnapshot: { path: ["linkedAppointmentIds"], array_contains: [appointmentId] } }] } }, select: { id: true, locationId: true, repairOrderNumber: true, stage: true, operatingState: true, version: true } });
+  },
   async findOpenConcernCandidates(organizationId:string,input:{appointmentId:string|null;inventoryUnitId:string|null;vehicleId:string|null}):Promise<RepairOrderConcernCandidate[]>{
     let vehicleId=input.vehicleId;
     if(!vehicleId&&input.inventoryUnitId)vehicleId=(await database.inventoryUnit.findFirst({where:{id:input.inventoryUnitId,organizationId,closedAt:null},select:{vehicleId:true}}))?.vehicleId??null;
@@ -196,7 +201,7 @@ export function createRepairOrderRepository(database: PrismaClient = prisma) { r
           }
         });
         if (!appointment) throw new Error("Appointment is not eligible for repair-order intake at this location.");
-        if (claim && appointment.attendanceStatus !== "CHECKED_IN") {
+        if ((claim || data.readinessSnapshotId) && appointment.attendanceStatus !== "CHECKED_IN") {
           throw new RepairHandoffError("Check in the matched appointment before accepting this handoff.");
         }
         if (appointment.serviceVisit?.repairOrder) {
@@ -248,11 +253,11 @@ export function createRepairOrderRepository(database: PrismaClient = prisma) { r
         if (claim) throw new RepairHandoffError("An order already exists for this vehicle. Review it and explicitly link the handoff.");
         throw new EnterpriseCommandConflictError("An order was opened while this intake was in progress. Review the current order before trying again.", "VERSION_CONFLICT");
       }
-      if (claim && !await tx.serviceIntakeReadinessSnapshot.findFirst({
+      if ((claim || data.appointmentId && data.readinessSnapshotId) && !await tx.serviceIntakeReadinessSnapshot.findFirst({
         where: {
           id: data.readinessSnapshotId!, organizationId: command.organizationId, locationId: data.locationId,
           appointmentId: data.appointmentId, customerId: customerId!, vehicleId: vehicle.id, expiresAt: { gt: new Date() },
-          ...(data.appointmentId ? { facts: { path: ["selectedAppointmentId"], equals: data.appointmentId } } : {})
+          ...(claim && data.appointmentId ? { facts: { path: ["selectedAppointmentId"], equals: data.appointmentId } } : {})
         }, select: { id: true }
       })) throw new RepairHandoffError("The readiness check no longer matches the confirmed customer, vehicle, or visit. Refresh it before accepting.");
       const origin = data.intakeSource === "INVENTORY_RECON" ? "INVENTORY_RECON" : "CUSTOMER_REPAIR";
@@ -297,7 +302,7 @@ export function createRepairOrderRepository(database: PrismaClient = prisma) { r
       return { result: { id: ro.id, repairOrderNumber: ro.repairOrderNumber, stage: ro.stage, operatingState: ro.operatingState, version } };
     }, data.intakeSource === "INVENTORY_RECON");
   },
-  recordAdditionalIntakeConcern(command: EnterpriseCommandCommitInput, data: { customerId: string; vehicleId: string; concern: string }) {
+  recordAdditionalIntakeConcern(command: EnterpriseCommandCommitInput, data: { customerId: string; vehicleId: string; concern: string; appointmentId?: string }) {
     return execute(database, command, async (tx, version) => {
       const order = await tx.repairOrder.findFirst({
         where: { id: command.subjectId, organizationId: command.organizationId, locationId: command.locationId!, customerId: data.customerId, vehicleId: data.vehicleId, origin: "CUSTOMER_REPAIR", closedAt: null, stage: { notIn: ["HANDOFF", "CLOSED", "CANCELLED"] }, releaseAuthorization: null },
@@ -306,10 +311,22 @@ export function createRepairOrderRepository(database: PrismaClient = prisma) { r
       if (!order || order.serviceVisit.origin !== "CUSTOMER_REPAIR" || order.serviceVisit.customerId !== data.customerId || order.serviceVisit.vehicleId !== data.vehicleId || order.serviceVisit.organizationId !== command.organizationId || order.serviceVisit.locationId !== order.locationId) throw new Error("An active repair order for this exact customer and vehicle is required.");
       if (order.version !== command.expectedVersion) throw new EnterpriseCommandConflictError("The repair order changed. Reload and review the saved concerns.", "VERSION_CONFLICT");
       const previous = order.serviceVisit.intakeNotes;
+      const existingSnapshot = order.serviceVisit.sourceSnapshot;
+      const source = existingSnapshot && typeof existingSnapshot === "object" && !Array.isArray(existingSnapshot) ? existingSnapshot : {};
+      const linkedAppointmentIds = Array.isArray(source.linkedAppointmentIds) ? source.linkedAppointmentIds.filter((id): id is string => typeof id === "string") : [];
+      let appointmentLink: Prisma.ServiceVisitUncheckedUpdateInput = {};
+      if (data.appointmentId) {
+        const appointment = await tx.appointment.findFirst({ where: { id: data.appointmentId, organizationId: command.organizationId, locationId: order.locationId, attendanceStatus: "CHECKED_IN", bookingStatus: "SCHEDULED", cancelledAt: null, noShowAt: null, completedAt: null }, include: { serviceVisit: { select: { id: true } }, participants: { where: { participantType: "CUSTOMER", isPrimary: true }, take: 2 }, vehicles: { where: { isPrimary: true }, take: 2 } } });
+        if (!appointment || appointment.participants.length !== 1 || appointment.participants[0].customerId !== data.customerId || appointment.vehicles.length !== 1 || appointment.vehicles[0].vehicleId !== data.vehicleId || (appointment.serviceVisit && appointment.serviceVisit.id !== order.serviceVisit.id)) throw new Error("The checked-in appointment does not match this active repair order.");
+        const otherLink = await tx.serviceVisit.findFirst({ where: { organizationId: command.organizationId, id: { not: order.serviceVisit.id }, sourceSnapshot: { path: ["linkedAppointmentIds"], array_contains: [appointment.id] } }, select: { id: true } });
+        if (otherLink) throw new Error("This appointment already belongs to another service visit.");
+        appointmentLink = { ...(order.serviceVisit.appointmentId ? {} : { appointmentId: appointment.id }), sourceSnapshot: json({ ...source, linkedAppointmentIds: [...new Set([...linkedAppointmentIds, appointment.id])] }) };
+      }
+      const distinctConcern = data.concern !== order.serviceVisit.concernSummary.trim();
       const note = "Additional customer concern (advisor review required; not authorized): " + data.concern;
-      await tx.serviceVisit.update({ where: { id: order.serviceVisit.id }, data: { intakeNotes: previous?.split("\n\n").includes(note) ? previous : [previous, note].filter(Boolean).join("\n\n") } });
+      await tx.serviceVisit.update({ where: { id: order.serviceVisit.id }, data: { ...appointmentLink, intakeNotes: data.appointmentId && !distinctConcern || previous?.split("\n\n").includes(note) ? previous : [previous, note].filter(Boolean).join("\n\n") } });
       await tx.repairOrder.update({ where: { id: order.id, version: command.expectedVersion }, data: { version } });
-      return { previous: { intakeNotes: previous }, result: { id: order.id, repairOrderNumber: order.repairOrderNumber, recordedConcern: data.concern, version } };
+      return { previous: { intakeNotes: previous }, result: { id: order.id, repairOrderNumber: order.repairOrderNumber, recordedConcern: !data.appointmentId || distinctConcern ? data.concern : null, ...(data.appointmentId ? { appointmentId: data.appointmentId } : {}), version } };
     }, true);
   },
   recordInspectionConsent(command: EnterpriseCommandCommitInput, data: InspectionConsentRecord) {

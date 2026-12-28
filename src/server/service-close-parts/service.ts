@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { hasConstrainedReconGrant } from "@/server/tms-recon/read-service";
 import { partsProcurementType, recordedReconBudget } from "@/lib/parts-procurement";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
@@ -138,6 +139,13 @@ export async function executeServiceClosePartsCommand(actor: AuthenticatedUser |
     const site = await context.repository.receivedPartSite(context.organizationId, data.receiptId, data.repairOrderId);
     if (!site) throw new Error("Receipt does not belong to this repair order.");
     const user = await authorize(actor, "PARTS_OPERATIONS", true, site.locationId, { ...context, enforceRollout: true });
+    if (data.outcome === "VENDOR_DELIVERY") {
+      const grants = await context.foundationRepository.listCapabilityGrants(user.id, context.organizationId);
+      for(const capability of ["PARTS_MANAGE","PARTS_VIEW","REPAIR_ORDER_VIEW"] as const) {
+        if (hasConstrainedReconGrant(grants,capability,site.locationId,context.now())) throw new Error("Vehicle capability required: unconstrained permissions for receipt-linked vendor delivery.");
+        assertVehicleCapability({actor:user,capability,grants,locationId:site.locationId,now:context.now()});
+      }
+    }
     return context.repository.recordReceivedPartOutcome(command({
       organizationId: context.organizationId, locationId: site.locationId, actorUserId: user.id,
       domain: "PARTS_OPERATIONS", commandType: action, subjectType: "PART_RECEIPT_OUTCOME",
