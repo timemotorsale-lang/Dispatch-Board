@@ -16,6 +16,7 @@ export async function closeOutstandingRepairWork(tx: Prisma.TransactionClient, i
   const demandScope = scoped ? { repairJobId: { in: input.supersededJobIds! } } : {};
   const jobStatuses = scoped ? ["CANCELLED"] as const : ["QC_PASSED", "CANCELLED"] as const;
   const closureReason = `${scoped ? "Superseded by approved estimate revision" : "RO closed"}: ${reason}`;
+  if(!scoped&&await tx.partReceivingDiscrepancy.count({where:{organizationId,status:"OPEN",receipt:{purchaseOrder:{requisition:{demand:{repairOrderId}}},stockLocation:{code:{startsWith:"EXTERNAL-DIRECT:"}}}}})) throw new RepairOrderCloseBlockedError("Resolve pending direct vendor receipt exceptions before closing this RO.",{label:"Review parts",href:`/vehicles/repair-workbench?repairOrderId=${encodeURIComponent(repairOrderId)}&step=parts`},"PARTS_RECONCILIATION_REQUIRED");
   const jobs = await tx.repairJob.findMany({ where: { organizationId, repairOrderId, ...jobScope, status: { notIn: [...jobStatuses] } }, select: { id: true, jobNumber: true, status: true } });
   const clocks = await tx.repairJobLaborClock.findMany({ where: { organizationId, repairJob: { repairOrderId, organizationId, ...jobScope }, state: "RUNNING" } });
   for (const clock of clocks) {

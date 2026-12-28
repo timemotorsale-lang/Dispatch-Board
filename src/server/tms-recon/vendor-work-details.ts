@@ -1,7 +1,7 @@
 import { prisma } from "@/server/db/client";
 import { deliveredForDemand, vendorDemandRecords, vendorDeliveryEvents, vendorDeliveryReady } from "@/server/service-close-parts/vendor-delivery";
 import {readLegacyVendorDeliveries} from "@/server/service-close-parts/vendor-legacy-reconciliation";
-import {directReceiptRemaining} from "@/server/service-close-parts/vendor-direct-receiving";
+import {DIRECT_RECEIPT_PREFIX,directReceiptRemaining} from "@/server/service-close-parts/vendor-direct-receiving";
 import type { PurchaseLine, ReceiptLine } from "@/server/service-close-parts/domain";
 
 type Identity = {organizationId:string;repairOrderId:string;locationId:string;vehicleId:string;workId:string;vendorName:string;vendorId:string|null;status:string;approvalStatus:string;sentAt:Date|null;returnedAt:Date|null;plannedOutsideVendor:boolean;plannedPartsRequired:boolean|null;};
@@ -24,19 +24,27 @@ export async function readVendorDelivery(input:Identity, canManage:boolean,manag
     receipts.length?prisma.partReceivingDiscrepancy.findMany({where:{organizationId,receiptId:{in:receipts.map(receipt=>receipt.id)},status:"OPEN"},select:{receiptId:true}}):[],
     receipts.length?prisma.partStockBalance.findMany({where:{organizationId,stockLocationId:{in:[...new Set(receipts.map(receipt=>receipt.stockLocationId))]},partId:{in:[...new Set(demands.map(demand=>demand.partId))]}},select:{stockLocationId:true,partId:true,onHandQuantity:true,allocatedQuantity:true}}):[],
   ]);
+  const directExceptions=await prisma.partReceipt.findMany({where:{organizationId,stockLocation:{organizationId,locationId,code:{startsWith:DIRECT_RECEIPT_PREFIX},isActive:false},purchaseOrder:{organizationId,locationId,requisition:{demand:{organizationId,repairOrderId}}},discrepancies:{some:{status:"OPEN"}}},select:{id:true,lines:true,packingSource:true,receivedAt:true,purchaseOrder:{select:{id:true,purchaseOrderNumber:true,requisition:{select:{demandId:true}}}},discrepancies:{select:{type:true,status:true,expectedCostCents:true,receivedCostCents:true,notes:true}}}});
+  const directExceptionItems=directExceptions.flatMap(receipt=>{
+    const line=Array.isArray(receipt.lines)?receipt.lines[0] as unknown as ReceiptLine&{directException?:{workId:string;demandId:string;receiver:string;orderedUnitCostCents:number;reportedUnitCostCents:number;evidence:string}}:null;
+    const metadata=line?.directException;
+    if(!line||!metadata||metadata.workId!==workId||metadata.demandId!==receipt.purchaseOrder.requisition?.demandId)return [];
+    return [{id:receipt.id,purchaseOrderId:receipt.purchaseOrder.id,po:receipt.purchaseOrder.purchaseOrderNumber,part:demands.find(d=>d.id===metadata.demandId)?.part.description??line.partId,quantity:line.quantity,damaged:line.damagedQuantity,orderedCost:metadata.orderedUnitCostCents,reportedCost:metadata.reportedUnitCostCents,receiver:metadata.receiver,reference:receipt.packingSource,evidence:metadata.evidence,receivedAt:receipt.receivedAt.toISOString()}];
+  });
+  const pendingDemandIds=new Set(directExceptions.map(r=>r.purchaseOrder.requisition?.demandId));
   const directOrders=await prisma.partPurchaseOrder.findMany({where:{organizationId,locationId,status:{in:["ISSUED","ACKNOWLEDGED","PARTIALLY_RECEIVED"]},requisition:{organizationId,demand:{organizationId,repairOrderId,repairJobId:null,repairJobReference:null,status:{not:"CANCELLED"}}}},select:{id:true,purchaseOrderNumber:true,lines:true,vendor:{select:{name:true}},requisition:{select:{demandId:true}},receipts:{select:{lines:true,discrepancies:{where:{status:"OPEN"},select:{id:true}}}}},orderBy:{createdAt:"asc"}});
   const directCandidates=directOrders.flatMap(po=>{
     const demand=demands.find(d=>d.id===po.requisition?.demandId);
-    if(!demand||demand.quantityReserved!==0||po.receipts.some(r=>r.discrepancies.length)||!Array.isArray(po.lines)||po.receipts.some(r=>!Array.isArray(r.lines)))return [];
+    if(!demand||pendingDemandIds.has(demand.id)||demand.quantityReserved!==0||po.receipts.some(r=>r.discrepancies.length)||!Array.isArray(po.lines)||po.receipts.some(r=>!Array.isArray(r.lines)))return [];
     const remaining=directReceiptRemaining(po.lines as PurchaseLine[],po.receipts.flatMap(r=>r.lines as ReceiptLine[]),demand.partId);
     const maxQuantity=Math.min(remaining?.quantity??0,demand.quantityRequired-deliveredForDemand(events,demand));
-    return maxQuantity>0?[{purchaseOrderId:po.id,partId:demand.partId,part:demand.part.description,po:po.purchaseOrderNumber,supplier:po.vendor.name,maxQuantity}]:[];
+    return maxQuantity>0?[{purchaseOrderId:po.id,partId:demand.partId,part:demand.part.description,po:po.purchaseOrderNumber,supplier:po.vendor.name,maxQuantity,orderedCost:remaining!.unitCostCents}]:[];
   });
   const requirements=demands.map(demand=>({id:demand.id,partId:demand.partId,part:demand.part.description+" · "+demand.part.partNumber,required:demand.quantityRequired,status:demand.status,delivered:deliveredForDemand(events,demand)}));
   const eligible=canManage&&input.plannedOutsideVendor&&input.plannedPartsRequired===true&&input.status==="WAITING_PARTS"&&input.approvalStatus==="APPROVED"&&!!input.sentAt&&!input.returnedAt&&competing===1&&!legacy;
   const candidates=receipts.flatMap(receipt=>{
     const demand=demands.find(demand=>demand.id===receipt.purchaseOrder.requisition?.demandId);
-    if(!demand || demand.status==="CANCELLED" || demand.quantityReserved!==0 || discrepancies.some(item=>item.receiptId===receipt.id) || !Array.isArray(receipt.lines))return [];
+    if(!demand || pendingDemandIds.has(demand.id) || demand.status==="CANCELLED" || demand.quantityReserved!==0 || discrepancies.some(item=>item.receiptId===receipt.id) || !Array.isArray(receipt.lines))return [];
     return (receipt.lines as ReceiptLine[]).flatMap((line,lineIndex)=>{
       if(line.partId!==demand.partId || !Number.isInteger(line.quantity) || line.quantity<1 || line.damagedQuantity!==0)return [];
       const source=receipt.id+":"+lineIndex;
@@ -49,7 +57,7 @@ export async function readVendorDelivery(input:Identity, canManage:boolean,manag
       return maxQuantity>0?[{receiptId:receipt.id,lineIndex,part:demand.part.description,po:receipt.purchaseOrder.purchaseOrderNumber,maxQuantity}]:[];
     });
   });
-  return {requirements,events:events.map(event=>({id:event.id,part:demands.find(demand=>demand.partId===event.partId)?.part.description??"Previously recorded part",quantity:event.quantity,occurredAt:event.occurredAt.toISOString(),reference:Array.isArray(event.evidence)&&typeof event.evidence[3]==="string"?event.evidence[3]:"Recorded delivery",receiver:Array.isArray(event.evidence)&&typeof event.evidence[2]==="string"?event.evidence[2]:"Not recorded"})),candidates,directCandidates,canDeliver:eligible,ready:vendorDeliveryReady(demands,events)&&competing===1&&!legacy,legacy:Boolean(legacy),legacyItems:legacyReview.items,canReconcile:manager&&canManage&&input.status==="WAITING_PARTS"&&input.approvalStatus==="APPROVED"&&competing===1,legacyTruncated:legacyReview.truncated,ambiguity:competing!==1};
+  return {requirements,events:events.map(event=>({id:event.id,part:demands.find(demand=>demand.partId===event.partId)?.part.description??"Previously recorded part",quantity:event.quantity,occurredAt:event.occurredAt.toISOString(),reference:Array.isArray(event.evidence)&&typeof event.evidence[3]==="string"?event.evidence[3]:"Recorded delivery",receiver:Array.isArray(event.evidence)&&typeof event.evidence[2]==="string"?event.evidence[2]:"Not recorded"})),candidates,directCandidates,canDeliver:eligible,ready:vendorDeliveryReady(demands,events)&&competing===1&&!legacy&&!directExceptions.length,directExceptions:directExceptionItems,hasDirectExceptions:directExceptions.length>0,canResolveDirect:eligible&&manager,legacy:Boolean(legacy),legacyItems:legacyReview.items,canReconcile:manager&&canManage&&input.status==="WAITING_PARTS"&&input.approvalStatus==="APPROVED"&&competing===1,legacyTruncated:legacyReview.truncated,ambiguity:competing!==1};
 }
 
 /** The vendor billing ledger, not the repair scope or estimate, supplies invoice facts.

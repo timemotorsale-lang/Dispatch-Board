@@ -30,12 +30,30 @@ test("exact vendor invoice draft, blocked early approval, QC verification and ca
   await update("ESTIMATE_NEEDED","NEEDS_DOCUMENTATION",{evidence:["Synthetic receipt confirmation"]});
   await update("APPROVAL_NEEDED","PENDING",{estimateAmountCents:10000,internalNotes:"Synthetic vendor inspection",plannedPartsRequired:false});
   await update("AT_VENDOR","APPROVED",amounts);
-  await page.addLocatorHandler(page.getByRole("dialog",{name:"Operating rhythm reminder",exact:true}),async dialog=>{
-    await dialog.getByLabel("Reason Start The Day cannot happen yet",{exact:true}).fill("Synthetic local invoice acceptance; no operational work.");
-    await dialog.getByRole("button",{name:"Save reason",exact:true}).click();
-  });
-  await page.addLocatorHandler(page.getByRole("button",{name:"Dismiss reminder",exact:true}),async button=>{await button.click();});
+  // Unrelated workday reminders must not race the accounting dialog. Use the real
+  // reminder API to describe this synthetic run, then the ordinary UI snooze.
+  const rhythm=await page.request.get("/api/coo-workbook/rhythm");
+  expect(rhythm.ok()).toBe(true);
+  const rhythmModel=await rhythm.json();
+  if(rhythmModel.operatingRhythm?.startTheDay?.complete===false){
+    const reason=await page.request.post("/api/coo-workbook/rhythm",{data:{action:"START_DELAY_EXPLAINED",reason:"Synthetic local invoice acceptance; no operational workday.",sourcePath:workPath,workbookId:rhythmModel.workbookId}});
+    expect(reason.status(),await reason.text()).toBe(201);
+  }
+  const rhythmResponse=page.waitForResponse(r=>r.url().endsWith("/api/coo-workbook/rhythm")&&r.request().method()==="GET",{timeout:30000});
   await page.goto(workPath);
+  expect((await rhythmResponse).ok()).toBe(true);
+  const toast=page.getByRole("status",{name:"Operating rhythm reminder"});
+  const reminderDialog=page.getByRole("dialog",{name:"Operating rhythm reminder",exact:true});
+  if(rhythmModel.operatingRhythm?.startTheDay?.complete===false){
+    await expect(toast.or(reminderDialog)).toBeVisible({timeout:15000});
+    if(await reminderDialog.isVisible()){
+      await reminderDialog.getByLabel("Reason Start The Day cannot happen yet",{exact:true}).fill("Synthetic local invoice acceptance; no operational workday.");
+      await reminderDialog.getByRole("button",{name:"Save reason",exact:true}).click();
+    }else{
+      await toast.getByRole("button",{name:"Remind me in 15",exact:true}).click();
+    }
+    await expect(toast.or(reminderDialog)).toBeHidden({timeout:15000});
+  }
   const panel=page.getByRole("region",{name:"Vendor invoices"});
   page.on("pageerror",error=>console.log("Browser error:",error.message));
   await expect(panel).toBeVisible({timeout:90000});
@@ -75,9 +93,17 @@ test("exact vendor invoice draft, blocked early approval, QC verification and ca
   await update("QC_REQUIRED","APPROVED",amounts);
   await update("COMPLETED","APPROVED",{...amounts,qcOutcome:"PASS",internalNotes:"Synthetic verified dealership QC"});
   await page.reload();
-  await panel.getByText("Review and post draft").click();
-  // Native accounting dialog is the top layer. A background reminder is not clickable while it is open.
-  await page.removeLocatorHandler(page.getByRole("button",{name:"Dismiss reminder",exact:true}));
+  const reviewLink=panel.getByRole("link",{name:"Review and post draft",exact:true});
+  await expect(reviewLink).toBeVisible({timeout:30000});
+  const expectedHref=await reviewLink.getAttribute("href");
+  expect(expectedHref).toContain(`/customers/vendors/${billing.id}/billing?`);
+  expect(expectedHref).toContain(`billId=${record.id}`);
+  expect(expectedHref).toContain(`reconWorkId=${workId}`);
+  await expect(toast.or(reminderDialog)).toBeHidden({timeout:15000});
+  // A successful click must actually navigate to this draft, not just leave the
+  // input on previous work. Explicitly assert the destination before dialog work.
+  await reviewLink.click();
+  await expect(page).toHaveURL(new URL(expectedHref!,base).href,{timeout:30000});
   const dialog=page.getByRole("dialog").filter({hasNot:page.getByLabel("Reason Start The Day cannot happen yet")});
   await expect(dialog.getByRole("button",{name:"Review linked work"})).toBeVisible({timeout:90000});
   await dialog.getByRole("button",{name:"Review linked work"}).click();

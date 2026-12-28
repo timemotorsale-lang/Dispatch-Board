@@ -30,9 +30,10 @@ export async function vendorDeliveryEventsWithLegacy(db:DeliveryReadDB,organizat
  const [events,legacy]=await Promise.all([vendorDeliveryEvents(db,organizationId,workId),readLegacyVendorDeliveries(db,organizationId,repairOrderId,workId)]);
  return [...events,...legacy.reconciled];
 }
-export async function assertVendorPartsDelivered(db: DeliveryReadDB & Pick<AggregateTx,"repairPartDemand"|"repairVendorWork">, input:{organizationId:string;repairOrderId:string;workId:string;occurredAt:Date}) {
+export async function assertVendorPartsDelivered(db: DeliveryReadDB & Pick<AggregateTx,"repairPartDemand"|"repairVendorWork"|"partReceivingDiscrepancy">, input:{organizationId:string;repairOrderId:string;workId:string;occurredAt:Date}) {
   const [demands,events,active,legacy] = await Promise.all([vendorDemandRecords(db,input.organizationId,input.repairOrderId),vendorDeliveryEvents(db,input.organizationId,input.workId),
     db.repairVendorWork.count({where:{organizationId:input.organizationId,repairOrderId:input.repairOrderId,status:{notIn:["CANCELLED","COMPLETED","RETURNED","QC_REQUIRED"]}}}),readLegacyVendorDeliveries(db,input.organizationId,input.repairOrderId,input.workId)]);
+  if(await db.partReceivingDiscrepancy.count({where:{organizationId:input.organizationId,status:"OPEN",receipt:{stockLocation:{code:{startsWith:"EXTERNAL-DIRECT:"}},purchaseOrder:{requisition:{demand:{repairOrderId:input.repairOrderId}}}}}}))throw new Error("Resolve the direct vendor receipt exception before releasing repairs.");
   if(legacy.unresolved) throw new Error("Historical unlinked vendor deliveries require stock reconciliation before release; do not re-enter them as new deliveries.");
   if(active !== 1 || !vendorDeliveryReady(demands,[...events,...legacy.reconciled].filter(event=>event.occurredAt<=input.occurredAt))) throw new Error("Record the full receipt-linked delivery quantities against the approved vendor work in Outside Vendors. Compare saved parts demands with the approved vendor parts list before releasing repairs.");
 }

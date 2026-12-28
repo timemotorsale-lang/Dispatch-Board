@@ -59,18 +59,36 @@ test("planned outside vendor persists only actual custody and enforces estimate 
   const stockCount=()=>prisma.partStockLedgerEntry.count({where:{partId:part.id}});
   expect(await stockCount()).toBe(0);
   const directPath=`/recon-board/vendors?work=${workId}`;
-  await page.goto(directPath);
+  // Keep the unrelated operating-rhythm reminder from intercepting receipt review.
+  const rhythm=await page.request.get("/api/coo-workbook/rhythm");expect(rhythm.ok()).toBe(true);
+  const rhythmModel=await rhythm.json();
+  if(rhythmModel.operatingRhythm?.startTheDay?.complete===false){
+    const reason=await page.request.post("/api/coo-workbook/rhythm",{data:{action:"START_DELAY_EXPLAINED",reason:"Synthetic local direct-receipt acceptance; no operational workday.",sourcePath:directPath,workbookId:rhythmModel.workbookId}});
+    expect(reason.status(),await reason.text()).toBe(201);
+  }
+  const rhythmResponse=page.waitForResponse(r=>r.url().endsWith("/api/coo-workbook/rhythm")&&r.request().method()==="GET",{timeout:30000});
+  await page.goto(directPath);expect((await rhythmResponse).ok()).toBe(true);
+  const toast=page.getByRole("status",{name:"Operating rhythm reminder"});
+  const reminderDialog=page.getByRole("dialog",{name:"Operating rhythm reminder",exact:true});
+  if(rhythmModel.operatingRhythm?.startTheDay?.complete===false){
+    await expect(toast.or(reminderDialog)).toBeVisible({timeout:15000});
+    if(await reminderDialog.isVisible()){
+      await reminderDialog.getByLabel("Reason Start The Day cannot happen yet",{exact:true}).fill("Synthetic local direct-receipt acceptance; no operational workday.");
+      await reminderDialog.getByRole("button",{name:"Save reason",exact:true}).click();
+    }else await toast.getByRole("button",{name:"Remind me in 15",exact:true}).click();
+    await expect(toast.or(reminderDialog)).toBeHidden({timeout:15000});
+  }
   const delivery=page.getByRole("region",{name:"Dealer parts deliveries"});
   await expect(delivery).toBeVisible({timeout:90000});
-  const saveDelivery=async(reference:string)=>{
+  const saveDelivery=async(reference:string,purchaseOrderId=po.id,exception=false)=>{
     await delivery.getByLabel("Delivery route").selectOption("DIRECT");
-    await delivery.getByLabel("Issued purchase order").selectOption(po.id);
-    await delivery.getByLabel("Delivered quantity").fill("1");
+    await delivery.getByLabel("Issued purchase order").selectOption(purchaseOrderId);
+    await delivery.getByLabel("Delivered quantity").fill(exception?"2":"1");
     await delivery.getByLabel("Confirmed received by").fill("Synthetic vendor receiver");
     await delivery.getByLabel("Delivery evidence reference").fill(reference);
     const save=delivery.getByRole("button",{name:"Record actual delivery"});
     await expect(save).toBeDisabled();
-    await delivery.getByRole("checkbox",{name:/Confirm received undamaged units at ordered cost/}).check();
+    if(exception){await delivery.getByLabel("Report damage or price discrepancy").check();await delivery.getByLabel("Damaged / rejected quantity").fill("1");await delivery.getByLabel("Reported supplier unit price (USD)").fill("30.00");await delivery.getByLabel("Exception evidence / quarantine or rejection details").fill("Synthetic signed packing slip; one damaged part quarantined");await delivery.getByRole("checkbox",{name:/Confirm actual quantity and evidence/}).check();}else await delivery.getByRole("checkbox",{name:/Confirm received undamaged units at ordered cost/}).check();
     await expect(save).toBeEnabled();
     const responsePromise=page.waitForResponse(r=>r.url().endsWith("/api/service-close-parts")&&r.request().method()==="POST");
     await save.click();
@@ -78,26 +96,55 @@ test("planned outside vendor persists only actual custody and enforces estimate 
     expect(response.ok(),await response.text()).toBe(true);
     return response.request().postDataJSON() as Record<string,unknown>;
   };
-  const first=await saveDelivery(tag+"-PART-1");
-  await expect(delivery).toContainText("1 / 2 delivered",{timeout:30000});
+  const first=await saveDelivery(tag+"-PART-1",po.id,true);
+  await expect(delivery).toContainText("Direct delivery exception awaiting manager review",{timeout:30000});
+  expect(await prisma.partCustodyEvent.count({where:{partId:part.id}})).toBe(0);
   expect(await stockCount()).toBe(0);
-  expect(await prisma.partStockBalance.count({where:{partId:part.id}})).toBe(0);
-  expect(await prisma.partPurchaseOrder.findUniqueOrThrow({where:{id:po.id}})).toMatchObject({status:"PARTIALLY_RECEIVED",receivedTotalCents:2500});
+  const held=await prisma.partReceipt.findFirstOrThrow({where:{purchaseOrderId:po.id},include:{discrepancies:true}});
+  expect(held.discrepancies.map(d=>d.type).sort()).toEqual(["COST_VARIANCE","DAMAGED"]);
+  expect(await prisma.partPurchaseOrder.findUniqueOrThrow({where:{id:po.id}})).toMatchObject({status:"RECEIVED",receivedTotalCents:6000});
   const replay=await page.request.post("/api/service-close-parts",{data:first});
   expect(replay.ok(),await replay.text()).toBe(true);
   expect(await prisma.partReceipt.count({where:{purchaseOrderId:po.id}})).toBe(1);
-  await update("AT_VENDOR","APPROVED",{estimateAmountCents:10000,approvedAmountCents:10000,evidence:["Synthetic parts delivery confirmation"]},false);
-  await page.reload();
-  await expect(delivery).toContainText("1 / 2 delivered");
-  const tooMuch=await page.request.post("/api/service-close-parts",{data:{...first,idempotencyKey:randomUUID(),quantity:2,deliveryReference:tag+"-OVER",receivedAt:new Date().toISOString()}});
+  await update("AT_VENDOR","APPROVED",{estimateAmountCents:10000,approvedAmountCents:10000},false);
+  // Separate authenticated Parts user's request cannot bypass the manager gate.
+  const unprivileged=await page.context().browser()!.newContext({baseURL:base.href});
+  try {
+    expect((await unprivileged.request.post("/api/auth/login",{data:{email:"pat.parts@local.test",password:"dispatch123!"}})).ok()).toBe(true);
+    const denied=await unprivileged.request.post("/api/service-close-parts",{data:{action:"RESOLVE_DIRECT_VENDOR_RECEIPT",idempotencyKey:randomUUID(),purchaseOrderId:po.id,receiptId:held.id,repairOrderId:id,vendorWorkId:workId,priceDecision:"SUPPLIER_CORRECTED",reason:"Synthetic unauthorized manager decision",confirmed:true,occurredAt:new Date().toISOString()}});
+    expect(denied.ok(),await denied.text()).toBe(false);
+    expect(await prisma.partReceivingDiscrepancy.count({where:{receiptId:held.id,status:"OPEN"}})).toBe(2);
+    expect(await prisma.partCustodyEvent.count({where:{partId:part.id}})).toBe(0);
+  }finally{await unprivileged.close();}
+  // Fresh settled document avoids interacting with a newly mounted review form
+  // while the first receipt's router.refresh is still reconciling its tree.
+  await page.reload({waitUntil:"networkidle"});
+  await expect(delivery).toContainText("Direct delivery exception awaiting manager review");
+  await delivery.getByText(/Review direct receipt exception/).click();
+  await delivery.getByLabel("Price decision").selectOption("SUPPLIER_CORRECTED");
+  await delivery.getByLabel("Manager review evidence and supplier disposition").fill("Synthetic supplier confirmed $25 price and damaged part replacement");
+  await delivery.getByRole("checkbox",{name:/Confirm usable units and quarantine/}).check();
+  await expect(delivery.getByRole("button",{name:"Resolve delivery exception"})).toBeEnabled({timeout:10000});
+  const reviewResponse=page.waitForResponse(r=>r.url().endsWith("/api/service-close-parts")&&r.request().method()==="POST");
+  await delivery.getByRole("button",{name:"Resolve delivery exception"}).click();
+  const reviewed=await reviewResponse;expect(reviewed.ok(),await reviewed.text()).toBe(true);
+  await expect(delivery).toContainText("1 / 2 delivered",{timeout:30000});
+  expect(await prisma.partReceivingDiscrepancy.count({where:{receiptId:held.id,status:"RESOLVED"}})).toBe(2);
+  expect((await prisma.partReceipt.findUniqueOrThrow({where:{id:held.id}})).lines).toEqual(held.lines);
+  expect((held.lines as Array<{unitCostCents:number}>)[0].unitCostCents).toBe(3000);
+  expect(await prisma.partPurchaseOrder.findUniqueOrThrow({where:{id:po.id}})).toMatchObject({receivedTotalCents:5000});
+  const retryReview=await page.request.post("/api/service-close-parts",{data:reviewed.request().postDataJSON()});expect(retryReview.ok(),await retryReview.text()).toBe(true);
+  await update("AT_VENDOR","APPROVED",{estimateAmountCents:10000,approvedAmountCents:10000},false);
+  const tooMuch=await page.request.post("/api/service-close-parts",{data:{...first,idempotencyKey:randomUUID(),quantity:3,deliveryReference:tag+"-OVER",receivedAt:new Date().toISOString()}});
   expect(tooMuch.ok()).toBe(false);
-  expect(await prisma.partReceipt.count({where:{purchaseOrderId:po.id}})).toBe(1);
-  await saveDelivery(tag+"-PART-2");
+  // Replacement is a new approved/issued purchasing record, never pretend that quarantined units were usable.
+  const replacementPO=await prisma.partPurchaseOrder.create({data:{...site,vendorId:supplier.id,requisitionId:requisition.id,purchaseOrderNumber:tag+"-REPLACEMENT",status:"ISSUED",lines:[{partId:part.id,quantity:1,unitCostCents:2500}],orderedTotalCents:2500,createdByUserId:manager.id,reason:"Synthetic approved damage replacement",issuedAt:new Date()}});
+  await page.reload();
+  await saveDelivery(tag+"-PART-2",replacementPO.id);
   await expect(delivery).toContainText("2 / 2 delivered",{timeout:30000});
   await page.reload();
   await expect(delivery).toContainText("2 / 2 delivered");
-  expect(await prisma.partPurchaseOrder.findUniqueOrThrow({where:{id:po.id}})).toMatchObject({status:"RECEIVED",receivedTotalCents:5000});
-  const receipts=await prisma.partReceipt.findMany({where:{purchaseOrderId:po.id},include:{stockLocation:true}});
+  const receipts=await prisma.partReceipt.findMany({where:{purchaseOrderId:{in:[po.id,replacementPO.id]}},include:{stockLocation:true}});
   expect(receipts).toHaveLength(2);
   expect(receipts.every(r=>!r.stockLocation.isActive&&r.stockLocation.code.startsWith("EXTERNAL-DIRECT:"))).toBe(true);
   expect(await stockCount()).toBe(0);
