@@ -1,3 +1,4 @@
+import { reverseLocalReceipt } from "./receipt-reversal";
 import {isDirectDamageSource,replacementLines,recordDamageAction,validateReplacementTransition,type DamageAction} from "./vendor-direct-recovery";
 import { assertCurrentRepairAuthorization } from "@/lib/repair-authorization-current";
 import { checkReconPurchaseApproval } from "./procurement-budget";
@@ -143,7 +144,7 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
               }
             },
             invoicePackages: { orderBy: { version: "desc" }, take: 3 },
-            repairJobs: { where: { status: { not: "CANCELLED" } }, orderBy: { createdAt: "desc" }, select: { id: true, jobNumber: true, description: true, status: true, partsRequired: true, executionBlockerReason: true, partCustodyEvents: { select: { partId: true, type: true, quantity: true } }, partDemands: { select: { partId: true, status: true, quantityRequired: true, quantityReserved: true } } } },
+            repairJobs: { where: { status: { not: "CANCELLED" } }, orderBy: { createdAt: "desc" }, select: { id: true, jobNumber: true, description: true, status: true, partsRequired: true, executionBlockerReason: true, partCustodyEvents: { where: { reversalEvent: null, reversalOfEventId: null }, select: { partId: true, type: true, quantity: true } }, partDemands: { select: { partId: true, status: true, quantityRequired: true, quantityReserved: true } } } },
             vendorWorks: { where: { status: { notIn: ["COMPLETED", "CANCELLED"] } }, orderBy: { updatedAt: "desc" }, take: 3 },
             closureEvents: { orderBy: { occurredAt: "desc" }, take: 3 },
             deliveryReadinessEvaluations: { orderBy: { version: "desc" }, take: 1 },
@@ -209,13 +210,13 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
           },
         }),
         database.partReceivingDiscrepancy.findMany({ where: { organizationId, ...(repairOrderId ? { receipt: receiptScope } : {}) }, orderBy: { createdAt: "desc" }, take: repairOrderId ? undefined : 200, include: { receipt: { select: { purchaseOrder: { select: { locationId: true, requisition: { select: { demand: { select: { repairOrder: { select: { id: true, repairOrderNumber: true } } } } } } } } } } } }),
-        database.partCustodyEvent.findMany({ where: { organizationId, ...custodyScope }, orderBy: { occurredAt: "desc" }, take: repairOrderId ? undefined : 250, include: { part: { select: { partNumber: true } }, repairJob: { select: { jobNumber: true, repairOrder: { select: { id: true, repairOrderNumber: true } } } } } }),
+        database.partCustodyEvent.findMany({ where: { organizationId, ...custodyScope }, orderBy: { occurredAt: "desc" }, take: repairOrderId ? undefined : 250, include: { reversalEvent: { select: { id: true } }, part: { select: { partNumber: true } }, repairJob: { select: { jobNumber: true, repairOrder: { select: { id: true, repairOrderNumber: true } } } } } }),
         database.partTransfer.findMany({ where: { organizationId }, orderBy: { createdAt: "desc" }, take: 200 }),
         database.partRecoveryCase.findMany({ where: { organizationId, ...recoveryScope }, orderBy: { deadlineAt: "asc" }, take: repairOrderId ? undefined : 200, include: { part: { select: { partNumber: true } }, vendor: { select: { name: true } } } }),
         database.part.findMany({ where: { organizationId, status: "ACTIVE" }, orderBy: { partNumber: "asc" }, select: { id: true, partNumber: true, description: true, standardCostCents: true } }),
         database.partStockLocation.findMany({ where: { organizationId, isActive: true }, orderBy: { name: "asc" }, select: { id: true, code: true, name: true, locationId: true } }),
         database.location.findMany({ where: { organizationId }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
-        database.repairPartDemand.findMany({ where: { organizationId, ...(repairOrderId ? { repairOrderId } : {}), status: { in: ["OPEN", "PARTIALLY_RESERVED"] } }, orderBy: { requiredAt: "asc" }, take: repairOrderId ? undefined : 200, include: { part: { select: { partNumber: true, description: true } }, repairOrder: { select: { locationId: true, repairOrderNumber: true } } } }),
+        database.repairPartDemand.findMany({ where: { organizationId, ...(repairOrderId ? { repairOrderId } : {}), status: { in: repairOrderId ? ["OPEN", "PARTIALLY_RESERVED", "CANCELLED"] : ["OPEN", "PARTIALLY_RESERVED"] } }, orderBy: { requiredAt: "asc" }, take: repairOrderId ? undefined : 200, include: { part: { select: { partNumber: true, description: true } }, repairOrder: { select: { locationId: true, repairOrderNumber: true } } } }),
       ]);
       return { custodyEvents, demands, discrepancies, interchanges, locations, offers, parts, purchaseOrders, receipts, recoveries, repairOrders, requisitions, stockLocations, transfers, vendors };
     },
@@ -382,9 +383,9 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
         const [activeDemands, openPurchaseOrders, receipts, custodyEvents, recoveries] = await Promise.all([
           tx.repairPartDemand.findMany({ where: { organizationId: command.organizationId, partId: { in: linePartIds }, status: { in: ["OPEN", "PARTIALLY_RESERVED"] } }, select: { id: true, partId: true, repairOrder: { select: { repairOrderNumber: true } } } }),
           tx.partPurchaseOrder.findMany({ where: { organizationId: command.organizationId, status: { in: ["DRAFT", "APPROVED", "ISSUED", "ACKNOWLEDGED", "PARTIALLY_RECEIVED"] } }, select: { id: true, lines: true, purchaseOrderNumber: true, status: true } }),
-          tx.partReceipt.findMany({ where: { organizationId: command.organizationId }, orderBy: { receivedAt: "desc" }, take: 250, select: { id: true, lines: true, purchaseOrder: { select: { purchaseOrderNumber: true } } } }),
-          tx.partCustodyEvent.findMany({ where: { organizationId: command.organizationId, sourceType: "PART_RECEIPT_LINE", type: { in: ["ISSUE", "INSTALL", "VENDOR_SHIP"] } }, select: { sourceId: true, quantity: true } }),
-          tx.partRecoveryCase.findMany({ where: { organizationId: command.organizationId, partId: { in: linePartIds }, status: { notIn: ["CREDITED", "WRITTEN_OFF"] } }, select: { id: true, partId: true, sourceReference: true, status: true, type: true } }),
+          tx.partReceipt.findMany({ where: { organizationId: command.organizationId, reversedAt: null }, orderBy: { receivedAt: "desc" }, take: 250, select: { id: true, lines: true, purchaseOrder: { select: { purchaseOrderNumber: true } } } }),
+          tx.partCustodyEvent.findMany({ where: { organizationId: command.organizationId, sourceType: "PART_RECEIPT_LINE", reversalEvent: null, type: { in: ["ISSUE", "INSTALL", "VENDOR_SHIP"] } }, select: { sourceId: true, quantity: true } }),
+          tx.partRecoveryCase.findMany({ where: { organizationId: command.organizationId, partId: { in: linePartIds }, status: { notIn: ["CREDITED", "WRITTEN_OFF", "CANCELLED"] } }, select: { id: true, partId: true, sourceReference: true, status: true, type: true } }),
         ]);
         const consumedByReceiptLine = receiptLineConsumedQuantities(custodyEvents);
         const facts: PurchaseOrderDuplicateGateFact[] = [
@@ -425,7 +426,7 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
         let reopenedRequisition: unknown;
         if (data.toStatus === "CANCELLED") {
           if (record.purchaseOrderNumber.startsWith("INV-")) throw new Error("Use the supplier invoice reconciliation workflow for invoice-imported purchases.");
-          if (record.receivedTotalCents !== 0 || await tx.partReceipt.count({ where: { purchaseOrderId: record.id, organizationId: command.organizationId } })) throw new Error("This purchase has receiving history. A stock/receipt reversal or supplier return requires reconciliation before cancellation.");
+          if (record.receivedTotalCents !== 0 || await tx.partReceipt.count({ where: { purchaseOrderId: record.id, organizationId: command.organizationId, reversedAt: null } })) throw new Error("This purchase has receiving history. A stock/receipt reversal or supplier return requires reconciliation before cancellation.");
           if (record.requisitionId && !replacementLines(record.lines).length) {
             const requisition = await tx.partRequisition.findFirst({ where: { id: record.requisitionId, organizationId: command.organizationId }, include: { demand: { include: { repairOrder: { select: { closedAt: true, stage: true, locationId: true, organizationId: true } } } } } });
             if (!requisition || requisition.demand.organizationId !== command.organizationId || requisition.demand.repairOrder.organizationId !== command.organizationId || requisition.demand.repairOrder.locationId !== record.locationId || requisition.demand.repairOrder.closedAt || ["CLOSED", "CANCELLED"].includes(requisition.demand.repairOrder.stage)) throw new Error("A closed repair order cannot have its purchasing history cancelled here.");
@@ -509,10 +510,13 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
       return executeAggregateMutation(database,command,"vehicle-operations.parts",(tx,version)=>resolveDirectVendorReceipt(tx,command,version,data));
     },
 
+    reverseReceipt(command: EnterpriseCommandCommitInput, receiptId: string, repairOrderId: string) {
+      return executeAggregateMutation(database, command, "vehicle-operations.parts", (tx, version) => reverseLocalReceipt(tx, command, version, receiptId, repairOrderId));
+    },
     receivePurchaseOrder(command: EnterpriseCommandCommitInput, purchaseOrderId: string, data: { strictRemaining?: boolean; invoiceReference: string | null; lines: ReceiptLine[]; packingSource: string; reason: string; receiptId: string; receivedAt: Date; receivedByUserId: string; stockLocationId: string }) {
       return executeAggregateMutation(database, command, "vehicle-operations.parts", async (tx, version) => {
         const approvalRequired = await purchaseApprovalRequired(tx, command.organizationId);
-        const order = await tx.partPurchaseOrder.findFirst({ where: { id: purchaseOrderId, organizationId: command.organizationId }, include: { receipts: true } });
+        const order = await tx.partPurchaseOrder.findFirst({ where: { id: purchaseOrderId, organizationId: command.organizationId }, include: { receipts: { where: { reversedAt: null } } } });
         if (!order || !["DRAFT", "APPROVED", "ISSUED", "ACKNOWLEDGED", "PARTIALLY_RECEIVED"].includes(order.status)) throw new Error("Open purchase order was not found.");
         if(replacementLines(order.lines).length)throw new Error("Use direct vendor receipt for this replacement purchase order.");
         if (approvalRequired && order.status === "DRAFT") throw new Error("Manager approval is required before receiving this purchase order.");
@@ -560,7 +564,7 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
         const organizationId = command.organizationId;
         const receipt = await tx.partReceipt.findFirst({
           where: {
-            id: data.receiptId, organizationId,
+            id: data.receiptId, organizationId, reversedAt: null,
             purchaseOrder: { organizationId, locationId: command.locationId!, requisition: { demand: { repairOrder: { id: data.repairOrderId, organizationId, locationId: command.locationId!, closedAt: null, stage: { notIn: ["CLOSED", "CANCELLED"] } } } } },
             stockLocation: { organizationId, locationId: command.locationId!, isActive: true, type: { not: "DAMAGED" } },
           },
@@ -579,15 +583,15 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
         const returnPrefix = `RO:${data.repairOrderId}|RECEIPT:${source}|`;
         const [legacyCustody, used, returns, stock] = await Promise.all([
           tx.partCustodyEvent.findFirst({
-            where: { organizationId, sourceType: "PART_CUSTODY", sourceId: source, type: { in: ["INSTALL", "ISSUE"] } },
+            where: { organizationId, sourceType: "PART_CUSTODY", sourceId: source, reversalEvent: null, type: { in: ["INSTALL", "ISSUE"] } },
             select: { id: true },
           }),
           tx.partCustodyEvent.aggregate({
-            where: { organizationId, sourceType: "PART_RECEIPT_LINE", type: { in: ["INSTALL", "ISSUE", "VENDOR_SHIP"] }, OR: [{ sourceId: source }, { sourceId: { startsWith: `${source}:` } }] },
+            where: { organizationId, sourceType: "PART_RECEIPT_LINE", reversalEvent: null, type: { in: ["INSTALL", "ISSUE", "VENDOR_SHIP"] }, OR: [{ sourceId: source }, { sourceId: { startsWith: `${source}:` } }] },
             _sum: { quantity: true },
           }),
           tx.partRecoveryCase.aggregate({
-            where: { organizationId, type: "VENDOR_RETURN", OR: [{ sourceReference: source }, { sourceReference: { startsWith: `${source}:` } }, { sourceReference: { startsWith: returnPrefix } }] },
+            where: { organizationId, type: "VENDOR_RETURN", status: { not: "CANCELLED" }, OR: [{ sourceReference: source }, { sourceReference: { startsWith: `${source}:` } }, { sourceReference: { startsWith: returnPrefix } }] },
             _sum: { quantity: true },
           }),
           tx.partStockBalance.findUnique({ where: { partId_stockLocationId: { partId: line.partId, stockLocationId: receipt.stockLocationId } } }),

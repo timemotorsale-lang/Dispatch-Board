@@ -39,7 +39,7 @@ async function sourceFor(database: Database, claimId: string): Promise<ClaimWork
       ownerUser: { select: { name: true } }, vehicle: { select: { vin: true } },
       estimateVersions: { orderBy: { version: "desc" }, include: { authorizations: { orderBy: [{ decidedAt: "desc" }, { createdAt: "desc" }] } } },
       repairJobs: { where: { status: { not: "CANCELLED" } }, orderBy: { createdAt: "asc" }, include: { dispatches: { orderBy: { createdAt: "desc" }, take: 1, include: { technicianUser: { select: { name: true } } } }, qualityInspections: { orderBy: { version: "desc" }, take: 1 } } },
-      partDemands: { orderBy: { createdAt: "asc" }, include: { part: { select: { partNumber: true, description: true } }, requisitions: { include: { purchaseOrders: { include: { vendor: { select: { name: true } }, receipts: { include: { discrepancies: true } } } } } } } },
+      partDemands: { orderBy: { createdAt: "asc" }, include: { part: { select: { partNumber: true, description: true } }, requisitions: { include: { purchaseOrders: { include: { vendor: { select: { name: true } }, receipts: { where: { reversedAt: null }, include: { discrepancies: true } } } } } } } },
       releaseAuthorization: true, invoicePackages: { orderBy: { version: "desc" }, take: 1 }
     }
   }) : null;

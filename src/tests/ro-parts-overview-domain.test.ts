@@ -10,6 +10,14 @@ describe("RO parts overview", () => {
     });
     expect(result).toEqual({ needsParts: 2, purchaseDrafts: 1, approvedNotIssued: 1, outstandingPurchaseOrders: 2, receiptRecords: 2, receivingExceptions: 1, openReturns: 1 });
   });
+  it("excludes reversed receipts and cancelled recoveries from active counts", () => {
+    const counts = partsOverviewCounts({
+      demands: [], purchases: [], receipts: [{ reversedAt: null }, { reversedAt: new Date("2026-12-29T12:00:00Z") }],
+      discrepancies: [], recoveries: [{ status: "ELIGIBLE" }, { status: "CANCELLED" }],
+    });
+    expect(counts.receiptRecords).toBe(1);
+    expect(counts.openReturns).toBe(1);
+  });
   it("does not invent quantities or financial facts from malformed legacy JSON", () => {
     expect(partsOverviewLines([{ partId: "a", quantity: 2, damagedQuantity: 1, unitCostCents: 400 }, { partId: "a", quantity: "3" }, { partId: "b", quantity: -1, damagedQuantity: 0.5 }, { quantity: 5 }, null])).toEqual([
       { partId: "a", quantity: 2, damagedQuantity: 1 }, { partId: "a", quantity: null, damagedQuantity: null }, { partId: "b", quantity: null, damagedQuantity: null },

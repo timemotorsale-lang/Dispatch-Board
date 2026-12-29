@@ -36,7 +36,7 @@ export async function readShopDispatch(actor:AuthenticatedUser,params:WorkspaceP
     prisma.repairJob.findMany({where:{organizationId,status:{notIn:["QC_PASSED","CANCELLED"]},repairOrder:{...orderWhere,closedAt:null}},
       select:{id:true,jobNumber:true,description:true,status:true,partsRequired:true,executionBlockerReason:true,laborGuideMinutes:true,updatedAt:true,
         repairOrder:{select:orderSelect},partDemands:{where:{organizationId},select:{partId:true,status:true,quantityRequired:true,quantityReserved:true}},
-        partCustodyEvents:{where:{organizationId},select:{partId:true,type:true,quantity:true}},
+        partCustodyEvents:{where:{organizationId,reversalEvent:null,type:{not:"REVERSAL"}},select:{partId:true,type:true,quantity:true}},
         laborClocks:{where:{organizationId},select:{technicianUserId:true,state:true,accumulatedMinutes:true}},
         dispatches:{where:{organizationId,locationId:{in:locationIds},...active},select:{locationId:true,status:true,technicianUserId:true,position:true,technicianUser:{select:{name:true}}}},
         _count:{select:{dispatches:{where:active}}}},orderBy:[{updatedAt:"desc"},{id:"asc"}]}),

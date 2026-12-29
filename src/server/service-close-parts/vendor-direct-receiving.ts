@@ -28,7 +28,7 @@ export function directReceiptRemaining(ordered:PurchaseLine[],received:ReceiptLi
  * PO receipts remain canonical for quantities, cost commitments and invoice matching. */
 export async function recordDirectVendorReceipt(tx:AggregateTx,command:EnterpriseCommandCommitInput,version:number,data:DirectVendorReceipt,receiptId:string){
  const {organizationId,locationId}=command;
- const po=await tx.partPurchaseOrder.findFirst({where:{id:data.purchaseOrderId,organizationId,locationId:locationId!,status:{in:["ISSUED","ACKNOWLEDGED","PARTIALLY_RECEIVED"]},vendor:{organizationId},requisition:{organizationId,demand:{organizationId,repairOrderId:data.repairOrderId,partId:data.partId,repairJobId:null,repairJobReference:null,status:{not:"CANCELLED"}}}},include:{receipts:true,requisition:{include:{demand:true}}}});
+ const po=await tx.partPurchaseOrder.findFirst({where:{id:data.purchaseOrderId,organizationId,locationId:locationId!,status:{in:["ISSUED","ACKNOWLEDGED","PARTIALLY_RECEIVED"]},vendor:{organizationId},requisition:{organizationId,demand:{organizationId,repairOrderId:data.repairOrderId,partId:data.partId,repairJobId:null,repairJobReference:null,status:{not:"CANCELLED"}}}},include:{receipts:{where:{reversedAt:null}},requisition:{include:{demand:true}}}});
  if(!po||!po.requisition)throw new Error("An issued purchase order linked to the exact active repair demand is required.");
  const demand=po.requisition.demand;
  const replacement=Array.isArray(po.lines)?po.lines.find(x=>x&&typeof x==="object"&&!Array.isArray(x)&&"directReplacement" in x) as {directReplacement:{workId:string;demandId:string}}|undefined:undefined;

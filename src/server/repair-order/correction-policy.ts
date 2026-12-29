@@ -14,7 +14,7 @@ export const correctionRecordInclude = {
   inspectionVersions: { where: { status: "COMPLETED" }, select: { id: true }, take: 1 },
   diagnosisVersions: { select: { id: true }, take: 1 },
   estimateVersions: { orderBy: { version: "desc" }, take: 1, select: { status: true, lineItems: true, authorizations: { orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1, select: { id: true, disposition: true, authorizedLineKeys: true } } } },
-  repairJobs: { select: { status: true, partsRequired: true, executionBlockerReason: true, authorizationId: true, authorizedLineKey: true, partDemands: { select: { partId: true, status: true, quantityRequired: true, quantityReserved: true } }, partCustodyEvents: { select: { partId: true, type: true, quantity: true } } } },
+  repairJobs: { select: { status: true, partsRequired: true, executionBlockerReason: true, authorizationId: true, authorizedLineKey: true, partDemands: { select: { partId: true, status: true, quantityRequired: true, quantityReserved: true } }, partCustodyEvents: { where: { reversalEvent: null, type: { not: "REVERSAL" } }, select: { partId: true, type: true, quantity: true } } } },
   vendorWorks: { orderBy: { updatedAt: "desc" }, select: { status: true, approvalStatus: true, plannedOutsideVendor: true } },
   shopReconLifecycle: { select: { ownerUserId: true, stage: true } },
 } satisfies Prisma.RepairOrderInclude;

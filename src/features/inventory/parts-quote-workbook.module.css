@@ -54,3 +54,7 @@
 }
 
 .embedded { display: grid; gap: .6rem; min-width: 0; }
+
+.quoteActions { margin-top: .3rem; }
+.quoteActions summary { cursor: pointer; }
+.quoteActions button { display: block; width: 100%; text-align: start; padding: .35rem; margin-block: .2rem; }

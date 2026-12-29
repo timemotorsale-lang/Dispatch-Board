@@ -87,6 +87,20 @@ test("older repair opens purchases from shared workbench and retains exact scope
   expect(data.purchaseOrders.map((row:{id:string})=>row.id)).toEqual([po.id]);
   expect(data.receipts).toHaveLength(initial.purchaseApprovalRequired?0:1);
   expect(await prisma.partPurchaseOrder.count({where:purchaseWhere})).toBe(1);
+  if (!initial.purchaseApprovalRequired) {
+    const original = await prisma.partReceipt.findFirstOrThrow({where:{purchaseOrderId:po.id}});
+    const recent = page.getByRole("region",{name:"Recent parts records"});
+    await recent.getByLabel(`Actions for ${po.purchaseOrderNumber}`).click();
+    await recent.getByRole("button",{name:"Mistaken receipt / return"}).click();
+    await recent.getByLabel("Reason",{exact:true}).fill("Synthetic mistaken receipt");
+    await recent.getByLabel("This receipt was recorded by mistake; no supplier return occurred.").check();
+    await recent.getByRole("button",{name:"Reverse receipt",exact:true}).click();
+    await expect.poll(async()=>Boolean((await prisma.partReceipt.findUniqueOrThrow({where:{id:original.id}})).reversedAt)).toBe(true);
+    await expect(recent.getByRole("button",{name:new RegExp(`Receive .* on ${po.purchaseOrderNumber}`)})).toBeVisible();
+    await page.reload();
+    await expect(recent.getByRole("button",{name:new RegExp(`Receive .* on ${po.purchaseOrderNumber}`)})).toBeVisible();
+    expect(await prisma.partReceipt.count({where:{purchaseOrderId:po.id}})).toBe(1);
+  }
 });
 
 test("compact parts row corrects a clerical typo and cancels a mistaken unreceived purchase", async ({ page }) => {

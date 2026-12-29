@@ -771,6 +771,7 @@ enum PartDiscrepancyStatus {
 }
 
 enum PartCustodyType {
+  REVERSAL
   ISSUE
   INSTALL
   UNUSED_RETURN
@@ -797,6 +798,7 @@ enum PartRecoveryType {
 }
 
 enum PartRecoveryStatus {
+  CANCELLED
   ELIGIBLE
   SHIPPED
   ACKNOWLEDGED
@@ -7546,6 +7548,8 @@ model PartPurchaseOrder {
 }
 
 model PartReceipt {
+  reversedAt DateTime?
+  reversalCorrelationId String?
   id               String                     @id @default(cuid())
   organizationId   String
   purchaseOrderId  String
@@ -7594,6 +7598,9 @@ model PartReceivingDiscrepancy {
 }
 
 model PartCustodyEvent {
+  reversalOfEventId String? @unique
+  reversalOfEvent PartCustodyEvent? @relation("PartCustodyReversal", fields: [reversalOfEventId], references: [id], onDelete: Restrict)
+  reversalEvent PartCustodyEvent? @relation("PartCustodyReversal")
   id                  String             @id @default(cuid())
   organizationId      String
   type                PartCustodyType

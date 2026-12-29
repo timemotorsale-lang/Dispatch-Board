@@ -26,7 +26,7 @@ const orderSelect = {
     select: {
       status: true, partsRequired: true, executionBlockerReason: true, authorizationId: true, authorizedLineKey: true,
       partDemands: { select: { partId: true, status: true, quantityRequired: true, quantityReserved: true } },
-      partCustodyEvents: { select: { partId: true, type: true, quantity: true } },
+      partCustodyEvents: { where: { reversalEvent: null, type: { not: "REVERSAL" } }, select: { partId: true, type: true, quantity: true } },
     },
   },
   vendorWorks: { orderBy: { updatedAt: "desc" }, select: { status: true, approvalStatus: true } },

@@ -159,7 +159,7 @@ async function readCoordinatorSnapshot(actor: AuthenticatedUser, now: Date) {
       }
     }),
     prisma.partReceivingDiscrepancy.count({ where: { organizationId, status: "OPEN" } }),
-    prisma.partReceipt.count({ where: { organizationId, receivedAt: { gte: start, lt: end } } }),
+    prisma.partReceipt.count({ where: { organizationId, reversedAt: null, receivedAt: { gte: start, lt: end } } }),
     prisma.task.findMany({
       include: { boardDay: { select: { date: true } } },
       orderBy: [{ dueAt: "asc" }, { updatedAt: "desc" }],

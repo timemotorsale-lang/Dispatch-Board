@@ -183,6 +183,24 @@ export async function executeServiceClosePartsCommand(actor: AuthenticatedUser |
     const input=command({actorUserId:user.id,commandType:action,domain:"PARTS_OPERATIONS",expectedVersion:version,idempotencyKey:data.idempotencyKey,locationId:po.locationId,organizationId:context.organizationId,payload:payload(commandData),reason:data.reason,subjectId:po.id,subjectType:"PART_PURCHASE_ORDER"});
     return "receiptId" in data?context.repository.resolveDirectVendorReceipt(input,data):context.repository.directVendorReceipt(input,data,procurementCommandId(context.organizationId,action,data.idempotencyKey));
   }
+  if (action === "REVERSE_PART_RECEIPT") {
+    assertAuthenticatedUser(actor);
+    const receiptId = required(raw.receiptId, "Receipt ID", 100), repairOrderId = required(raw.repairOrderId, "Repair order", 100), purchaseOrderId = required(raw.subjectId, "Purchase order", 100), idempotencyKey = required(raw.idempotencyKey, "Request key", 200), reason = required(raw.reason, "Correction reason", 500);
+    if (raw.confirmedMistakenReceipt !== true) throw new Error("Confirm this was a mistaken receipt, not a physical supplier return.");
+    const po = await context.repository.purchaseOrderById(context.organizationId, purchaseOrderId);
+    const site = await context.repository.receivedPartSite(context.organizationId, receiptId, repairOrderId);
+    if (!po || !site || site.locationId !== po.locationId) throw new Error("Receipt and purchase order must belong to the same repair and store.");
+    const user = await authorize(actor, "PARTS_OPERATIONS", true, po.locationId, context);
+    if (!isManager(user)) throw new Error("Manager approval is required to reverse a receipt.");
+    const grants = await context.foundationRepository.listCapabilityGrants(user.id, context.organizationId);
+    for (const capability of ["PARTS_MANAGE", "PARTS_VIEW", "REPAIR_ORDER_VIEW"] as const) {
+      if (hasConstrainedReconGrant(grants, capability, po.locationId, context.now())) throw new Error("Unconstrained store capability required.");
+      assertVehicleCapability({ actor: user, capability, grants, locationId: po.locationId, now: context.now() });
+    }
+    const prior = await context.repository.commandReceipt(context.organizationId, action, idempotencyKey, "PARTS_OPERATIONS");
+    const version = prior?.expectedVersion ?? await context.repository.aggregateVersion(context.organizationId, "PARTS_OPERATIONS", "PART_PURCHASE_ORDER", po.id);
+    return context.repository.reverseReceipt(command({ actorUserId: user.id, commandType: action, domain: "PARTS_OPERATIONS", expectedVersion: version, idempotencyKey, locationId: po.locationId, organizationId: context.organizationId, payload: { receiptId, repairOrderId, confirmedMistakenReceipt: true }, reason, subjectId: po.id, subjectType: "PART_PURCHASE_ORDER" }), receiptId, repairOrderId);
+  }
   if (action === "RECORD_RECEIVED_PART_OUTCOME") {
     assertAuthenticatedUser(actor);
     const data = normalizeReceivedPartOutcome(raw);

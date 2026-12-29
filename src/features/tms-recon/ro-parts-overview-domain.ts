@@ -2,7 +2,7 @@
 export function partsOverviewCounts(input: {
   demands: readonly { status: string; quantityRequired: number; quantityReserved: number }[];
   purchases: readonly { status: string }[];
-  receipts: readonly unknown[];
+  receipts: readonly { reversedAt?: Date | string | null }[];
   discrepancies: readonly { status: string }[];
   recoveries: readonly { status: string }[];
 }) {
@@ -11,9 +11,9 @@ export function partsOverviewCounts(input: {
     purchaseDrafts: input.purchases.filter(p => p.status === "DRAFT").length,
     approvedNotIssued: input.purchases.filter(p => p.status === "APPROVED").length,
     outstandingPurchaseOrders: input.purchases.filter(p => ["ISSUED", "ACKNOWLEDGED", "PARTIALLY_RECEIVED"].includes(p.status)).length,
-    receiptRecords: input.receipts.length,
+    receiptRecords: input.receipts.filter(receipt => !receipt.reversedAt).length,
     receivingExceptions: input.discrepancies.filter(d => d.status === "OPEN").length,
-    openReturns: input.recoveries.filter(r => !["CREDITED", "WRITTEN_OFF"].includes(r.status)).length,
+    openReturns: input.recoveries.filter(r => !["CREDITED", "WRITTEN_OFF", "CANCELLED"].includes(r.status)).length,
   };
 }
 

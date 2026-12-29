@@ -143,6 +143,24 @@ describe("buildPartsControlSnapshot", () => {
     expect(snapshot.actionQueue.map((item) => item.action)).toContain("Escalate overdue credit");
   });
 
+  it("keeps reversed receipts and cancelled recoveries out of work queues and reopens verification after reversing custody", () => {
+    const base = model();
+    const reversed = buildPartsControlSnapshot({
+      ...base, service: { ...base.service,
+        receipts: base.service.receipts.map(receipt => ({ ...receipt, reversedAt: now })),
+        recoveries: base.service.recoveries.map(recovery => ({ ...recovery, status: "CANCELLED" as const })),
+      }
+    }, now);
+    expect(reversed.counts.unverifiedPartReview).toBe(0);
+    expect(reversed.counts.recoveryRiskCents).toBe(0);
+
+    const custody = { id: "install", type: "INSTALL", sourceType: "PART_RECEIPT_LINE", sourceId: "receipt_1:0", reversalEvent: { id: "reversal" } };
+    const activeReceipt = buildPartsControlSnapshot({
+      ...base, service: { ...base.service, custodyEvents: [custody] as unknown as Model["service"]["custodyEvents"] }
+    }, now);
+    expect(activeReceipt.counts.unverifiedPartReview).toBe(1);
+  });
+
   it("escalates vendor ETA when the best available offer arrives after the repair target", () => {
     const snapshot = buildPartsControlSnapshot(lateRiskModel({
       offers: [{

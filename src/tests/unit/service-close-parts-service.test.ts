@@ -281,7 +281,7 @@ describe("durable procurement replay", () => {
       enterpriseAuditEvent: { create: vi.fn() },
       enterpriseOutboxMessage: { create: vi.fn() },
       partVendor: { findFirst: vi.fn().mockResolvedValue(null), create: vendor },
-      partRequisition: { findFirst: vi.fn().mockResolvedValue({ id: "req-1", status: "SOURCING", demand: { partId: "part-1", repairOrder: { id: "ro-1", locationId: "site-1" } } }), update: orderUpdate },
+      partRequisition: { findFirst: vi.fn().mockResolvedValue({ id: "req-1", status: "SOURCING", version: 1, demand: { partId: "part-1", repairOrder: { id: "ro-1", locationId: "site-1" } } }), update: orderUpdate },
       partVendorOffer: { findFirst: vi.fn().mockResolvedValue({ id: "offer-1" }) },
       partPurchaseOrder: { findFirst: vi.fn().mockResolvedValue({ id: "po-1", locationId: "site-1", status: "PARTIALLY_RECEIVED", lines: [{ partId: "part-1", quantity: 3 }], receipts: [{ lines: [{ partId: "part-1", quantity: 2 }] }] }) },
       partStockLocation: { findFirst: vi.fn().mockResolvedValue({ id: "bin-1", code: "BIN-1" }) },

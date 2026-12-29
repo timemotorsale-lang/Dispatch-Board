@@ -11,7 +11,7 @@ import styles from "./parts-quote-workbook.module.css";
 export type Quote = {
   demandId?: string | null; id: string; part: string; partNumber: string | null; supplier: string; supplierPhone: string | null;
   supplierContact: string | null; supplierLink: string | null; quantity: number; unitPriceCents: number;
-  reference: string | null; createdAt: string; state: string;
+  reference: string | null; createdAt: string; state: string; correction?: { reason: string; replacementQuoteId: string | null }; supersedesQuoteId?: string;
 };
 
 const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
@@ -26,6 +26,8 @@ export function PartsQuoteWorkbook({ repairOrderId, context, vin, quotes, canWri
   const pending = useRef(false);
   const saveAttempt = useRef<{ fingerprint: string; id: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const correctionAttempt = useRef<{ fingerprint: string; key: string; revisionId: string } | null>(null);
+  const [correction, setCorrection] = useState<{ quoteId: string; mode: "revise" | "withdraw" } | null>(null);
   const [adding, setAdding] = useState(Boolean(demand && canWrite));
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
@@ -70,6 +72,18 @@ export function PartsQuoteWorkbook({ repairOrderId, context, vin, quotes, canWri
     });
   }
 
+  function correct(event: FormEvent<HTMLFormElement>, quote: Quote, mode: "revise" | "withdraw") {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(event.currentTarget));
+    const { reason, ...revision } = values;
+    const fingerprint = JSON.stringify({ quoteId: quote.id, mode, reason, revision });
+    if (correctionAttempt.current?.fingerprint !== fingerprint) correctionAttempt.current = { fingerprint, key: crypto.randomUUID(), revisionId: crypto.randomUUID() };
+    void submit({ action: "correct", mode, quoteId: quote.id, reason, idempotencyKey: correctionAttempt.current.key, ...(mode === "revise" ? { quote: { ...revision, id: correctionAttempt.current.revisionId } } : {}) }, () => {
+      correctionAttempt.current = null;
+      setCorrection(null);
+    });
+  }
+
   function checkout(event: FormEvent<HTMLFormElement>, quoteId: string) {
     event.preventDefault();
     void submit({ action: "checkout", quoteId, purchasedOn: new FormData(event.currentTarget).get("purchasedOn") }, () => setSelected(null));
@@ -84,7 +98,7 @@ export function PartsQuoteWorkbook({ repairOrderId, context, vin, quotes, canWri
       </div>
       <div className="form-actions">
         {!demand && <Link className="button button-secondary" href={partsHref}>Parts Operations</Link>}
-        {canWrite && (!demand || demand.quantity > 0) && !adding && <button type="button" className="button button-primary" onClick={() => { setAdding(true); setSelected(null); setFeedback(null); }}>Add quote</button>}
+        {canWrite && (!demand || demand.quantity > 0) && !adding && <button type="button" className="button button-primary" onClick={() => { setAdding(true); setSelected(null); setCorrection(null); setFeedback(null); }}>Add quote</button>}
       </div>
     </header>
     {!demand && <RepairResearchPanel repairOrderId={repairOrderId} />}
@@ -137,10 +151,36 @@ export function PartsQuoteWorkbook({ repairOrderId, context, vin, quotes, canWri
               <div><strong>{quote.state}</strong><p>{dated.format(new Date(quote.createdAt))}</p>
                 {["Awaiting approval", "Purchase recorded"].includes(quote.state) && <Link href={partsHref}>Manage purchase / receipt</Link>}
                 {quote.state === "Cancelled" && <small>Purchase cancelled; add a new quote to buy again.</small>}
-                {canWrite && available && selected !== quote.id && <button className="button button-secondary" type="button" disabled={busy} aria-label={`${resumable ? "Resume checkout" : "Record purchase"} for ${quote.part} from ${quote.supplier}`} onClick={() => { setSelected(quote.id); setFeedback(null); }}>{resumable ? "Resume checkout" : "Record purchase"}</button>}
+                {quote.correction && <small>{quote.correction.reason}{quote.correction.replacementQuoteId ? " · Replaced by a newer quote" : " · Original retained"}</small>}
+                {quote.supersedesQuoteId && <small>Corrected quote</small>}
+                {canWrite && quote.state === "Not ordered" && <details className={styles.quoteActions}>
+                  <summary aria-label={`Actions for ${quote.part} from ${quote.supplier}`}>Actions</summary>
+                  <button type="button" disabled={busy} onClick={() => { setAdding(false); setSelected(null); setCorrection({ quoteId: quote.id, mode: "revise" }); }}>Edit quote</button>
+                  <button type="button" disabled={busy} onClick={() => { setAdding(false); setSelected(null); setCorrection({ quoteId: quote.id, mode: "withdraw" }); }}>Withdraw quote</button>
+                </details>}
+                {canWrite && available && selected !== quote.id && <button className="button button-secondary" type="button" disabled={busy} aria-label={`${resumable ? "Resume checkout" : "Record purchase"} for ${quote.part} from ${quote.supplier}`} onClick={() => { setSelected(quote.id); setCorrection(null); setFeedback(null); }}>{resumable ? "Resume checkout" : "Record purchase"}</button>}
               </div>
             </div>
             {quote.reference && <p className={styles.note}>{quote.reference}</p>}
+            {canWrite && quote.state === "Not ordered" && correction?.quoteId === quote.id && <form className={styles.confirm} aria-label={correction.mode === "revise" ? "Edit quote" : "Withdraw quote"} onSubmit={event => correct(event, quote, correction.mode)}>
+              <h3>{correction.mode === "revise" ? "Edit quote" : "Withdraw quote"}</h3>
+              <p>Original supplier details will remain in history. No supplier order will be placed or cancelled.</p>
+              <fieldset className={styles.fields} disabled={busy}>
+                {correction.mode === "revise" && <>
+                  <label>Part name<input name="part" required maxLength={200} defaultValue={demand?.part ?? quote.part} readOnly={Boolean(quote.demandId)} /></label>
+                  <label>Part number<input name="partNumber" maxLength={100} defaultValue={quote.partNumber ?? ""} /></label>
+                  <label>Quantity<input name="quantity" type="number" min="1" max="99999" step="1" defaultValue={demand?.quantity ?? quote.quantity} readOnly={Boolean(quote.demandId)} required /></label>
+                  <label>Price each (USD)<input name="price" required inputMode="decimal" pattern="[0-9]{1,8}(\.[0-9]{1,2})?" defaultValue={(quote.unitPriceCents / 100).toFixed(2)} /></label>
+                  <label>Supplier name<input name="supplier" required maxLength={160} defaultValue={quote.supplier} /></label>
+                  <label>Supplier phone<input name="supplierPhone" maxLength={60} type="tel" defaultValue={quote.supplierPhone ?? ""} /></label>
+                  <label>Contact name or email<input name="supplierContact" maxLength={160} defaultValue={quote.supplierContact ?? ""} /></label>
+                  <label>Supplier website or quote link<input name="supplierLink" type="url" maxLength={500} defaultValue={quote.supplierLink ?? ""} /></label>
+                  <label>Notes<input name="reference" maxLength={500} defaultValue={quote.reference ?? ""} /></label>
+                </>}
+                <label>Correction reason<input name="reason" maxLength={500} required /></label>
+                <div className="form-actions"><button className="button button-primary" type="submit">{busy ? "Saving." : correction.mode === "revise" ? "Save quote revision" : "Confirm withdrawal"}</button><button className="button button-secondary" type="button" onClick={() => setCorrection(null)}>Back</button></div>
+              </fieldset>
+            </form>}
             {canWrite && available && selected === quote.id && <form className={styles.confirm} aria-label="Confirm quote purchase" onSubmit={event => checkout(event, quote.id)}>
               <p>{resumable ? "Resume with the details already saved. This won’t start another purchase." : "Confirm only after you’ve placed the order. The app records it in Parts Operations and does not contact the supplier."}</p>
               <fieldset className={styles.filter} disabled={busy}>
