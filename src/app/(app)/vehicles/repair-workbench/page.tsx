@@ -1,4 +1,4 @@
-import { Search, Wrench } from "lucide-react";
+import { ChevronDown, Pencil, Search, Wrench } from "lucide-react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
@@ -19,7 +19,10 @@ import { getPermittedWorkspaces, getWorkspaceKey } from "@/server/auth/navigatio
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
 import { getRepairOrderDiagnosticsBridge } from "@/server/diagnostics/service";
 import { prisma } from "@/server/db/client";
+import { readReportedStages } from "@/server/repair-order/reported-stage";
 import { isManager } from "@/server/policies/access";
+import { createEnterpriseCommandRepository } from "@/server/enterprise-command/repository";
+import { evaluateVehicleCapability, hasConstrainedReconGrant } from "@/server/enterprise-command/vehicle-capabilities";
 import { getRepairOrderCreateOptions, listRepairOrders } from "@/server/repair-order/service";
 import { repairReviewHref, repairWorkflowSteps, type RepairWorkflowStep } from "@/lib/repair-workflow-review";
 import { getRepairResume, resumedLaborGuideHref } from "@/server/repair-order/resume-service";
@@ -30,6 +33,8 @@ import { getTaskCompletionReadiness } from "@/server/services/task-execution-rea
 import { getTaskReadModelById } from "@/server/services/task-read";
 
 import styles from "./repair-workbench.module.css";
+import { repairVehicleLabel, repairVinSuffix, repairOrderStageLabel, reportedStageLabels } from "@/lib/repair-vehicle-identity";
+import { RepairOrderCorrections } from "@/features/inventory/repair-order-corrections";
 import { listPendingServiceHandoffs } from "@/server/repair-order/task-handoff";
 
 type PageProps = {
@@ -66,7 +71,7 @@ function preserveManagerContext(query: URLSearchParams, mode: "CEO" | "COO" | "W
 }
 
 function vehicleLabel(order: Awaited<ReturnType<typeof listRepairOrders>>["items"][number]) {
-  return [order.vehicle.year, order.vehicle.make, order.vehicle.model].filter(Boolean).join(" ") || order.vehicle.vehicleNumber;
+  return repairVehicleLabel(order.vehicle);
 }
 
 function activeVendorWork(order: {
@@ -179,6 +184,13 @@ export default async function RepairWorkbenchPage({ searchParams }: PageProps) {
     const compose = params.compose === "customer" || params.compose === "management" || params.compose === "team" ? params.compose : undefined;
     const canOpenAdvisorTools = permittedWorkspaces.some(workspace => workspace.key === "ADVISOR");
     const tool = params.tool ?? (params.fullDetails === "1" ? "details" : compose || params.tab === "repair" ? "advisor" : undefined);
+    if (tool === "corrections") {
+      const back = repairReviewHref(order.id, undefined, { returnTo, returnLabel });
+      return <section className={`page-stack ${styles.directory}`}>
+        <Link href={back}>← Back to Repair Workbench</Link>
+        <RepairOrderCorrections repairOrderId={order.id} repairOrderNumber={order.repairOrderNumber} backHref={back} />
+      </section>;
+    }
     const workbenchParams = { ...params, tool };
     const context = { user, order, params: workbenchParams, returnTo, returnLabel, canCompose: canOpenAdvisorTools };
     const sourceHandoffs = await prisma.taskRepairHandoff.findMany({
@@ -279,7 +291,12 @@ export default async function RepairWorkbenchPage({ searchParams }: PageProps) {
     pageSize: ordersResult.pageSize,
     total: ordersResult.total,
   } : ordersResult;
+  const reportedStages = await readReportedStages(prisma, orders.items);
   const queueError = "error" in ordersResult ? ordersResult.error : "";
+  const correctionGrants = orders.items.length ? await createEnterpriseCommandRepository().listCapabilityGrants(user.id, INITIAL_ORGANIZATION.id).catch(() => null) : null;
+  const canCorrect = (locationId: string) => correctionGrants !== null &&
+    !hasConstrainedReconGrant(correctionGrants, "REPAIR_ORDER_MANAGE", locationId, new Date()) &&
+    evaluateVehicleCapability({ actor: user, grants: correctionGrants, locationId, capability: "REPAIR_ORDER_MANAGE" }).allowed;
   const contextVehicle =
     contextOptions?.vehicles.find((vehicle) => vehicle.id === params.vehicleId) ?? null;
 
@@ -414,35 +431,43 @@ export default async function RepairWorkbenchPage({ searchParams }: PageProps) {
               <span>RO / vehicle</span><span>Stage / owner</span><span>Concern / location</span><span>Action</span>
             </div>
             {orders.items.map((order) => {
+              const reportedStage = reportedStages.get(order.id);
               const offsiteWork = activeVendorWork(order);
               const orderHref = `/vehicles/repair-workbench?${new URLSearchParams({
                 repairOrderId: order.id,
                 vehicleId: order.vehicle.id,
                 ...(returnTo ? { returnTo } : {}),
               })}`;
-              return <Link aria-label={`Open ${order.repairOrderNumber} for ${vehicleLabel(order)}`} className={`settings-callout-card ${styles.order}`} href={orderHref} key={order.id}>
-                <span className={styles.orderIdentity}>
-                  <strong>
-                    {order.repairOrderNumber} · {vehicleLabel(order)}
-                  </strong>
-                  <small>
-                    {order.customer?.displayName ?? order.inventoryUnit?.inventoryNumber ?? "Internal vehicle"}
-                  </small>
-                </span>
-                <span className={styles.orderMeta}>
-                  <b>{order.stage.replaceAll("_", " ")}</b>
+              const correctionHref = orderHref + "&tool=corrections";
+              return <article className={styles.order} key={order.id}>
+                <details className={styles.orderIdentity}>
+                  <summary aria-label={`Vehicle details for ${order.repairOrderNumber}: ${vehicleLabel(order)}, ${repairVinSuffix(order.vehicle.vin)}`}>
+                    <strong>{vehicleLabel(order)} <ChevronDown size={14} aria-hidden="true" /></strong>
+                    <span className={styles.vinSuffix}>{repairVinSuffix(order.vehicle.vin)}</span>
+                    <small>{order.repairOrderNumber} · {order.customer?.displayName ?? order.inventoryUnit?.inventoryNumber ?? "Internal vehicle"}</small>
+                  </summary>
+                  <dl className={styles.vehicleDetails}>
+                    <div><dt>Full VIN</dt><dd>{order.vehicle.vin || "Not recorded"}</dd></div>
+                    <div><dt>Color</dt><dd>{order.vehicle.color || "Not recorded"}</dd></div>
+                    <div><dt>Plate</dt><dd>{order.vehicle.licensePlate || "Not recorded"}</dd></div>
+                    <div><dt>Customer</dt><dd>{order.customer?.displayName || "Not recorded / internal"}</dd></div>
+                    <div><dt>Stock / vehicle reference</dt><dd>{order.inventoryUnit?.inventoryNumber ?? order.vehicle.stockNumber ?? order.vehicle.vehicleNumber}</dd></div>
+                  </dl>
+                </details>
+                <div className={styles.orderMeta}>
+                  <b>{reportedStage ? reportedStageLabels[reportedStage] : repairOrderStageLabel(order.stage, order.nextAction)}</b>
+                  {reportedStage && <small>Staff reported · System: {repairOrderStageLabel(order.stage, order.nextAction)}</small>}
                   <small>{order.ownerUser.name}</small>
-                </span>
-                <span className={styles.orderConcern}>
+                </div>
+                <div className={styles.orderConcern}>
                   <b title={order.serviceVisit.concernSummary}>{order.serviceVisit.concernSummary}</b>
                   <small>{offsiteWork ? offsiteWork.currentLocation : order.location.name}{order.age.overdue ? " · Overdue" : ""}</small>
-                </span>
-                <div className={styles.orderActions}>
-                  <span>
-                    <Wrench aria-hidden="true" size={15} /> Open
-                  </span>
                 </div>
-              </Link>;
+                <div className={styles.orderActions}>
+                  <Link className="button button-primary" aria-label={`Open ${order.repairOrderNumber} for ${vehicleLabel(order)}`} href={orderHref}><Wrench aria-hidden="true" size={15} /> Open</Link>
+                  {canCorrect(order.location.id) && <Link className="button button-secondary" aria-label={`Edit details for ${order.repairOrderNumber}`} href={correctionHref}><Pencil aria-hidden="true" size={14} /> Edit</Link>}
+                </div>
+              </article>;
             })}
           </div>
         ) : (

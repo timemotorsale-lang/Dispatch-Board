@@ -242,6 +242,21 @@ function ownerTaskStatus(state: string) {
   return TaskStatus.NOT_STARTED;
 }
 
+/** Reschedule an existing owner task without creating, reassigning or reopening one. */
+export async function rescheduleRepairOrderOwnerTaskInTransaction(tx: Transaction, order: { id: string; organizationId: string; vehicleId: string; targetAt: Date }, actorUserId: string) {
+  const link = await tx.repairOrderTaskLink.findUnique({
+    where: { organizationId_repairOrderId_assignmentKey: { organizationId: order.organizationId, repairOrderId: order.id, assignmentKey: "RO_OWNER" } },
+    include: { task: { select: { id: true, status: true, vehicleId: true, dueAt: true } } },
+  });
+  if (!link || link.repairJobId || link.task.vehicleId !== order.vehicleId || link.task.status === TaskStatus.COMPLETED) return;
+  const defaults = getDefaultAppSettings();
+  const settings = await tx.appSetting.findUnique({ where: { id: defaults.id }, select: { timezone: true } });
+  const date = boardDateValue(order.targetAt, settings?.timezone ?? defaults.timezone);
+  const board = await tx.boardDay.upsert({ where: { date }, update: {}, create: { date }, select: { id: true } });
+  await tx.task.update({ where: { id: link.taskId }, data: { dueAt: order.targetAt, boardDayId: board.id } });
+  await tx.activityEvent.create({ data: { actorUserId, boardDayId: board.id, taskId: link.taskId, eventType: "repair_order.task_synchronized", message: "RO owner task target updated from repair order.", metadata: { repairOrderId: order.id, previousTargetAt: link.task.dueAt?.toISOString() ?? null, targetAt: order.targetAt.toISOString() } } });
+}
+
 export async function reconcileRepairOrderOwnerTaskInTransaction(
   database: Prisma.TransactionClient,
   organizationId: string,

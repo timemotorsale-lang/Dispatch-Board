@@ -53,7 +53,7 @@ type Model = {
     }>;
   };
   service: {
-    custodyEvents: Array<{ id: string; occurredAt: string; part: { partNumber: string }; type: string }>;
+    custodyEvents: Array<{ reversalEvent?: { id: string } | null; id: string; occurredAt: string; part: { partNumber: string }; type: string }>;
     demands: Array<{
       id: string;
       quantityRequired: number;
@@ -161,7 +161,7 @@ type QueueRow = {
 };
 
 const closedPurchaseStates = new Set(["CANCELLED", "CLOSED"]);
-const resolvedRecoveryStates = new Set(["CREDITED", "WRITTEN_OFF"]);
+const resolvedRecoveryStates = new Set(["CREDITED", "WRITTEN_OFF", "CANCELLED"]);
 
 function money(cents: number) {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(cents / 100);
@@ -552,7 +552,7 @@ export function PartsOperationsWorkspace({ initial, initialRepairOrderId, initia
     ["In Transit", initial.service.transfers.filter((item) => item.status === "SHIPPED").length + initial.service.purchaseOrders.filter((item) => ["ISSUED", "ACKNOWLEDGED"].includes(item.status)).length, "warning"],
     ["Received", initial.service.purchaseOrders.filter((item) => ["PARTIALLY_RECEIVED", "RECEIVED"].includes(item.status)).length, openDiscrepancies.length ? "danger" : "success"],
     ["Reserved", initial.waveOne.reservations.length, "success"],
-    ["Issued / Installed", initial.service.custodyEvents.filter((item) => ["ISSUE", "INSTALL"].includes(item.type)).length, "success"],
+    ["Issued / Installed", initial.service.custodyEvents.filter((item) => !item.reversalEvent && ["ISSUE", "INSTALL"].includes(item.type)).length, "success"],
     ["Reconciled", initial.service.purchaseOrders.filter((item) => item.status === "CLOSED").length + initial.service.recoveries.filter((item) => item.status === "CREDITED").length, "success"]
   ] as const;
 

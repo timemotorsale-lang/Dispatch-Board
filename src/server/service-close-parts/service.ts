@@ -20,6 +20,7 @@ import {
   normalizeOffer,
   normalizeOfferSelection,
   normalizePurchaseOrder,
+  normalizePurchasePartCorrection,
   normalizePurchaseRevision,
   normalizePurchaseTransition,
   normalizeReceipt,
@@ -182,6 +183,24 @@ export async function executeServiceClosePartsCommand(actor: AuthenticatedUser |
     const input=command({actorUserId:user.id,commandType:action,domain:"PARTS_OPERATIONS",expectedVersion:version,idempotencyKey:data.idempotencyKey,locationId:po.locationId,organizationId:context.organizationId,payload:payload(commandData),reason:data.reason,subjectId:po.id,subjectType:"PART_PURCHASE_ORDER"});
     return "receiptId" in data?context.repository.resolveDirectVendorReceipt(input,data):context.repository.directVendorReceipt(input,data,procurementCommandId(context.organizationId,action,data.idempotencyKey));
   }
+  if (action === "REVERSE_PART_RECEIPT") {
+    assertAuthenticatedUser(actor);
+    const receiptId = required(raw.receiptId, "Receipt ID", 100), repairOrderId = required(raw.repairOrderId, "Repair order", 100), purchaseOrderId = required(raw.subjectId, "Purchase order", 100), idempotencyKey = required(raw.idempotencyKey, "Request key", 200), reason = required(raw.reason, "Correction reason", 500);
+    if (raw.confirmedMistakenReceipt !== true) throw new Error("Confirm this was a mistaken receipt, not a physical supplier return.");
+    const po = await context.repository.purchaseOrderById(context.organizationId, purchaseOrderId);
+    const site = await context.repository.receivedPartSite(context.organizationId, receiptId, repairOrderId);
+    if (!po || !site || site.locationId !== po.locationId) throw new Error("Receipt and purchase order must belong to the same repair and store.");
+    const user = await authorize(actor, "PARTS_OPERATIONS", true, po.locationId, context);
+    if (!isManager(user)) throw new Error("Manager approval is required to reverse a receipt.");
+    const grants = await context.foundationRepository.listCapabilityGrants(user.id, context.organizationId);
+    for (const capability of ["PARTS_MANAGE", "PARTS_VIEW", "REPAIR_ORDER_VIEW"] as const) {
+      if (hasConstrainedReconGrant(grants, capability, po.locationId, context.now())) throw new Error("Unconstrained store capability required.");
+      assertVehicleCapability({ actor: user, capability, grants, locationId: po.locationId, now: context.now() });
+    }
+    const prior = await context.repository.commandReceipt(context.organizationId, action, idempotencyKey, "PARTS_OPERATIONS");
+    const version = prior?.expectedVersion ?? await context.repository.aggregateVersion(context.organizationId, "PARTS_OPERATIONS", "PART_PURCHASE_ORDER", po.id);
+    return context.repository.reverseReceipt(command({ actorUserId: user.id, commandType: action, domain: "PARTS_OPERATIONS", expectedVersion: version, idempotencyKey, locationId: po.locationId, organizationId: context.organizationId, payload: { receiptId, repairOrderId, confirmedMistakenReceipt: true }, reason, subjectId: po.id, subjectType: "PART_PURCHASE_ORDER" }), receiptId, repairOrderId);
+  }
   if (action === "RECORD_RECEIVED_PART_OUTCOME") {
     assertAuthenticatedUser(actor);
     const data = normalizeReceivedPartOutcome(raw);
@@ -211,10 +230,10 @@ export async function executeServiceClosePartsCommand(actor: AuthenticatedUser |
   const exactRepairId = (budgetAction || (shop && action !== "TRANSITION_INVOICE_HANDOFF")) ? subjectId : sourcingId;
   const view = await context.repository.overview(context.organizationId, exactRepairId || undefined);
   const order = shop ? view.repairOrders.find((item) => item.id === (action === "TRANSITION_INVOICE_HANDOFF" ? itemInvoiceOrder(view.repairOrders, subjectId) : subjectId)) : null;
-  const exactPurchase = ["RECEIVE_PURCHASE_ORDER", "TRANSITION_PURCHASE_ORDER", "REVISE_PURCHASE_ORDER"].includes(action)
+  const exactPurchase = ["RECEIVE_PURCHASE_ORDER", "TRANSITION_PURCHASE_ORDER", "REVISE_PURCHASE_ORDER", "CORRECT_PURCHASE_PART"].includes(action)
     ? view.purchaseOrders.find(item => item.id === subjectId) ?? await context.repository.purchaseOrderById(context.organizationId, subjectId) : null;
   const receivePurchaseOrder = action === "RECEIVE_PURCHASE_ORDER" ? exactPurchase : null;
-  const purchaseOrder = ["TRANSITION_PURCHASE_ORDER", "REVISE_PURCHASE_ORDER"].includes(action) ? exactPurchase : null;
+  const purchaseOrder = ["TRANSITION_PURCHASE_ORDER", "REVISE_PURCHASE_ORDER", "CORRECT_PURCHASE_PART"].includes(action) ? exactPurchase : null;
   const newPurchase = action === "CREATE_PURCHASE_ORDER" ? normalizePurchaseOrder(raw) : null;
   const requisitionId = action === "SELECT_REQUISITION_OFFER" ? subjectId : newPurchase?.requisitionId;
   const requisition = requisitionId ? await context.repository.requisitionSite(context.organizationId, requisitionId) : null;
@@ -286,8 +305,18 @@ export async function executeServiceClosePartsCommand(actor: AuthenticatedUser |
     const data = normalizePurchaseOrder(raw); return context.repository.createPurchaseOrder(command({ actorUserId: user.id, commandType: action, domain: "PARTS_OPERATIONS", idempotencyKey: data.idempotencyKey, locationId: data.locationId, organizationId: context.organizationId, payload: payload(data), reason: data.reason, subjectId: id, subjectType: "PART_PURCHASE_ORDER" }), { ...data, createdByUserId: user.id });
   }
   if (action === "TRANSITION_PURCHASE_ORDER") {
-    const record = purchaseOrder; if (!record) throw new Error("Purchase order was not found."); const data = normalizePurchaseTransition(raw, record.status), version = await context.repository.aggregateVersion(context.organizationId, "PARTS_OPERATIONS", "PART_PURCHASE_ORDER", record.id);
+    const record = purchaseOrder; if (!record) throw new Error("Purchase order was not found.");
+    const prior = await context.repository.commandReceipt?.(context.organizationId, action, retryKey, "PARTS_OPERATIONS");
+    const data = normalizePurchaseTransition(raw, record.status, Boolean(prior)), version = prior?.expectedVersion ?? await context.repository.aggregateVersion(context.organizationId, "PARTS_OPERATIONS", "PART_PURCHASE_ORDER", record.id);
     return context.repository.transitionPurchaseOrder(command({ actorUserId: user.id, commandType: action, domain: "PARTS_OPERATIONS", expectedVersion: version, idempotencyKey: data.idempotencyKey, locationId: record.locationId, organizationId: context.organizationId, payload: payload(data), reason: data.reason, subjectId: record.id, subjectType: "PART_PURCHASE_ORDER" }), record.id, { ...data, allowFinalAuthoritySelfApproval: data.toStatus === "APPROVED" && isManager(user) });
+  }
+  if (action === "CORRECT_PURCHASE_PART") {
+    const record = purchaseOrder;
+    if (!record) throw new Error("Purchase order was not found.");
+    const data = normalizePurchasePartCorrection(raw);
+    const prior = await context.repository.commandReceipt?.(context.organizationId, action, data.idempotencyKey, "PARTS_OPERATIONS");
+    const version = prior?.expectedVersion ?? await context.repository.aggregateVersion(context.organizationId, "PARTS_OPERATIONS", "PART_PURCHASE_ORDER", record.id);
+    return context.repository.correctPurchasePart(command({ actorUserId: user.id, commandType: action, domain: "PARTS_OPERATIONS", expectedVersion: version, idempotencyKey: data.idempotencyKey, locationId: record.locationId, organizationId: context.organizationId, payload: payload(data), reason: data.reason, subjectId: record.id, subjectType: "PART_PURCHASE_ORDER" }), record.id, data);
   }
   if (action === "REVISE_PURCHASE_ORDER") {
     const record = purchaseOrder; if (!record) throw new Error("Purchase order was not found."); const data = normalizePurchaseRevision(raw, record.status), version = await context.repository.aggregateVersion(context.organizationId, "PARTS_OPERATIONS", "PART_PURCHASE_ORDER", record.id);

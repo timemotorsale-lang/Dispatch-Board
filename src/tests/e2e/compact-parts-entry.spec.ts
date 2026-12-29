@@ -7,8 +7,8 @@ import { disconnectDailyWorkflowDatabase, resetDailyWorkflowState } from "./dail
 // Run this spec alone on a NEW local schema; never point it at preview F or B.
 function assertDisposableSchema() {
   const db = new URL(process.env.DATABASE_URL ?? "invalid:");
-  if (!["postgres:", "postgresql:"].includes(db.protocol) || db.hostname !== "127.0.0.1" || db.port !== "55439" || !db.searchParams.get("schema")?.startsWith("dispatch_board_e2e_compact_parts_")) {
-    throw new Error("Compact parts tests require a fresh dispatch_board_e2e_compact_parts_* schema on local port 55439.");
+  if (!["postgres:", "postgresql:"].includes(db.protocol) || db.hostname !== "127.0.0.1" || !(db.port === "55439" || (db.port === "55617" && db.pathname === "/tms_recon_test")) || !db.searchParams.get("schema")?.startsWith("dispatch_board_e2e_compact_parts_")) {
+    throw new Error("Compact parts tests require a fresh dispatch_board_e2e_compact_parts_* schema on an approved local test database.");
   }
 }
 
@@ -291,6 +291,27 @@ test("needed parts workspace adds multiple needs and sources the exact need with
   expect(await prisma.repairPartDemand.count({where: {repairOrderId: partsOrder.ro.id}})).toBe(2);
   // Continue the exact quoted demand into receipt, installation, and return follow-up.
   const purchase = await prisma.partPurchaseOrder.findFirstOrThrow({where: {requisition: {demandId: need.id}}});
+  const originalPartsUrl = page.url();
+  await page.goto(`/vehicles/parts/workbook?repairOrderId=${partsOrder.ro.id}`);
+  await page.getByLabel(/Actions for .*front fender/).click();
+  await page.getByRole("link", { name: "Add to daily expense report" }).click();
+  await expect(page.getByRole("heading", { name: "Add to daily expense report" })).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByLabel("Amount ($)", { exact: true })).toHaveValue("300.00");
+  await expect(page.getByLabel("Paid to", { exact: true })).toHaveValue("SYNTHETIC quote supplier");
+  await page.getByLabel("Amount ($)", { exact: true }).fill("325.00");
+  await page.getByLabel("Paid using", { exact: true }).selectOption("PERSONAL");
+  await page.getByRole("checkbox", { name: /I confirm the amount/ }).check();
+  await page.getByRole("button", { name: "Save to daily expense report" }).click();
+  await expect(page.getByRole("heading", { name: "Expense already linked" })).toBeVisible({ timeout: 60_000 });
+  const expense = await prisma.moneyEntry.findFirstOrThrow({ where: { partPurchaseOrderId: purchase.id } });
+  expect(expense).toMatchObject({ employeeId: partsOrder.partsUser.id, amountCents: 32500, repairOrderId: partsOrder.ro.id, approvalStatus: "PENDING" });
+  await page.getByRole("link", { name: "Open daily expense report" }).click();
+  await page.getByRole("button", { name: "View expense report" }).click();
+  await expect(page.getByText(purchase.purchaseOrderNumber, { exact: false }).first()).toBeVisible();
+  await page.goto(`/vehicles/parts/workbook?repairOrderId=${partsOrder.ro.id}`);
+  await page.getByLabel(/Actions for .*front fender/).click();
+  await expect(page.getByRole("link", { name: "View linked expense" })).toBeVisible();
+  await page.goto(originalPartsUrl);
   const related = {organizationId: partsOrder.organization.id, repairOrderId: partsOrder.ro.id};
   const yesterday = new Date(Date.now() - 86400000);
   const estimate = await prisma.repairEstimateVersion.create({data: {...related, version: 1, lineItems: [{key: "labor-1", type: "LABOR", description: "Install synthetic fender", quantity: 1, unitPriceCents: 1500, laborGuideMinutes: 15}], laborSubtotalCents: 1500, partsSubtotalCents: 0, feeSubtotalCents: 0, taxCents: 0, discountCents: 0, totalCents: 1500, taxBoundary: "Synthetic test", expiresAt: new Date(Date.now() + 86400000), presentedAt: yesterday, presentationChannel: "INTERNAL", authorUserId: partsOrder.manager.id}});

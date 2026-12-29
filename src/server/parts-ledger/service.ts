@@ -1,11 +1,11 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
 import { normalizeEnterpriseCommand } from "@/server/enterprise-command/domain";
 import { createEnterpriseCommandRepository, type EnterpriseCommandRepository } from "@/server/enterprise-command/repository";
 import { describeVehicleOperationsBlock, evaluateVehicleOperationsFeature } from "@/server/enterprise-command/service";
-import { assertVehicleCapability, evaluateVehicleCapability, isOperationsCoordinatorReceivingUser, type VehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
-import { assertAuthenticatedUser } from "@/server/policies/access";
+import { assertVehicleCapability, evaluateVehicleCapability, isOperationsCoordinatorReceivingUser, hasConstrainedReconGrant, type VehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
+import { assertAuthenticatedUser, isManager } from "@/server/policies/access";
 import { normalizeDemandCancel,normalizeDemandCreate,normalizePartCreate,normalizeReservation,normalizeReservationRelease,normalizeStockLocationCreate,normalizeStockMovement } from "./domain";
 import { createPartsLedgerRepository,type PartsLedgerRepository } from "./repository";
 type Dependencies={repairOrderId?:string;enforceRollout?:boolean;foundationRepository?:EnterpriseCommandRepository;organizationId?:string;repository?:PartsLedgerRepository};
@@ -64,7 +64,7 @@ export async function createPartStockLocation(actor: AuthenticatedUser | null, v
   const id = prior?.subjectId ?? stableCreationId(context.organizationId, "CREATE_PART_STOCK_LOCATION", data.idempotencyKey);
   return context.repository.createLocation(command({ actorUserId: user.id, commandType: "CREATE_PART_STOCK_LOCATION", idempotencyKey: data.idempotencyKey, locationId: data.locationId, organizationId: context.organizationId, payload: data, reason: data.reason, subjectId: id, subjectType: "PART_STOCK_LOCATION" }), data);
 }
-export async function recordPartStockMovement(actor:AuthenticatedUser|null,value:unknown,input:Dependencies={}){const context=deps(input),data=normalizeStockMovement(value),user=await authorize(actor,"PARTS_MANAGE",context,true),id=randomUUID();return context.repository.moveStock(command({actorUserId:user.id,commandType:`RECORD_PART_${data.movementType}`,idempotencyKey:data.idempotencyKey,organizationId:context.organizationId,payload:data,reason:data.reason,subjectId:id,subjectType:"PART_LEDGER_ENTRY"}),{...data,actorUserId:user.id});}
+export async function recordPartStockMovement(actor:AuthenticatedUser|null,value:unknown,input:Dependencies={}){const context=deps(input),data=normalizeStockMovement(value),user=assertAuthenticatedUser(actor);if(data.movementType==="REVERSAL"&&!isManager(user))throw new Error("Vehicle capability required: manager approval for reversal.");const site=await context.repository.stockLocationSite(context.organizationId,data.stockLocationId);if(!site)throw new Error("Active stock location was not found.");await authorize(user,"PARTS_MANAGE",context,true,site.locationId);if(hasConstrainedReconGrant(await context.foundationRepository.listCapabilityGrants(user.id,context.organizationId),"PARTS_MANAGE",site.locationId))throw new Error("Vehicle capability required: unrestricted store access.");const action=`RECORD_PART_${data.movementType}`,prior=await context.repository.commandReceipt(context.organizationId,action,data.idempotencyKey),id=prior?.subjectId??stableCreationId(context.organizationId,action,data.idempotencyKey);return context.repository.moveStock(command({actorUserId:user.id,commandType:action,idempotencyKey:data.idempotencyKey,locationId:prior?prior.locationId:site.locationId,organizationId:context.organizationId,payload:data,reason:data.reason,subjectId:id,subjectType:"PART_LEDGER_ENTRY"}),{...data,actorUserId:user.id});}
 export async function createRepairPartDemand(actor: AuthenticatedUser | null, repairOrderId: string, value: unknown, input: Dependencies = {}) {
   const context = deps(input), data = normalizeDemandCreate(value);
   assertAuthenticatedUser(actor);

@@ -71,7 +71,7 @@ export function currentRepairWorkflowStep(order: {
   if (["ACCEPTED", "PARTIAL"].includes(order.estimateVersions[0]?.authorizations[0]?.disposition ?? "")) return "parts";
   if (order.estimateVersions.length) return "authorization";
   if (order.diagnosisVersions.length) return "estimate";
-  return order.inspectionVersions.length ? "diagnosis" : "inspection";
+  return order.inspectionVersions.some(item => !item || typeof item !== "object" || !("status" in item) || item.status === "COMPLETED") ? "diagnosis" : "inspection";
 }
 
 export function scopedRepairOrders<Model extends { repairOrders: { id: string }[] }>(model: Model, repairOrderId?: string): Model {

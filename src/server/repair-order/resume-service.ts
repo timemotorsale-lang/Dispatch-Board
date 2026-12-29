@@ -16,7 +16,7 @@ const orderSelect = {
   operatingState: true, stateReason: true, ownerUser: { select: { name: true } },
   origin: true, serviceVisit: { select: { sourceSnapshot: true, concernSummary: true } },
   releaseAuthorization: { select: { id: true } },
-  inspectionVersions: { take: 1, select: { id: true } },
+  inspectionVersions: { where: { status: "COMPLETED" }, take: 1, select: { id: true, status: true } },
   diagnosisVersions: { take: 1, select: { id: true } },
   estimateVersions: {
     take: 1, orderBy: { version: "desc" },
@@ -26,7 +26,7 @@ const orderSelect = {
     select: {
       status: true, partsRequired: true, executionBlockerReason: true, authorizationId: true, authorizedLineKey: true,
       partDemands: { select: { partId: true, status: true, quantityRequired: true, quantityReserved: true } },
-      partCustodyEvents: { select: { partId: true, type: true, quantity: true } },
+      partCustodyEvents: { where: { reversalEvent: null, type: { not: "REVERSAL" } }, select: { partId: true, type: true, quantity: true } },
     },
   },
   vendorWorks: { orderBy: { updatedAt: "desc" }, select: { status: true, approvalStatus: true } },

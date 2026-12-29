@@ -5,7 +5,7 @@ import type { AuthenticatedUser } from "@/server/auth/store";
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
 import { prisma } from "@/server/db/client";
 import { createEnterpriseCommandRepository } from "@/server/enterprise-command/repository";
-import { evaluateVehicleCapability, type VehicleCapabilityGrantRecord, type VehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
+import { evaluateVehicleCapability, hasConstrainedReconGrant, type VehicleCapabilityGrantRecord, type VehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
 import { assertRepairReadEntry, readableRepairLocations } from "@/server/repair-order/read-access";
 import { projectReconBoard, normalizeReconBoardQuery, type ReconBoardQuery, type ReconBoardProjection, type ReconSource } from "./projection";
 
@@ -16,15 +16,7 @@ import { readPriorityOverride } from "./priority-overrides";
 import { evaluateVehicleOperationsFeature } from "@/server/enterprise-command/service";
 import { inventoryShopStageCapability, canCompleteShopReconStage } from "@/server/shop-recon/policy";
 export function tmsReconBoardEnabled() { return process.env.TMS_RECON_BOARD === "LIVE"; }
-export function hasConstrainedReconGrant(grants:VehicleCapabilityGrantRecord[],capability:VehicleCapability,locationId:string|null,now=new Date()) {
-  const legacyInventory = ["INVENTORY_INTAKE_EDIT","INVENTORY_ACQUISITION_MANAGE","INVENTORY_RECON_MANAGE","INVENTORY_READINESS_VERIFY","INVENTORY_PUBLISH_MANAGE","INVENTORY_RELEASE_MANAGE","INVENTORY_COST_VIEW"].includes(capability);
-  return grants.some(grant=>
-    (grant.capability===capability || (legacyInventory&&grant.capability==="INVENTORY_UNIT_MANAGE")) &&
-    (!grant.locationId || grant.locationId===locationId) &&
-    grant.validFrom<=now && (!grant.validTo || grant.validTo>=now) &&
-    grant.constraints != null && (typeof grant.constraints !== "object" || Array.isArray(grant.constraints) || Object.keys(grant.constraints).length>0)
-  );
-}
+export { hasConstrainedReconGrant } from "@/server/enterprise-command/vehicle-capabilities";
 export async function getTmsReconReadScope(actor: AuthenticatedUser | null, now=new Date()) {
   if (!tmsReconBoardEnabled()) throw new Error("TMS Recon workspace is disabled.");
   const organizationId = INITIAL_ORGANIZATION.id;
@@ -86,7 +78,7 @@ export async function getTmsReconBoard(actor: AuthenticatedUser | null, options:
       estimateVersions:{where:{organizationId},orderBy:{version:"desc"},take:1,select:{id:true,version:true,status:true,presentedAt:true,lineItems:true,totalCents:true,authorizations:{where:{organizationId},orderBy:[{decidedAt:"desc"},{id:"desc"}],take:1,select:{id:true,repairOrderId:true,disposition:true,authorizedLineKeys:true}}}},
       releaseAuthorization:{select:{id:true,organizationId:true}},
       deliveryReadinessEvaluations:{where:{organizationId},orderBy:{version:"desc"},take:1,select:{disposition:true,releaseAuthorizationId:true}},
-      repairJobs:{where:{organizationId},select:{id:true,jobNumber:true,status:true,partsRequired:true,executionBlockerReason:true,partCustodyEvents:{where:{organizationId},select:{partId:true,type:true,quantity:true}},qcFailedAt:true,qcPassedAt:true,laborClocks:{where:{organizationId,startedAt:{not:null}},select:{state:true,accumulatedMinutes:true,technicianUserId:true,finishedAt:true}},partDemands:{where:{organizationId},select:partSelect},dispatches:{where:{organizationId,locationId:{in:locationIds},status:{in:["STAGED","ACTIVE"]}},select:{status:true,locationId:true,position:true,technicianUserId:true,technicianUser:{select:{name:true}}}}}},
+      repairJobs:{where:{organizationId},select:{id:true,jobNumber:true,status:true,partsRequired:true,executionBlockerReason:true,partCustodyEvents:{where:{organizationId,reversalEvent:null,type:{not:"REVERSAL"}},select:{partId:true,type:true,quantity:true}},qcFailedAt:true,qcPassedAt:true,laborClocks:{where:{organizationId,startedAt:{not:null}},select:{state:true,accumulatedMinutes:true,technicianUserId:true,finishedAt:true}},partDemands:{where:{organizationId},select:partSelect},dispatches:{where:{organizationId,locationId:{in:locationIds},status:{in:["STAGED","ACTIVE"]}},select:{status:true,locationId:true,position:true,technicianUserId:true,technicianUser:{select:{name:true}}}}}},
       partDemands:{where:{organizationId,repairJobId:null},select:partSelect},
       vendorWorks:{where:{organizationId},orderBy:{updatedAt:"desc"},select:{id:true,workType:true,scope:true,status:true,approvalStatus:true,vendorName:true,sentAt:true,returnedAt:true,expectedReturnAt:true,plannedOutsideVendor:true,plannedPartsRequired:true,currentLocation:true,events:{where:{organizationId,reason:reconVendorQcFail},take:1,select:{id:true}}}},
       inventoryUnit:{select:{organizationId:true,locationId:true,inventoryNumber:true,lifecycleStage:true,financialAcquiredAt:true,stateEvents:{where:{organizationId,locationId:{in:locationIds},toStage:"FRONTLINE_READY",occurredAt:{lte:now}},orderBy:{occurredAt:"asc"},take:1,select:{occurredAt:true}},titleReadiness:{where:{organizationId},orderBy:{version:"desc"},take:1,select:{status:true}},merchandisingPackage:{select:{organizationId:true,photoReferences:true}}}},

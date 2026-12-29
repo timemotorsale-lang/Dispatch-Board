@@ -3,16 +3,20 @@ import { runCompactPartsEntry, type CompactPartsEntryInput, type CompactPartsEnt
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { prisma } from "@/server/db/client";
+import { executeAggregateMutation, toJson } from "@/server/enterprise-command/aggregate-mutation";
+import { normalizeEnterpriseCommand } from "@/server/enterprise-command/domain";
 import { createEnterpriseCommandRepository } from "@/server/enterprise-command/repository";
 import { evaluateVehicleCapability, type VehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
 import { createPart, createRepairPartDemand } from "@/server/parts-ledger/service";
 import { executeServiceClosePartsCommand } from "@/server/service-close-parts/service";
-import { PartsQuoteError, quotePurchaseNumber, quotePurchaseState, readPartsQuote, readQuotePurchaseDate, readQuoteCheckoutMetadata, readQuoteDemandId, validateQuoteNeed, writeQuoteCheckoutMetadata } from "./domain";
+import { PartsQuoteError, quotePurchaseNumber, quotePurchaseState, readPartsQuote, readQuotePurchaseDate, readQuoteCheckoutMetadata, readQuoteDemandId, validateQuoteNeed, writeQuoteCheckoutMetadata, readCorrectionReason, readCorrectionKey } from "./domain";
+
+import { canRecordPartsExpense } from "@/server/money-resources/parts-expense";
 
 const organizationId = INITIAL_ORGANIZATION.id;
 
 
-async function access(actor: AuthenticatedUser | null, repairOrderId: string, write = false) {
+export async function accessPartsQuoteOrder(actor: AuthenticatedUser | null, repairOrderId: string, write = false) {
   if (!actor) throw new PartsQuoteError("Sign in to open parts quotes.", 401);
   const foundation = createEnterpriseCommandRepository();
   const grants = await foundation.listCapabilityGrants(actor.id, organizationId);
@@ -20,45 +24,49 @@ async function access(actor: AuthenticatedUser | null, repairOrderId: string, wr
   if (!can("PARTS_VIEW", null) || !can("REPAIR_ORDER_VIEW", null)) throw new PartsQuoteError("Your role cannot view parts quotes.", 403);
   const order = await prisma.repairOrder.findFirst({
     where: { id: repairOrderId, organizationId },
-    select: { id: true, locationId: true, closedAt: true, repairOrderNumber: true, vehicle: { select: { year: true, make: true, model: true, vin: true, stockNumber: true } } },
+    select: { id: true, locationId: true, closedAt: true, stage: true, releaseAuthorization: { select: { id: true } }, repairOrderNumber: true, vehicle: { select: { year: true, make: true, model: true, vin: true, stockNumber: true } } },
   });
   if (!order || !can("PARTS_VIEW", order.locationId) || !can("REPAIR_ORDER_VIEW", order.locationId)) throw new PartsQuoteError("This repair order is unavailable for your role or location.", 404);
-  const canWrite = !order.closedAt && can("PARTS_MANAGE", order.locationId);
-  if (write && !canWrite) throw new PartsQuoteError(order.closedAt ? "This repair order is closed." : "Your role cannot save or check out parts quotes at this location.", 403);
+  const isOpen = !order.closedAt && !["CLOSED", "CANCELLED", "HANDOFF"].includes(order.stage) && !order.releaseAuthorization;
+  const canWrite = isOpen && can("PARTS_MANAGE", order.locationId);
+  if (write && !canWrite) throw new PartsQuoteError(!isOpen ? "This repair order is closed or authorized for release." : "Your role cannot save or check out parts quotes at this location.", 403);
   return { actor, order, canWrite };
 }
 
 const purchaseWhere = (repairOrderId: string): Prisma.PartPurchaseOrderWhereInput => ({ organizationId, requisition: { demand: { repairOrderId } } });
 
 export async function getRepairPartsQuotes(actor: AuthenticatedUser | null, repairOrderId: string) {
-  const { order, canWrite } = await access(actor, repairOrderId);
+  const { order, canWrite } = await accessPartsQuoteOrder(actor, repairOrderId);
   const [quotes, needs] = await Promise.all([
     prisma.repairPartQuote.findMany({ where: { repairOrderId }, orderBy: [{ createdAt: "desc" }, { id: "desc" }] }),
-    prisma.repairPartDemand.findMany({ where: { organizationId, repairOrderId, status: { in: ["OPEN", "PARTIALLY_RESERVED"] } },
-      select: { id: true, status: true, quantityRequired: true, quantityReserved: true, notes: true, part: { select: { description: true, partNumber: true } } },
+    prisma.repairPartDemand.findMany({ where: { organizationId, repairOrderId, status: { in: ["OPEN", "PARTIALLY_RESERVED", "CANCELLED"] } },
+      select: { id: true, status: true, quantityRequired: true, quantityReserved: true, notes: true, version: true, part: { select: { description: true, partNumber: true } } },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }] }),
   ]);
   const orders = quotes.length ? await prisma.partPurchaseOrder.findMany({
     where: { ...purchaseWhere(repairOrderId), purchaseOrderNumber: { in: quotes.map(quote => quotePurchaseNumber(quote.id)) } },
-    select: { purchaseOrderNumber: true, status: true },
+    select: { id: true, purchaseOrderNumber: true, status: true, issuedAt: true, moneyEntries: { where: { kind: "EXPENSE", approvalStatus: { not: "SUPERSEDED" } }, select: { id: true }, take: 1 } },
   }) : [];
-  const purchases = new Map(orders.map(purchase => [purchase.purchaseOrderNumber, purchase.status]));
+  const purchases = new Map(orders.map(purchase => [purchase.purchaseOrderNumber, purchase]));
   return {
     order, canWrite, needs: needs.map(need => ({ id: need.id, part: need.part.description, partNumber: need.part.partNumber,
-      quantity: need.quantityRequired, remaining: Math.max(0, need.quantityRequired - need.quantityReserved), status: need.status, note: need.notes })), quotes: quotes.map(quote => {
+      quantity: need.quantityRequired, remaining: Math.max(0, need.quantityRequired - need.quantityReserved), status: need.status, note: need.notes, version: need.version })), quotes: quotes.map(quote => {
       const metadata = readQuoteCheckoutMetadata(quote.checkoutProgress);
+      const purchase = purchases.get(quotePurchaseNumber(quote.id));
       return {
+        expensePurchaseId: purchase && (purchase.moneyEntries?.length || canRecordPartsExpense(purchase.status, purchase.issuedAt)) ? purchase.id : undefined,
+        expenseRecorded: !!purchase?.moneyEntries?.length,
         id: quote.id, part: quote.part, partNumber: quote.partNumber, supplier: quote.supplier, supplierPhone: quote.supplierPhone,
         supplierContact: quote.supplierContact, supplierLink: quote.supplierLink, quantity: quote.quantity,
         unitPriceCents: quote.unitPriceCents, reference: quote.reference, createdAt: quote.createdAt.toISOString(),
-        demandId: metadata.demandId, state: quotePurchaseState(purchases.get(quotePurchaseNumber(quote.id)), Boolean(metadata.progress)),
+        demandId: metadata.demandId, state: metadata.correction ? metadata.correction.status === "WITHDRAWN" ? "Withdrawn" : "Superseded" : quotePurchaseState(purchase?.status, Boolean(metadata.progress)), correction: metadata.correction, supersedesQuoteId: metadata.supersedesQuoteId,
       };
     }),
   };
 }
 
 export async function saveRepairPartsQuote(actor: AuthenticatedUser | null, repairOrderId: string, raw: Record<string, unknown>) {
-  const context = await access(actor, repairOrderId, true);
+  const context = await accessPartsQuoteOrder(actor, repairOrderId, true);
   const data = readPartsQuote(raw);
   const demandId = readQuoteDemandId(raw.demandId);
   const existingWhere = { id: data.id, repairOrderId, createdByUserId: context.actor.id };
@@ -67,16 +75,21 @@ export async function saveRepairPartsQuote(actor: AuthenticatedUser | null, repa
       throw new PartsQuoteError("This quote request was already used. Reload the workbook and review the saved quotes.", 409);
     }
   };
-  if (demandId) {
-    const existing = await prisma.repairPartQuote.findFirst({ where: existingWhere });
-    if (existing) { assertSame(existing); return; }
-    const need = await prisma.repairPartDemand.findFirst({ where: { id: demandId, repairOrderId, organizationId }, select: { status: true, quantityReserved: true, quantityRequired: true, part: { select: { description: true, status: true } } } });
-    validateQuoteNeed(need && { status: need.status, quantityRemaining: need.quantityRequired - need.quantityReserved, part: need.part.description, partStatus: need.part.status }, data);
-  }
-  const { count } = await prisma.repairPartQuote.createMany({ data: { ...data, repairOrderId, createdByUserId: context.actor.id, ...(demandId ? { checkoutProgress: writeQuoteCheckoutMetadata(demandId, null) as Prisma.InputJsonValue } : {}) }, skipDuplicates: true });
-  if (!count) {
-    assertSame(await prisma.repairPartQuote.findFirst({ where: existingWhere }));
-  }
+  return prisma.$transaction(async tx => {
+    const [lock] = await tx.$queryRaw<{ acquired: boolean }[]>`SELECT pg_try_advisory_xact_lock(hashtextextended(${"parts-quote:" + repairOrderId}, 0)) AS acquired`;
+    if (!lock?.acquired) throw new PartsQuoteError("Another parts quote operation is running. Try again.", 409);
+    if (!await tx.repairOrder.findFirst({ where: { id: repairOrderId, organizationId, locationId: context.order.locationId, closedAt: null, stage: { notIn: ["CLOSED", "CANCELLED", "HANDOFF"] }, releaseAuthorization: null }, select: { id: true } })) throw new PartsQuoteError("This repair order is no longer open.", 409);
+    if (demandId) {
+      const existing = await tx.repairPartQuote.findFirst({ where: existingWhere });
+      if (existing) { assertSame(existing); return; }
+      const need = await tx.repairPartDemand.findFirst({ where: { id: demandId, repairOrderId, organizationId }, select: { status: true, quantityReserved: true, quantityRequired: true, part: { select: { description: true, status: true } } } });
+      validateQuoteNeed(need && { status: need.status, quantityRemaining: need.quantityRequired - need.quantityReserved, part: need.part.description, partStatus: need.part.status }, data);
+    }
+    const { count } = await tx.repairPartQuote.createMany({ data: { ...data, repairOrderId, createdByUserId: context.actor.id, ...(demandId ? { checkoutProgress: writeQuoteCheckoutMetadata(demandId, null) as Prisma.InputJsonValue } : {}) }, skipDuplicates: true });
+    if (!count) {
+      assertSame(await tx.repairPartQuote.findFirst({ where: existingWhere }));
+    }
+  });
 }
 
 function resultObject(result: unknown): Record<string, unknown> {
@@ -84,7 +97,7 @@ function resultObject(result: unknown): Record<string, unknown> {
   return result as Record<string, unknown>;
 }
 
-type RepairPartOrder = Awaited<ReturnType<typeof access>>["order"];
+type RepairPartOrder = Awaited<ReturnType<typeof accessPartsQuoteOrder>>["order"];
 
 async function checkoutModel(order: RepairPartOrder): Promise<CompactPartsEntryModel> {
   const [catalog, vendors, demands, requisitions, purchaseOrders, jobs] = await Promise.all([
@@ -115,7 +128,7 @@ export async function checkoutRepairPartsQuote(actor: AuthenticatedUser | null, 
   return prisma.$transaction(async lock => {
     const [row] = await lock.$queryRaw<{ acquired: boolean }[]>`SELECT pg_try_advisory_xact_lock(hashtextextended(${"parts-quote:" + repairOrderId}, 0)) AS acquired`;
     if (!row?.acquired) throw new PartsQuoteError("A checkout is already running for this repair. Wait a moment and try again.", 409);
-    const { order, actor: user } = await access(actor, repairOrderId, true);
+    const { order, actor: user } = await accessPartsQuoteOrder(actor, repairOrderId, true);
     const quote = await prisma.repairPartQuote.findFirst({ where: { id: quoteId, repairOrderId } });
     if (!quote) throw new PartsQuoteError("This quote is not on the selected repair order.", 404);
     const recorded = await prisma.partPurchaseOrder.findFirst({
@@ -123,8 +136,10 @@ export async function checkoutRepairPartsQuote(actor: AuthenticatedUser | null, 
     });
     if (recorded) return { message: quotePurchaseState(recorded.status, false) + ". View the existing order in Parts Operations." };
 
+    const metadata = readQuoteCheckoutMetadata(quote.checkoutProgress);
+    const { demandId, progress } = metadata;
+    if (metadata.correction) throw new PartsQuoteError("This quote has been withdrawn or replaced. Select its active revision.", 409);
     const model = await checkoutModel(order);
-    const { demandId, progress } = readQuoteCheckoutMetadata(quote.checkoutProgress);
     const need = demandId ? model.demands?.find(item => item.id === demandId) : undefined;
     if (demandId && !progress) {
       const part = model.catalog.find(item => item.id === need?.partId);
@@ -144,7 +159,7 @@ export async function checkoutRepairPartsQuote(actor: AuthenticatedUser | null, 
       progress: progress ?? { input, submissionId: quote.id, startedAt: new Date().toISOString(), steps: {} },
       onProgress: async checkpoint => {
         if (progress || Object.keys(checkpoint.steps).length) {
-          await prisma.repairPartQuote.update({ where: { id: quote.id }, data: { checkoutProgress: writeQuoteCheckoutMetadata(demandId, checkpoint) as unknown as Prisma.InputJsonValue } });
+          await prisma.repairPartQuote.update({ where: { id: quote.id }, data: { checkoutProgress: writeQuoteCheckoutMetadata(demandId, checkpoint, metadata) as unknown as Prisma.InputJsonValue } });
         }
       },
       request: async (path, body) => {
@@ -172,4 +187,42 @@ export async function checkoutRepairPartsQuote(actor: AuthenticatedUser | null, 
     }
     return { message: result.message };
   }, { timeout: 45_000 });
+}
+
+/** Revise or withdraw uncommitted quotes, keeping the original supplier evidence and audit trail. */
+export async function correctRepairPartsQuote(actor: AuthenticatedUser | null, repairOrderId: string, quoteId: string, raw: Record<string, unknown>) {
+  const { actor: user, order } = await accessPartsQuoteOrder(actor, repairOrderId, true);
+  const action = raw.mode === "withdraw" ? "WITHDRAW_REPAIR_PART_QUOTE" : raw.mode === "revise" ? "REVISE_REPAIR_PART_QUOTE" : null;
+  if (!action) throw new PartsQuoteError("Choose edit or withdraw.");
+  const reason = readCorrectionReason(raw.reason), idempotencyKey = readCorrectionKey(raw.idempotencyKey);
+  const replacement = action === "REVISE_REPAIR_PART_QUOTE" && raw.quote && typeof raw.quote === "object" && !Array.isArray(raw.quote) ? readPartsQuote(raw.quote as Record<string, unknown>) : null;
+  if (action === "REVISE_REPAIR_PART_QUOTE" && (!replacement || replacement.id === quoteId)) throw new PartsQuoteError("Enter a new quote revision.");
+  const prior = await prisma.enterpriseCommandLedger.findFirst({ where: { organizationId, domain: "PARTS_OPERATIONS", commandType: action, idempotencyKey }, select: { expectedVersion: true } });
+  const aggregate = await prisma.enterpriseAggregateVersion.findFirst({ where: { organizationId, domain: "PARTS_OPERATIONS", subjectType: "REPAIR_PART_QUOTE", subjectId: quoteId }, select: { version: true } });
+  const command = normalizeEnterpriseCommand({ organizationId, domain: "PARTS_OPERATIONS", actorUserId: user.id, locationId: order.locationId, commandType: action, expectedVersion: prior?.expectedVersion ?? aggregate?.version ?? 0, idempotencyKey, reason, subjectId: quoteId, subjectType: "REPAIR_PART_QUOTE", payload: { repairOrderId, replacement } });
+  return executeAggregateMutation(prisma, command, "vehicle-operations.parts", async tx => {
+    const [lock] = await tx.$queryRaw<{ acquired: boolean }[]>`SELECT pg_try_advisory_xact_lock(hashtextextended(${"parts-quote:" + repairOrderId}, 0)) AS acquired`;
+    if (!lock?.acquired) throw new PartsQuoteError("A checkout is already running for this repair. Wait a moment and try again.", 409);
+    const activeOrder = await tx.repairOrder.findFirst({ where: { id: repairOrderId, organizationId, locationId: order.locationId, closedAt: null, stage: { notIn: ["CLOSED", "CANCELLED", "HANDOFF"] }, releaseAuthorization: null }, select: { id: true } });
+    const quote = await tx.repairPartQuote.findFirst({ where: { id: quoteId, repairOrderId } });
+    if (!activeOrder || !quote) throw new PartsQuoteError("This quote is no longer on an open repair order.", 409);
+    const metadata = readQuoteCheckoutMetadata(quote.checkoutProgress);
+    if (metadata.correction) throw new PartsQuoteError("This quote already has a correction. Reload and select the active quote.", 409);
+    const [purchase, checkpoint] = await Promise.all([
+      tx.partPurchaseOrder.findFirst({ where: { ...purchaseWhere(repairOrderId), purchaseOrderNumber: quotePurchaseNumber(quoteId) }, select: { id: true } }),
+      tx.enterpriseCommandLedger.findFirst({ where: { organizationId, domain: "PARTS_OPERATIONS", idempotencyKey: { startsWith: `compact-parts:${quoteId}:` }, status: "SUCCEEDED" }, select: { id: true } }),
+    ]);
+    if (purchase || checkpoint || metadata.progress) throw new PartsQuoteError("Checkout has started. Resume it or reconcile its purchase in Parts Operations before changing the quote.", 409);
+    if (replacement) {
+      if (metadata.demandId) {
+        const need = await tx.repairPartDemand.findFirst({ where: { id: metadata.demandId, repairOrderId, organizationId }, select: { status: true, quantityRequired: true, quantityReserved: true, part: { select: { description: true, status: true } } } });
+        validateQuoteNeed(need && { status: need.status, quantityRemaining: need.quantityRequired - need.quantityReserved, part: need.part.description, partStatus: need.part.status }, replacement);
+      }
+      if (await tx.repairPartQuote.findUnique({ where: { id: replacement.id }, select: { id: true } })) throw new PartsQuoteError("This replacement identifier is already used. Reload before trying again.", 409);
+      await tx.repairPartQuote.create({ data: { ...replacement, repairOrderId, createdByUserId: user.id, checkoutProgress: toJson(writeQuoteCheckoutMetadata(metadata.demandId, null, { ...metadata, supersedesQuoteId: quote.id })) } });
+    }
+    const correction = { status: replacement ? "SUPERSEDED" as const : "WITHDRAWN" as const, reason, actorUserId: user.id, occurredAt: new Date().toISOString(), replacementQuoteId: replacement?.id ?? null };
+    await tx.repairPartQuote.update({ where: { id: quote.id }, data: { checkoutProgress: toJson(writeQuoteCheckoutMetadata(metadata.demandId, null, { ...metadata, correction })) } });
+    return { previous: quote, result: { quoteId, repairOrderId, ...correction, replacement } };
+  });
 }

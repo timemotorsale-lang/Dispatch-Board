@@ -16,6 +16,23 @@ const order = {
 };
 
 describe("enterprise repair-order workbench", () => {
+
+  it("keeps comment metadata together and the full note in a separate body", () => {
+    const note = "Synthetic follow-up with supplier. " + "Long note content. ".repeat(20);
+    const html = renderToStaticMarkup(<RepairOrderEnterpriseWorkbench
+      recordTool="comments"
+      order={{ ...order, advisorUpdates: [{
+        id: "comment-1", authorUser: { id: "manager-1", name: "Eli Manager" },
+        contactOutcome: "RO comment recorded", customerVisibleSummary: "",
+        internalNotes: note, occurredAt: "2026-07-20T15:00:00Z", statusCode: "ACTIVE", version: 1,
+      }] }}
+      options={{ users: [] }}
+    />);
+    expect(html).toContain('class="rowb-summary-comment-meta"><span>RO comment recorded</span><small class="rowb-summary-comment-author">Eli Manager</small><b>');
+    expect(html).toContain('class="rowb-summary-comment-body">' + note + '</span>');
+    expect(html).toContain("Add RO comment");
+    expect(html).toContain("Save comment");
+  });
   it("preserves distinct progress events with the same stage and displayed timestamp", () => {
     const event = {
       actorUser: { id: "advisor-1", name: "Alex Advisor" },

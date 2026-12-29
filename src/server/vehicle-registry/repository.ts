@@ -1,6 +1,9 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 
 import { prisma } from "@/server/db/client";
+import { normalizeCanonicalVin, normalizeLicensePlate } from "./domain";
+import { correctionRecordInclude, exactCorrectionIdentity } from "@/server/repair-order/correction-policy";
+import { repairOrderVehicleReference } from "@/server/repair-order/task-bridge";
 import { describeVehicleCustodySelection } from "@/lib/vehicle-use-custody";
 import { vehicleCustodySelection } from "@/server/deal-continuity/custody-selection";
 import { EnterpriseCommandConflictError } from "@/server/enterprise-command/domain";
@@ -29,7 +32,10 @@ async function executeRegistryMutation(database: PrismaClient, input: Enterprise
     const aggregate = await tx.enterpriseAggregateVersion.findUnique({ where: key });
     const currentVersion = aggregate?.version ?? 0;
     const colorCorrectionCanUseLatest = input.commandType === "CORRECT_VEHICLE_COLOR" && currentVersion > input.expectedVersion;
-    if (currentVersion !== input.expectedVersion && !colorCorrectionCanUseLatest) throw new EnterpriseCommandConflictError(`Expected version ${input.expectedVersion}, but current version is ${currentVersion}.`, "VERSION_CONFLICT");
+    const isRepairCorrection = input.commandType === "CORRECT_REPAIR_ORDER_VEHICLE";
+    const registryImportedVersion = isRepairCorrection && currentVersion < input.expectedVersion
+      && Boolean(await tx.vehicle.findFirst({ where: { id: input.subjectId, organizationId: input.organizationId, version: input.expectedVersion }, select: { id: true } }));
+    if (currentVersion !== input.expectedVersion && !colorCorrectionCanUseLatest && !registryImportedVersion) throw new EnterpriseCommandConflictError(`Expected version ${input.expectedVersion}, but current version is ${currentVersion}.`, "VERSION_CONFLICT");
     const version = (colorCorrectionCanUseLatest ? currentVersion : input.expectedVersion) + 1;
     const mutation = await mutate(tx, version);
     if (aggregate) await tx.enterpriseAggregateVersion.update({ where: { id: aggregate.id }, data: { version, locationId: input.locationId } });
@@ -41,7 +47,7 @@ async function executeRegistryMutation(database: PrismaClient, input: Enterprise
     await tx.enterpriseAuditEvent.create({ data: { organizationId: input.organizationId, locationId: input.locationId, actorUserId: input.actorUserId, commandId: command.id, domain: input.domain, subjectType: input.subjectType, subjectId: input.subjectId, eventType, reason: input.reason, priorValue: mutation.previous == null ? undefined : json(mutation.previous), newValue: resultSnapshot, metadata: json({ requestHash: input.requestHash }), correlationId: input.correlationId } });
     await tx.enterpriseOutboxMessage.create({ data: { organizationId: input.organizationId, locationId: input.locationId, domainEventId: event.id, topic: "vehicle-operations.vehicle-registry", messageKey: input.subjectId, payload: json({ aggregateId: input.subjectId, aggregateVersion: version, correlationId: input.correlationId, eventId: event.id, eventType }) } });
     return { duplicate: false, result: mutation.result, version };
-  });
+  }, input.commandType === "CORRECT_REPAIR_ORDER_VEHICLE" ? { isolationLevel: Prisma.TransactionIsolationLevel.Serializable } : undefined);
 }
 
 export type RegistryIdentity = {
@@ -165,6 +171,45 @@ export function createVehicleRegistryRepository(database: PrismaClient = prisma)
         }
         const vehicle = await tx.vehicle.update({ where: { id: command.subjectId }, data: { ...identity, duplicateKey: null, version } });
         return { previous, result: { id: vehicle.id, identityChanged: true, version } };
+      });
+    },
+    correctIdentityFromRepairOrder(command: EnterpriseCommandCommitInput, data: { repairOrderId: string; year: number | null; make: string | null; model: string | null; color: string | null; vin: string | null; licensePlate: string | null }) {
+      return executeRegistryMutation(database, command, async (tx, version) => {
+        const order = await tx.repairOrder.findFirst({ where: { id: data.repairOrderId, organizationId: command.organizationId, locationId: command.locationId!, vehicleId: command.subjectId, closedAt: null, stage: { notIn: ["HANDOFF", "CLOSED", "CANCELLED"] }, operatingState: { not: "CLOSED" }, releaseAuthorization: null, serviceVisit: { organizationId: command.organizationId, locationId: command.locationId! } }, include: correctionRecordInclude });
+        if (!order || !exactCorrectionIdentity(order)) throw new Error("The open repair order and its linked vehicle could not be verified.");
+        const current = await tx.vehicle.findFirst({ where: { id: command.subjectId, organizationId: command.organizationId, mergedIntoVehicleId: null }, select: { id: true, version: true, vehicleNumber: true, year: true, make: true, model: true, color: true, vin: true, vinRaw: true, vinState: true, vinValidationSource: true, nonVinReason: true, licensePlate: true, licensePlateState: true, licensePlateNormalized: true, specificationSnapshot: true, canonicalOrigins: true, duplicateKey: true } });
+        if (!current) throw new Error("The active canonical vehicle was not found.");
+        if (current.version !== command.expectedVersion) throw new EnterpriseCommandConflictError("The vehicle record changed. Reload before saving corrections.", "VERSION_CONFLICT");
+        const vinChanged = (data.vin ?? "") !== (current.vin ?? "");
+        let vinFields: Pick<Prisma.VehicleUncheckedUpdateManyInput, "vin" | "vinRaw" | "vinState" | "vinValidationSource" | "nonVinReason"> = {};
+        if (vinChanged) {
+          if (!data.vin) throw new Error("An existing VIN cannot be removed here. Use the vehicle registry exception workflow.");
+          const vin = normalizeCanonicalVin({ vin: data.vin });
+          if (current.duplicateKey || await tx.vehicleDuplicateCase.count({ where: { organizationId: command.organizationId, status: "OPEN", OR: [{ primaryVehicleId: current.id }, { candidateVehicleId: current.id }] } })) throw new Error("Resolve this vehicle's open duplicate review before changing its VIN.");
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${command.organizationId + ":vehicle-identity:" + vin.normalized}, 0))`;
+          const match = await tx.vehicle.findFirst({ where: { organizationId: command.organizationId, id: { not: current.id }, mergedIntoVehicleId: null, OR: [{ vin: vin.normalized }, { vinRaw: { equals: vin.normalized, mode: "insensitive" } }, { duplicateKey: `VIN:${vin.normalized}` }] }, select: { id: true } });
+          if (match) throw new Error("That VIN already belongs to another vehicle or an unresolved duplicate. Use vehicle duplicate review.");
+          vinFields = { vin: vin.normalized, vinRaw: vin.raw, vinState: vin.state, vinValidationSource: vin.validationSource, nonVinReason: vin.nonVinReason };
+        }
+        const plateFields = data.licensePlate === current.licensePlate ? {} : (() => {
+          const plate = normalizeLicensePlate(data.licensePlate, data.licensePlate ? current.licensePlateState : null);
+          return { licensePlate: plate.raw, licensePlateNormalized: plate.normalized, licensePlateState: plate.state };
+        })();
+        const identityChanged = vinChanged || data.year !== current.year || data.make !== current.make || data.model !== current.model;
+        const origins = current.canonicalOrigins && typeof current.canonicalOrigins === "object" && !Array.isArray(current.canonicalOrigins) ? { ...current.canonicalOrigins } : {};
+        for (const key of ["year", "make", "model", "color", "vin", "licensePlate"] as const) {
+          if (data[key] !== current[key]) origins[key] = data[key] == null ? null : { authority: "STAFF_OBSERVATION", confirmedAt: new Date().toISOString(), source: "RO_IDENTITY_CORRECTION", sourceReference: order.id };
+        }
+        const update: Prisma.VehicleUncheckedUpdateManyInput = { canonicalOrigins: json(origins), year: data.year, make: data.make, model: data.model, color: data.color, ...vinFields, ...plateFields, version,
+          ...(vinChanged ? { specificationSnapshot: Prisma.DbNull } : {}) };
+        // Keep the canonical ID, stock number, duplicate review status, ownership and historical documents.
+        if (!identityChanged && data.color === current.color && data.licensePlate === current.licensePlate) throw new Error("No vehicle details changed.");
+        const changed = await tx.vehicle.updateMany({ where: { id: current.id, organizationId: command.organizationId, version: current.version, mergedIntoVehicleId: null }, data: update });
+        if (changed.count !== 1) throw new EnterpriseCommandConflictError("The vehicle record changed. Reload before saving corrections.", "VERSION_CONFLICT");
+        const vehicle = await tx.vehicle.findUniqueOrThrow({ where: { id: current.id }, select: { id: true, version: true, vehicleNumber: true, year: true, make: true, model: true, color: true, vin: true, licensePlate: true } });
+        // Refresh only existing open task display references; identity edits never create or reassign tasks.
+        await tx.task.updateMany({ where: { vehicleId: vehicle.id, status: { not: "COMPLETED" }, repairOrderLinks: { some: { organizationId: command.organizationId, repairOrderId: order.id } } }, data: { vehicleReference: repairOrderVehicleReference(vehicle) } });
+        return { previous: current, result: { ...vehicle, repairOrderId: order.id, identityChanged: true } };
       });
     },
     correctColor(command: EnterpriseCommandCommitInput, color: string) {

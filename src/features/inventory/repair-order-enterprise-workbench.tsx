@@ -1631,7 +1631,14 @@ export function RepairOrderEnterpriseWorkbench({
                     {roCommentMessage ? <small>{roCommentMessage}</small> : null}
                   </div>
                   {roComments.length ? roComments.map((comment) => (
-                    <p key={comment.id}><span>{comment.label}</span><b>{comment.when}</b>{comment.body} <small>{comment.author}</small></p>
+                    <p className="rowb-summary-comment" key={comment.id}>
+                      <span className="rowb-summary-comment-meta">
+                        <span>{comment.label}</span>
+                        <small className="rowb-summary-comment-author">{comment.author}</small>
+                        <b>{comment.when}</b>
+                      </span>
+                      <span className="rowb-summary-comment-body">{comment.body}</span>
+                    </p>
                   )) : <p><span>RO comments</span><b>None yet</b>Add the first repair-order comment above.</p>}
                 </div>
               ) : null}

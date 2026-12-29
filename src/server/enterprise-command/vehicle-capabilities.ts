@@ -209,3 +209,13 @@ export function isOperationsCoordinatorReceivingUser(user: AuthenticatedUser) {
     user.roles.includes("Front Desk Operations Coordinator") ||
     (user.roles.includes("Office Manager") && user.roles.includes("Marketing/Advertisement Manager"));
 }
+
+export function hasConstrainedReconGrant(grants:VehicleCapabilityGrantRecord[],capability:VehicleCapability,locationId:string|null,now=new Date()) {
+  const legacyInventory = ["INVENTORY_INTAKE_EDIT","INVENTORY_ACQUISITION_MANAGE","INVENTORY_RECON_MANAGE","INVENTORY_READINESS_VERIFY","INVENTORY_PUBLISH_MANAGE","INVENTORY_RELEASE_MANAGE","INVENTORY_COST_VIEW"].includes(capability);
+  return grants.some(grant=>
+    (grant.capability===capability || (legacyInventory&&grant.capability==="INVENTORY_UNIT_MANAGE")) &&
+    (!grant.locationId || grant.locationId===locationId) &&
+    grant.validFrom<=now && (!grant.validTo || grant.validTo>=now) &&
+    grant.constraints != null && (typeof grant.constraints !== "object" || Array.isArray(grant.constraints) || Object.keys(grant.constraints).length>0)
+  );
+}

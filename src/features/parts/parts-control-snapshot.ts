@@ -37,7 +37,7 @@ export type PartsControlSnapshot = {
 };
 
 const ACTIVE_DEMAND_STATUSES = new Set(["REQUESTED", "OPEN", "PARTIALLY_RESERVED"]);
-const CLOSED_RECOVERY_STATUSES = new Set(["CREDITED", "WRITTEN_OFF"]);
+const CLOSED_RECOVERY_STATUSES = new Set(["CREDITED", "WRITTEN_OFF", "CANCELLED"]);
 const OPEN_PURCHASE_ORDER_STATUSES = new Set(["DRAFT", "PENDING_APPROVAL", "APPROVED", "ISSUED", "ACKNOWLEDGED", "PARTIALLY_RECEIVED"]);
 const ISSUE_OR_INSTALL_CUSTODY_TYPES = new Set(["ISSUE", "INSTALL"]);
 const VENDOR_CUTOFF_REVIEW_HOURS = 24;
@@ -270,11 +270,11 @@ export function buildPartsControlSnapshot(model: Model, now = new Date()): Parts
 
   const issuedOrInstalledReceiptLines = new Set(
     model.service.custodyEvents
-      .filter((event) => ISSUE_OR_INSTALL_CUSTODY_TYPES.has(event.type))
+      .filter((event) => !event.reversalEvent && ISSUE_OR_INSTALL_CUSTODY_TYPES.has(event.type))
       .map((event) => `${event.sourceType}:${event.sourceId}`),
   );
 
-  const unverifiedPartReview = model.service.receipts
+  const unverifiedPartReview = model.service.receipts.filter(receipt => !receipt.reversedAt)
     .flatMap((receipt) => {
       const lines = Array.isArray(receipt.lines) ? receipt.lines : [];
       return lines.flatMap((line, index) => {

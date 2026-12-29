@@ -10,6 +10,7 @@ import { CourtesyVehicleCheck } from "@/features/inventory/courtesy-vehicle-chec
 import { CustomerRepairAuthorization } from "@/features/inventory/customer-repair-authorization";
 import { repairLaborGuideHref } from "@/lib/repair-resume";
 import { prisma } from "@/server/db/client";
+import { readReportedStages } from "@/server/repair-order/reported-stage";
 import { diagnosticAuthorizationMessage, requiresDiagnosticAuthorization } from "@/server/repair-order/diagnostic-authorization";
 import { getRepairResume } from "@/server/repair-order/resume-service";
 import { ReconWorkRouting, type ReconRouteChoice } from "@/features/inventory/recon-work-routing";
@@ -48,6 +49,7 @@ import { createEnterpriseCommandRepository } from "@/server/enterprise-command/r
 import { describeVehicleOperationsBlock, evaluateVehicleOperationsFeature } from "@/server/enterprise-command/service";
 import { evaluateVehicleCapability, type VehicleCapability } from "@/server/enterprise-command/vehicle-capabilities";
 import styles from "./repair-workflow.module.css";
+import { repairVehicleLabel } from "@/lib/repair-vehicle-identity";
 
 const serialized = (value: unknown) => JSON.parse(JSON.stringify(value));
 
@@ -74,6 +76,7 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
   canCompose?: boolean;
 }) {
   const closed = Boolean(order.closedAt);
+  const reportedStage = !closed && !order.releaseAuthorization ? (await readReportedStages(prisma, [order])).get(order.id) : undefined;
   const inventoryRecon = order.origin === "INVENTORY_RECON";
   const routing = inventoryRecon ? await readReconDiagnosisRouting(prisma, order.organizationId, order.id, order.vehicle.id) : null;
   const activeVendor = order.vendorWorks.find(work => !["CANCELLED", "COMPLETED", "RETURNED", "QC_REQUIRED"].includes(work.status))
@@ -556,12 +559,14 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
         : tool;
   return <RepairWorkflowFrame
     recordedWork={<RepairRecordedWork order={order} awaitingDiagnosis={Boolean(diagnosisWork?.request)} canEditEstimate={Boolean(partsAccess.editEstimate && !closed && !order.releaseAuthorization)} returnTo={repairReviewHref(order.id, selected, context)} />}
+    reportedStage={reportedStage}
+    canCorrectRecord={Boolean(overviewAccess?.manage)}
     canEditEstimate={Boolean(partsAccess.editEstimate && !closed && !order.releaseAuthorization && order.estimateVersions.length)}
     stepStatus={repairWorkflowEvidence(order)}
     repairOrderId={order.id}
     vehicleId={order.vehicle.id}
     number={order.repairOrderNumber}
-    vehicle={[order.vehicle.year, order.vehicle.make, order.vehicle.model].filter(Boolean).join(" ") || order.vehicle.vehicleNumber}
+    vehicle={repairVehicleLabel(order.vehicle)}
     vin={order.vehicle.vin}
     color={order.vehicle.color}
     customerName={order.origin === "CUSTOMER_REPAIR" && exactOverviewIdentity(order) ? order.customer?.displayName : undefined}

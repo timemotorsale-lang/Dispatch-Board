@@ -46,9 +46,9 @@ export async function recordDamageAction(tx:AggregateTx,command:EnterpriseComman
  const custody=await tx.vehicleCustodyEvent.findFirst({where:{organizationId,vehicleId:order.vehicleId},orderBy:[{occurredAt:"desc"},{createdAt:"desc"},{id:"desc"}]});
  if(custody?.sourceReference!==work.id||custody.custodianType!=="VENDOR"||custody.custodianId!==work.vendorId||custody.locationId!==locationId||await tx.repairVendorWork.count({where:{organizationId,repairOrderId:order.id,status:{notIn:["CANCELLED","COMPLETED","RETURNED","QC_REQUIRED"]}}})!==1)throw new Error("Confirm current single vendor custody.");
  if(await tx.partReceivingDiscrepancy.count({where:{organizationId,status:"OPEN",receipt:{purchaseOrder:{requisition:{demandId:demand.id}}}}}))throw new Error("Resolve open demand receiving discrepancies first.");
- const orders=await tx.partPurchaseOrder.findMany({where:{organizationId,locationId:locationId!,requisition:{demandId:demand.id}},include:{receipts:true}});
+ const orders=await tx.partPurchaseOrder.findMany({where:{organizationId,locationId:locationId!,requisition:{demandId:demand.id}},include:{receipts:{where:{reversedAt:null}}}});
  // Avoid duplicate sourcing while usable dealership-received parts are waiting for delivery.
- const warehouseReceipts=await tx.partReceipt.findMany({where:{organizationId,purchaseOrder:{locationId:locationId!,requisition:{demandId:demand.id}},stockLocation:{organizationId,locationId:locationId!,isActive:true}},select:{id:true,lines:true}});
+ const warehouseReceipts=await tx.partReceipt.findMany({where:{organizationId,purchaseOrder:{locationId:locationId!,requisition:{demandId:demand.id}},stockLocation:{organizationId,locationId:locationId!,isActive:true},reversedAt:null},select:{id:true,lines:true}});
  for(const r of warehouseReceipts){
    const lines=r.lines as ReceiptLine[];
    for(const [index,entry] of lines.entries()){

@@ -27,12 +27,92 @@ type Offer = Named & { partId: string; unitCostCents: number; vendorId: string; 
 type Requisition = Named & { demandId?: string; requiredAt?: string; selectedOfferId: string | null; demand: { part: { partNumber: string; description?: string }; repairOrder: { repairOrderNumber: string } }; selectedOffer?: { vendorId?: string; vendor: { name: string } } | null };
 type PartLine = { damagedQuantity?: number; partId?: string; quantity?: number; unitCostCents?: number };
 type PurchaseOrder = Named & { createdAt?: string; reason?: string; lines?: PartLine[]; locationId: string; orderedTotalCents?: number; purchaseOrderNumber: string; requisition?: { demand?: { id?: string; repairOrder?: { id?: string; repairOrderNumber: string } } | null } | null; vendorId: string; vendor?: { name: string } };
-type Receipt = Named & { stockLocationId?: string; purchaseOrderId?: string; lines?: PartLine[]; receivedAt?: string; purchaseOrder?: { purchaseOrderNumber: string; requisition?: { demand?: { repairOrder?: { repairOrderNumber: string } } | null } | null }; stockLocation?: { code: string; name: string } };
+type Receipt = Named & { reversedAt?: string | null; reversalCorrelationId?: string | null; stockLocationId?: string; purchaseOrderId?: string; lines?: PartLine[]; receivedAt?: string; purchaseOrder?: { purchaseOrderNumber: string; requisition?: { demand?: { repairOrder?: { repairOrderNumber: string } } | null } | null }; stockLocation?: { code: string; name: string } };
 type Discrepancy = Named & { receiptId?: string; receipt?: { purchaseOrder?: { requisition?: { demand?: { id?: string; repairOrder?: { id?: string; repairOrderNumber: string } } | null } | null } | null } | null };
-type CustodyEvent = Named & { sourceId?: string; sourceType?: string; partId?: string; repairJob?: { jobNumber: string; repairOrder?: { id?: string; repairOrderNumber: string } } | null };
+type CustodyEvent = Named & { reversalEvent?: { id: string } | null; reversalOfEventId?: string | null; sourceId?: string; sourceType?: string; partId?: string; repairJob?: { jobNumber: string; repairOrder?: { id?: string; repairOrderNumber: string } } | null };
 type Transfer = Named & { locationId: string; transferNumber: string };
 type Recovery = Named & { actualCreditCents: number | null; deadlineAt?: string; expectedCreditCents?: number; partId: string; sourceReference?: string; type: string; vendor?: { name: string } | null };
 type Model = { purchaseApprovalRequired?: boolean; canSetPurchaseApproval?: boolean; custodyEvents: CustodyEvent[]; demands: Demand[]; discrepancies: Discrepancy[]; interchanges: Named[]; locations: Named[]; offers: Offer[]; parts: Named[]; purchaseOrders: PurchaseOrder[]; receipts: Receipt[]; recoveries: Recovery[]; repairOrders: RepairOrder[]; requisitions: Requisition[]; stockLocations: Named[]; transfers: Transfer[]; vendors: Named[] };
+
+function OutcomeCorrection({ kind, subjectId, repairOrderId, disabled, onSave }: { kind: "usage" | "return"; subjectId: string; repairOrderId: string; disabled: boolean; onSave: (action: () => Promise<unknown>, message: string) => void }) {
+  const [reason, setReason] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const [key, setKey] = useState("");
+  return <details className={compactStyles.recordActions}><summary>{kind === "usage" ? "Reverse mistaken use" : "Cancel mistaken return"}</summary><div className={compactStyles.recordCorrection}>
+    <label>Reason<input value={reason} onChange={event => { setReason(event.target.value); setKey(""); }} disabled={disabled} maxLength={500} /></label>
+    <label className={compactStyles.recordCheck}><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} disabled={disabled} /> {kind === "usage" ? "Installation was recorded in error; part is physically back in stock." : "Return was recorded in error; no part was shipped or credit received."}</label>
+    <button type="button" disabled={disabled || !confirmed || !reason.trim()} onClick={() => { const idempotencyKey = key || crypto.randomUUID(); setKey(idempotencyKey); onSave(async () => { const response = await fetch("/api/parts/corrections", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind, subjectId, repairOrderId, reason: reason.trim(), idempotencyKey }) }); const result = await response.json(); if (!response.ok) throw new Error(result.error || "Correction failed."); }, kind === "usage" ? "Use reversed. Original history retained." : "Unshipped return cancelled. Original history retained."); }}>{kind === "usage" ? "Reverse use" : "Cancel return"}</button>
+  </div></details>;
+}
+
+function PurchaseRecordActions({ purchase, catalog, disabled, onSave, onReturn, receipts = [], repairOrderId, canReverse }: {
+  purchase: PurchaseOrder; catalog: Named[]; disabled: boolean;
+  onSave: (body: Record<string, unknown>, success: string, done: () => void) => void;
+  onReturn?: () => void;
+  receipts?: Receipt[]; repairOrderId?: string; canReverse?: boolean;
+}) {
+  const [mode, setMode] = useState<"edit" | "cancel" | "receipt" | null>(null);
+  const [partId, setPartId] = useState("");
+  const [description, setDescription] = useState("");
+  const [partNumber, setPartNumber] = useState("");
+  const [original, setOriginal] = useState({ description: "", partNumber: "" });
+  const [reason, setReason] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const [receiptId, setReceiptId] = useState("");
+  const [receiptCorrectionKey, setReceiptCorrectionKey] = useState("");
+  const activeReceipts = receipts.filter(item => item.purchaseOrderId === purchase.id && !item.reversedAt);
+  const parts = catalog.filter(part => purchase.lines?.some(line => line.partId === part.id));
+  const part = parts.find(item => item.id === partId);
+  const editable = ["DRAFT", "APPROVED", "ISSUED", "ACKNOWLEDGED"].includes(purchase.status ?? "") && !purchase.purchaseOrderNumber.startsWith("INV-");
+  const supplierConfirmationRequired = ["ISSUED", "ACKNOWLEDGED"].includes(purchase.status ?? "");
+  const received = ["RECEIVED", "PARTIALLY_RECEIVED", "CLOSED"].includes(purchase.status ?? "");
+  function choosePart(id: string) {
+    const item = parts.find(part => part.id === id);
+    setPartId(id); setDescription(item?.description ?? ""); setPartNumber(item?.partNumber ?? "");
+    setOriginal({ description: item?.description ?? "", partNumber: item?.partNumber ?? "" });
+  }
+  function chooseMode(next: NonNullable<typeof mode>) {
+    setMode(next); setReason(""); setConfirmed(false); setReceiptCorrectionKey(crypto.randomUUID()); setReceiptId(activeReceipts[0]?.id ?? ""); choosePart(parts[0]?.id ?? "");
+  }
+  function close() { setMode(null); setReason(""); setConfirmed(false); }
+  if (purchase.status === "CANCELLED" && !receipts.some(item => item.purchaseOrderId === purchase.id && item.reversedAt)) return null;
+  return <details className={compactStyles.recordActions}>
+    <summary aria-label={`Actions for ${purchase.purchaseOrderNumber}`}>Actions</summary>
+    <div className={compactStyles.recordCorrection}>
+      {!mode && <div className={compactStyles.recordActionChoices}>
+        {editable && <><button type="button" disabled={disabled || !parts.length} onClick={() => chooseMode("edit")}>Edit part details</button><button type="button" disabled={disabled} onClick={() => chooseMode("cancel")}>Cancel mistaken purchase</button></>}
+        {(received || receipts.some(item => item.purchaseOrderId === purchase.id && item.reversedAt)) && <button type="button" onClick={() => chooseMode("receipt")}>Mistaken receipt / return</button>}
+        {!editable && !received && <small>Use the original procurement workflow to reconcile this record.</small>}
+      </div>}
+      {mode === "edit" && <>
+        {parts.length > 1 && <label>Part<select value={partId} onChange={event => choosePart(event.target.value)}>{parts.map(item => <option value={item.id} key={item.id}>{item.description || item.partNumber}</option>)}</select></label>}
+        <label>Description<input value={description} onChange={event => setDescription(event.target.value)} maxLength={500} disabled={disabled} /></label>
+        <label>Part number<input value={partNumber} onChange={event => setPartNumber(event.target.value)} maxLength={100} disabled={disabled} /></label>
+        <small>Only clerical catalog details change, not quantity, cost or supplier quote. Shared or previously received parts require reconciliation.</small>
+        <label>Reason<input value={reason} onChange={event => setReason(event.target.value)} maxLength={500} disabled={disabled} /></label>
+        <div className={compactStyles.recordActionChoices}><button type="button" disabled={disabled || !part || !description.trim() || !partNumber.trim() || !reason.trim() || (description.trim() === original.description && partNumber.trim().toUpperCase() === original.partNumber)} onClick={() => onSave({ action: "CORRECT_PURCHASE_PART", subjectId: purchase.id, partId, expectedDescription: original.description, expectedPartNumber: original.partNumber, description, partNumber, reason }, "Part details updated.", close)}>Save details</button><button type="button" onClick={close}>Back</button></div>
+      </>}
+      {mode === "cancel" && <>
+        <small>This preserves purchase history and reopens the need for sourcing when no other active PO exists. No supplier order or payment is cancelled externally.</small>
+        <label>Reason<input value={reason} onChange={event => setReason(event.target.value)} maxLength={500} disabled={disabled} /></label>
+        {supplierConfirmationRequired && <label className={compactStyles.recordCheck}><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} disabled={disabled} /> Supplier cancellation confirmed or no supplier order was placed.</label>}
+        <div className={compactStyles.recordActionChoices}><button type="button" disabled={disabled || !reason.trim() || (supplierConfirmationRequired && !confirmed)} onClick={() => onSave({ action: "TRANSITION_PURCHASE_ORDER", subjectId: purchase.id, toStatus: "CANCELLED", occurredAt: now(), supplierCancellationConfirmed: confirmed, reason }, "Purchase cancelled. History retained.", close)}>Cancel purchase</button><button type="button" onClick={close}>Back</button></div>
+      </>}
+      {mode === "receipt" && <>
+        <small>Reverse only a mistakenly recorded receipt. Actual supplier returns are separate. Posted, used, damaged or externally delivered parts require reconciliation.</small>
+        <small><Link href="/legal-accounting/accounting">Accounting review</Link> for posted financial transactions.</small>
+        {canReverse && activeReceipts.length > 0 && repairOrderId ? <>
+          <label>Receipt<select value={receiptId} onChange={event => { setReceiptId(event.target.value); setReceiptCorrectionKey(crypto.randomUUID()); }} disabled={disabled}>{activeReceipts.map(item => <option value={item.id} key={item.id}>{safeDate(item.receivedAt)} · {item.lines?.reduce((sum, line) => sum + (line.quantity ?? 0), 0) ?? 0} units</option>)}</select></label>
+          <label>Reason<input value={reason} onChange={event => { setReason(event.target.value); setReceiptCorrectionKey(crypto.randomUUID()); }} maxLength={500} disabled={disabled} /></label>
+          <label className={compactStyles.recordCheck}><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} disabled={disabled} /> This receipt was recorded by mistake; no supplier return occurred.</label>
+          <button type="button" disabled={disabled || !receiptId || !reason.trim() || !confirmed} onClick={() => onSave({ action: "REVERSE_PART_RECEIPT", idempotencyKey: receiptCorrectionKey, subjectId: purchase.id, receiptId, repairOrderId, confirmedMistakenReceipt: true, reason }, "Receipt reversed. Original history retained.", close)}>Reverse receipt</button>
+        </> : <small>Manager access and an active receipt are required for reversal.</small>}
+        {receipts.filter(item => item.purchaseOrderId === purchase.id && item.reversedAt).map(item => <small key={item.id}>Reversed receipt · {safeDate(item.receivedAt)} · {safeDate(item.reversedAt ?? undefined)}</small>)}
+        <div className={compactStyles.recordActionChoices}>{onReturn && <button type="button" disabled={disabled} onClick={onReturn}>Open returns</button>}<button type="button" onClick={close}>Back</button></div>
+      </>}
+    </div>
+  </details>;
+}
 
 export function compactPartsModel(model: Model): CompactPartsEntryModel {
   return {
@@ -49,10 +129,10 @@ export function compactPartsModel(model: Model): CompactPartsEntryModel {
       const repairOrderId = po.requisition?.demand?.repairOrder?.id;
       return repairOrderId ? [{ id: po.id, repairOrderId, locationId: po.locationId, status: po.status ?? "", lines: (po.lines ?? []).flatMap(line => line.partId && typeof line.quantity === "number" && typeof line.unitCostCents === "number" ? [{ partId: line.partId, quantity: line.quantity, unitCostCents: line.unitCostCents }] : []) }] : [];
     }),
-    receipts: model.receipts.flatMap(receipt => receipt.purchaseOrderId ? [{ id: receipt.id, purchaseOrderId: receipt.purchaseOrderId, receivedAt: receipt.receivedAt, stockLocationId: receipt.stockLocationId, discrepancyReviewRequired: model.discrepancies.some(item => item.receiptId === receipt.id && item.status === "OPEN"), lines: (receipt.lines ?? []).map(line => ({ partId: line.partId ?? "", quantity: line.quantity ?? 0, damagedQuantity: line.damagedQuantity ?? 0 })) }] : []),
+    receipts: model.receipts.flatMap(receipt => receipt.purchaseOrderId && !receipt.reversedAt ? [{ id: receipt.id, purchaseOrderId: receipt.purchaseOrderId, receivedAt: receipt.receivedAt, stockLocationId: receipt.stockLocationId, discrepancyReviewRequired: model.discrepancies.some(item => item.receiptId === receipt.id && item.status === "OPEN"), lines: (receipt.lines ?? []).map(line => ({ partId: line.partId ?? "", quantity: line.quantity ?? 0, damagedQuantity: line.damagedQuantity ?? 0 })) }] : []),
     repairJobs: model.repairOrders.flatMap(order => (order.repairJobs ?? []).map(job => ({ id: job.id, repairOrderId: order.id, status: job.status ?? "UNKNOWN" }))),
-    custodyEvents: model.custodyEvents.flatMap(event => event.sourceType === "PART_RECEIPT_LINE" && event.sourceId && event.partId && typeof event.quantity === "number" ? [{ sourceId: event.sourceId, partId: event.partId, quantity: event.quantity, type: event.type ?? "" }] : []),
-    recoveries: model.recoveries.flatMap(item => item.type === "VENDOR_RETURN" && item.sourceReference && typeof item.quantity === "number" ? [{ id: item.id, sourceReference: item.sourceReference, partId: item.partId, quantity: item.quantity, status: item.status ?? "" }] : []),
+    custodyEvents: model.custodyEvents.flatMap(event => !event.reversalEvent && event.sourceType === "PART_RECEIPT_LINE" && event.sourceId && event.partId && typeof event.quantity === "number" ? [{ sourceId: event.sourceId, partId: event.partId, quantity: event.quantity, type: event.type ?? "" }] : []),
+    recoveries: model.recoveries.flatMap(item => item.status !== "CANCELLED" && item.type === "VENDOR_RETURN" && item.sourceReference && typeof item.quantity === "number" ? [{ id: item.id, sourceReference: item.sourceReference, partId: item.partId, quantity: item.quantity, status: item.status ?? "" }] : []),
   };
 }
 
@@ -597,8 +677,8 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
   const openPurchaseOrders = scopedPurchaseOrders.filter((item) => !["CLOSED", "CANCELLED"].includes(item.status ?? ""));
   const purchaseOrdersNeedingApproval = model.purchaseApprovalRequired ? openPurchaseOrders.filter((item) => item.status === "DRAFT") : [];
   const scopedDiscrepancies = model.discrepancies.filter((item) => item.receipt?.purchaseOrder?.requisition?.demand?.repairOrder?.repairOrderNumber === selectedNumber);
-  const scopedCustodyEvents = model.custodyEvents.filter((item) => item.repairJob?.repairOrder?.repairOrderNumber === selectedNumber || (item.type === "VENDOR_SHIP" && item.sourceType === "PART_RECEIPT_LINE" && scopedReceipts.some(receipt=>item.sourceId?.startsWith(receipt.id+":"))));
-  const openRecoveries = model.recoveries.filter((item) => item.sourceReference?.includes(`RO:${selectedOrder?.id}|`) && !["CREDITED", "WRITTEN_OFF"].includes(item.status ?? ""));
+  const scopedCustodyEvents = model.custodyEvents.filter((item) => item.repairJob?.repairOrder?.repairOrderNumber === selectedNumber || (item.sourceType === "PART_RECEIPT_LINE" && scopedReceipts.some(receipt=>item.sourceId?.startsWith(receipt.id+":"))));
+  const openRecoveries = model.recoveries.filter((item) => item.sourceReference?.includes(`RO:${selectedOrder?.id}|`) && !["CREDITED", "WRITTEN_OFF", "CANCELLED"].includes(item.status ?? ""));
   const activeInvoice = selectedOrder?.invoicePackages[0] ?? null;
   const isInternalRecon = partsProcurementType(selectedOrder) === "INVENTORY_RECON";
   const appraisalBudget = recordedReconBudget(selectedOrder);
@@ -667,7 +747,7 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
     progress: selectedOrder ? 1 : 0,
     receive: openPurchaseOrders.filter((item) => ["ACKNOWLEDGED", "PARTIALLY_RECEIVED", "RECEIVED"].includes(item.status ?? "")).length + scopedDiscrepancies.filter((item) => item.status === "OPEN").length,
     vendor: scopedCustodyEvents.filter((item) => item.type === "VENDOR_SHIP").length,
-    use: scopedCustodyEvents.length,
+    use: scopedCustodyEvents.filter(item => !item.reversalEvent && !item.reversalOfEventId).length,
     return: openRecoveries.length,
   };
 
@@ -1234,19 +1314,12 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
       `${purchaseOrder.purchaseOrderNumber} corrected.`,
     );
   };
-  const cancelMistakenPurchaseOrder = (purchaseOrder: PurchaseOrder) => {
-    void run(
-      async () => {
-        await request({ action: "TRANSITION_PURCHASE_ORDER", occurredAt: now(), reason: `Cancel ${purchaseOrder.purchaseOrderNumber} because staff identified a duplicate buy or clerical error before issue.`, subjectId: purchaseOrder.id, toStatus: "CANCELLED" });
-        setEditingPurchaseOrderId("");
-      },
-      `${purchaseOrder.purchaseOrderNumber} removed from active bought/ordered work as a cancelled clerical error.`,
-    );
+  const recordAction = (body: Record<string, unknown>, success: string, done: () => void) => {
+    void run(async () => { await request(body); done(); }, success, true);
   };
 
   const receivedParts = compactReceivedParts(model, orderId);
   const receiveOptions = compactPurchaseOptions(model, orderId);
-  const receiptReturns = openRecoveries.filter(item => item.type === "VENDOR_RETURN" && item.sourceReference?.startsWith(`RO:${orderId}|RECEIPT:`));
   const partsPage = selectedOrder ? `/vehicles/service-close-parts?${new URLSearchParams({
     repairOrderId: selectedOrder.id,
     ...(parallelTask ? { view: "recon-task" } : {}),
@@ -1303,6 +1376,12 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
         </div>
       </article>)}
     </section>;
+  const outcomeDisabled = busy || !storageReady || refreshNeeded || unfinished.length > 0 || Boolean(selectedOrder?.closedAt);
+  const outcomeHistory = <section className={compactStyles.received} aria-label="Use and return history"><h2>Use &amp; return history</h2>
+    {scopedCustodyEvents.filter(item => item.type === "INSTALL" || item.type === "REVERSAL").map(item => <article key={item.id}><div><strong>{item.part?.partNumber ?? item.partNumber ?? "Part"}</strong><small>{item.reversalEvent ? "Installation reversed" : item.reversalOfEventId ? "Linked reversal" : "Installed"} · Qty {item.quantity ?? "—"}</small></div>{model.canSetPurchaseApproval && !item.reversalEvent && !item.reversalOfEventId && item.type === "INSTALL" && item.sourceType === "PART_RECEIPT_LINE" && <OutcomeCorrection kind="usage" subjectId={item.id} repairOrderId={orderId} disabled={outcomeDisabled} onSave={(action, message) => void run(action, message, true)} />}</article>)}
+    {model.recoveries.filter(item => item.type === "VENDOR_RETURN" && item.sourceReference?.startsWith(`RO:${orderId}|RECEIPT:`)).map(item => <article key={item.id}><div><strong>{model.parts.find(part => part.id === item.partId)?.description ?? item.part?.partNumber ?? "Supplier return"}</strong><small>{format(item.status)} · Qty {item.quantity ?? "—"}</small></div>{model.canSetPurchaseApproval && item.status === "ELIGIBLE" && !item.expectedCreditCents && <OutcomeCorrection kind="return" subjectId={item.id} repairOrderId={orderId} disabled={outcomeDisabled} onSave={(action, message) => void run(action, message, true)} />}</article>)}
+    {!scopedCustodyEvents.some(item => item.type === "INSTALL" || item.type === "REVERSAL") && !model.recoveries.some(item => item.type === "VENDOR_RETURN" && item.sourceReference?.startsWith(`RO:${orderId}|RECEIPT:`)) && <p>No use or return history recorded.</p>}
+  </section>;
   const stageAndInvoiceTools = <>
     {!parallelTask && selectedOrder && !selectedOrder.closedAt && <section className={compactStyles.recent} aria-label="Finish parts stage">
       {!compactStage && <h2>Finish parts stage</h2>}
@@ -1466,13 +1545,11 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
           receivedParts={receivedParts} jobs={entryJobs.map(job => ({ id: job.id, label: job.description ? `${job.jobNumber} · ${job.description}` : job.jobNumber }))}
           onSave={entry => saveCompact(entry)} />
       </div>}
-      {receiptReturns.length > 0 && <section className={compactStyles.received} aria-label="Open returns"><h2>Open returns</h2>
-        {receiptReturns.map(item => <article key={item.id}><div><strong>{model.parts.find(part => part.id === item.partId)?.description ?? "Part return"}</strong><small>{item.vendor?.name ?? "Supplier not recorded"} · Qty {item.quantity ?? "—"}</small></div><div>{format(item.status)}{Boolean(item.expectedCreditCents) && <small>Expected credit {formatMoneyCents(item.expectedCreditCents)}</small>}{item.deadlineAt && <small>Follow up {safeDate(item.deadlineAt)}</small>}</div></article>)}
-        <p>Opening a case does not ship the part or record a vendor credit.</p>
-      </section>}
+      {outcomeHistory}
     </div>}
     {!taskLayout && stageAndInvoiceTools}
     {!taskLayout && receivedPanel}
+    {!taskLayout && outcomeHistory}
     {taskLayout && partsTask === "needed" ? null : taskLayout ? <section id="saved-parts-records" className={compactStyles.received} aria-label="Recent parts records">
       <h2>Recent parts records</h2>
       {scopedPurchaseOrders.length === 0 && openNeededParts.length === 0 && <p>No parts recorded yet.</p>}
@@ -1484,6 +1561,7 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
       </div><div className={compactStyles.receiptActions}>
         <span>{po.status === "DRAFT" ? "Awaiting approval or issue" : format(po.status)}</span>
         {receiveOptions.filter(option => option.id === po.id).map(option => <button type="button" key={option.selectionKey} disabled={busy || !storageReady || refreshNeeded || unfinished.length > 0 || Boolean(selectedOrder?.closedAt)} onClick={() => void selectExistingOrder(option.id, option.partId)} aria-label={`Receive ${option.part} on ${option.label}`}>Receive · {option.quantity} left</button>)}
+        <PurchaseRecordActions purchase={po} catalog={model.parts} disabled={busy || !storageReady || refreshNeeded || unfinished.length > 0 || Boolean(selectedOrder?.closedAt)} onSave={recordAction} receipts={scopedReceipts} repairOrderId={orderId} canReverse={model.canSetPurchaseApproval} onReturn={() => setPartsTask("outcome")} />
       </div></article>)}
       {openNeededParts.filter(demand => !scopedPurchaseOrders.some(po => po.status !== "CANCELLED" && po.requisition?.demand?.id === demand.id)).slice(0, 5).map(demand => <article key={demand.id}>
         <div><strong>{demand.part.description ?? demand.part.partNumber}</strong><small>Needed · Qty {demand.quantityRequired - demand.quantityReserved}</small></div>
@@ -1607,15 +1685,14 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
             {mode === "source" ? <div className="scp-audit-list">{scopedRequisitions.length ? scopedRequisitions.map((item) => <article key={item.id}><div><strong>{item.demand.part.description ?? item.demand.part.partNumber}</strong><span>{item.demand.part.partNumber} · {item.selectedOffer?.vendor.name ?? "No vendor selected"}</span></div><small>{format(item.status)} · required {safeDate(item.requiredAt)}</small></article>) : <p>No sourcing requisitions are open for this repair order.</p>}</div> : null}
             {mode === "order" ? <div className="scp-audit-list">{openPurchaseOrders.length ? openPurchaseOrders.map((item) => {
               const lines = cleanPartLines(item.lines);
-              const editable = ["DRAFT", "APPROVED"].includes(item.status ?? "");
               return <article className={editingPurchaseOrderId === item.id ? "editing" : ""} key={item.id}>
                 <div><strong>{item.purchaseOrderNumber}</strong><span>{item.vendor?.name ?? "Vendor"} · {money(item.orderedTotalCents)} · {format(item.status)}</span></div>
                 {lines.length ? <ul>{lines.map((line, index) => <li key={`${item.id}-${index}`}><span>{partLabel(line.partId)}</span><b>Qty {line.quantity ?? 1} · {money(line.unitCostCents ?? 0)}</b></li>)}</ul> : <small>No line detail was captured on this PO.</small>}
-                {editingPurchaseOrderId === item.id ? <div className="scp-inline-edit"><textarea aria-label={`Edit ${item.purchaseOrderNumber} lines`} onChange={(event) => setPurchaseOrderDraft(event.target.value)} value={purchaseOrderDraft} /><small>Use one line per part: PART-NUMBER | qty 1 | $64.50. Corrections stay attached to this PO for audit review.</small><div><button disabled={busy} onClick={() => revisePurchaseOrder(item)} type="button">Save correction</button>{editable ? <button className="danger" disabled={busy} onClick={() => cancelMistakenPurchaseOrder(item)} type="button">Remove mistaken PO</button> : null}<button disabled={busy} onClick={() => setEditingPurchaseOrderId("")} type="button">Cancel</button></div></div> : <div className="scp-record-actions"><button disabled={busy} onClick={() => beginPurchaseOrderEdit(item)} type="button">Edit line</button></div>}
+                {editingPurchaseOrderId === item.id ? <div className="scp-inline-edit"><textarea aria-label={`Edit ${item.purchaseOrderNumber} lines`} onChange={(event) => setPurchaseOrderDraft(event.target.value)} value={purchaseOrderDraft} /><small>Use one line per part: PART-NUMBER | qty 1 | $64.50. Corrections stay attached to this PO for audit review.</small><div><button disabled={busy} onClick={() => revisePurchaseOrder(item)} type="button">Save correction</button><button disabled={busy} onClick={() => setEditingPurchaseOrderId("")} type="button">Cancel</button></div></div> : <div className="scp-record-actions">{["DRAFT", "APPROVED"].includes(item.status ?? "") && !item.purchaseOrderNumber.startsWith("INV-") && <button disabled={busy} onClick={() => beginPurchaseOrderEdit(item)} type="button">Edit quantities / costs</button>}<PurchaseRecordActions purchase={item} catalog={model.parts} disabled={busy || Boolean(selectedOrder?.closedAt)} onSave={recordAction} receipts={scopedReceipts} repairOrderId={orderId} canReverse={model.canSetPurchaseApproval} /></div>}
               </article>;
             }) : <p>No open purchase orders.</p>}</div> : null}
             {mode === "progress" ? <div className="scp-audit-list"><article><div><strong>{selectedOrder?.repairOrderNumber ?? "Repair order"}</strong><span>{openPurchaseOrders.length ? `${openPurchaseOrders.length} ordered part${openPurchaseOrders.length === 1 ? "" : "s"} still pending or open.` : "No open purchase orders are linked to this repair order."}</span></div><small>{selectedOrder?.stage ? `${format(selectedOrder.stage)} · ${selectedOrder.nextAction ?? "Continue repair progress"}` : "Select a repair order to update progress."}</small></article>{activeVendorWork ? <article><div><strong>Outside-vendor flag is still active</strong><span>{activeVendorWork.vendorName} · {format(activeVendorWork.status)}</span></div><small>Use Mark repair as internal above if this is misinformation.</small></article> : null}</div> : null}
-            {mode === "receive" ? <div className="scp-audit-list">{scopedReceipts.length ? scopedReceipts.map((item) => <article key={item.id}><div><strong>{item.purchaseOrder?.purchaseOrderNumber ?? "Receipt"}</strong><span>{item.stockLocation?.code ?? "Stock"} · {safeDate(item.receivedAt)}</span></div>{cleanPartLines(item.lines).length ? <ul>{cleanPartLines(item.lines).map((line, index) => <li key={`${item.id}-${index}`}><span>{partLabel(line.partId)}</span><b>Qty {line.quantity ?? 1} · damaged {line.damagedQuantity ?? 0}</b></li>)}</ul> : <small>No receipt line detail captured.</small>}</article>) : <p>No receipts linked to this repair order yet.</p>}{scopedDiscrepancies.filter((item) => item.status === "OPEN").map((item) => <article key={item.id}><div><strong>Receiving issue</strong><span>{item.description ?? item.code ?? "Exception"}</span></div><small>{format(item.status)}</small></article>)}</div> : null}
+            {mode === "receive" ? <div className="scp-audit-list">{scopedReceipts.length ? scopedReceipts.map((item) => <article key={item.id}><div><strong>{item.purchaseOrder?.purchaseOrderNumber ?? "Receipt"}</strong><span>{item.stockLocation?.code ?? "Stock"} · {safeDate(item.receivedAt)}{item.reversedAt ? " · Reversed" : ""}</span></div>{cleanPartLines(item.lines).length ? <ul>{cleanPartLines(item.lines).map((line, index) => <li key={`${item.id}-${index}`}><span>{partLabel(line.partId)}</span><b>Qty {line.quantity ?? 1} · damaged {line.damagedQuantity ?? 0}</b></li>)}</ul> : <small>No receipt line detail captured.</small>}</article>) : <p>No receipts linked to this repair order yet.</p>}{scopedDiscrepancies.filter((item) => item.status === "OPEN").map((item) => <article key={item.id}><div><strong>Receiving issue</strong><span>{item.description ?? item.code ?? "Exception"}</span></div><small>{format(item.status)}</small></article>)}</div> : null}
             {mode === "vendor" ? <div className="scp-audit-list">{scopedCustodyEvents.filter((item) => item.type === "VENDOR_SHIP").length ? scopedCustodyEvents.filter((item) => item.type === "VENDOR_SHIP").map((item) => <article key={item.id}><div><strong>{item.partNumber ?? item.part?.partNumber ?? "Part delivered"}</strong><span>Qty {item.quantity ?? 1} · {money(item.unitCostCents ?? 0)}</span></div><small>{format(item.status)} · vendor custody</small></article>) : <p>No parts have been marked delivered to vendor.</p>}</div> : null}
             {mode === "use" ? <div className="scp-audit-list">{scopedCustodyEvents.length ? scopedCustodyEvents.map((item) => <article key={item.id}><div><strong>{item.partNumber ?? item.part?.partNumber ?? "Part movement"}</strong><span>{format(item.type)} · Qty {item.quantity ?? 1} · {money(item.unitCostCents ?? 0)}</span></div><small>{format(item.status)}</small></article>) : <p>No used, installed, or unused-return part movements recorded.</p>}</div> : null}
             {mode === "return" ? <div className="scp-audit-list">{openRecoveries.length ? openRecoveries.map((item) => <article key={item.id}><div><strong>{item.part?.partNumber ?? "Return / recovery"}</strong><span>{format(item.type)} · {item.vendor?.name ?? "Vendor pending"}</span></div><small>{format(item.status)} · expected {money(item.expectedCreditCents)}</small></article>) : <p>No active returns, cores, warranty, or credit cases.</p>}</div> : null}
@@ -1781,7 +1858,7 @@ export function ServiceClosePartsWorkspace({ initial, initialRepairOrderId, para
           <h3>Purchase orders</h3>
           {openPurchaseOrders.length ? openPurchaseOrders.slice(0, 8).map((item) => <article id={`parts-po-${encodeURIComponent(item.id)}`} key={item.id}><strong>{item.purchaseOrderNumber}</strong><span>{item.vendor?.name ?? "Vendor"} - {money(item.orderedTotalCents)}</span><small>{format(item.status)}</small><div>{item.status === "DRAFT" && (!model.purchaseApprovalRequired || model.canSetPurchaseApproval) ? <button disabled={busy} onClick={() => model.purchaseApprovalRequired ? approvePurchaseOrder(item) : void run(() => request({ action: "TRANSITION_PURCHASE_ORDER", occurredAt: now(), reason: "Record parts order.", subjectId: item.id, toStatus: "ISSUED" }), "Purchase order issued.")} type="button">{model.purchaseApprovalRequired ? "Approve" : "Issue order"}</button> : null}{item.status === "APPROVED" ? <button disabled={busy} onClick={() => void run(() => request({ action: "TRANSITION_PURCHASE_ORDER", occurredAt: now(), reason: reason("TRANSITION_PURCHASE_ORDER"), subjectId: item.id, toStatus: "ISSUED" }), "Purchase order issued.")} type="button">Issue</button> : null}{item.status === "ISSUED" ? <button disabled={busy} onClick={() => void run(() => request({ action: "TRANSITION_PURCHASE_ORDER", occurredAt: now(), reason: reason("TRANSITION_PURCHASE_ORDER"), subjectId: item.id, toStatus: "ACKNOWLEDGED" }), "Vendor acknowledgement recorded.")} type="button">Acknowledge</button> : null}</div></article>) : <p>No open purchase orders.</p>}
           <h3>Received and used</h3>
-          {scopedReceipts.length ? scopedReceipts.map((item) => <article key={item.id}><strong>{item.purchaseOrder?.purchaseOrderNumber ?? "Receipt"}</strong><span>{item.stockLocation?.code ?? "Stock"} - {safeDate(item.receivedAt)}</span><small>{format(item.status)}</small></article>) : <p>No receipts linked to this RO yet.</p>}
+          {scopedReceipts.length ? scopedReceipts.map((item) => <article key={item.id}><strong>{item.purchaseOrder?.purchaseOrderNumber ?? "Receipt"}</strong><span>{item.stockLocation?.code ?? "Stock"} - {safeDate(item.receivedAt)}</span><small>{item.reversedAt ? "Reversed" : format(item.status)}</small></article>) : <p>No receipts linked to this RO yet.</p>}
           {scopedCustodyEvents.slice(0, 5).map((item) => <article key={item.id}><strong>{item.partNumber ?? item.part?.partNumber ?? "Part"}</strong><span>{format(item.type)} movement</span><small>{format(item.status)}</small></article>)}
           <h3>Returns and recovery</h3>
           {openRecoveries.length ? openRecoveries.map((item) => <article key={item.id}><strong>{format(item.type)}</strong><span>{item.vendor?.name ?? "Vendor pending"} - expected {money(item.expectedCreditCents)}</span><small>{format(item.status)}</small></article>) : <p>No active returns or credit cases.</p>}

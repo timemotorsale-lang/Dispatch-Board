@@ -70,6 +70,8 @@ it("lists working shortcuts in the Tools menu without exposing restricted links"
   const props = { repairOrderId: "ro-42", vehicleId: "v-42", vehicle: "Honda", number: "RO-42", stock: "42", location: "Shop", owner: "Advisor", concern: "", inventoryRecon: true, current: "estimate", selected: "estimate", closed: false, stepStatus } as const;
   const getMenu = (html: string) => html.split('aria-label="Repair order tools">')[1].split("</nav>")[0];
   const menu = getMenu(renderToStaticMarkup(<RepairWorkflowFrame {...props} canViewParts canViewAttachments><p>Estimate</p></RepairWorkflowFrame>));
+  expect(menu).toContain("Vehicle Research");
+  expect(renderToStaticMarkup(<RepairWorkflowFrame {...props}><p>Estimate</p></RepairWorkflowFrame>).split('aria-label="Repair task shortcuts">')[1].split("</nav>")[0]).toContain("Vehicle Research");
   expect(menu).toContain("tool=partsOperations");
   expect(menu).toContain("tool=attachments");
   expect(menu).toContain("repairOrderId=ro-42&amp;workflow=rapid");
