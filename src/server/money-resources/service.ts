@@ -8,6 +8,8 @@ import { isManager } from "@/server/policies/access";
 import { advanceBalance, businessDate, cashExpected, cents, MONEY_CATEGORIES, moneyToday, MoneyError, parseCardCsv, PAYMENT_METHODS, receiptPending, text } from "@/lib/money-resources";
 import { purchasingCommand, purchasingData, purchasingPolicy, purchaseSnapshot, type PurchasingData } from "./purchasing";
 
+import { resolvePartsExpense, type PartsExpenseSource } from "./parts-expense";
+
 type Database = Prisma.TransactionClient;
 export async function moneyAccess(actor: AuthenticatedUser | null, database: Database = prisma) {
   if (!actor?.isActive) throw new MoneyError("Sign in with an active staff account.", 401);
@@ -69,9 +71,10 @@ export async function getMoneyResources(actor: AuthenticatedUser | null, query =
   const access = await moneyAccess(actor);
   const scope = { organizationId: access.organizationId, ...(!access.manager ? { employeeId: access.actor.id } : {}) };
   const day = query.get("date") ? businessDate(query.get("date")) : moneyToday();
+  const partsExpense = query.get("partPurchaseOrderId") ? await resolvePartsExpense(prisma, access, query.get("partPurchaseOrderId")) : null;
   const [accounts, entries, advances, requests, charges, users, vehicles, orders, vendors, closes, purchasing] = await Promise.all([
     prisma.moneyAccount.findMany({ where: { organizationId: access.organizationId, ...(!access.manager ? { OR: [{ assignedUserId: access.actor.id }, { assignedUserId: null, kind: { not: "CARD" } }, { purchasingAuthorizations: { some: { employeeId: access.actor.id, organizationId: access.organizationId } } }, { entries: { some: { employeeId: access.actor.id, kind: "ADVANCE_ISSUE", approvalStatus: { not: "SETTLED" } } } }] } : {}) }, include: { assignedUser: { select: { name: true } } }, orderBy: { label: "asc" } }),
-    prisma.moneyEntry.findMany({ where: { ...scope, OR: [{ businessDate: day }, { approvalStatus: "PENDING" }, { kind: "EXPENSE", approvalStatus: { not: "SUPERSEDED" }, purchasingSnapshot: { path: ["flags"], not: [] } }, { kind: "EXPENSE", approvalStatus: { not: "SUPERSEDED" }, receiptDocumentId: null, receiptExplanation: null }, { kind: "EXPENSE", paymentMethod: "PERSONAL", approvalStatus: "APPROVED" }, { approvalStatus: "APPROVED", reconciledAt: null, account: { kind: "CARD" } }] }, include: { employee: { select: { name: true } }, account: { select: { label: true, lastFour: true } }, matchedCharge: { select: { id: true } } }, orderBy: { createdAt: "desc" }, take: 501 }),
+    prisma.moneyEntry.findMany({ where: { ...scope, OR: [{ businessDate: day }, { approvalStatus: "PENDING" }, { kind: "EXPENSE", approvalStatus: { not: "SUPERSEDED" }, purchasingSnapshot: { path: ["flags"], not: [] } }, { kind: "EXPENSE", approvalStatus: { not: "SUPERSEDED" }, receiptDocumentId: null, receiptExplanation: null }, { kind: "EXPENSE", paymentMethod: "PERSONAL", approvalStatus: "APPROVED" }, { approvalStatus: "APPROVED", reconciledAt: null, account: { kind: "CARD" } }] }, include: { employee: { select: { name: true } }, account: { select: { label: true, lastFour: true } }, matchedCharge: { select: { id: true } }, partPurchaseOrder: { select: { purchaseOrderNumber: true } } }, orderBy: { createdAt: "desc" }, take: 501 }),
     prisma.moneyEntry.findMany({ where: { ...scope, kind: "ADVANCE_ISSUE", approvalStatus: { not: "SETTLED" } }, include: { employee: { select: { name: true } } }, take: 201 }),
     prisma.moneyEntry.findMany({ where: { ...scope, kind: "FUNDS_REQUEST", approvalStatus: "APPROVED", children: { none: { kind: "ADVANCE_ISSUE" } } }, include: { employee: { select: { name: true } } }, take: 201 }),
     prisma.moneyCardCharge.findMany({ where: { organizationId: access.organizationId, ...(!access.manager ? { account: { assignedUserId: access.actor.id } } : {}), OR: [{ matchedEntryId: null }, { businessDate: day }] }, include: { account: { select: { label: true } } }, orderBy: { businessDate: "desc" }, take: 501 }),
@@ -83,12 +86,13 @@ export async function getMoneyResources(actor: AuthenticatedUser | null, query =
     purchasingData(prisma, access)
   ]);
   const balances = await Promise.all(advances.slice(0, 200).map(async issued => ({ ...issued, balanceCents: advanceBalance(issued.amountCents, await advanceChildren(prisma, issued)) })));
-  return JSON.parse(JSON.stringify({ ...purchasing, manager: access.manager, actorId: access.actor.id, day, accounts, entries: entries.slice(0, 500), advances: balances, requests, charges: charges.slice(0, 500), users, vehicles, orders, vendors, closes, limited: purchasing.purchasingLimited || entries.length > 500 || advances.length > 200 || charges.length > 500 })) as MoneyResourcesModel;
+  return JSON.parse(JSON.stringify({ ...purchasing, partsExpense, manager: access.manager, actorId: access.actor.id, day, accounts, entries: entries.slice(0, 500), advances: balances, requests, charges: charges.slice(0, 500), users, vehicles, orders, vendors, closes, limited: purchasing.purchasingLimited || entries.length > 500 || advances.length > 200 || charges.length > 500 })) as MoneyResourcesModel;
 }
 export type MoneyResourcesModel = PurchasingData & {
+  partsExpense?: PartsExpenseSource | null;
   manager: boolean; actorId: string; day: string; limited: boolean;
   accounts: Array<{ id: string; label: string; kind: string; assignedUserId: string | null; lastFour: string | null; active: boolean; limitCents: number | null; openingBalanceCents: number }>;
-  entries: Array<Omit<MoneyEntry, "createdAt" | "reconciledAt"> & { createdAt: string; reconciledAt: string | null; employee: { name: string }; account: { label: string; lastFour: string | null } | null; matchedCharge: { id: string } | null }>;
+  entries: Array<Omit<MoneyEntry, "createdAt" | "reconciledAt"> & { createdAt: string; reconciledAt: string | null; employee: { name: string }; account: { label: string; lastFour: string | null } | null; matchedCharge: { id: string } | null; partPurchaseOrder?: { purchaseOrderNumber: string } | null } >;
   advances: Array<MoneyEntry & { employee: { name: string }; balanceCents: number }>;
   requests: Array<MoneyEntry & { employee: { name: string } }>;
   charges: Array<{ id: string; accountId: string; merchant: string; amountCents: number; businessDate: string; externalId: string; matchedEntryId: string | null; version: number; account: { label: string } }>;
@@ -134,6 +138,10 @@ export async function moneyCommand(actor: AuthenticatedUser | null, raw: unknown
       if (value.employeeId && text(value.employeeId) !== employeeId) throw new MoneyError("The responsible employee must match the selected card or your own funds.");
       if (employeeId !== access.actor.id) await staff(database, access, employeeId);
       const fundingException = action === "RECORD" ? cardFundingException(paymentMethod, selected?.id ?? null, value) : null;
+      const source = value.partPurchaseOrderId ? await resolvePartsExpense(database, access, value.partPurchaseOrderId) : null;
+      if (source && (action !== "RECORD" || value.confirmPaid !== "yes")) throw new MoneyError("Confirm the actual amount and payment method before saving a parts expense.");
+      if (source?.recorded) throw new MoneyError("An expense is already linked to this purchase. Review the existing entry rather than recording it again.", 409);
+      if (source && (value.repairOrderId !== source.repairOrderId || value.vehicleId !== source.vehicleId)) throw new MoneyError("The expense must stay linked to the original repair order and vehicle.");
       const linked = await links(database, access, value);
       let parentId: string | null = null;
       if (value.advanceId) {
@@ -144,8 +152,9 @@ export async function moneyCommand(actor: AuthenticatedUser | null, raw: unknown
       const category = text(value.category) || "Other";
       if (!MONEY_CATEGORIES.includes(category as typeof MONEY_CATEGORIES[number])) throw new MoneyError("Choose a spending category.");
       const date = businessDate(value.businessDate || moneyToday());
+      if (source && date > moneyToday()) throw new MoneyError("Choose the actual payment date, not a future date.");
       const purchasing = action === "RECORD" && paymentMethod === "CARD" ? await purchaseSnapshot(database, access, value, { ...linked, employeeId, accountId: selected?.id ?? null, amountCents, category, purpose, businessDate: date }) : { purchasingSnapshot: undefined };
-      result = await database.moneyEntry.create({ data: { ...linked, ...purchasing, ...(fundingException ? { purchasingSnapshot: json(fundingSnapshot(purchasing.purchasingSnapshot, fundingException)) } : {}), organizationId: access.organizationId, employeeId, kind: action === "REQUEST" ? "FUNDS_REQUEST" : "EXPENSE", amountCents, businessDate: date, merchant: text(value.merchant, 200), purpose, category, paymentMethod, accountId: selected?.id ?? null, parentId, reference: text(value.reference, 150) || null } });
+      result = await database.moneyEntry.create({ data: { ...linked, partPurchaseOrderId: source?.id, ...purchasing, ...(fundingException ? { purchasingSnapshot: json(fundingSnapshot(purchasing.purchasingSnapshot, fundingException)) } : {}), organizationId: access.organizationId, employeeId, kind: action === "REQUEST" ? "FUNDS_REQUEST" : "EXPENSE", amountCents, businessDate: date, merchant: text(value.merchant, 200), purpose, category, paymentMethod, accountId: selected?.id ?? null, parentId, reference: text(value.reference, 150) || source?.number || null } });
     } else if (action === "IMPORT") {
       management(access); const selected = await account(database, access, value.accountId, true);
       if (selected.kind !== "CARD") throw new MoneyError("Choose an assigned company card for the statement.");

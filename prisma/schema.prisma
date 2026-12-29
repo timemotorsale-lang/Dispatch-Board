@@ -2599,6 +2599,7 @@ model MoneyEntry {
   repairOrderId String?
   vendorId String?
   inventoryCostId String? @unique
+  partPurchaseOrderId String?
   receiptDocumentId String?
   receiptExplanation String?
   reference String?
@@ -2617,11 +2618,13 @@ model MoneyEntry {
   repairOrder RepairOrder? @relation(fields: [repairOrderId], references: [id], onDelete: Restrict)
   vendor Vendor? @relation(fields: [vendorId], references: [id], onDelete: Restrict)
   inventoryCost InventoryUnitCost? @relation(fields: [inventoryCostId], references: [id], onDelete: Restrict)
+  partPurchaseOrder PartPurchaseOrder? @relation(fields: [partPurchaseOrderId], references: [id], onDelete: Restrict)
   receiptDocument DocumentLibraryDocument? @relation(fields: [receiptDocumentId], references: [id], onDelete: Restrict)
   matchedCharge MoneyCardCharge?
   @@index([organizationId, employeeId, businessDate])
   @@index([organizationId, accountId, businessDate])
   @@index([organizationId, parentId])
+  @@index([partPurchaseOrderId])
 }
 
 model MoneyCardCharge {
@@ -7542,6 +7545,7 @@ model PartPurchaseOrder {
   requisition         PartRequisition?        @relation(fields: [requisitionId], references: [id], onDelete: Restrict)
   createdByUser       User                    @relation("PartPurchaseOrderCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
   receipts            PartReceipt[]
+  moneyEntries        MoneyEntry[]
 
   @@unique([organizationId, purchaseOrderNumber])
   @@index([organizationId, status, createdAt])

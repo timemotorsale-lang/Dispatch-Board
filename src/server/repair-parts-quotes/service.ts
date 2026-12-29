@@ -11,6 +11,8 @@ import { createPart, createRepairPartDemand } from "@/server/parts-ledger/servic
 import { executeServiceClosePartsCommand } from "@/server/service-close-parts/service";
 import { PartsQuoteError, quotePurchaseNumber, quotePurchaseState, readPartsQuote, readQuotePurchaseDate, readQuoteCheckoutMetadata, readQuoteDemandId, validateQuoteNeed, writeQuoteCheckoutMetadata, readCorrectionReason, readCorrectionKey } from "./domain";
 
+import { canRecordPartsExpense } from "@/server/money-resources/parts-expense";
+
 const organizationId = INITIAL_ORGANIZATION.id;
 
 
@@ -43,18 +45,21 @@ export async function getRepairPartsQuotes(actor: AuthenticatedUser | null, repa
   ]);
   const orders = quotes.length ? await prisma.partPurchaseOrder.findMany({
     where: { ...purchaseWhere(repairOrderId), purchaseOrderNumber: { in: quotes.map(quote => quotePurchaseNumber(quote.id)) } },
-    select: { purchaseOrderNumber: true, status: true },
+    select: { id: true, purchaseOrderNumber: true, status: true, issuedAt: true, moneyEntries: { where: { kind: "EXPENSE", approvalStatus: { not: "SUPERSEDED" } }, select: { id: true }, take: 1 } },
   }) : [];
-  const purchases = new Map(orders.map(purchase => [purchase.purchaseOrderNumber, purchase.status]));
+  const purchases = new Map(orders.map(purchase => [purchase.purchaseOrderNumber, purchase]));
   return {
     order, canWrite, needs: needs.map(need => ({ id: need.id, part: need.part.description, partNumber: need.part.partNumber,
       quantity: need.quantityRequired, remaining: Math.max(0, need.quantityRequired - need.quantityReserved), status: need.status, note: need.notes, version: need.version })), quotes: quotes.map(quote => {
       const metadata = readQuoteCheckoutMetadata(quote.checkoutProgress);
+      const purchase = purchases.get(quotePurchaseNumber(quote.id));
       return {
+        expensePurchaseId: purchase && (purchase.moneyEntries?.length || canRecordPartsExpense(purchase.status, purchase.issuedAt)) ? purchase.id : undefined,
+        expenseRecorded: !!purchase?.moneyEntries?.length,
         id: quote.id, part: quote.part, partNumber: quote.partNumber, supplier: quote.supplier, supplierPhone: quote.supplierPhone,
         supplierContact: quote.supplierContact, supplierLink: quote.supplierLink, quantity: quote.quantity,
         unitPriceCents: quote.unitPriceCents, reference: quote.reference, createdAt: quote.createdAt.toISOString(),
-        demandId: metadata.demandId, state: metadata.correction ? metadata.correction.status === "WITHDRAWN" ? "Withdrawn" : "Superseded" : quotePurchaseState(purchases.get(quotePurchaseNumber(quote.id)), Boolean(metadata.progress)), correction: metadata.correction, supersedesQuoteId: metadata.supersedesQuoteId,
+        demandId: metadata.demandId, state: metadata.correction ? metadata.correction.status === "WITHDRAWN" ? "Withdrawn" : "Superseded" : quotePurchaseState(purchase?.status, Boolean(metadata.progress)), correction: metadata.correction, supersedesQuoteId: metadata.supersedesQuoteId,
       };
     }),
   };

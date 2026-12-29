@@ -6,7 +6,7 @@ import type { MoneyResourcesModel } from "@/server/money-resources/service";
 import type { MoneyExpenseReport } from "@/server/money-resources/report";
 import styles from "./workbench.module.css";
 
-export function ExpenseReport({ model }: { model: MoneyResourcesModel }) {
+export function ExpenseReport({ model, initialDate }: { model: MoneyResourcesModel; initialDate?: string }) {
   const [report, setReport] = useState<MoneyExpenseReport | null>(null), [query, setQuery] = useState("");
   const [error, setError] = useState(""), [busy, setBusy] = useState(false);
   async function load(params: URLSearchParams) {
@@ -22,7 +22,7 @@ export function ExpenseReport({ model }: { model: MoneyResourcesModel }) {
   function page(number: number) { const params = new URLSearchParams(query); params.set("page", String(number)); void load(params); }
   return <section className={styles.panel} aria-label="Expense report"><h2>Expense report</h2><p>Purchases and refunds only. Advances, reimbursements and card bill payments are not counted twice. Staff see their own expenses; managers see their organization. Policy exceptions remain in history after approval; the approval status shows whether management has reviewed them.</p>
     <form className={styles.form} onSubmit={submit}>
-      <label>From date<input name="from" type="date" defaultValue={moneyToday()} required /></label><label>To date<input name="to" type="date" defaultValue={moneyToday()} required /></label>
+      <label>From date<input name="from" type="date" defaultValue={initialDate || moneyToday()} required /></label><label>To date<input name="to" type="date" defaultValue={initialDate || moneyToday()} required /></label>
       {model.manager ? <label>Employee<select name="employeeId" aria-label="Employee"><option value="">All staff</option>{model.users.map(user => <option value={user.id} key={user.id}>{user.name}</option>)}</select></label> : null}
       <label>Vendor<select name="vendorId" aria-label="Vendor"><option value="">All vendors / merchants</option>{model.vendors.map(vendor => <option value={vendor.id} key={vendor.id}>{vendor.name}</option>)}</select></label>
       <label>Card / funding source<select name="accountId" aria-label="Card / funding source"><option value="">All funding sources</option>{model.accounts.map(source => <option value={source.id} key={source.id}>{source.label}{source.lastFour ? ` · •••• ${source.lastFour}` : ""}</option>)}</select></label>
@@ -37,7 +37,7 @@ export function ExpenseReport({ model }: { model: MoneyResourcesModel }) {
       <div className={styles.actions}><a href={`/api/money-resources/reports?${query}&format=csv`}>Export complete report CSV</a><a target="_blank" rel="noreferrer" href={`/money-resources/expense-report/print?${query}`}>Print complete report</a></div>
       {report.unmatchedCardCharges !== null ? <p>{report.unmatchedCardCharges} unmatched company-card statement lines in this date range (organization/card scope, not limited by employee or vehicle). Review these under Card transactions; they are not added as duplicate expenses.</p> : null}
       <ul>{report.groups.map(group => <li key={group.label}>{group.label} · {group.count} records · {moneyLabel(group.netCents)}</li>)}</ul>
-      {report.rows.map(row => <article className={styles.row} key={row.id}><div><strong>{row.date} · {row.vendor} · {moneyLabel(row.expenseEffectCents)}</strong><p>{row.purpose}</p><small>{row.employee} · entered by {row.recordedBy} · {row.account} · {row.approvalStatus}</small><p>{row.vehicle} {row.repairOrder} · receipt: {row.receipt} · prior approval: {row.priorApproval}</p>{row.flags.map(flag => <p className={styles.flag} key={flag}>{flag}</p>)}</div><div>{row.receiptUrl ? <a href={row.receiptUrl} target="_blank" rel="noreferrer">View receipt</a> : null}<p><a href={`/money-resources?date=${row.date}&action=review`}>Review transaction date</a></p></div></article>)}
+      {report.rows.map(row => <article className={styles.row} key={row.id}><div><strong>{row.date} · {row.vendor} · {moneyLabel(row.expenseEffectCents)}</strong><p>{row.purpose}</p><small>{row.employee} · entered by {row.recordedBy} · {row.account} · {row.approvalStatus}</small><p>{row.vehicle} {row.repairOrder} {row.partsPurchaseOrder || ""} · receipt: {row.receipt} · prior approval: {row.priorApproval}</p>{row.flags.map(flag => <p className={styles.flag} key={flag}>{flag}</p>)}</div><div>{row.receiptUrl ? <a href={row.receiptUrl} target="_blank" rel="noreferrer">View receipt</a> : null}<p><a href={`/money-resources?date=${row.date}&action=review`}>Review transaction date</a></p></div></article>)}
       {!report.rows.length ? <p>No expenses match these filters.</p> : null}
       <div className={styles.actions}><button disabled={busy || report.page <= 1} onClick={() => page(report.page - 1)}>Previous</button><span>Page {report.page} · totals cover every matching record</span><button disabled={busy || report.page * report.pageSize >= report.totals.count} onClick={() => page(report.page + 1)}>Next</button></div>
     </> : null}

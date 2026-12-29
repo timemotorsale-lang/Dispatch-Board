@@ -28,10 +28,10 @@ function useSave() {
   return { send, reset: () => { pending.current = null; } };
 }
 
-export function MoneyResourcesWorkbench({ vehicleId = "", repairOrderId = "", initialDate = "", initialAction = "" }: { vehicleId?: string; repairOrderId?: string; initialDate?: string; initialAction?: string }) {
+export function MoneyResourcesWorkbench({ vehicleId = "", repairOrderId = "", initialDate = "", initialAction = "", partPurchaseOrderId = "" }: { vehicleId?: string; repairOrderId?: string; initialDate?: string; initialAction?: string; partPurchaseOrderId?: string }) {
   const [model, setModel] = useState<MoneyResourcesModel | null>(null);
   const [day, setDay] = useState(/^\d{4}-\d{2}-\d{2}$/.test(initialDate) ? initialDate : moneyToday());
-  const [view, setView] = useState(initialAction === "review" ? "Review" : "Record spending");
+  const [view, setView] = useState(initialAction === "review" ? "Review" : initialAction === "expense-report" ? "Expense report" : "Record spending");
   const [statementCsv,setStatementCsv]=useState("");
   const [notice, setNotice] = useState(""), [busy, setBusy] = useState(false), [failed, setFailed] = useState(false);
   const [selected, setSelected] = useState<{ entry: Pick<Entry, "id" | "version" | "purpose">; action: string } | null>(null);
@@ -41,16 +41,16 @@ export function MoneyResourcesWorkbench({ vehicleId = "", repairOrderId = "", in
   useEffect(() => { if (selected) { detailRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }); detailRef.current?.focus({ preventScroll: true }); } }, [selected]);
   const { send: save } = useSave();
   async function refresh() {
-    const response = await fetch(`/api/money-resources?date=${day}`, { cache: "no-store" });
+    const response = await fetch(`/api/money-resources?${new URLSearchParams({ date: day, ...(partPurchaseOrderId ? { partPurchaseOrderId } : {}) })}`, { cache: "no-store" });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Money records could not be loaded.");
     setModel(result);
   }
   useEffect(() => {
     let cancelled = false;
-    void fetch(`/api/money-resources?date=${day}`, { cache: "no-store" }).then(async response => { const result = await response.json(); if (!response.ok) throw new Error(result.error); if (!cancelled) setModel(result); }).catch(error => { if (!cancelled) { setFailed(true); setNotice(error.message || "Money records are not available."); } });
+    void fetch(`/api/money-resources?${new URLSearchParams({ date: day, ...(partPurchaseOrderId ? { partPurchaseOrderId } : {}) })}`, { cache: "no-store" }).then(async response => { const result = await response.json(); if (!response.ok) throw new Error(result.error); if (!cancelled) setModel(result); }).catch(error => { if (!cancelled) { setFailed(true); setNotice(error.message || "Money records are not available."); } });
     return () => { cancelled = true; };
-  }, [day]);
+  }, [day, partPurchaseOrderId]);
   async function execute(value: Fields, message = "Saved.") {
     if (busy) return;
     setBusy(true); setFailed(false); setNotice("");
@@ -64,7 +64,7 @@ export function MoneyResourcesWorkbench({ vehicleId = "", repairOrderId = "", in
     catch { setFailed(true); setNotice("History could not be loaded. Try again."); }
   }
   const actionButton = (row: Pick<Entry, "id" | "version" | "purpose">, action: string, title: string) => <button disabled={busy} onClick={() => { setSelected({ entry: row, action }); setNotice(""); }} type="button">{title}</button>;
-  const entries = model?.entries.filter(row => `${row.merchant} ${row.purpose} ${row.employee.name} ${row.reference ?? ""}`.toLowerCase().includes(search.toLowerCase())) ?? [];
+  const entries = model?.entries.filter(row => `${row.merchant} ${row.purpose} ${row.employee.name} ${row.reference ?? ""} ${row.partPurchaseOrder?.purchaseOrderNumber ?? ""}`.toLowerCase().includes(search.toLowerCase())) ?? [];
   const review = entries.filter(row => ["PENDING", "REJECTED"].includes(row.approvalStatus) || receiptPending(row));
   return <main className={styles.workbench}>
     <header className={styles.header}><div><Link href="/vehicles/coo-workbook/more-tools">← Workbook extra tools</Link><h1>Money & Resources</h1><p>Record once. Keep the receipt, responsible person and next action together.</p></div><Link href="/vehicles/coo-workbook">Return to workbook</Link></header>
@@ -72,9 +72,9 @@ export function MoneyResourcesWorkbench({ vehicleId = "", repairOrderId = "", in
     {notice ? <p className={failed ? styles.error : styles.notice} role={failed ? "alert" : "status"}>{notice}</p> : null}
     {!model ? <section className={styles.panel}><p>{failed ? "The tool cannot load yet. No records have been changed." : "Loading your spending tools…"}</p>{failed ? <button onClick={() => void refresh().catch(error => setNotice(error.message))} type="button">Try again</button> : null}</section> : <>
       {model.limited ? <p role="alert">This list reached its display limit. Use the date filter or management journal export; older obligations are not automatically closed.</p> : null}
-      {view === "Record spending" ? <SpendingForm model={model} vehicleId={vehicleId} repairOrderId={repairOrderId} onSaved={async () => { await refresh(); }} /> : null}
+      {view === "Record spending" ? model.partsExpense?.recorded ? <section className={styles.panel}><h2>Expense already linked</h2><p>{model.partsExpense.number} · {model.partsExpense.repairOrderNumber}. No additional expense is needed.</p>{model.partsExpense.reportDate ? <Link href={`/money-resources?action=expense-report&date=${model.partsExpense.reportDate}`}>Open daily expense report</Link> : <p>The responsible staff member or manager can review the expense.</p>} <Link href={`/vehicles/parts/workbook?repairOrderId=${encodeURIComponent(model.partsExpense.repairOrderId)}`}>Back to parts workbook</Link></section> : <SpendingForm key={model.partsExpense?.id || "regular"} model={model} vehicleId={model.partsExpense?.vehicleId || vehicleId} repairOrderId={model.partsExpense?.repairOrderId || repairOrderId} onSaved={async () => { await refresh(); }} /> : null}
       {view === "Purchasing authorizations" ? <PurchasingTools model={model} onCommand={execute} busy={busy} /> : null}
-      {view === "Expense report" ? <ExpenseReport model={model} /> : null}
+      {view === "Expense report" ? <ExpenseReport model={model} initialDate={initialDate || undefined} /> : null}
       {view === "Funds" ? <>
         <section className={styles.panel}><h2>Request funds</h2><form className={styles.form} onSubmit={event => { event.preventDefault(); const data = Object.fromEntries(new FormData(event.currentTarget)); void execute({ ...data, action: "REQUEST", businessDate: day }, "Funds requested. Money has not been issued."); }}><label>Amount ($)<input name="amount" inputMode="decimal" required /></label><label className={styles.wide}>Business purpose<input name="purpose" required maxLength={1000} /></label><button disabled={busy} type="submit">Request funds</button></form></section>
         <section className={styles.panel}><h2>Funds to account for</h2>{model.advances.length ? model.advances.map(advance => <article className={styles.row} key={advance.id}><div><strong>{advance.employee.name} · {moneyLabel(advance.amountCents)} issued</strong><p>{advance.purpose}</p><small>Unsettled balance: {moneyLabel(advance.balanceCents)} · purchases and returns still need review</small></div><div className={styles.actions}>{advance.employeeId === model.actorId ? actionButton(advance, "RETURN", "Record unused funds returned") : model.manager ? actionButton(advance, "SETTLE", "Review settlement") : null}<button onClick={() => void showHistory(advance)} type="button">History</button></div></article>) : <p>No unsettled advances.</p>}</section>
@@ -86,6 +86,7 @@ export function MoneyResourcesWorkbench({ vehicleId = "", repairOrderId = "", in
         <label>Find a transaction<input placeholder="Merchant, purpose, staff or reference" value={search} onChange={event => setSearch(event.target.value)} /></label>
         {(view === "Review" ? review : view === "Daily journal" ? entries.filter(row => row.businessDate === day) : entries).map(row => <article className={styles.row} key={row.id}>
           <div><strong>{moneyLabel(row.amountCents)} · {row.merchant || label(row.kind)}</strong><p>{row.purpose}</p><small>{row.employee.name} · {row.businessDate} · {label(row.kind)} · {row.account?.label || label(row.paymentMethod)} · {label(row.approvalStatus)}{row.reconciledAt ? " · matched to statement" : ""}</small>
+            {row.partPurchaseOrder && <p>Parts purchase: {row.partPurchaseOrder.purchaseOrderNumber}</p>}
             {row.kind === "EXPENSE" ? <p>{row.receiptDocumentId ? <a href={`/api/money-resources/${row.id}/receipt`} target="_blank" rel="noreferrer">View receipt</a> : row.receiptExplanation ? `Receipt exception: ${row.receiptExplanation}` : "Receipt pending — attach it or explain the missing evidence."}</p> : null}
             {readFundingException(row.purchasingSnapshot) ? <p>Funding note: {readFundingException(row.purchasingSnapshot)?.note}</p> : null}
             {row.vehicleId ? <Link href={`/vehicles/${row.vehicleId}/costs`}>Vehicle costs {row.inventoryCostId ? "· existing cost linked" : "· spending is not posted as a second cost"}</Link> : null}
@@ -139,8 +140,9 @@ async function uploadReceipt(id: string, file: File, readingJobId?:string) {
   const result = await response.json(); if (!response.ok) throw new Error(result.error || "Receipt upload failed; the spending record is still saved.");
 }
 export function SpendingForm({ model, vehicleId, repairOrderId, onSaved }: { model: MoneyResourcesModel; vehicleId: string; repairOrderId: string; onSaved: () => Promise<void> }) {
+  const partsExpense = model.partsExpense;
   const assigned = model.accounts.find(source => source.active && source.kind === "CARD" && source.assignedUserId === model.actorId);
-  const [method, setMethod] = useState(assigned ? "CARD" : "CASH"), [sourceId, setSourceId] = useState(assigned?.id ?? "");
+  const [method, setMethod] = useState(partsExpense ? "" : assigned ? "CARD" : "CASH"), [sourceId, setSourceId] = useState(partsExpense ? "" : assigned?.id ?? "");
   const [vehicle, setVehicle] = useState(vehicleId), [order, setOrder] = useState(repairOrderId), [busy, setBusy] = useState(false), [notice, setNotice] = useState(""), [failed, setFailed] = useState(false);
   const [addingCard, setAddingCard] = useState(false);
   const [scannedReceipt,setScannedReceipt]=useState<File|null>(null);
@@ -167,7 +169,7 @@ export function SpendingForm({ model, vehicleId, repairOrderId, onSaved }: { mod
     let id: string | undefined;
     try {
       const fields = Object.fromEntries([...data.entries()].filter(([key]) => key !== "receipt"));
-      const result = await save({ ...fields, action: "RECORD", paymentMethod: method, accountId: sourceId, vehicleId: vehicle, repairOrderId: order, vendorId, authorizationId, purchaseApprovalId }); id = result.id;
+      const result = await save({ ...fields, action: "RECORD", paymentMethod: method, accountId: sourceId, vehicleId: vehicle, repairOrderId: order, vendorId, authorizationId, purchaseApprovalId, ...(partsExpense ? { partPurchaseOrderId: partsExpense.id } : {}) }); id = result.id;
       const chosenFile = data.get("receipt");
       const file = chosenFile instanceof File&&chosenFile.size?chosenFile:scannedReceipt;
       if (id && file instanceof File && file.size) await uploadReceipt(id, file,chosenFile instanceof File&&chosenFile.size?undefined:receiptReadingJob);
@@ -176,7 +178,7 @@ export function SpendingForm({ model, vehicleId, repairOrderId, onSaved }: { mod
     } catch (error) { setFailed(true); setNotice(`${id ? "Spending is saved; receipt or refresh needs attention. " : ""}${error instanceof Error ? error.message : "Try again. Your entries are still here."}`); }
     finally { setBusy(false); }
   }
-  return <section className={styles.panel}><h2>Record spending</h2><p>Record actual spending now. A missing receipt or purchase reference will not prevent recording it.</p>
+  return <section className={styles.panel}><h2>{partsExpense ? "Add to daily expense report" : "Record spending"}</h2>{partsExpense ? <p><strong>{partsExpense.repairOrderNumber} · {partsExpense.number}</strong> · {partsExpense.merchant}. Confirm actual payment; the order total is only a starting amount. If you already recorded this payment manually, do not add it again; ask a manager to review. <Link href={`/vehicles/parts/workbook?repairOrderId=${encodeURIComponent(partsExpense.repairOrderId)}`}>Back to parts workbook</Link></p> : <p>Record actual spending now. A missing receipt or purchase reference will not prevent recording it.</p>}
     <DocumentReadingPanel purpose="EXPENSE" disabled={busy} onApply={(_reading,fields,file)=>{
       if(file.size>10*1024*1024||!["application/pdf","image/jpeg","image/png"].includes(file.type))throw new Error("Use a PDF, JPEG or PNG receipt up to 10 MB so it can be saved with the spending record.");
       const similar=model.entries.filter(entry=>entry.kind==="EXPENSE"&&entry.approvalStatus!=="SUPERSEDED"&&entry.businessDate===fields.businessDate&&entry.amountCents===Math.round(Number(fields.amount)*100)&&entry.merchant?.trim().toLowerCase()===fields.merchant?.trim().toLowerCase());
@@ -189,24 +191,25 @@ export function SpendingForm({ model, vehicleId, repairOrderId, onSaved }: { mod
     {scannedReceipt&&<p>Reviewed receipt ready to attach: {scannedReceipt.name}. It will be saved with the expense.</p>}
     <form ref={formRef} className={styles.form} onSubmit={event => void submit(event)}>
       {model.authorizations.length ? <div className={styles.wide}><label>Vendor purchasing authorization<select aria-label="Vendor purchasing authorization" value={authorizationId} onChange={event => { const found = model.authorizations.find(item => item.id === event.target.value); setAuthorizationId(event.target.value); setPurchaseApprovalId(""); if (found) { setMethod("CARD"); setSourceId(found.accountId); setVendorId(found.vendorId); } else if (policy) { setSourceId(""); } }}><option value="">Own funding / no vendor authorization selected</option>{model.authorizations.map(item => <option key={item.id} value={item.id}>{item.vendor.name} · {item.employee.name}{item.revokedAt || item.expiresOn < moneyToday() ? " · ended — actual purchase exception" : ""}</option>)}</select></label>{policy ? <><p>{policy.purposeScope} · {policy.categories.join(", ")} · limit {moneyLabel(policy.perPurchaseLimitCents)} · {policy.startsOn} to {policy.expiresOn}. {policy.requiresPriorApproval ? "Prior approval required." : "Above-limit purchases require prior approval."}</p><label>Prior approval (optional for recording an actual purchase)<select aria-label="Prior approval" value={purchaseApprovalId} onChange={event => applyApproval(event.target.value)}><option value="">Not linked — flag if approval was required</option>{model.purchaseApprovals.filter(item => item.authorizationId === policy.id && item.status === "APPROVED" && !item.entry).map(item => <option value={item.id} key={item.id}>{item.businessDate} · {moneyLabel(item.amountCents)} · {item.purpose}</option>)}</select></label><small>Selecting an approval fills its exact purchase details. Changes must match the approval. Missing approval never hides actual spending; it is flagged for independent review.</small></> : null}</div> : null}
-      <label>Amount ($)<input name="amount" required inputMode="decimal" placeholder="0.00" autoFocus /></label><label>Date<input name="businessDate" required type="date" defaultValue={model.day} /></label>
-      <label>Paid using<select value={method} onChange={event => { setMethod(event.target.value); setSourceId(""); setAuthorizationId(""); setPurchaseApprovalId(""); }}>{PAYMENT_METHODS.map(item => <option key={item} value={item}>{item === "PERSONAL" ? "Personal funds — reimbursement requested" : label(item)}</option>)}</select></label>
-      {method !== "PERSONAL" ? <div><label>Funding source (optional)<select aria-label="Funding source" value={sourceId} onChange={event => { setSourceId(event.target.value); }}><option value="">{method === "CARD" ? "Not identified — record for review" : "Unknown — flag for review"}</option>{sourceOptions.map(source => <option key={source.id} value={source.id}>{sourceLabel(source)}</option>)}</select></label>{method === "CARD" ? <>
+      <label>Amount ($)<input name="amount" required inputMode="decimal" placeholder="0.00" defaultValue={partsExpense ? (partsExpense.amountCents / 100).toFixed(2) : undefined} autoFocus /></label><label>Date<input name="businessDate" required type="date" defaultValue={model.day} /></label>
+      <label>Paid using<select aria-label="Paid using" required={!!partsExpense} value={method} onChange={event => { setMethod(event.target.value); setSourceId(""); setAuthorizationId(""); setPurchaseApprovalId(""); }}>{partsExpense && <option value="">Select actual payment method</option>}{PAYMENT_METHODS.map(item => <option key={item} value={item}>{item === "PERSONAL" ? "Personal funds — reimbursement requested" : label(item)}</option>)}</select></label>
+      {method && method !== "PERSONAL" ? <div><label>Funding source (optional)<select aria-label="Funding source" value={sourceId} onChange={event => { setSourceId(event.target.value); }}><option value="">{method === "CARD" ? "Not identified — record for review" : "Unknown — flag for review"}</option>{sourceOptions.map(source => <option key={source.id} value={source.id}>{sourceLabel(source)}</option>)}</select></label>{method === "CARD" ? <>
         {model.manager ? <button type="button" aria-expanded={addingCard} aria-controls="inline-company-card" onClick={() => setAddingCard(!addingCard)}>+ Add company card</button> : !sourceOptions.length ? <p>Card identification is optional. Save the purchase now; funding details can be matched during review.</p> : null}
         {!sourceId ? <div><label>Who paid / card identification note (optional)<input name="fundingNote" maxLength={500} placeholder="Who paid, or card last four digits if known" autoComplete="off" /></label><small>The funding source will remain unidentified and flagged for independent review. Do not enter a full card number.</small></div> : null}
         {selectedSource && model.manager ? <small>Responsible staff: {policy?.employee.name || model.users.find(user => user.id === selectedSource.assignedUserId)?.name || "Assigned cardholder"}. You are recorded as the person entering this purchase; another manager must review it.</small> : null}
-      </> : null}</div> : <p>Only an approved expense can be reimbursed. This form does not send payment.</p>}
-      <label>Paid to<input name="merchant" placeholder="Merchant / vendor, if known" maxLength={200} /></label><label>Category<select name="category">{MONEY_CATEGORIES.map(category => <option key={category}>{category}</option>)}</select></label>
-      <label className={styles.wide}>Business purpose<input name="purpose" required placeholder="What did you buy and why?" maxLength={1000} /></label>
+      </> : null}</div> : method === "PERSONAL" ? <p>Only an approved expense can be reimbursed. This form does not send payment.</p> : null}
+      <label>Paid to<input name="merchant" placeholder="Merchant / vendor, if known" maxLength={200} defaultValue={partsExpense?.merchant.slice(0, 200)} /></label><label>Category<select name="category" defaultValue={partsExpense ? "Parts" : undefined}>{MONEY_CATEGORIES.map(category => <option key={category}>{category}</option>)}</select></label>
+      <label className={styles.wide}>Business purpose<input name="purpose" required placeholder="What did you buy and why?" maxLength={1000} defaultValue={partsExpense?.purpose} /></label>
       {model.advances.filter(advance => advance.employeeId === model.actorId).length ? <label>Use issued funds (optional)<select name="advanceId" onChange={event => { const advance = model.advances.find(item => item.id === event.target.value); if (advance) { setMethod(advance.paymentMethod); setSourceId(advance.accountId ?? ""); } }}><option value="">Not from an advance</option>{model.advances.filter(advance => advance.employeeId === model.actorId).map(advance => <option key={advance.id} value={advance.id}>{advance.purpose} · {moneyLabel(advance.balanceCents)} unsettled</option>)}</select></label> : null}
       <label>Receipt (optional now)<input name="receipt" type="file" accept="application/pdf,image/jpeg,image/png" /></label>
       <details className={styles.wide} open={!!vehicleId || !!repairOrderId}><summary>Link vehicle / repair order / vendor or purchase reference</summary><div className={styles.form}>
-        <label>Existing vehicle<select value={vehicle} onChange={event => { setVehicle(event.target.value); setOrder(""); }}><option value="">Department / general expense</option>{model.vehicles.map(item => <option key={item.id} value={item.id}>{[item.year, item.make, item.model, item.stockNumber || item.vehicleNumber].filter(Boolean).join(" · ")}</option>)}</select></label>
-        <label>Existing repair order<select value={order} onChange={event => { const found = model.orders.find(item => item.id === event.target.value); setOrder(event.target.value); if (found) setVehicle(found.vehicleId); }}><option value="">Not linked to an RO</option>{model.orders.filter(item => !vehicle || item.vehicleId === vehicle).map(item => <option key={item.id} value={item.id}>{item.repairOrderNumber}</option>)}</select></label>
+        <label>Existing vehicle<select disabled={!!partsExpense} value={vehicle} onChange={event => { setVehicle(event.target.value); setOrder(""); }}><option value="">Department / general expense</option>{partsExpense && !model.vehicles.some(item => item.id === vehicle) && <option value={vehicle}>Linked vehicle</option>}{model.vehicles.map(item => <option key={item.id} value={item.id}>{[item.year, item.make, item.model, item.stockNumber || item.vehicleNumber].filter(Boolean).join(" · ")}</option>)}</select></label>
+        <label>Existing repair order<select disabled={!!partsExpense} value={order} onChange={event => { const found = model.orders.find(item => item.id === event.target.value); setOrder(event.target.value); if (found) setVehicle(found.vehicleId); }}><option value="">Not linked to an RO</option>{partsExpense && !model.orders.some(item => item.id === order) && <option value={order}>{partsExpense.repairOrderNumber}</option>}{model.orders.filter(item => !vehicle || item.vehicleId === vehicle).map(item => <option key={item.id} value={item.id}>{item.repairOrderNumber}</option>)}</select></label>
         <label>Existing vendor<select aria-label="Existing vendor" value={vendorId} onChange={event => setVendorId(event.target.value)}><option value="">Not selected / merchant entered above</option>{model.vendors.map(vendor => <option key={vendor.id} value={vendor.id}>{vendor.name}</option>)}</select></label>
-        <label>Purchase / payment reference (optional)<input name="reference" maxLength={150} /></label><label>Existing inventory cost ID (optional)<input name="inventoryCostId" placeholder="Link an already recorded matching cost" /></label>
+        <label>Purchase / payment reference (optional)<input name="reference" maxLength={150} defaultValue={partsExpense?.number} /></label><label>Existing inventory cost ID (optional)<input name="inventoryCostId" placeholder="Link an already recorded matching cost" /></label>
       </div></details>
-      <div className={`${styles.actions} ${styles.wide}`}><button disabled={busy} type="submit" value="save">{busy ? "Saving…" : "Save spending"}</button><button disabled={busy} type="submit" value="another">Save & add another</button></div>
+      {partsExpense && <label className={`${styles.check} ${styles.wide}`}><input type="checkbox" name="confirmPaid" value="yes" required /> I confirm the amount was actually paid using the selected method.</label>}
+      <div className={`${styles.actions} ${styles.wide}`}><button disabled={busy} type="submit" value="save">{busy ? "Saving…" : partsExpense ? "Save to daily expense report" : "Save spending"}</button>{!partsExpense && <button disabled={busy} type="submit" value="another">Save & add another</button>}</div>
     </form>{addingCard && model.manager ? <InlineCompanyCard model={model} onCancel={() => setAddingCard(false)} onSaved={async id => { await onSaved(); setMethod("CARD"); setSourceId(id); setAuthorizationId(""); setPurchaseApprovalId(""); setAddingCard(false); }} /> : null}{notice ? <p className={failed ? styles.error : styles.notice} role={failed ? "alert" : "status"}>{notice}</p> : null}
   </section>;
 }

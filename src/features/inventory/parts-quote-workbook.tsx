@@ -9,6 +9,7 @@ import { currentPartsEntryDate } from "./compact-parts-entry";
 import styles from "./parts-quote-workbook.module.css";
 
 export type Quote = {
+  expensePurchaseId?: string; expenseRecorded?: boolean;
   demandId?: string | null; id: string; part: string; partNumber: string | null; supplier: string; supplierPhone: string | null;
   supplierContact: string | null; supplierLink: string | null; quantity: number; unitPriceCents: number;
   reference: string | null; createdAt: string; state: string; correction?: { reason: string; replacementQuoteId: string | null }; supersedesQuoteId?: string;
@@ -153,10 +154,12 @@ export function PartsQuoteWorkbook({ repairOrderId, context, vin, quotes, canWri
                 {quote.state === "Cancelled" && <small>Purchase cancelled; add a new quote to buy again.</small>}
                 {quote.correction && <small>{quote.correction.reason}{quote.correction.replacementQuoteId ? " · Replaced by a newer quote" : " · Original retained"}</small>}
                 {quote.supersedesQuoteId && <small>Corrected quote</small>}
-                {canWrite && quote.state === "Not ordered" && <details className={styles.quoteActions}>
+                {((canWrite && quote.state === "Not ordered") || quote.expensePurchaseId) && <details className={styles.quoteActions}>
                   <summary aria-label={`Actions for ${quote.part} from ${quote.supplier}`}>Actions</summary>
-                  <button type="button" disabled={busy} onClick={() => { setAdding(false); setSelected(null); setCorrection({ quoteId: quote.id, mode: "revise" }); }}>Edit quote</button>
-                  <button type="button" disabled={busy} onClick={() => { setAdding(false); setSelected(null); setCorrection({ quoteId: quote.id, mode: "withdraw" }); }}>Withdraw quote</button>
+                  {canWrite && quote.state === "Not ordered" && <button type="button" disabled={busy} onClick={() => { setAdding(false); setSelected(null); setCorrection({ quoteId: quote.id, mode: "revise" }); }}>Edit quote</button>}
+                  {canWrite && quote.state === "Not ordered" && <button type="button" disabled={busy} onClick={() => { setAdding(false); setSelected(null); setCorrection({ quoteId: quote.id, mode: "withdraw" }); }}>Withdraw quote</button>}
+                  {canWrite && quote.state === "Not ordered" && <small>Record purchase first to add a paid expense.</small>}
+                  {quote.expensePurchaseId && <Link href={`/money-resources?partPurchaseOrderId=${encodeURIComponent(quote.expensePurchaseId)}`}>{quote.expenseRecorded ? "View linked expense" : "Add to daily expense report"}</Link>}
                 </details>}
                 {canWrite && available && selected !== quote.id && <button className="button button-secondary" type="button" disabled={busy} aria-label={`${resumable ? "Resume checkout" : "Record purchase"} for ${quote.part} from ${quote.supplier}`} onClick={() => { setSelected(quote.id); setCorrection(null); setFeedback(null); }}>{resumable ? "Resume checkout" : "Record purchase"}</button>}
               </div>
