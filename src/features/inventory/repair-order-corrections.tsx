@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, useTransition, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import styles from "./repair-order-corrections.module.css";
 import { repairOrderStageLabel, reportedStageLabels, type ReportedStage } from "@/lib/repair-vehicle-identity";
@@ -16,7 +16,8 @@ type CorrectionData = {
   evidenceStep: ReportedStage;
   reportedStage: ReportedStage | null;
 };
-type Kind = "vehicle" | "owner" | "stage";
+export type CorrectionKind = "vehicle" | "owner" | "stage";
+type Kind = CorrectionKind;
 type Feedback = { kind: Kind; error: boolean; message: string };
 function responseMessage(value: unknown, fallback: string) {
   if (value && typeof value === "object") {
@@ -27,13 +28,15 @@ function responseMessage(value: unknown, fallback: string) {
   return fallback;
 }
 
-export function RepairOrderCorrections({ repairOrderId, repairOrderNumber, backHref }: { repairOrderId: string; repairOrderNumber: string; backHref: string }) {
+export function RepairOrderCorrections({ repairOrderId, repairOrderNumber, backHref, kind, onSaved, onBusyChange }: { repairOrderId: string; repairOrderNumber: string; backHref: string; kind?: CorrectionKind; onSaved?: () => void; onBusyChange?: (busy: boolean) => void }) {
   const router = useRouter();
   const endpoint = `/api/repair-orders/${encodeURIComponent(repairOrderId)}/corrections`;
   const [data, setData] = useState<CorrectionData | null>(null);
   const [loadError, setLoadError] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<Kind | null>(null);
+  const [refreshPending, startRefresh] = useTransition();
+  useEffect(() => { onBusyChange?.(busy !== null || refreshPending); }, [busy, refreshPending, onBusyChange]);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [stage, setStage] = useState("");
   const [epoch, setEpoch] = useState(0);
@@ -54,7 +57,7 @@ export function RepairOrderCorrections({ repairOrderId, repairOrderNumber, backH
 
   async function save(event: FormEvent<HTMLFormElement>, kind: Kind) {
     event.preventDefault();
-    if (!data || busy) return;
+    if (!data || busy || refreshPending) return;
     const form = new FormData(event.currentTarget);
     const reason = String(form.get("reason") ?? "").trim();
     if (!reason) { setFeedback({ kind, error: true, message: "Enter a reason for this correction." }); return; }
@@ -64,31 +67,32 @@ export function RepairOrderCorrections({ repairOrderId, repairOrderNumber, backH
     const payload = { kind, expectedVersion: kind === "vehicle" ? data.vehicle.version : data.version, reason, ...fields };
     const fingerprint = JSON.stringify(payload);
     if (retry.current?.fingerprint !== fingerprint) retry.current = { fingerprint, key: crypto.randomUUID() };
-    setBusy(kind); setFeedback(null);
+    setBusy(kind); onBusyChange?.(true); setFeedback(null);
     try {
       const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...payload, idempotencyKey: retry.current.key }) });
       const result = await response.json();
       if (!response.ok) { if (response.status === 409) setStale(true); throw new Error(responseMessage(result, "Correction could not be saved.")); }
       retry.current = null;
+      onSaved?.();
       setFeedback({ kind, error: false, message: kind === "stage" ? "Correction saved. The reported stage has been updated." : "Correction saved." });
-      setStage(""); setLoading(true); setLoadError(""); setEpoch(n => n + 1); router.refresh();
+      setStage(""); setLoading(true); setLoadError(""); setEpoch(n => n + 1); startRefresh(() => router.refresh());
     } catch (error) {
       setFeedback({ kind, error: true, message: error instanceof Error ? error.message : "Correction could not be saved." });
     } finally { setBusy(null); }
   }
   const reason = (id: string) => <label>Correction reason <input name="reason" id={id} required maxLength={500} placeholder="Explain what was recorded incorrectly" /></label>;
   const message = (kind: Kind) => feedback?.kind === kind ? <p role={feedback.error ? "alert" : "status"} className={feedback.error ? "notice notice-warning" : "notice notice-info"}>{feedback.message}</p> : null;
-  const disabled = busy !== null || loading || Boolean(loadError) || stale;
+  const disabled = busy !== null || refreshPending || loading || Boolean(loadError) || stale;
   const chosenStage = data?.stageChoices.find(option => option.value === stage);
   const stageChanged = stage === "auto" ? Boolean(data?.reportedStage) : Boolean(chosenStage?.allowed && stage !== data?.reportedStage);
 
   return <section className={styles.corrections} aria-label="Repair order corrections">
-    <header><h1>Correct repair order details</h1><p>{repairOrderNumber} · Edit the existing record.</p></header>
+    {!kind && <header><h1>Correct repair order details</h1><p>{repairOrderNumber} · Edit the existing record.</p></header>}
     {loading && <p role="status">Loading current record…</p>}
     {loadError && <p role="alert">{loadError} <button type="button" onClick={() => { setLoadError(""); setLoading(true); setEpoch(n => n + 1); }}>Retry</button></p>}
     {stale && <p role="alert">The saved record changed. Reload the latest values before editing again. <button type="button" onClick={() => { retry.current = null; setLoading(true); setLoadError(""); setEpoch(n => n + 1); }}>Reload record</button></p>}
     {data && <>
-      <section className="panel-card">
+      {(!kind || kind === "stage") && <section className="panel-card">
         <h2>Recorded stage / next action</h2>
         <p><strong>Current: {data.reportedStage ? reportedStageLabels[data.reportedStage] : repairOrderStageLabel(data.stage, data.nextAction)}</strong>{data.reportedStage ? " (staff reported)" : ""} · System: {reportedStageLabels[data.evidenceStep]}</p>
         <form key={`stage:${data.version}`} onSubmit={event => void save(event, "stage")}>
@@ -105,8 +109,8 @@ export function RepairOrderCorrections({ repairOrderId, repairOrderNumber, backH
           {data.canEditStage && <p className={styles.stageNote}>{stage && stage !== "auto" && stage !== data.evidenceStep ? `You can report this stage. System still records: ${data.nextAction}. ` : ""}Reporting a stage does not approve work, receive parts, pass QC or release vehicles.</p>}
           {message("stage")}
         </form>
-      </section>
-      <section className="panel-card">
+      </section>}
+      {(!kind || kind === "vehicle") && <section className="panel-card">
         <h2>Vehicle identity</h2>
         <p>Edits update this shared vehicle. Check estimate and parts fitment after changing year, model or VIN.</p>
         <form key={`vehicle:${data.vehicle.version}`} onSubmit={event => void save(event, "vehicle")}>
@@ -123,8 +127,8 @@ export function RepairOrderCorrections({ repairOrderId, repairOrderNumber, backH
           {!data.canEditVehicle && <p>Vehicle corrections are not available for your role or this record.</p>}
           {message("vehicle")}
         </form>
-      </section>
-      <section className="panel-card">
+      </section>}
+      {(!kind || kind === "owner") && <section className="panel-card">
         <h2>Responsible staff</h2>
         <p>RO owner only; technician assignments remain unchanged.</p>
         <form key={`owner:${data.version}`} onSubmit={event => void save(event, "owner")}>
@@ -139,8 +143,8 @@ export function RepairOrderCorrections({ repairOrderId, repairOrderNumber, backH
           {!data.canEditOwner && <p>Owner corrections are not available for your role or this record.</p>}
           {message("owner")}
         </form>
-      </section>
+      </section>}
     </>}
-    <div className={styles.actions}><Link className="button button-secondary" href={backHref}>Return to repair order</Link><Link className="button button-secondary" href="/vehicles/repair-workbench?view=all">All repair orders</Link></div>
+    {!kind && <div className={styles.actions}><Link className="button button-secondary" href={backHref}>Return to repair order</Link><Link className="button button-secondary" href="/vehicles/repair-workbench?view=all">All repair orders</Link></div>}
   </section>;
 }

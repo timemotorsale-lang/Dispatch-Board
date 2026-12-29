@@ -13,6 +13,8 @@ import { RepairTaskNavigationContext, type RepairTaskNavigation } from "./repair
 import { RepairResearchPanel } from "@/features/inventory/repair-research-panel";
 import { customerInventoryLifecycleNotice, customerRepairShopNotice, inventoryLifecycleHref, shopReconLifecycleHref } from "@/lib/vehicle-lifecycle-links";
 import styles from "./repair-workflow.module.css";
+import { RepairOrderCorrectionDialog, CorrectionValue } from "@/features/inventory/repair-order-correction-dialog";
+import type { CorrectionKind } from "@/features/inventory/repair-order-corrections";
 import { repairVinSuffix, reportedStageLabels, type ReportedStage } from "@/lib/repair-vehicle-identity";
 
 const recordTools = [
@@ -25,6 +27,9 @@ const recordTools = [
 ] as const;
 
 const queueHref = "/vehicles/repair-workbench?view=all";
+// Hold an ordinary mouse click long enough to distinguish a second click.
+// Keyboard, touch and modified clicks retain the usual immediate behavior.
+const stageDoubleClickWindowMs = 600;
 
 type Props = {
   repairOrderId: string;
@@ -91,11 +96,24 @@ export function RepairWorkflowFrame({
   const menu = useRef<HTMLDetailsElement>(null);
   const trigger = useRef<HTMLElement>(null);
   const [pathOpen, setPathOpen] = useState(false);
+  const [correctionKind, setCorrectionKind] = useState<CorrectionKind | null>(null);
+  const pendingStageClick = useRef<{ element: HTMLElement; timer: ReturnType<typeof setTimeout> } | null>(null);
+  const stagePointerType = useRef("mouse");
+  const cancelStageClick = useCallback(() => {
+    if (pendingStageClick.current) clearTimeout(pendingStageClick.current.timer);
+    pendingStageClick.current = null;
+  }, []);
   const [liveRepairTask, setLiveRepairTask] = useState<RepairTaskNavigation | null>(null);
   const [pathPending, startPathTransition] = useTransition();
   const pathPanel = useRef<HTMLElement>(null);
   const pathInvoker = useRef<HTMLButtonElement>(null);
   const mayLeave = () => !hasUnsavedChanges() || window.confirm("Leave this task without saving your entered changes?");
+  const mayCorrect = Boolean(canCorrectRecord && !closed);
+  const openCorrection = (kind: CorrectionKind) => {
+    if (mayCorrect && mayLeave()) setCorrectionKind(kind);
+  };
+  const editValue = (kind: CorrectionKind, value: string) => mayCorrect
+    ? <CorrectionValue kind={kind} value={value} onEdit={openCorrection} /> : value;
   const context = { returnTo, returnLabel, reconPath: chosenPath };
   const workflow = rapid ? "rapid" as const : shopView ? "shop" as const : undefined;
   const taskContext = liveRepairTask ?? { repairJobId, repairAction };
@@ -113,13 +131,17 @@ export function RepairWorkflowFrame({
   const toolHref = (tool: string) => repairReviewHref(repairOrderId, undefined, { ...context, tool });
   const actionHref = nextAction?.href ?? (auxiliary || selected !== current ? `${currentHref}#repair-workflow-action` : "#repair-workflow-action");
   const actionLabel = nextAction?.label ?? repairWorkflowLabels[current];
+  const stageActionProps = mayCorrect ? {
+    "data-stage-correction-action": "true",
+    title: "Click to open the workflow; double-click to edit the stage",
+  } : {};
   const actionControl = actionHref === "#recon-path-options"
-    ? <button className={styles.primaryAction} type="button" aria-controls="recon-path-options" aria-expanded={pathOpen} onClick={event => {
+    ? <button {...stageActionProps} className={styles.primaryAction} type="button" aria-controls="recon-path-options" aria-expanded={pathOpen} onClick={event => {
         pathInvoker.current = event.currentTarget;
         if (pathOpen) pathPanel.current?.focus();
         else setPathOpen(true);
       }}>{actionLabel}</button>
-    : <Link className={styles.primaryAction} href={actionHref}>{actionLabel}</Link>;
+    : <Link {...stageActionProps} className={styles.primaryAction} href={actionHref}>{actionLabel}</Link>;
   const activeToolLabel = activeTool === "roOverview" ? "RO Overview" : activeTool === "partsOverview" ? "Parts Overview" : activeTool === "attachments" ? "Documents & photos" : activeTool === "partsOperations" ? "Parts Operations" : activeTool === "partsInvoice" ? "Parts receipt / invoice" : recordTools.find(([tool]) => tool === activeTool)?.[1];
   const stageToolHref = (tool: string) => repairReviewHref(repairOrderId, stageOpen ? selected : undefined, { ...context, tool, workflow, ...taskContext });
   const attachmentUploadHref = `${stageToolHref("attachments")}#repair-order-attachments`;
@@ -205,18 +227,58 @@ export function RepairWorkflowFrame({
     };
   }, [chosenPath, hasUnsavedChanges, repairOrderId, returnLabel, returnTo, router, selected, workflow]);
 
+  useEffect(() => {
+    // A pending click must not follow a different control or survive a route change.
+    const cancelOutside = (event: PointerEvent) => {
+      const pending = pendingStageClick.current;
+      if (pending && (!pending.element.contains(event.target as Node) || event.pointerType !== "mouse" || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) cancelStageClick();
+    };
+    document.addEventListener("pointerdown", cancelOutside, true);
+    document.addEventListener("keydown", cancelStageClick, true);
+    window.addEventListener("blur", cancelStageClick);
+    window.addEventListener("popstate", cancelStageClick);
+    return () => {
+      cancelStageClick();
+      document.removeEventListener("pointerdown", cancelOutside, true);
+      document.removeEventListener("keydown", cancelStageClick, true);
+      window.removeEventListener("blur", cancelStageClick);
+      window.removeEventListener("popstate", cancelStageClick);
+    };
+  }, [actionHref, actionLabel, repairOrderId, mayCorrect, cancelStageClick]);
+
   const photosHref = `/vehicles/360/${encodeURIComponent(vehicleId)}?${new URLSearchParams({ section: "photos", returnTo: currentHref })}`;
   const billingHref = `/vehicles/service-billing?${new URLSearchParams({ repairOrderId, returnTo: currentHref })}`;
 
   return <RepairTaskNavigationContext.Provider value={setLiveRepairTask}><section ref={workspace} className={styles.workspace} aria-label="Repair workbench" onChangeCapture={event => {
     if (workspace.current?.contains(event.target as Node) && !(event.target as HTMLElement).closest("[data-repair-draft-owner]")) dirty.current = true;
-  }} onClickCapture={event => {
-    const link = (event.target as HTMLElement).closest("a");
+  }} onPointerDownCapture={event => { stagePointerType.current = event.pointerType; }} onClickCapture={event => {
+    const target = event.target as HTMLElement;
+    const stageAction = target.closest<HTMLElement>("[data-stage-correction-action]");
+    if (mayCorrect && stageAction && stagePointerType.current === "mouse" && event.detail > 0 && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      const doubleClick = pendingStageClick.current?.element === stageAction;
+      cancelStageClick();
+      if (doubleClick) {
+        stageAction.focus({ preventScroll: true });
+        openCorrection("stage");
+      } else {
+        const url = window.location.href;
+        pendingStageClick.current = { element: stageAction, timer: setTimeout(() => {
+          pendingStageClick.current = null;
+          // Replay the normal click so the existing Next.js link/button and unsaved-change guard run unchanged.
+          if (stageAction.isConnected && window.location.href === url) stageAction.click();
+        }, stageDoubleClickWindowMs) };
+      }
+      return;
+    }
+    const link = target.closest("a");
     if (link && !link.getAttribute("href")?.startsWith("#") && !mayLeave()) {
       event.preventDefault();
       event.stopPropagation();
     }
   }}>
+    {correctionKind && mayCorrect && <RepairOrderCorrectionDialog key={`${repairOrderId}:${correctionKind}`} repairOrderId={repairOrderId} repairOrderNumber={number} kind={correctionKind} onClose={() => setCorrectionKind(null)} />}
     <header className={hasPathPanel || pathLabel ? `${styles.header} ${styles.headerWithPath}` : styles.header}>
       <div>
         <Link href={shopView ? workbenchHref : returnTo ?? queueHref}>← {shopView ? "Return to Repair Workbench" : returnTo ? returnLabel ?? "Back to source" : "All Repair Orders"}</Link>
@@ -224,9 +286,8 @@ export function RepairWorkflowFrame({
           <h1>{rapid ? "Rapid Shop Repair" : shopView ? "Repair stages" : "Repair Workbench"}</h1>
           {canViewAttachments && canUploadAttachments && <Link className={styles.cameraShortcut} href={attachmentUploadHref} aria-label="Attach documents or take photos" title="Attach documents or take photos"><Camera size={20} aria-hidden="true" /> Attach document / photo</Link>}
         </div>
-        <strong>{vehicle} · {repairVinSuffix(vin)} · {number}</strong>
+        <strong>{editValue("vehicle", vehicle)} · {repairVinSuffix(vin)} · {number}</strong>
         <p>{inventoryRecon ? "Inventory recon" : "Customer repair"} · {stock} · VIN {vin || "not recorded"} · Color {color || "not recorded"}{!inventoryRecon && <> · Customer {customerName || "not recorded"}</>}</p>
-        {canCorrectRecord && !closed && <Link className="button button-secondary" href={stageToolHref("corrections")}>Edit vehicle / owner / stage</Link>}
         {canEditEstimate && !closed && <Link className="button button-secondary" href={`/prototype/repair-explorer?${new URLSearchParams({ repairOrderId, editEstimate: "1", returnTo: workOrderReturn })}`}>Edit estimate</Link>}
       </div>
       {workRouting ? <div className={styles.routingAnchor}>{pathButton}{pathOptions}</div>
@@ -241,7 +302,7 @@ export function RepairWorkflowFrame({
       }}>
         <summary ref={trigger}>Tools <span aria-hidden="true">⋮</span></summary>
         <nav aria-label="Repair order tools">
-          {canCorrectRecord && !closed && <Link href={stageToolHref("corrections")}>Correct RO details</Link>}
+          {canCorrectRecord && !closed && <Link href={stageToolHref("corrections")}>Edit RO details</Link>}
           {canViewOverview && <Link aria-current={activeTool === "roOverview" ? "page" : undefined} href={stageToolHref("roOverview") + "#repair-workflow-action"}>RO Overview</Link>}
           {canViewPartsOverview && <Link aria-current={activeTool === "partsOverview" ? "page" : undefined} href={stageToolHref("partsOverview") + "#repair-workflow-action"}>Parts Overview</Link>}
           {canViewPartsInvoice && <Link aria-current={activeTool === "partsInvoice" ? "page" : undefined} href={stageToolHref("partsInvoice")}>Parts receipt / invoice</Link>}
@@ -282,7 +343,7 @@ export function RepairWorkflowFrame({
       {rapid ? <Link href={shopHref}>Full repair stages</Link> : !closed && <Link href={rapidHref}>Rapid Shop Repair</Link>}
     </nav>
     {reportedStage && !closed && <div className={styles.nextAction}>
-      <div><small>Staff-reported stage</small> <strong>{reportedStageLabels[reportedStage]}</strong><p>Required workflow actions remain below.</p></div>
+      <div><small>Staff-reported stage</small> <strong>{editValue("stage", reportedStageLabels[reportedStage])}</strong><p>Required workflow actions remain below.</p></div>
       <Link className="button button-secondary" href={reportedStage === "parts" ? stageToolHref("partsOperations") : repairReviewHref(repairOrderId, reportedStage, { returnTo, returnLabel, workflow })}>Open reported stage</Link>
     </div>}
     <div className={shopView ? styles.workflowBar : styles.overview}>
@@ -294,10 +355,10 @@ export function RepairWorkflowFrame({
       <section className={styles.nextAction} aria-label="Next action">
         <div aria-live="polite">
           <small>{closed ? "Repair order closed" : `Next action · ${actionContext}`}</small>
-          <h2>{actionLabel}</h2>
+          <h2>{editValue("stage", actionLabel)}</h2>
           {nextAction?.detail && <p>{nextAction.detail}</p>}
         </div>
-        <div className={styles.nextActionControls}>{!inlineNextAction && actionControl}{canCorrectRecord && !closed && <Link className="button button-secondary" href={stageToolHref("corrections")}>Correct stage</Link>}</div>
+        <div className={styles.nextActionControls}>{!inlineNextAction && actionControl}</div>
       </section>}
     </div>
 
@@ -322,7 +383,7 @@ export function RepairWorkflowFrame({
     </> : <>
     <dl className={styles.facts}>
       <div><dt>Custody / location</dt><dd>{custody || location}</dd></div>
-      <div><dt>Owner</dt><dd>{owner}</dd></div>
+      <div><dt>Owner</dt><dd>{editValue("owner", owner)}</dd></div>
       <div><dt>Target</dt><dd>{target ?? "Not recorded"}</dd></div>
       {vendorAmount && <div><dt>Vendor amount</dt><dd>{vendorAmount}</dd></div>}
     </dl>
