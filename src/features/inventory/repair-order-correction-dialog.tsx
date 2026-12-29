@@ -8,6 +8,7 @@ const labels: Record<CorrectionKind, string> = {
   vehicle: "Vehicle identity",
   owner: "Responsible staff",
   stage: "Recorded stage / next action",
+  target: "Internal RO target",
 };
 
 export function CorrectionValue({ kind, value, onEdit }: { kind: CorrectionKind; value: string; onEdit: (kind: CorrectionKind) => void }) {

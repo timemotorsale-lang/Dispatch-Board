@@ -9,7 +9,7 @@ afterAll(async () => { await disconnect?.(); });
 it.runIf(enabled)("replays committed procurement commands and serializes strict receipts", async () => {
   const url = new URL(process.env.DATABASE_URL ?? "invalid:");
   if (!["postgres:", "postgresql:"].includes(url.protocol)
-    || url.hostname !== "127.0.0.1" || url.port !== "55439"
+    || url.hostname !== "127.0.0.1" || !(url.port === "55439" || (url.port === "55617" && url.pathname === "/tms_recon_test"))
     || !/^dispatch_board_e2e_compact_parts_[a-z0-9_]+$/.test(url.searchParams.get("schema") ?? "")) {
     throw new Error("Use a disposable compact-parts test schema on local port 55439.");
   }
@@ -60,21 +60,32 @@ it.runIf(enabled)("replays committed procurement commands and serializes strict 
   const offer = await lostResponse("CREATE_VENDOR_OFFER", "offer", { vendorId: vendor.id, partId: part.id, vendorPartNumber: tag, unitCostCents: 100, availableQuantity: 3, effectiveFrom: now.toISOString(), returnTerms: "Verify vendor terms", warrantyTerms: "Verify warranty" });
   const requisition = await lostResponse("CREATE_REQUISITION", "requisition", { demandId: demand.id, quantity: 3, requiredAt: now.toISOString() });
   await lostResponse("SELECT_REQUISITION_OFFER", "select", { subjectId: requisition.id, offerId: offer.id });
-  const po = await lostResponse("CREATE_PURCHASE_ORDER", "po", { requisitionId: requisition.id, vendorId: vendor.id, locationId, purchaseOrderNumber: tag, lines: [{ partId: part.id, quantity: 3, unitCostCents: 100 }] });
+  let po = await lostResponse("CREATE_PURCHASE_ORDER", "po", { requisitionId: requisition.id, vendorId: vendor.id, locationId, purchaseOrderNumber: tag, lines: [{ partId: part.id, quantity: 3, unitCostCents: 100 }] });
+  const correction = { subjectId: po.id, partId: part.id, expectedDescription: part.description, expectedPartNumber: part.partNumber, description: "Synthetic corrected harness", partNumber: `${tag}-fixed` };
+  await lostResponse("CORRECT_PURCHASE_PART", "typo", correction);
+  const correctedPart = await prisma.part.findUniqueOrThrow({ where: { id: part.id } });
+  expect(correctedPart).toMatchObject({ description: correction.description, partNumber: correction.partNumber.toUpperCase() });
+  const cancellation = { subjectId: po.id, toStatus: "CANCELLED", occurredAt: now.toISOString(), supplierCancellationConfirmed: true };
+  await lostResponse("TRANSITION_PURCHASE_ORDER", "cancel", cancellation);
+  expect(await prisma.partPurchaseOrder.findUniqueOrThrow({ where: { id: po.id } })).toMatchObject({ status: "CANCELLED", orderedTotalCents: 300 });
+  expect(await prisma.partRequisition.findUniqueOrThrow({ where: { id: requisition.id } })).toMatchObject({ status: "SOURCING", selectedOfferId: null });
+  await lostResponse("SELECT_REQUISITION_OFFER", "reselect", { subjectId: requisition.id, offerId: offer.id });
+  po = await lostResponse("CREATE_PURCHASE_ORDER", "new-po", { requisitionId: requisition.id, vendorId: vendor.id, locationId, purchaseOrderNumber: `${tag}-new`, lines: [{ partId: part.id, quantity: 3, unitCostCents: 100 }] });
   if (po.status === "DRAFT") {
     await run("TRANSITION_PURCHASE_ORDER", "approve", { subjectId: po.id, toStatus: "APPROVED", occurredAt: now.toISOString() });
   }
   expect(await prisma.partVendor.count({ where: { organizationId, id: vendor.id } })).toBe(1);
   expect(await prisma.partVendorOffer.count({ where: { organizationId, partId: part.id } })).toBe(1);
   expect(await prisma.partRequisition.count({ where: { organizationId, demandId: demand.id } })).toBe(1);
-  expect(await prisma.partPurchaseOrder.count({ where: { organizationId, requisitionId: requisition.id } })).toBe(1);
+  expect(await prisma.partPurchaseOrder.count({ where: { organizationId, requisitionId: requisition.id } })).toBe(2);
 
   const receipt = (step: string, quantity: number) => run("RECEIVE_PURCHASE_ORDER", step, { subjectId: po.id, strictRemaining: true, packingSource: `${tag}:${step}`, stockLocationId: bin.id, receivedAt: now.toISOString(), lines: [{ partId: part.id, quantity, unitCostCents: 100 }] });
   const attempts = await Promise.allSettled([receipt("concurrent-a", 2), receipt("concurrent-b", 2)]);
-  expect(attempts.filter(attempt => attempt.status === "fulfilled")).toHaveLength(1);
+  expect(attempts.filter(attempt => attempt.status === "fulfilled"), attempts.map(attempt => attempt.status === "rejected" ? String(attempt.reason) : "fulfilled").join("; ")).toHaveLength(1);
   expect(await prisma.partReceipt.count({ where: { purchaseOrderId: po.id } })).toBe(1);
   await expect(receipt("over-remainder", 2)).rejects.toThrow(/remaining quantity/i);
   await expect(receipt("last-unit", 1)).resolves.toMatchObject({ result: { status: "RECEIVED" } });
   expect(await prisma.partReceipt.count({ where: { purchaseOrderId: po.id } })).toBe(2);
+  await expect(run("CORRECT_PURCHASE_PART", "received-edit", { ...correction, subjectId: po.id })).rejects.toThrow(/unreceived/);
   expect(await prisma.partStockBalance.findUniqueOrThrow({ where: { partId_stockLocationId: { partId: part.id, stockLocationId: bin.id } } })).toMatchObject({ onHandQuantity: 3 });
 }, 60_000);

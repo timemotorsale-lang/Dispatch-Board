@@ -135,6 +135,8 @@ export function PartsQuoteWorkbook({ repairOrderId, context, vin, quotes, canWri
               <div><strong>{quote.supplier}</strong>{quote.supplierPhone && <p>{quote.supplierPhone}</p>}{quote.supplierContact && <p>{quote.supplierContact}</p>}{quote.supplierLink && <p><a href={quote.supplierLink} target="_blank" rel="noreferrer">Supplier link (opens in new tab)</a></p>}</div>
               <div><strong>{money.format(quote.unitPriceCents / 100)} each</strong><p>{money.format(quote.quantity * quote.unitPriceCents / 100)} total</p></div>
               <div><strong>{quote.state}</strong><p>{dated.format(new Date(quote.createdAt))}</p>
+                {["Awaiting approval", "Purchase recorded"].includes(quote.state) && <Link href={partsHref}>Manage purchase / receipt</Link>}
+                {quote.state === "Cancelled" && <small>Purchase cancelled; add a new quote to buy again.</small>}
                 {canWrite && available && selected !== quote.id && <button className="button button-secondary" type="button" disabled={busy} aria-label={`${resumable ? "Resume checkout" : "Record purchase"} for ${quote.part} from ${quote.supplier}`} onClick={() => { setSelected(quote.id); setFeedback(null); }}>{resumable ? "Resume checkout" : "Record purchase"}</button>}
               </div>
             </div>

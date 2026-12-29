@@ -11,6 +11,7 @@ import { createRepairOrderRepository } from "./repository";
 import { correctionRecordInclude, correctionStageOptions, correctionStaff, exactCorrectionIdentity, isCorrectionClosed } from "./correction-policy";
 import { repairWorkflowSteps, type RepairWorkflowStep } from "@/lib/repair-workflow-review";
 
+import { driveInstant, driveLocalTime } from "@/lib/test-drive-workflow";
 import { readReportedStages, REPORT_STAGE_COMMAND } from "./reported-stage";
 
 const organizationId = INITIAL_ORGANIZATION.id;
@@ -47,7 +48,7 @@ export async function getRepairOrderCorrections(actor: AuthenticatedUser | null,
   return {
     repairOrderId: order.id, repairOrderNumber: order.repairOrderNumber, version: order.version, stage: order.stage,
     ownerUserId: order.ownerUserId, nextAction: order.nextAction, closed, canEditVehicle,
-    canEditOwner: canManage, canEditStage: canManage, vehicle: { id: vehicleId, version, vehicleNumber, year, make, model, color, vin, licensePlate },
+    canEditOwner: canManage, canEditStage: canManage, canEditTarget: canManage, targetLocal: driveLocalTime(order.targetAt, order.location.timezone), timezone: order.location.timezone, vehicle: { id: vehicleId, version, vehicleNumber, year, make, model, color, vin, licensePlate },
     staff: canManage ? await correctionStaff(prisma, organizationId, order.locationId, new Date()) : [],
     stageChoices: stageChoices.map(choice => canManage ? choice : { ...choice, allowed: false, reason: closed ? choice.reason : "Repair-order management access is required." }),
     evidenceStep, reportedStage,
@@ -83,13 +84,15 @@ export async function correctRepairOrder(actor: AuthenticatedUser | null, id: st
     const data = { repairOrderId: order.id, year, make: optional(body.make, "Make", 100), model: optional(body.model, "Model", 100), color: optional(body.color, "Color", 100), vin: optional(body.vin, "VIN", 100), licensePlate: optional(body.licensePlate, "License plate", 20) };
     return createVehicleRegistryRepository().correctIdentityFromRepairOrder(normalizeEnterpriseCommand({ ...base, commandType: "CORRECT_REPAIR_ORDER_VEHICLE", subjectType: "VEHICLE", subjectId: order.vehicle.id, domain: "VEHICLE_REGISTRY", payload: data }), data);
   }
-  if (body.kind === "owner" || body.kind === "stage") {
+  if (body.kind === "owner" || body.kind === "stage" || body.kind === "target") {
     const data = body.kind === "owner"
       ? { kind: "owner" as const, ownerUserId: required(body.ownerUserId, "Responsible staff member", 100) }
+      : body.kind === "target" ? { kind: "target" as const, targetAt: driveInstant(required(body.targetLocal, "RO target", 16), order.location.timezone) }
       : { kind: "stage" as const, stage: body.stage as RepairWorkflowStep | "auto" };
+    if (data.kind === "target" && !data.targetAt) throw new Error("Choose a valid, unambiguous date and time in the store timezone.");
     if (data.kind === "stage" && data.stage !== "auto" && !repairWorkflowSteps.includes(data.stage)) throw new Error("Choose a valid stage correction.");
-    const result = await createRepairOrderRepository().correctSavedControl(normalizeEnterpriseCommand({ ...base, commandType: data.kind === "owner" ? "CORRECT_REPAIR_ORDER_OWNER" : REPORT_STAGE_COMMAND, subjectType: "REPAIR_ORDER", subjectId: order.id, domain: "SHOP_OPERATIONS", payload: data }), data);
+    const result = await createRepairOrderRepository().correctSavedControl(normalizeEnterpriseCommand({ ...base, commandType: data.kind === "owner" ? "CORRECT_REPAIR_ORDER_OWNER" : data.kind === "target" ? "CORRECT_REPAIR_ORDER_TARGET" : REPORT_STAGE_COMMAND, subjectType: "REPAIR_ORDER", subjectId: order.id, domain: "SHOP_OPERATIONS", payload: data }), data);
     return result;
   }
-  throw new Error("Choose a vehicle, owner or stage correction.");
+  throw new Error("Choose a vehicle, owner, stage or target correction.");
 }

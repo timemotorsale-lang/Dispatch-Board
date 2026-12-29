@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assertIndependentPartsApproval, normalizeClose, normalizeCustody, normalizePurchaseRevision, normalizePurchaseTransition, normalizeReceipt, normalizeRecoveryTransition, normalizeTransfer } from "@/server/service-close-parts/domain";
+import { assertIndependentPartsApproval, normalizeClose, normalizeCustody, normalizePurchasePartCorrection, normalizePurchaseRevision, normalizePurchaseTransition, normalizeReceipt, normalizeRecoveryTransition, normalizeTransfer } from "@/server/service-close-parts/domain";
 import { assertPurchaseOrderDuplicateGate, evaluatePurchaseOrderDuplicateGate } from "@/server/service-close-parts/purchase-order-control";
 
 const base = { idempotencyKey: "command-1", reason: "Record governed operational evidence." };
@@ -20,6 +20,20 @@ describe("service close and enterprise parts rules", () => {
   it("enforces purchase-order state transitions", () => {
     expect(normalizePurchaseTransition({ ...base, occurredAt: "2026-07-14T12:00:00Z", toStatus: "APPROVED" }, "DRAFT")).toMatchObject({ toStatus: "APPROVED" });
     expect(() => normalizePurchaseTransition({ ...base, occurredAt: "2026-07-14T12:00:00Z", toStatus: "CLOSED" }, "DRAFT")).toThrow("cannot transition");
+  });
+
+  it("requires explicit supplier confirmation to cancel an issued order, and blocks received orders", () => {
+    const cancel = { ...base, occurredAt: "2026-07-14T12:00:00Z", toStatus: "CANCELLED" };
+    expect(() => normalizePurchaseTransition(cancel, "ISSUED")).toThrow("Confirm the supplier");
+    expect(normalizePurchaseTransition({ ...cancel, supplierCancellationConfirmed: true }, "ACKNOWLEDGED")).toMatchObject({ toStatus: "CANCELLED", supplierCancellationConfirmed: true });
+    expect(() => normalizePurchaseTransition({ ...cancel, supplierCancellationConfirmed: true }, "RECEIVED")).toThrow("cannot transition");
+  });
+
+  it("validates a reasoned typo correction with original identity and normalized part number", () => {
+    const correction = { ...base, partId: "part", expectedDescription: "Bumper 6612L1630", expectedPartNumber: "6612L1630", description: "Bumper 86612L1630", partNumber: "86612l1630" };
+    expect(normalizePurchasePartCorrection(correction)).toMatchObject({ partId: "part", description: "Bumper 86612L1630", partNumber: "86612L1630" });
+    expect(() => normalizePurchasePartCorrection({ ...correction, reason: "" })).toThrow("Business reason");
+    expect(() => normalizePurchasePartCorrection({ ...correction, description: correction.expectedDescription, partNumber: correction.expectedPartNumber })).toThrow("changed");
   });
 
   it("allows open purchase-order corrections and rejects closed records", () => {

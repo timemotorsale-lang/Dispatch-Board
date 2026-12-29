@@ -2,7 +2,7 @@ const PO_TRANSITIONS: Record<string, string[]> = {
   DRAFT: ["APPROVED", "ISSUED", "CANCELLED"],
   APPROVED: ["ISSUED", "CANCELLED"],
   ISSUED: ["ACKNOWLEDGED", "CANCELLED"],
-  ACKNOWLEDGED: [],
+  ACKNOWLEDGED: ["CANCELLED"],
   PARTIALLY_RECEIVED: [],
   RECEIVED: ["CLOSED"],
   CLOSED: [],
@@ -139,10 +139,21 @@ export function normalizePurchaseOrder(value: unknown) {
   return { ...base(raw), duplicateOverrideReason: optional(raw.duplicateOverrideReason, 500), lines: purchaseLines, locationId: required(raw.locationId, "Location ID", 100), purchaseOrderNumber: required(raw.purchaseOrderNumber, "Purchase order number", 100).toUpperCase(), requisitionId: optional(raw.requisitionId, 100), vendorId: required(raw.vendorId, "Vendor ID", 100) };
 }
 
-export function normalizePurchaseTransition(value: unknown, currentStatus: string) {
+export function normalizePurchaseTransition(value: unknown, currentStatus: string, replay = false) {
   const raw = object(value), toStatus = required(raw.toStatus, "Purchase order status", 30).toUpperCase();
-  if (!PO_TRANSITIONS[currentStatus]?.includes(toStatus)) throw new Error(`Purchase order cannot transition from ${currentStatus} to ${toStatus}.`);
-  return { ...base(raw), occurredAt: date(raw.occurredAt, "Transition time"), toStatus };
+  if (!replay && !PO_TRANSITIONS[currentStatus]?.includes(toStatus)) throw new Error(`Purchase order cannot transition from ${currentStatus} to ${toStatus}.`);
+  if (!replay && toStatus === "CANCELLED" && ["ISSUED", "ACKNOWLEDGED"].includes(currentStatus) && raw.supplierCancellationConfirmed !== true) throw new Error("Confirm the supplier cancelled the order or no order was actually placed.");
+  return { ...base(raw), occurredAt: date(raw.occurredAt, "Transition time"), toStatus, ...(toStatus === "CANCELLED" && raw.supplierCancellationConfirmed === true ? { supplierCancellationConfirmed: true } : {}) };
+}
+
+export function normalizePurchasePartCorrection(value: unknown) {
+  const raw = object(value);
+  const expectedDescription = required(raw.expectedDescription, "Original description", 500);
+  const expectedPartNumber = required(raw.expectedPartNumber, "Original part number", 100);
+  const description = required(raw.description, "Corrected description", 500);
+  const partNumber = required(raw.partNumber, "Corrected part number", 100).toUpperCase();
+  if (description === expectedDescription && partNumber === expectedPartNumber) throw new Error("Enter a changed description or part number.");
+  return { ...base(raw), partId: required(raw.partId, "Part ID", 100), expectedDescription, expectedPartNumber, description, partNumber };
 }
 
 export function normalizeReceipt(value: unknown) {

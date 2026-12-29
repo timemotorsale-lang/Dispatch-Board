@@ -10,13 +10,13 @@ type Vehicle = { id: string; version: number; year: number | null; make: string 
 type CorrectionData = {
   repairOrderId: string; repairOrderNumber: string; version: number; stage: string; ownerUserId: string;
   nextAction: string; closed: boolean; vehicle: Vehicle;
-  canEditVehicle: boolean; canEditOwner: boolean; canEditStage: boolean;
+  canEditVehicle: boolean; canEditOwner: boolean; canEditStage: boolean; canEditTarget: boolean; targetLocal: string; timezone: string;
   staff: { id: string; name: string }[];
   stageChoices: { value: string; label: string; allowed: boolean; reason?: string | null }[];
   evidenceStep: ReportedStage;
   reportedStage: ReportedStage | null;
 };
-export type CorrectionKind = "vehicle" | "owner" | "stage";
+export type CorrectionKind = "vehicle" | "owner" | "stage" | "target";
 type Kind = CorrectionKind;
 type Feedback = { kind: Kind; error: boolean; message: string };
 function responseMessage(value: unknown, fallback: string) {
@@ -63,7 +63,7 @@ export function RepairOrderCorrections({ repairOrderId, repairOrderNumber, backH
     if (!reason) { setFeedback({ kind, error: true, message: "Enter a reason for this correction." }); return; }
     const value = (key: string) => String(form.get(key) ?? "").trim();
     const fields = kind === "vehicle" ? { year: value("year") ? Number(value("year")) : null, make: value("make") || null, model: value("model") || null, color: value("color") || null, vin: value("vin") || null, licensePlate: value("licensePlate") || null }
-      : kind === "owner" ? { ownerUserId: value("ownerUserId") } : { stage: value("stage") };
+      : kind === "owner" ? { ownerUserId: value("ownerUserId") } : kind === "target" ? { targetLocal: value("targetLocal") } : { stage: value("stage") };
     const payload = { kind, expectedVersion: kind === "vehicle" ? data.vehicle.version : data.version, reason, ...fields };
     const fingerprint = JSON.stringify(payload);
     if (retry.current?.fingerprint !== fingerprint) retry.current = { fingerprint, key: crypto.randomUUID() };
@@ -142,6 +142,19 @@ export function RepairOrderCorrections({ repairOrderId, repairOrderNumber, backH
           </fieldset>
           {!data.canEditOwner && <p>Owner corrections are not available for your role or this record.</p>}
           {message("owner")}
+        </form>
+      </section>}
+      {(!kind || kind === "target") && <section className="panel-card">
+        <h2>Internal RO target</h2>
+        <p>Store timezone: {data.timezone}. This does not change the customer promise or separate stage deadlines.</p>
+        <form key={`target:${data.version}`} onSubmit={event => void save(event, "target")}>
+          <fieldset disabled={disabled || !data.canEditTarget} className={styles.fields}>
+            <label>RO target <input name="targetLocal" type="datetime-local" required defaultValue={data.targetLocal} /></label>
+            {reason("target-reason")}
+            {data.canEditTarget && <button type="submit" className="button button-primary">{busy === "target" ? "Saving." : "Save target correction"}</button>}
+          </fieldset>
+          {!data.canEditTarget && <p>Target changes require an authorized role and an open repair order.</p>}
+          {message("target")}
         </form>
       </section>}
     </>}

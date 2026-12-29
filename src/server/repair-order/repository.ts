@@ -3,7 +3,7 @@ import type { RepairWorkflowStep } from "@/lib/repair-workflow-review";
 import { readReportedStages, stageBasis } from "./reported-stage";
 import { diagnosisDropoffSource } from "@/server/shop-planning/diagnosis-request";
 import { acceptRepairHandoff, RepairHandoffError, type HandoffClaim } from "./task-handoff-record";
-import { reconcileRepairOrderOwnerTaskInTransaction } from "./task-bridge";
+import { reconcileRepairOrderOwnerTaskInTransaction, rescheduleRepairOrderOwnerTaskInTransaction } from "./task-bridge";
 import { closeOutstandingRepairWork, RepairOrderCloseBlockedError } from "./close-outstanding-work";
 import { readDiagnosticConsent, requiresDiagnosticAuthorization } from "./diagnostic-authorization";
 import { serviceIdentity, recordServiceDocument } from "./service-documents";
@@ -134,7 +134,7 @@ export function createRepairOrderRepository(database: PrismaClient = prisma) { r
     });
   },
   getCloseReceipt(organizationId: string, idempotencyKey: string) { return database.enterpriseCommandLedger.findUnique({ where: { organizationId_domain_commandType_idempotencyKey: { organizationId, domain: "SHOP_OPERATIONS", commandType: "CLOSE_REPAIR_ORDER_NO_FURTHER_WORK", idempotencyKey } } }); },
-  correctSavedControl(command: EnterpriseCommandCommitInput, data: { kind: "owner"; ownerUserId: string } | { kind: "stage"; stage: RepairWorkflowStep | "auto" }) {
+  correctSavedControl(command: EnterpriseCommandCommitInput, data: { kind: "owner"; ownerUserId: string } | { kind: "stage"; stage: RepairWorkflowStep | "auto" } | { kind: "target"; targetAt: string }) {
     return execute(database, command, async (tx, version) => {
       const current = await tx.repairOrder.findFirst({
         where: { id: command.subjectId, organizationId: command.organizationId, locationId: command.locationId!, vehicle: { organizationId: command.organizationId }, serviceVisit: { organizationId: command.organizationId, locationId: command.locationId! } },
@@ -151,6 +151,11 @@ export function createRepairOrderRepository(database: PrismaClient = prisma) { r
         const eligible = await correctionStaff(tx, command.organizationId, current.locationId, new Date(), data.ownerUserId);
         if (!eligible.length) throw new Error("Choose active staff who can participate and view repair orders at this location.");
         update.ownerUserId = data.ownerUserId;
+      } else if (data.kind === "target") {
+        const target = new Date(data.targetAt);
+        if (!Number.isFinite(target.getTime()) || target < current.openedAt) throw new Error("RO target cannot be before the order was opened.");
+        if (Math.floor(target.getTime() / 60000) === Math.floor(current.targetAt.getTime() / 60000)) throw new Error("Choose a different RO target.");
+        update.targetAt = target;
       } else {
         if (reportedStage === priorReportedStage) throw new Error("Choose a different stage or restore automatic tracking.");
         // Only the staff-reported projection changes. All workflow evidence and controls remain authoritative.
@@ -159,9 +164,10 @@ export function createRepairOrderRepository(database: PrismaClient = prisma) { r
       const updated = await tx.repairOrder.updateMany({ where: { id: current.id, organizationId: current.organizationId, locationId: current.locationId, version: current.version, closedAt: null }, data: update });
       if (updated.count !== 1) throw new EnterpriseCommandConflictError("The repair order changed. Reload before saving corrections.", "VERSION_CONFLICT");
       const order = await tx.repairOrder.findUniqueOrThrow({ where: { id: current.id } });
-      if (data.kind === "owner") await tx.repairOrderStateEvent.create({ data: { organizationId: order.organizationId, repairOrderId: order.id, version, fromStage: previous.stage, toStage: order.stage, fromOperatingState: previous.operatingState, toOperatingState: order.operatingState, ownerUserId: order.ownerUserId, locationId: order.locationId, targetAt: order.targetAt, nextAction: order.nextAction, reason: command.reason, actorUserId: command.actorUserId, correlationId: command.correlationId } });
+      if (data.kind !== "stage") await tx.repairOrderStateEvent.create({ data: { organizationId: order.organizationId, repairOrderId: order.id, version, fromStage: previous.stage, toStage: order.stage, fromOperatingState: previous.operatingState, toOperatingState: order.operatingState, ownerUserId: order.ownerUserId, locationId: order.locationId, targetAt: order.targetAt, nextAction: order.nextAction, reason: command.reason, actorUserId: command.actorUserId, correlationId: command.correlationId } });
       if (data.kind === "owner") await reconcileRepairOrderOwnerTaskInTransaction(tx, order.organizationId, order.id, command.actorUserId);
-      return { previous, result: { id: order.id, stage: order.stage, ownerUserId: order.ownerUserId, nextAction: order.nextAction, operatingState: order.operatingState, version, ...(data.kind === "stage" ? { reportedStage, basis: stageBasis(order) } : {}) } };
+      if (data.kind === "target") await rescheduleRepairOrderOwnerTaskInTransaction(tx, order, command.actorUserId);
+      return { previous, result: { id: order.id, stage: order.stage, ownerUserId: order.ownerUserId, nextAction: order.nextAction, operatingState: order.operatingState, targetAt: order.targetAt, version, ...(data.kind === "stage" ? { reportedStage, basis: stageBasis(order) } : {}) } };
     }, true);
   },
   getCloseContext(organizationId: string, id: string) { return database.repairOrder.findFirst({ where: { id, organizationId }, select: { closedAt: true, id: true, locationId: true, stage: true, vehicleId: true, version: true } }); },

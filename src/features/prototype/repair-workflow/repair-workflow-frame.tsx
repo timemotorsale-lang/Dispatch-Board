@@ -135,7 +135,7 @@ export function RepairWorkflowFrame({
     "data-stage-correction-action": "true",
     title: "Click to open the workflow; double-click to edit the stage",
   } : {};
-  const actionControl = actionHref === "#recon-path-options"
+  const requiredActionControl = actionHref === "#recon-path-options"
     ? <button {...stageActionProps} className={styles.primaryAction} type="button" aria-controls="recon-path-options" aria-expanded={pathOpen} onClick={event => {
         pathInvoker.current = event.currentTarget;
         if (pathOpen) pathPanel.current?.focus();
@@ -144,6 +144,12 @@ export function RepairWorkflowFrame({
     : <Link {...stageActionProps} className={styles.primaryAction} href={actionHref}>{actionLabel}</Link>;
   const activeToolLabel = activeTool === "roOverview" ? "RO Overview" : activeTool === "partsOverview" ? "Parts Overview" : activeTool === "attachments" ? "Documents & photos" : activeTool === "partsOperations" ? "Parts Operations" : activeTool === "partsInvoice" ? "Parts receipt / invoice" : recordTools.find(([tool]) => tool === activeTool)?.[1];
   const stageToolHref = (tool: string) => repairReviewHref(repairOrderId, stageOpen ? selected : undefined, { ...context, tool, workflow, ...taskContext });
+  const reportedHref = reportedStage && !closed && (reportedStage !== "parts" || canViewParts)
+    ? reportedStage === "parts" ? stageToolHref("partsOperations") : repairReviewHref(repairOrderId, reportedStage, { ...context, workflow })
+    : undefined;
+  const actionControl = reportedHref && reportedStage
+    ? <Link {...stageActionProps} className={styles.primaryAction} href={reportedHref}>Open {reportedStageLabels[reportedStage]}</Link>
+    : requiredActionControl;
   const attachmentUploadHref = `${stageToolHref("attachments")}#repair-order-attachments`;
   const rapidHref = repairReviewHref(repairOrderId, undefined, { ...context, workflow: "rapid" });
   const shortcuts = [
@@ -244,7 +250,7 @@ export function RepairWorkflowFrame({
       window.removeEventListener("blur", cancelStageClick);
       window.removeEventListener("popstate", cancelStageClick);
     };
-  }, [actionHref, actionLabel, repairOrderId, mayCorrect, cancelStageClick]);
+  }, [actionHref, actionLabel, reportedHref, repairOrderId, mayCorrect, cancelStageClick]);
 
   const photosHref = `/vehicles/360/${encodeURIComponent(vehicleId)}?${new URLSearchParams({ section: "photos", returnTo: currentHref })}`;
   const billingHref = `/vehicles/service-billing?${new URLSearchParams({ repairOrderId, returnTo: currentHref })}`;
@@ -302,7 +308,11 @@ export function RepairWorkflowFrame({
       }}>
         <summary ref={trigger}>Tools <span aria-hidden="true">⋮</span></summary>
         <nav aria-label="Repair order tools">
-          {canCorrectRecord && !closed && <Link href={stageToolHref("corrections")}>Edit RO details</Link>}
+          {mayCorrect && <>
+            <strong>Edit RO details</strong>
+            {([["vehicle", "Edit vehicle information"], ["owner", "Change owner"], ["stage", "Change stage"], ["target", "Change RO target"]] as const).map(([kind, label]) =>
+              <button key={kind} type="button" onClick={() => { if (menu.current) menu.current.open = false; trigger.current?.focus(); openCorrection(kind); }}>{label}</button>)}
+          </>}
           {canViewOverview && <Link aria-current={activeTool === "roOverview" ? "page" : undefined} href={stageToolHref("roOverview") + "#repair-workflow-action"}>RO Overview</Link>}
           {canViewPartsOverview && <Link aria-current={activeTool === "partsOverview" ? "page" : undefined} href={stageToolHref("partsOverview") + "#repair-workflow-action"}>Parts Overview</Link>}
           {canViewPartsInvoice && <Link aria-current={activeTool === "partsInvoice" ? "page" : undefined} href={stageToolHref("partsInvoice")}>Parts receipt / invoice</Link>}
@@ -342,23 +352,26 @@ export function RepairWorkflowFrame({
       {shortcutLinks()}
       {rapid ? <Link href={shopHref}>Full repair stages</Link> : !closed && <Link href={rapidHref}>Rapid Shop Repair</Link>}
     </nav>
-    {reportedStage && !closed && <div className={styles.nextAction}>
+    {reportedStage && !closed && shopView && <div className={styles.nextAction}>
       <div><small>Staff-reported stage</small> <strong>{editValue("stage", reportedStageLabels[reportedStage])}</strong><p>Required workflow actions remain below.</p></div>
-      <Link className="button button-secondary" href={reportedStage === "parts" ? stageToolHref("partsOperations") : repairReviewHref(repairOrderId, reportedStage, { returnTo, returnLabel, workflow })}>Open reported stage</Link>
+      {reportedHref && actionControl}
     </div>}
     <div className={shopView ? styles.workflowBar : styles.overview}>
       <VehicleWorkflowSwitch inventoryHref={inventoryHref} shopHref={lifecycleHref}
         inventoryUnavailableReason={inventoryUnavailableReason}
-        overviewStages={shopView && !inventoryUnavailableReason ? undefined : { inventory: inventoryStage, shop: closed ? "Closed" : repairWorkflowLabels[current] }} />
+        overviewStages={shopView && !inventoryUnavailableReason ? undefined : { inventory: inventoryStage, shop: closed ? "Closed" : reportedStage ? reportedStageLabels[reportedStage] : repairWorkflowLabels[current] }} />
       {shopView && (!stageOpen || selected !== current) && <Link href={currentStageHref}>Open current stage · {repairWorkflowLabels[current]}</Link>}
       {!shopView &&
       <section className={styles.nextAction} aria-label="Next action">
         <div aria-live="polite">
-          <small>{closed ? "Repair order closed" : `Next action · ${actionContext}`}</small>
-          <h2>{editValue("stage", actionLabel)}</h2>
-          {nextAction?.detail && <p>{nextAction.detail}</p>}
+          <small>{closed ? "Repair order closed" : reportedStage ? "Staff-reported stage" : `Next action · ${actionContext}`}</small>
+          <h2>{editValue("stage", reportedStage && !closed ? reportedStageLabels[reportedStage] : actionLabel)}</h2>
+          {reportedStage && !closed ? <p>Required workflow: {actionLabel}{!reportedHref && " · Reported stage is not accessible with your permissions."}</p> : nextAction?.detail && <p>{nextAction.detail}</p>}
         </div>
-        <div className={styles.nextActionControls}>{!inlineNextAction && actionControl}</div>
+        <div className={styles.nextActionControls}>
+          {reportedHref && <>{actionHref === "#recon-path-options" ? <button type="button" className="button button-secondary" onClick={event => { pathInvoker.current = event.currentTarget; setPathOpen(true); }}>Required: {actionLabel}</button> : <Link className="button button-secondary" href={actionHref}>Required: {actionLabel}</Link>}</>}
+          {(!inlineNextAction || reportedHref) && actionControl}
+        </div>
       </section>}
     </div>
 
@@ -384,7 +397,7 @@ export function RepairWorkflowFrame({
     <dl className={styles.facts}>
       <div><dt>Custody / location</dt><dd>{custody || location}</dd></div>
       <div><dt>Owner</dt><dd>{editValue("owner", owner)}</dd></div>
-      <div><dt>Target</dt><dd>{target ?? "Not recorded"}</dd></div>
+      <div><dt>Target</dt><dd>{editValue("target", target ?? "Not recorded")}</dd></div>
       {vendorAmount && <div><dt>Vendor amount</dt><dd>{vendorAmount}</dd></div>}
     </dl>
     <nav className={styles.recordTools} aria-label="Repair record tools">
@@ -406,7 +419,7 @@ export function RepairWorkflowFrame({
       {returnTo && <Link href={returnTo}>{returnLabel ?? "Source workspace"}</Link>}
       {canCompose && <Link href={toolHref("advisor")}>Advisor tools</Link>}
       <Link href={queueHref}>All Repair Orders</Link>
-      {!shopView && !suppressFooterAction && actionControl}
+      {!shopView && (!suppressFooterAction || reportedHref) && actionControl}
     </footer>
   </section></RepairTaskNavigationContext.Provider>;
 }

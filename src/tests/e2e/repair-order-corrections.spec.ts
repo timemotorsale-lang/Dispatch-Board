@@ -2,6 +2,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { INITIAL_MINNEAPOLIS_LOCATION as location } from "@/server/appointments/location-foundation";
 import { prisma } from "@/server/db/client";
+import { driveLocalTime } from "@/lib/test-drive-workflow";
 import { isValidVin } from "@/lib/vin";
 import { prepareIsolatedRepairWorkday } from "./helpers/synthetic-workday";
 
@@ -103,6 +104,18 @@ test("repair workbench permits independent stage reporting and identity correcti
   await ownerEdit.dblclick();
   await expect(dialog.getByLabel("Responsible staff member")).toHaveValue(advisor.id, { timeout: 30_000 });
   await dialog.getByRole("button", { name: "Close" }).click();
+  await page.locator("summary").filter({ hasText: /^Tools/ }).click();
+  await page.getByRole("button", { name: "Change RO target" }).click();
+  const target = new Date(Math.floor((Date.now() + 3 * 86400000) / 60000) * 60000);
+  await dialog.getByLabel("RO target", { exact: true }).fill(driveLocalTime(target, location.timezone));
+  await dialog.getByLabel("Correction reason").fill("Correct internal scheduling target");
+  await dialog.getByRole("button", { name: "Save target correction" }).click();
+  await expect(dialog.getByText("Correction saved.", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await closeSavedDialog();
+  expect((await prisma.repairOrder.findUniqueOrThrow({ where: { id: order.id } })).targetAt).toEqual(target);
+  expect((await prisma.serviceVisit.findUniqueOrThrow({ where: { id: visit.id } })).promisedAt).toEqual(visit.promisedAt);
+  expect((await prisma.repairOrderTaskLink.findFirstOrThrow({ where: { repairOrderId: order.id, assignmentKey: "RO_OWNER" }, include: { task: true } })).task.dueAt).toEqual(target);
+  await expect(page.getByRole("button", { name: /Edit internal RO target:/i })).toBeVisible();
   const nextAction = page.getByRole("region", { name: "Next action" });
   const workflowLink = nextAction.getByRole("link").first();
   const workflowHref = await workflowLink.getAttribute("href");
@@ -122,11 +135,16 @@ test("repair workbench permits independent stage reporting and identity correcti
   await dialog.getByRole("button", { name: "Save stage correction" }).click();
   await expect(dialog.getByText("Correction saved. The reported stage has been updated.")).toBeVisible({ timeout: 30_000 });
   await closeSavedDialog();
-  await expect(workflowLink).toHaveAttribute("href", workflowHref!);
+  const reportedLink = nextAction.getByRole("link", { name: "Open Parts operations", exact: true });
+  await expect(reportedLink).toHaveAttribute("href", /tool=partsOperations/);
+  await expect(nextAction.getByRole("link", { name: /^Required:/ })).toHaveAttribute("href", workflowHref!);
   // Wait for the saved stage to be reflected in the refreshed workbench before testing its normal action.
   await expect(page.getByRole("button", { name: /Edit recorded stage.*Parts operations/i })).toBeVisible();
-  await workflowLink.click();
-  await expect(page).toHaveURL(new URL(workflowHref!, beforeStageClick).href);
+  await reportedLink.dblclick({ delay: 80 });
+  await expect(dialog.getByLabel("Correct stage")).toHaveValue("parts");
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await reportedLink.click();
+  await expect(page).toHaveURL(/tool=partsOperations/);
   await expect(dialog).toHaveCount(0);
   await page.reload();
   await page.getByRole("button", { name: /Edit recorded stage.*Parts operations/i }).dblclick();
@@ -144,7 +162,7 @@ test("repair workbench permits independent stage reporting and identity correcti
   await expect(page.getByText("Parts operations", { exact: true })).toBeVisible();
   await page.getByRole("link", { name: new RegExp(`Open ${tag} for`) }).click();
   await expect(page.getByText("Staff-reported stage", { exact: true })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Open reported stage" })).toHaveAttribute("href", /tool=partsOperations/);
+  await expect(page.getByRole("region", { name: "Next action" }).getByRole("link", { name: "Open Parts operations", exact: true })).toHaveAttribute("href", /tool=partsOperations/);
   await expect(page.getByRole("region", { name: "Next action" })).toBeVisible();
   await page.goto(list);
   await page.getByRole("link", { name: `Edit details for ${tag}` }).click();
@@ -196,6 +214,9 @@ test("repair workbench permits independent stage reporting and identity correcti
   expect(permission.ok()).toBe(true);
   const permissionData = await permission.json();
   expect(permissionData.canEditStage).toBe(false);
+  expect(permissionData.canEditTarget).toBe(false);
+  const deniedTarget = await page.request.post(endpoint, { data: { kind: "target", targetLocal: "2030-01-02T12:00", expectedVersion: permissionData.version, reason: "Synthetic forbidden target change", idempotencyKey: randomUUID() } });
+  expect(deniedTarget.status()).toBe(403);
   const deniedStage = await page.request.post(endpoint, { data: { kind: "stage", stage: "repair", expectedVersion: permissionData.version, reason: "Synthetic forbidden stage report", idempotencyKey: randomUUID() } });
   expect(deniedStage.status()).toBe(403);
   expect((await prisma.repairOrder.findUniqueOrThrow({ where: { id: order.id } })).version).toBe(permissionData.version);

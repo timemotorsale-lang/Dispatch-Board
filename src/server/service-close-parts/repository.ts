@@ -9,7 +9,7 @@ import { prisma } from "@/server/db/client";
 import { executeAggregateMutation, toJson, type AggregateTx } from "@/server/enterprise-command/aggregate-mutation";
 import type { EnterpriseCommandCommitInput } from "@/server/enterprise-command/repository";
 import { assertPartStockLocationWritable } from "@/server/parts-ledger/count-freeze";
-import { assertIndependentPartsApproval, normalizePurchaseTransition, receiptLineConsumedQuantities, type PurchaseLine, type ReceiptLine, type ReceivedPartOutcome, type TransferLine } from "./domain";
+import { assertIndependentPartsApproval, normalizePurchaseTransition, receiptLineConsumedQuantities, type normalizePurchasePartCorrection, type PurchaseLine, type ReceiptLine, type ReceivedPartOutcome, type TransferLine } from "./domain";
 import { vendorDeliveryEventsWithLegacy, deliveredForDemand, vendorDeliveryEvidence, legacyVendorDeliveries } from "./vendor-delivery";
 import {reconcileVendorLegacyDelivery,type VendorLegacyReconciliation} from "./vendor-legacy-reconciliation";
 import { DIRECT_RECEIPT_PREFIX, recordDirectVendorReceipt, resolveDirectVendorReceipt, type DirectVendorResolution, type DirectVendorReceipt } from "./vendor-direct-receiving";
@@ -363,8 +363,8 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
           return { previous: requisition, result: { id: requisition.id, selectedOfferId: requisition.selectedOfferId, status: requisition.status, version: requisition.version } };
         }
         if (requisition.status !== "SOURCING") throw new Error("This parts requisition has already advanced. Refresh the parts board before continuing.");
-        const next = await tx.partRequisition.update({ where: { id: requisition.id }, data: { selectedOfferId: offer.id, status: "SELECTED", version } });
-        return { previous: requisition, result: { id: next.id, selectedOfferId: offer.id, status: next.status, version } };
+        const next = await tx.partRequisition.update({ where: { id: requisition.id }, data: { selectedOfferId: offer.id, status: "SELECTED", version: Math.max(version, requisition.version + 1) } });
+        return { previous: requisition, result: { id: next.id, selectedOfferId: offer.id, status: next.status, version: next.version } };
       });
     },
 
@@ -416,12 +416,29 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
       });
     },
 
-    transitionPurchaseOrder(command: EnterpriseCommandCommitInput, purchaseOrderId: string, data: { allowFinalAuthoritySelfApproval?: boolean; occurredAt: Date; toStatus: string }) {
+    transitionPurchaseOrder(command: EnterpriseCommandCommitInput, purchaseOrderId: string, data: { allowFinalAuthoritySelfApproval?: boolean; occurredAt: Date; toStatus: string; supplierCancellationConfirmed?: boolean }) {
       return executeAggregateMutation(database, command, "vehicle-operations.parts", async (tx, version) => {
         const record = await tx.partPurchaseOrder.findFirst({ where: { id: purchaseOrderId, organizationId: command.organizationId } });
         if (!record) throw new Error("Purchase order was not found.");
         if(["CLOSED","CANCELLED"].includes(data.toStatus)){if(await tx.partReceivingDiscrepancy.count({where:{organizationId:command.organizationId,status:"OPEN",receipt:{purchaseOrderId:record.id,stockLocation:{code:{startsWith:DIRECT_RECEIPT_PREFIX}}}}}))throw new Error("Resolve direct vendor receipt exceptions before changing this purchase order.");}
         normalizePurchaseTransition({ ...data, idempotencyKey: command.idempotencyKey, reason: command.reason, occurredAt: data.occurredAt.toISOString() }, record.status);
+        let reopenedRequisition: unknown;
+        if (data.toStatus === "CANCELLED") {
+          if (record.purchaseOrderNumber.startsWith("INV-")) throw new Error("Use the supplier invoice reconciliation workflow for invoice-imported purchases.");
+          if (record.receivedTotalCents !== 0 || await tx.partReceipt.count({ where: { purchaseOrderId: record.id, organizationId: command.organizationId } })) throw new Error("This purchase has receiving history. A stock/receipt reversal or supplier return requires reconciliation before cancellation.");
+          if (record.requisitionId && !replacementLines(record.lines).length) {
+            const requisition = await tx.partRequisition.findFirst({ where: { id: record.requisitionId, organizationId: command.organizationId }, include: { demand: { include: { repairOrder: { select: { closedAt: true, stage: true, locationId: true, organizationId: true } } } } } });
+            if (!requisition || requisition.demand.organizationId !== command.organizationId || requisition.demand.repairOrder.organizationId !== command.organizationId || requisition.demand.repairOrder.locationId !== record.locationId || requisition.demand.repairOrder.closedAt || ["CLOSED", "CANCELLED"].includes(requisition.demand.repairOrder.stage)) throw new Error("A closed repair order cannot have its purchasing history cancelled here.");
+            if (requisition.status === "ORDERED") {
+              const active = await tx.partPurchaseOrder.count({ where: { organizationId: command.organizationId, requisitionId: requisition.id, id: { not: record.id }, status: { not: "CANCELLED" } } });
+              if (!active) {
+                if (await tx.partRequisition.count({ where: { organizationId: command.organizationId, demandId: requisition.demandId, status: "SOURCING" } })) throw new Error("Another sourcing requisition already exists for this need. Reconcile the requisitions before cancelling.");
+                await tx.partRequisition.update({ where: { id: requisition.id }, data: { status: "SOURCING", selectedOfferId: null, version: { increment: 1 } } });
+                reopenedRequisition = requisition;
+              }
+            }
+          }
+        }
         if (data.toStatus === "APPROVED" && !data.allowFinalAuthoritySelfApproval) throw new Error("Only a manager can approve a restricted purchase order.");
         if (record.status === "DRAFT" && data.toStatus === "ISSUED" && (replacementLines(record.lines).length>0 || await purchaseApprovalRequired(tx, command.organizationId))) throw new Error("Manager approval is required before issuing this purchase order.");
         if(["APPROVED","ISSUED"].includes(data.toStatus))await validateReplacementTransition(tx,command,record,data.occurredAt);
@@ -430,15 +447,47 @@ export function createServiceClosePartsRepository(database: PrismaClient | Aggre
           requisitionId: record.requisitionId, managerAuthority: data.allowFinalAuthoritySelfApproval === true,
         }) : null;
         const next = await tx.partPurchaseOrder.update({ where: { id: record.id }, data: { acknowledgedAt: data.toStatus === "ACKNOWLEDGED" ? data.occurredAt : record.acknowledgedAt, closedAt: ["CLOSED", "CANCELLED"].includes(data.toStatus) ? data.occurredAt : record.closedAt, issuedAt: data.toStatus === "ISSUED" ? data.occurredAt : record.issuedAt, status: data.toStatus as never, version } });
-        return { previous: record, result: { id: next.id, status: next.status, version, procurementBudget } };
+        return { previous: reopenedRequisition ? { purchaseOrder: record, requisition: reopenedRequisition } : record, result: { id: next.id, status: next.status, version, procurementBudget, ...(reopenedRequisition ? { requisitionStatus: "SOURCING" } : {}) } };
+      });
+    },
+
+    correctPurchasePart(command: EnterpriseCommandCommitInput, purchaseOrderId: string, data: ReturnType<typeof normalizePurchasePartCorrection>) {
+      return executeAggregateMutation(database, command, "vehicle-operations.parts", async (tx, version) => {
+        const order = await tx.partPurchaseOrder.findFirst({
+          where: { id: purchaseOrderId, organizationId: command.organizationId, locationId: command.locationId! },
+          include: { requisition: { include: { demand: { include: { repairOrder: { select: { id: true, closedAt: true, stage: true, locationId: true, organizationId: true } } } } } } },
+        });
+        if (!order || !["DRAFT", "APPROVED", "ISSUED", "ACKNOWLEDGED"].includes(order.status) || order.purchaseOrderNumber.startsWith("INV-") || replacementLines(order.lines).length) throw new Error("Only an open, unreceived ordinary purchase may be corrected here.");
+        const requisition = order.requisition, demand = requisition?.demand;
+        if (!demand || requisition?.organizationId !== command.organizationId || demand.organizationId !== command.organizationId || demand.repairOrder.organizationId !== command.organizationId || demand.repairOrder.locationId !== order.locationId || demand.partId !== data.partId || demand.repairOrder.closedAt || ["CLOSED", "CANCELLED"].includes(demand.repairOrder.stage) || !(order.lines as PurchaseLine[]).some(line => line.partId === data.partId)) throw new Error("The part must belong to this open repair order and purchase.");
+        if (order.receivedTotalCents || await tx.partReceipt.count({ where: { organizationId: command.organizationId, purchaseOrderId } })) throw new Error("Receipt history must be reconciled before changing part identity.");
+        const part = await tx.part.findFirst({ where: { id: data.partId, organizationId: command.organizationId, status: "ACTIVE" } });
+        if (!part || part.description !== data.expectedDescription || part.partNumber !== data.expectedPartNumber) throw new Error("Part information changed. Refresh the parts board before editing.");
+        // The catalog is organization-wide. Never silently relabel a part shared by another order or inventory record.
+        const where = { organizationId: command.organizationId, partId: part.id };
+        const [otherDemand, otherPurchase, offers, stock, movement, otherLinks] = await Promise.all([
+          tx.repairPartDemand.count({ where: { ...where, id: { not: demand.id } } }),
+          tx.partPurchaseOrder.count({ where: { organizationId: command.organizationId, id: { not: order.id }, lines: { array_contains: [{ partId: part.id }] } } }),
+          tx.partVendorOffer.count({ where: { ...where, ...(requisition?.selectedOfferId ? { id: { not: requisition.selectedOfferId } } : {}) } }),
+          tx.partStockBalance.count({ where }),
+          tx.partStockLedgerEntry.count({ where }),
+          tx.part.findFirst({ where: { id: part.id, OR: [{ supersededByPartId: { not: null } }, { supersededParts: { some: {} } }, { primaryInterchanges: { some: {} } }, { alternateInterchanges: { some: {} } }, { barcodeAliases: { some: {} } }, { inventoryPolicies: { some: {} } }, { reservations: { some: {} } }, { custodyEvents: { some: {} } }, { recoveryCases: { some: {} } }, { cycleCountLines: { some: {} } }, { recommendations: { some: {} } }] }, select: { id: true } }),
+        ]);
+        if (otherDemand || otherPurchase || offers || stock || movement || otherLinks) throw new Error("This part is shared or has inventory history. Use catalog reconciliation; this repair order cannot relabel other records.");
+        if (await tx.part.findFirst({ where: { organizationId: command.organizationId, partNumber: { equals: data.partNumber, mode: "insensitive" }, id: { not: part.id } }, select: { id: true } })) throw new Error("The corrected part number belongs to another catalog part. Reconcile the identities rather than merging them here.");
+        const next = await tx.part.update({ where: { id: part.id }, data: { description: data.description, partNumber: data.partNumber, version: { increment: 1 } } });
+        await tx.partPurchaseOrder.update({ where: { id: order.id }, data: { version } });
+        // Selected supplier offer is evidence of the original quote and is not rewritten.
+        return { previous: { partNumber: part.partNumber, description: part.description, partId: part.id }, result: { id: order.id, partId: next.id, description: next.description, partNumber: next.partNumber, status: order.status, version } };
       });
     },
 
     revisePurchaseOrder(command: EnterpriseCommandCommitInput, purchaseOrderId: string, data: { lines: PurchaseLine[]; reason: string }) {
       return executeAggregateMutation(database, command, "vehicle-operations.parts", async (tx, version) => {
         const record = await tx.partPurchaseOrder.findFirst({ where: { id: purchaseOrderId, organizationId: command.organizationId, status: { notIn: ["CLOSED", "CANCELLED"] } } });
-        if (!record) throw new Error("Only an open purchase order may be corrected.");
+        if (!record || !["DRAFT", "APPROVED"].includes(record.status) || record.purchaseOrderNumber.startsWith("INV-")) throw new Error("Only draft or approved ordinary purchase quantities and costs may be corrected. Issued purchases require supplier reconciliation.");
         if(replacementLines(record.lines).length)throw new Error("Cancel and recreate the linked replacement instead of revising its source.");
+        if(record.receivedTotalCents || await tx.partReceipt.count({where:{organizationId:command.organizationId,purchaseOrderId:record.id}})) throw new Error("Receipt history must be reconciled before changing purchase order lines.");
         if(await tx.partReceivingDiscrepancy.count({where:{organizationId:command.organizationId,status:"OPEN",receipt:{purchaseOrderId:record.id,stockLocation:{code:{startsWith:DIRECT_RECEIPT_PREFIX}}}}}))throw new Error("Resolve direct vendor receipt exceptions before changing this purchase order.");
         const status = ["DRAFT", "APPROVED"].includes(record.status) ? "DRAFT" : record.status;
         const next = await tx.partPurchaseOrder.update({ where: { id: record.id }, data: { lines: toJson(data.lines), orderedTotalCents: total(data.lines), status, version } });
