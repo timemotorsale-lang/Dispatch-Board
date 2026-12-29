@@ -3,7 +3,9 @@ import { useEffect, useState } from "react";
 import type { IntelligenceReview } from "@/server/vehicle-identification/nhtsa-intelligence-reviews";
 import styles from "./nhtsa-intelligence-panel.module.css";
 export type SelectedCatalogLead = { reference: string; source: "COMMUNICATION" | "INVESTIGATION"; variant?: string; expectedModel: string };
-export function IntelligenceReviewPanel({ vehicleId, caseId, selected }: { vehicleId: string; caseId?: string; selected?: SelectedCatalogLead }) {
+export function IntelligenceReviewPanel({ vehicleId, caseId, selected, showRecallStatus = false, expectedIdentity, onSavingChange }: { vehicleId: string; caseId?: string; selected?: SelectedCatalogLead; showRecallStatus?: boolean; expectedIdentity?: { vin: string | null; version: number }; onSavingChange?: (saving: boolean) => void }) {
+  const expectedVin = expectedIdentity?.vin;
+  const expectedVersion = expectedIdentity?.version;
   const endpoint = `/api/vehicles/${encodeURIComponent(vehicleId)}/intelligence-reviews`;
   const [rows, setRows] = useState<IntelligenceReview[]>([]);
   const [canWrite, setCanWrite] = useState(false);
@@ -19,11 +21,11 @@ export function IntelligenceReviewPanel({ vehicleId, caseId, selected }: { vehic
   const [requestId, setRequestId] = useState("");
   useEffect(() => {
     let active = true;
-    fetch(`${endpoint}${caseId ? `?caseId=${encodeURIComponent(caseId)}` : ""}`, { cache: "no-store" }).then(async r => { const result = await r.json(); if (r.status === 403) { if (active) setError("Review access restricted."); return; } if (!r.ok) throw new Error(result.error); if (active) { setRows(result.rows); setCanWrite(result.canWrite); setIdentity({vin:result.vehicleVin,version:result.vehicleVersion}); } }).catch(() => { if (active) setError("Review history unavailable or access restricted."); });
+    fetch(`${endpoint}${caseId ? `?caseId=${encodeURIComponent(caseId)}` : ""}`, { cache: "no-store" }).then(async r => { const result = await r.json(); if (r.status === 403) { if (active) setError("Review access restricted."); return; } if (!r.ok) throw new Error(result.error); if (active) { if (expectedVersion !== undefined && (result.vehicleVin !== expectedVin || result.vehicleVersion !== expectedVersion)) { setRows([]); setCanWrite(false); setIdentity(null); setError("Vehicle identity changed. Close and reopen Vehicle Research."); return; } setRows(result.rows); setCanWrite(result.canWrite); setIdentity({vin:result.vehicleVin,version:result.vehicleVersion}); } }).catch(() => { if (active) setError("Review history unavailable or access restricted."); });
     return () => { active = false; };
-  }, [endpoint, caseId]);
+  }, [endpoint, caseId, expectedVin, expectedVersion]);
   async function save() {
-    setBusy(true); setError(""); setNotice("");
+    setBusy(true); onSavingChange?.(true); setError(""); setNotice("");
     const id = requestId || crypto.randomUUID(); setRequestId(id);
     try {
       if (!identity) throw new Error("Refresh vehicle identity before recording a review.");
@@ -33,10 +35,12 @@ export function IntelligenceReviewPanel({ vehicleId, caseId, selected }: { vehic
       const result = await r.json(); if (!r.ok) throw new Error(result.error ?? "Review could not be saved.");
       setRows(result.rows); setNotes(""); setReference(""); setRequestId(""); setNotice("Review saved.");
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Review could not be saved."); }
-    finally { setBusy(false); }
+    finally { setBusy(false); onSavingChange?.(false); }
   }
+  const latestRecall = rows.find(row => row.kind === "RECALL_CHECK" && !row.priorVin);
   return <section className={styles.panel} aria-label={caseId ? "Diagnostic research history" : "VIN verification and referrals"}>
     <strong>{caseId ? "Diagnostic research history" : "VIN verification & warranty referrals"}</strong>
+    {showRecallStatus && !caseId && identity && <p role="status"><strong>{!identity.vin ? "VIN verification required" : !latestRecall ? "No current VIN review recorded" : latestRecall.status === "OPEN_REPORTED" ? "Open recall reported at source" : latestRecall.status === "NOT_OPEN_REPORTED" ? "No open recall reported at source" : "Recall verification undetermined"}</strong>{latestRecall && identity.vin && <> · Recorded {new Date(latestRecall.createdAt).toLocaleString()}</>}</p>}
     {!caseId && identity && <small>VIN to check: {identity.vin ?? "Not verified — review vehicle details first"}{identity.vin && <> · <a href={`https://www.nhtsa.gov/recalls?vin=${encodeURIComponent(identity.vin)}`} target="_blank" rel="noreferrer">Verify VIN at source</a></>}</small>}
     {canWrite && identity && (caseId ? selected : identity.vin) && <form className={styles.search} onSubmit={e => {e.preventDefault(); void save();}}><fieldset disabled={busy} style={{display:"contents"}}>
       {caseId ? <span>Research lead: <b>{selected?.reference}</b></span> : <><label>Review type<select value={kind} onChange={e => { setKind(e.target.value); setStatus(e.target.value === "RECALL_CHECK" ? "UNDETERMINED" : "REFERRED"); setSource(e.target.value === "RECALL_CHECK" ? "NHTSA_VIN_LOOKUP" : "OEM_DEALER"); setRequestId(""); }}><option value="RECALL_CHECK">Recall verification</option><option value="WARRANTY_REFERRAL">Warranty referral</option></select></label>

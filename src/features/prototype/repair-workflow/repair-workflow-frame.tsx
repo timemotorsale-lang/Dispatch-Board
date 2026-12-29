@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Camera, Paperclip } from "lucide-react";
+import { Camera, Paperclip, Search } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useTransition, type ReactNode } from "react";
 import { repairReviewHref, repairWorkflowLabels, repairWorkflowSteps, type RepairWorkflowStep } from "@/lib/repair-workflow-review";
@@ -11,6 +11,7 @@ import { findReconRepairPath, reconRepairPathOptions, type ReconRepairPath } fro
 import { VehicleWorkflowSwitch } from "./vehicle-workflow-switch";
 import { RepairTaskNavigationContext, type RepairTaskNavigation } from "./repair-task-navigation";
 import { RepairResearchPanel } from "@/features/inventory/repair-research-panel";
+import { RepairVehicleResearch } from "@/features/inventory/repair-vehicle-research";
 import { customerInventoryLifecycleNotice, customerRepairShopNotice, inventoryLifecycleHref, shopReconLifecycleHref } from "@/lib/vehicle-lifecycle-links";
 import styles from "./repair-workflow.module.css";
 import { RepairOrderCorrectionDialog, CorrectionValue } from "@/features/inventory/repair-order-correction-dialog";
@@ -96,6 +97,7 @@ export function RepairWorkflowFrame({
   const menu = useRef<HTMLDetailsElement>(null);
   const trigger = useRef<HTMLElement>(null);
   const [pathOpen, setPathOpen] = useState(false);
+  const [researchOpen, setResearchOpen] = useState(false);
   const [correctionKind, setCorrectionKind] = useState<CorrectionKind | null>(null);
   const pendingStageClick = useRef<{ element: HTMLElement; timer: ReturnType<typeof setTimeout> } | null>(null);
   const stagePointerType = useRef("mouse");
@@ -317,6 +319,7 @@ export function RepairWorkflowFrame({
           {canViewPartsOverview && <Link aria-current={activeTool === "partsOverview" ? "page" : undefined} href={stageToolHref("partsOverview") + "#repair-workflow-action"}>Parts Overview</Link>}
           {canViewPartsInvoice && <Link aria-current={activeTool === "partsInvoice" ? "page" : undefined} href={stageToolHref("partsInvoice")}>Parts receipt / invoice</Link>}
           {shortcutLinks(true)}
+          <button type="button" aria-haspopup="dialog" onClick={() => { if (menu.current) menu.current.open = false; trigger.current?.focus(); setResearchOpen(true); }}>Vehicle Research</button>
           {!closed && <>
             <Link href={rapidHref}>Rapid Shop Repair</Link>
             <Link href={lifecycleHref}>Shop &amp; Recon</Link>
@@ -350,6 +353,7 @@ export function RepairWorkflowFrame({
     {concern && <p className={styles.concern}><strong>Concern</strong> {concern}</p>}
     <nav className={styles.recordTools} aria-label="Repair task shortcuts">
       {shortcutLinks()}
+      <button className={styles.researchShortcut} type="button" aria-haspopup="dialog" onClick={event => { event.currentTarget.focus(); setResearchOpen(true); }}><Search size={16} aria-hidden="true" /> Vehicle Research</button>
       {rapid ? <Link href={shopHref}>Full repair stages</Link> : !closed && <Link href={rapidHref}>Rapid Shop Repair</Link>}
     </nav>
     {reportedStage && !closed && shopView && <div className={styles.nextAction}>
@@ -421,5 +425,5 @@ export function RepairWorkflowFrame({
       <Link href={queueHref}>All Repair Orders</Link>
       {!shopView && (!suppressFooterAction || reportedHref) && actionControl}
     </footer>
-  </section></RepairTaskNavigationContext.Provider>;
+  </section>{researchOpen && <RepairVehicleResearch key={repairOrderId} repairOrderId={repairOrderId} number={number} workbenchHref={stageToolHref("details") + "#enterprise-diagnostics"} onClose={() => setResearchOpen(false)} />}</RepairTaskNavigationContext.Provider>;
 }

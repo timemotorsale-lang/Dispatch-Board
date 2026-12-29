@@ -16,7 +16,7 @@ export function NhtsaSourceLabel({ source }: { source?: NhtsaSourceState }) {
   return <span className={source.status === "STALE" ? styles.warning : styles.muted}>{source.status === "STALE" ? "Last available" : "Checked"} {source.retrievedAt ? new Date(source.retrievedAt).toLocaleString() : "—"}</span>;
 }
 
-export function NhtsaPublicCatalogPanel({ intelligence, vehicleId, caseId }: { intelligence: NhtsaSafetyIntelligence; vehicleId?: string; caseId?: string }) {
+export function NhtsaPublicCatalogPanel({ intelligence, vehicleId, caseId, expectedIdentity, onSavingChange }: { intelligence: NhtsaSafetyIntelligence; vehicleId?: string; caseId?: string; expectedIdentity?: { vin: string | null; version: number }; onSavingChange?: (saving: boolean) => void }) {
   const [selectedLead, setSelectedLead] = useState<SelectedCatalogLead>();
   const [variant, setVariant] = useState("");
   const [variantResult, setVariantResult] = useState<NhtsaSafetyIntelligence["catalog"] | null>(null);
@@ -75,7 +75,7 @@ export function NhtsaPublicCatalogPanel({ intelligence, vehicleId, caseId }: { i
       </article>)}
       {!investigations.items.length && <p>{investigations.totalMatches === 0 ? match?.status === "CONFIRM_VARIANT" ? "No exact model records. Confirm the configuration to search the appropriate variant." : "No matching records in the imported dataset." : "Investigation data is unavailable."}</p>}
     </details>
-    {caseId && vehicleId && <IntelligenceReviewPanel key={selectedLead ? `${selectedLead.source}-${selectedLead.reference}-${selectedLead.expectedModel}` : "history"} vehicleId={vehicleId} caseId={caseId} selected={selectedLead} />}
+    {caseId && vehicleId && <IntelligenceReviewPanel key={selectedLead ? `${selectedLead.source}-${selectedLead.reference}-${selectedLead.expectedModel}` : "history"} vehicleId={vehicleId} caseId={caseId} selected={selectedLead} expectedIdentity={expectedIdentity} onSavingChange={onSavingChange} />}
     <small className={styles.muted}>Model-level records are research leads, not a diagnosis, VIN eligibility or warranty confirmation.</small>
   </section>;
 }
