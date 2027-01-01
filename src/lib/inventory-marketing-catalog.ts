@@ -1,0 +1,26 @@
+export const MARKETING_CHANNELS = [
+  { id:"website", label:"TMS website", group:"Owned", access:"Included", mode:"feed", href:null, detail:"Existing approved website feed; release and receipt are separate." },
+  { id:"partner", label:"Application importer", group:"Owned", access:"Partner terms", mode:"feed", href:null, detail:"Existing authenticated partner CSV; receiving account must be configured." },
+  { id:"dealercenter", label:"DealerCenter", group:"Existing distribution", access:"Existing subscription", mode:"onboarding", href:"https://www.dealercenter.net/", detail:"Confirm existing exports before adding direct connections. Avoid duplicate listings." },
+  { id:"cars", label:"Cars.com Starter", group:"Retail marketplace", access:"Free tier", mode:"onboarding", href:"https://www.carscommerce.inc/starter-free-dealer-listings/", detail:"Independent-dealer verification; free full inventory and up to ten shopper leads per month under advertised Starter offer." },
+  { id:"bestcarfinder", label:"BestCarFinder", group:"Retail marketplace", access:"Free tier", mode:"onboarding", href:"https://www.bestcarfinder.com/dealer-inventory-listings", detail:"Advertised free inventory at one verified dealer location; optional paid visibility." },
+  { id:"autofire", label:"AutoFire Cars", group:"Retail marketplace", access:"Free tier", mode:"onboarding", href:"https://www.goautofire.com/features/autofire-cars", detail:"Dealer-license approval and free marketplace plan; verify current limits and complete-feed terms before import." },
+  { id:"google-business", label:"Google Business Profile", group:"Organic promotion", access:"Free organic", mode:"manual", href:"https://support.google.com/business/answer/7342169", detail:"Verified business posts with vehicle images, offer details and a website link. Separate car-inventory pilot is limited." },
+  { id:"facebook", label:"Facebook business page", group:"Organic promotion", access:"Free organic", mode:"manual", href:"https://www.facebook.com/business/small-business/free-tools", detail:"Post as the dealership business; not an assumed dealer Marketplace integration." },
+  { id:"instagram", label:"Instagram business", group:"Organic promotion", access:"Free organic", mode:"manual", href:"https://www.facebook.com/business/small-business/free-tools", detail:"Organic Reels, photos and Stories; link to the dealership site." },
+  { id:"nextdoor", label:"Nextdoor business page", group:"Organic promotion", access:"Free organic", mode:"manual", href:"https://business.nextdoor.com/en-us/getting-started/business-page", detail:"Claim a verified business page and share neighborhood business updates." },
+  { id:"tiktok", label:"TikTok business", group:"Organic promotion", access:"Free organic", mode:"manual", href:"https://ads.tiktok.com/business/en-US/", detail:"Organic inventory walkarounds; advertising is separate." },
+  { id:"youtube", label:"YouTube / Shorts", group:"Organic promotion", access:"Free organic", mode:"manual", href:"https://support.google.com/youtube/answer/57407", detail:"Upload actual vehicle walkarounds and include stock and a verified listing link." },
+  { id:"cargurus", label:"CarGurus", group:"Retail marketplace", access:"Verify plan", mode:"onboarding", href:"https://www.cargurus.com/", detail:"Confirm dealer eligibility and listing/lead plan; no direct connection assumed." },
+  { id:"google-vehicle-ads", label:"Google Vehicle Ads", group:"Paid promotion", access:"Paid ads", mode:"paid", href:"https://support.google.com/merchants/answer/11189169", detail:"Separate from free Google Business Profile posts; requires Merchant Center onboarding and advertising budget." },
+  { id:"autotrader", label:"Autotrader", group:"Retail marketplace", access:"Verify plan", mode:"onboarding", href:"https://www.autotrader.com/", detail:"Confirm contracted dealer distribution and current plan." },
+  { id:"carfax", label:"CARFAX Used Cars", group:"Retail marketplace", access:"Verify plan", mode:"onboarding", href:"https://www.carfax.com/", detail:"Confirm dealer listing eligibility and existing DealerCenter distribution." },
+  { id:"craigslist", label:"Craigslist dealer listings", group:"Paid promotion", access:"$5 / post", mode:"paid", href:"https://www.craigslist.org/about/help/posting_fees", detail:"U.S. dealer vehicle ad fee; not a free dealer listing." },
+  { id:"wholesale", label:"Wholesale partners", group:"Wholesale", access:"Verify fees", mode:"onboarding", href:null, detail:"Separate approved wholesale disposition and partner accounts; not retail publication." },
+] as const;
+export type MarketingChannelId = typeof MARKETING_CHANNELS[number]["id"];
+export function isMarketingChannelId(value: unknown): value is MarketingChannelId {
+  return MARKETING_CHANNELS.some(channel => channel.id === value);
+}
+export const MARKETING_PROMOTIONS = ["Featured vehicle","Recently arrived","Price reduced","Freshly reconditioned","Manager's special","Weekend promotion","Clearance inventory"] as const;
+export function isFreeMarketingChannel(channel: typeof MARKETING_CHANNELS[number]) { return channel.access === "Free tier" || channel.access === "Free organic" || channel.access === "Included"; }

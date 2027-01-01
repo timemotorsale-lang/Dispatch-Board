@@ -16,6 +16,7 @@ import type { VehicleIntakeModel } from "@/server/inventory-unit/intake-service"
 import { VehicleLogs, VehicleTools, type VehicleRecordContext } from "./vehicle-record-tools";
 import styles from "./frontline-preparation-workspace.module.css";
 import { VehicleSalesMediaWorkspace } from "./vehicle-sales-media-workspace";
+import { VehicleMarketingWorkspace } from "./vehicle-marketing-workspace";
 import type { SalesMediaModel } from "@/server/vehicle-360/sales-media-domain";
 
 type Document = { id: string; name: string; href: string | null; image: boolean };
@@ -31,6 +32,7 @@ export function FrontlinePreparationWorkspace({ captureHref, journey, pricing, c
   const [buyer, setBuyer] = useState<DealCustomerChoice | null>(null);
   const [intakeDirty, setIntakeDirty] = useState(false);
   const [pricingDirty, setPricingDirty] = useState(false);
+  const [marketingDirty, setMarketingDirty] = useState(false);
   const tabGroup = useId();
   const id = encodeURIComponent(journey.vehicle.id), vehicle = journey.vehicle;
   const photo = gallery?.items.find(item => item.contentType.startsWith("image/") && item.href);
@@ -41,7 +43,7 @@ export function FrontlinePreparationWorkspace({ captureHref, journey, pricing, c
   const facts = { vehicleId: vehicle.id, version: vehicle.version, locationId: journey.vehicleFactsLocationId ?? null, editable: journey.canEditVehicleFacts === true };
   const status = journey.blocked ? "On hold" : ready ? "Frontline verified" : "Preparation required";
   const reconHref = journey.canOpenRecon ? `/vehicles/${id}/inventory-planning` : undefined;
-  const allowReconNavigation = () => ((!intake || !intakeDirty) && (!journey.access.pricing || !pricingDirty)) ||
+  const allowReconNavigation = () => ((!intake || !intakeDirty) && (!journey.access.pricing || !pricingDirty) && !marketingDirty) ||
     window.confirm("Leave Vehicle Details without saving your changes?");
   const intakePrice = journey.intakePrice ?? undefined;
   const proposal = pricing ? pricing.latest : journey.proposal;
@@ -93,7 +95,7 @@ export function FrontlinePreparationWorkspace({ captureHref, journey, pricing, c
         <div role="tabpanel" id={`${tabGroup}-panel-7`} aria-labelledby={`${tabGroup}-tab-7`} hidden={tab !== "Accounting"} tabIndex={0}>{journey.access.costs ? <VehicleCostWorkspace unit={costs} vehicleId={vehicle.id} embedded/> : <p>Cost access is required.</p>}</div>
         <div role="tabpanel" id={`${tabGroup}-panel-6`} aria-labelledby={`${tabGroup}-tab-6`} hidden={tab !== "Files"} tabIndex={0}><section><h2>Files</h2>{mediaUnavailable ? <p>Document data is temporarily unavailable.</p> : documents.length ? documents.map(item => <p key={item.id}>{item.href ? <a href={item.href}><FileText size={16}/>{item.name}</a> : `${item.name} / unavailable`}</p>) : <p>No linked files.</p>}<Link href={`/vehicles/360/${id}?section=documents`}>Manage documents &amp; photos</Link>{captureHref && <p><CaptureShortcut href={captureHref} /> <Link href={`/capture/archive?ownerType=VEHICLE&ownerId=${encodeURIComponent(vehicle.id)}`}>Captured files</Link></p>}</section></div>
         <div role="tabpanel" id={`${tabGroup}-panel-10`} aria-labelledby={`${tabGroup}-tab-10`} hidden={tab !== "Release Review"} tabIndex={0}><section><h2>Release Readiness</h2><div className={styles.checklist}>{journey.steps.map(step => <div key={step.id}><strong>{step.label}</strong><span>{step.status}</span>{step.href ? <Link href={step.href}>Open<ArrowRight size={16}/></Link> : null}</div>)}</div><Link className={styles.primary} href={`/vehicles/inventory-to-frontline?vehicleId=${id}`}>Open release workflow<ArrowRight size={16}/></Link></section></div>
-        <div role="tabpanel" id={`${tabGroup}-panel-1`} aria-labelledby={`${tabGroup}-tab-1`} hidden={tab !== "Marketing"} tabIndex={0}><section><h2>Active Exports &amp; Publishing</h2><dl><div><dt>Current workflow</dt><dd>{journey.frontline?.stage.replaceAll("_", " ") ?? "Not started"}</dd></div><div><dt>Release status</dt><dd>{status}</dd></div></dl><p>External listing connectors are disabled. No external publication has been confirmed by this screen.</p><Link href={`/vehicles/inventory-to-frontline?vehicleId=${id}`}>Open merchandising &amp; publishing review<ArrowRight size={16}/></Link></section></div>
+        <div role="tabpanel" id={`${tabGroup}-panel-1`} aria-labelledby={`${tabGroup}-tab-1`} hidden={tab !== "Marketing"} tabIndex={0}><VehicleMarketingWorkspace vehicleId={vehicle.id} title={title} color={color} mileage={reading && reading.source === "REGISTRY" ? `${reading.reading.toLocaleString()} ${reading.unit.toLowerCase()}` : null} stock={vehicle.stockNumber ?? vehicle.vehicleNumber} media={gallery} active={tab === "Marketing"} canOpenPricing={!!journey.access.pricing} onOpenMedia={() => setTab("Media")} onOpenPricing={() => { setInfo("Pricing"); setTab("Vehicle Info"); }} onDirtyChange={setMarketingDirty}/></div>
         <div role="tabpanel" id={`${tabGroup}-panel-2`} aria-labelledby={`${tabGroup}-tab-2`} hidden={tab !== "Media"} tabIndex={0}><VehicleSalesMediaWorkspace vehicleId={vehicle.id} initialModel={salesMedia} initialKind={initialMediaKind} onChange={setGallery}/></div>
         <div role="tabpanel" id={`${tabGroup}-panel-3`} aria-labelledby={`${tabGroup}-tab-3`} hidden={tab !== "Market Data"} tabIndex={0}><section><h2>Market Data &amp; Appraisal</h2><p>External valuation subscriptions are not connected.</p><Link href={`/vehicles/acquisition-appraisal?vehicleId=${id}`}>Open recorded appraisal<ArrowRight size={16}/></Link><p><Link href={`/vehicles/${id}/sale?mode=as-is`}>Review as-is disposition</Link></p></section></div>
         <div role="tabpanel" id={`${tabGroup}-panel-4`} aria-labelledby={`${tabGroup}-tab-4`} hidden={tab !== "Purchase Info"} tabIndex={0}>{intake ? <VehicleIntakeWorkspace model={intake} costs={costs} onDirtyChange={setIntakeDirty} embedded/> : <section><h2>Purchase Info</h2><p>Acquisition intake access is required, or the record is temporarily unavailable.</p><Link href={`/vehicles/${id}/intake`}>Open acquisition intake</Link></section>}</div>
