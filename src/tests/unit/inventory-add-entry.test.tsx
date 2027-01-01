@@ -28,6 +28,20 @@ describe("dedicated inventory acquisition entry", () => {
     expect(renderToStaticMarkup(<InventoryUnitFoundationWorkspace {...props} addInventoryHref={inventoryAddHref("store-1")} />)).toContain("Add inventory vehicle");
     expect(renderToStaticMarkup(<InventoryUnitFoundationWorkspace {...props} />)).not.toContain("Add inventory vehicle");
   });
+  it("makes the three intake facts visible and enables price only for authorized locations", () => {
+    const allowed = renderToStaticMarkup(<CompactInventoryIntake inventoryOnly options={{ ...options, pricingLocationIds: ["store-1"] }} />);
+    expect(allowed).toContain('name="color"');
+    expect(allowed).toContain('name="interiorColor"');
+    expect(allowed).toContain("Vehicle specifications");
+    expect(allowed).toContain("Recall check");
+    expect(allowed).not.toContain("Optional starting asking price");
+    expect(allowed).toContain('name="keys"');
+    expect(allowed).toContain('name="askingPrice"');
+    expect(allowed.match(/name="keys"/g)).toHaveLength(1);
+    const denied = renderToStaticMarkup(<CompactInventoryIntake inventoryOnly options={options} />);
+    expect(denied).not.toContain('name="askingPrice"');
+    expect(denied).toContain("Pricing permission required");
+  });
   it("uses bounded entry and exact saved unit links", () => {
     expect(inventoryAddHref("store-1", true)).toBe("/vehicles/inventory/add?locationId=store-1&from=retail");
     expect(inventoryAddedHref("unit 1")).toBe("/vehicles/inventory/units?inventoryUnitId=unit+1&view=all");

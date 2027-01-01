@@ -95,7 +95,7 @@ export async function createRegistryVehicle(actor: AuthenticatedUser | null, val
   const user = await authorize(actor, "VEHICLE_IDENTITY_CREATE", locationId, context, true);
   const workflowContext = raw.workflowContext && typeof raw.workflowContext === "object" && !Array.isArray(raw.workflowContext) ? raw.workflowContext as Record<string, unknown> : null;
   const payload = workflowContext ? { ...identity, workflowContext } : identity;
-  const createCommand = command({ actorUserId: user.id, commandType: "CREATE_VEHICLE", expectedVersion: 0, idempotencyKey, locationId, organizationId: context.organizationId, payload: { ...payload, canonicalOrigins: trustedCreation.canonicalOrigins ?? {}, specificationSource: trustedCreation.specificationSnapshot ? "NHTSA_VPIC" : null, initialOdometer: trustedCreation.initialOdometer ? { reading: trustedCreation.initialOdometer.reading, unit: trustedCreation.initialOdometer.unit } : null }, reason, subjectId: id });
+  const createCommand = command({ actorUserId: user.id, commandType: "CREATE_VEHICLE", expectedVersion: 0, idempotencyKey, locationId, organizationId: context.organizationId, payload: { ...payload, canonicalOrigins: trustedCreation.canonicalOrigins ?? {}, specificationSource: trustedCreation.specificationSnapshot ? (trustedCreation.specificationSnapshot as { provider?: string }).provider ?? "NHTSA_VPIC" : null, initialOdometer: trustedCreation.initialOdometer ? { reading: trustedCreation.initialOdometer.reading, unit: trustedCreation.initialOdometer.unit } : null }, reason, subjectId: id });
   return trustedCreation.rejectDuplicateIdentity || trustedCreation.canonicalOrigins || trustedCreation.specificationSnapshot || trustedCreation.initialOdometer ? context.repository.createVehicle(createCommand, identity, trustedCreation) : context.repository.createVehicle(createCommand, identity);
 }
 
@@ -121,6 +121,12 @@ export async function correctRegistryVehicleColor(actor: AuthenticatedUser | nul
   return context.repository.correctColor(command({ actorUserId: user.id, commandType: "CORRECT_VEHICLE_COLOR", expectedVersion: expected(raw.expectedVersion), idempotencyKey: required(raw.idempotencyKey, "Idempotency key"), locationId, organizationId: context.organizationId, payload: { color }, reason, subjectId: required(vehicleId, "Vehicle ID") }), color);
 }
 
+export async function fillRegistryInteriorColor(actor: AuthenticatedUser | null, vehicleId: string, value: unknown, input: Dependencies = {}) {
+  const context = deps(input); const raw = record(value); const locationId = typeof raw.locationId === "string" ? raw.locationId : null;
+  const interiorColor = required(raw.interiorColor, "Interior color", 100);
+  const user = await authorize(actor, "VEHICLE_COMMAND_EXECUTE", locationId, context, true);
+  return context.repository.fillInteriorColor(command({ actorUserId: user.id, commandType: "FILL_INTERIOR_COLOR", expectedVersion: expected(raw.expectedVersion), idempotencyKey: required(raw.idempotencyKey, "Idempotency key"), locationId, organizationId: context.organizationId, payload: { interiorColor }, reason: required(raw.reason, "Business reason"), subjectId: required(vehicleId, "Vehicle ID") }), interiorColor, context.now());
+}
 export async function reconcileRegistryVehicleSpecifications(actor: AuthenticatedUser | null, vehicleId: string, value: unknown, input: Dependencies & { decode?: typeof decodeVinWithNhtsa } = {}) {
   const context = deps(input); const raw = record(value, "Specification reconciliation request");
   const user = await authorize(actor, "VEHICLE_COMMAND_EXECUTE", null, context, true);

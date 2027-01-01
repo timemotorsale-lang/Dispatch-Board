@@ -11,8 +11,10 @@ import { createRepairOrder } from "@/server/repair-order/service";
 import { createRepairOrderRepository } from "@/server/repair-order/repository";
 import { closeRepairOrderTasks, reconcileRepairOrderOwnerTask } from "@/server/repair-order/task-bridge";
 import { normalizeCanonicalVin } from "@/server/vehicle-registry/domain";
-import { createRegistryVehicle } from "@/server/vehicle-registry/service";
+import { correctRegistryVehicleColor, createRegistryVehicle, fillRegistryInteriorColor } from "@/server/vehicle-registry/service";
 import { createVehicleRegistryRepository } from "@/server/vehicle-registry/repository";
+import { decodeVinWithNhtsa } from "@/server/vehicle-identification/nhtsa";
+import { intakeSpecificationSnapshot, interiorColorFromSnapshot, specificationRecord } from "@/lib/inventory-intake-intelligence";
 import { normalizeCompactIntake, type CompactIntakeResult } from "./compact-intake-domain";
 import { assertIntakeAccess } from "./intake-access";
 import { getVehicleIntake, saveVehicleIntake } from "./intake-service";
@@ -61,9 +63,11 @@ export async function getCompactIntakeModel(actor: AuthenticatedUser | null, veh
   const intake = await getVehicleIntake(actor, vehicleId, { ...input, database, organizationId });
   const unit = intake.unit ? await database.inventoryUnit.findFirst({ where: { id: intake.unit.id, organizationId, vehicleId, closedAt: null }, select: { id: true, version: true, locationId: true, ownerUserId: true } }) : null;
   if (intake.unit && (!unit || unit.version !== intake.unit.version)) conflict("Inventory changed; reload intake.");
+  const snapshot = (await database.vehicle.findFirst({ where: { id: vehicleId, organizationId }, select: { specificationSnapshot: true } }))?.specificationSnapshot;
   return {
     vehicleId: intake.vehicle.id, vehicleNumber: intake.vehicle.vehicleNumber, vin: intake.vehicle.vin,
     year: intake.vehicle.year, make: intake.vehicle.make, model: intake.vehicle.model,
+    color: intake.vehicle.color, interiorColor: interiorColorFromSnapshot(snapshot), specificationSnapshot: specificationRecord(snapshot), canEditVehicleFacts: intake.canEditVehicleFacts,
     inventoryNumber: intake.unit?.inventoryNumber ?? null, inventoryUnitId: intake.unit?.id ?? null, details: intake.details,
     intakeVersion: intake.version, unitVersion: unit?.version ?? null,
     locationId: unit?.locationId ?? null, ownerUserId: unit?.ownerUserId ?? null, canPrice: intake.canPrice,
@@ -84,6 +88,14 @@ export async function saveCompactIntake(actor: AuthenticatedUser | null, value: 
   const user = assertAuthenticatedUser(actor), now = (input.now ?? (() => new Date()))();
   const data = normalizeCompactIntake(value, now), database = input.database ?? prisma;
   const organizationId = input.organizationId ?? INITIAL_ORGANIZATION.id;
+  // Optional external decode before the write transaction; never trust a client-supplied specification blob.
+  let decode = null;
+  if (data.captureSpecifications && data.vin && !data.vehicleId) {
+    const { grants } = await access(user, database, organizationId, now, data.locationId);
+    assertVehicleCapability({ actor: user, grants, now, locationId: data.locationId, capability: "VEHICLE_IDENTITY_CREATE" });
+    decode = await decodeVinWithNhtsa(data.vin, { now: () => now }).catch(() => null);
+  }
+  const specificationSnapshot = intakeSpecificationSnapshot(data.interiorColor, decode, data, now);
   return database.$transaction(async transaction => {
     const bound = transactionDatabase(transaction), foundationRepository = createEnterpriseCommandRepository(bound);
     const scope = { ...input, database: bound, organizationId, now: () => now, foundationRepository };
@@ -115,10 +127,10 @@ export async function saveCompactIntake(actor: AuthenticatedUser | null, value: 
       if (!vehicleId) {
         if (!data.year || !data.make || !data.model) throw new Error("Year, make and model are required for a new VIN.");
         if (!data.ownershipConfirmed) throw new Error("Confirm ownership explicitly before opening inventory.");
-        const created = await createRegistryVehicle(user, { vin: data.vin, year: data.year, make: data.make, model: data.model,
+        const created = await createRegistryVehicle(user, { vin: data.vin, year: data.year, make: data.make, model: data.model, ...(data.color ? { color: data.color } : {}),
           vehicleNumber: `VEH-${identity.slice(0, 20).toUpperCase()}`, stockNumber: `CI-${identity.slice(0, 20).toUpperCase()}`,
           locationId: data.locationId, reason: data.reason, idempotencyKey: `ci:${identity}:vehicle` },
-        { ...scope, repository: createVehicleRegistryRepository(bound) });
+        { ...scope, repository: createVehicleRegistryRepository(bound) }, specificationSnapshot ? { specificationSnapshot } : {});
         const result = created.result as { id: string; duplicateReviewId?: string | null };
         if (result.duplicateReviewId) conflict("Vehicle identity requires duplicate review before intake.");
         vehicleId = result.id;
@@ -134,9 +146,25 @@ export async function saveCompactIntake(actor: AuthenticatedUser | null, value: 
         await transaction.$executeRaw`SELECT 1 FROM "InventoryUnit" WHERE id = ${unit.id} FOR UPDATE`;
         unit = await transaction.inventoryUnit.findFirstOrThrow({ where: { id: unit.id, organizationId, vehicleId, closedAt: null } });
       }
+      if (data.color || data.interiorColor) await transaction.$executeRaw`SELECT 1 FROM "Vehicle" WHERE id = ${vehicleId} AND "organizationId" = ${organizationId} FOR UPDATE`;
       const model = await getVehicleIntake(user, vehicleId, scope);
       if (model.version !== data.expectedIntakeVersion || (model.unit?.version ?? null) !== data.expectedUnitVersion) conflict("Intake or inventory changed; reload before saving.");
       if (unit && (unit.locationId !== data.locationId || unit.ownerUserId !== data.ownerUserId)) conflict("Selected location or owner does not match the current inventory unit.");
+      // Color belongs to the canonical vehicle. Do not replace a previously recorded color during acquisition.
+      if (data.color && data.color !== model.vehicle.color) {
+        if (model.vehicle.color || unit) conflict("Vehicle color has changed or is already recorded. Review vehicle details before saving.");
+        await correctRegistryVehicleColor(user, vehicleId, { color: data.color, expectedVersion: model.vehicle.version, locationId: data.locationId,
+          reason: data.reason, idempotencyKey: `ci:${identity}:color` }, { ...scope, repository: createVehicleRegistryRepository(bound) });
+      }
+      if (data.interiorColor) {
+        const current = await transaction.vehicle.findFirstOrThrow({ where: { id: vehicleId, organizationId }, select: { version: true, specificationSnapshot: true } });
+        const priorColor = interiorColorFromSnapshot(current.specificationSnapshot);
+        if (priorColor !== data.interiorColor) {
+          if (priorColor || unit) conflict("Interior color is already recorded. Review vehicle details before saving.");
+          await fillRegistryInteriorColor(user, vehicleId, { interiorColor: data.interiorColor, expectedVersion: current.version, locationId: data.locationId,
+            reason: data.reason, idempotencyKey: `ci:${identity}:interior` }, { ...scope, repository: createVehicleRegistryRepository(bound) });
+        }
+      }
       let intakeVersion = model.version;
       if (!unit) {
         const acquiredAt = new Date(`${data.details.acquiredOn}T00:00:00Z`);

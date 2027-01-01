@@ -2,7 +2,7 @@ import Link from "next/link";
 import { CompactInventoryIntake } from "@/features/prototype/inventory-intake/compact-inventory-intake";
 import { INVENTORY_ADD_PATH, INVENTORY_UNITS_PATH, inventoryAddHref } from "@/lib/inventory-add-navigation";
 import { requireCurrentUser } from "@/server/auth/current-user";
-import { allowedInventoryAddLocations } from "@/server/inventory-unit/inventory-add-access";
+import { allowedInventoryAddLocations, inventoryAddPricingLocations } from "@/server/inventory-unit/inventory-add-access";
 import { getCompactIntake } from "@/server/inventory-unit/compact-intake-service";
 
 export const metadata = { title: "Add inventory vehicle | TMS" };
@@ -21,5 +21,6 @@ export default async function AddInventoryPage({ searchParams }: { searchParams?
     <Link href={returnTo}>Return</Link><Link href={INVENTORY_ADD_PATH}>Choose another permitted location</Link>
   </section>;
   const users = [...data.options.users].sort((first, second) => Number(second.id === user.id) - Number(first.id === user.id));
-  return <CompactInventoryIntake inventoryOnly returnTo={returnTo} options={{ locations, users }} />;
+  const pricingLocationIds = await inventoryAddPricingLocations(user, locations.map(location => location.id)).catch(() => []);
+  return <CompactInventoryIntake inventoryOnly returnTo={returnTo} options={{ locations, users, pricingLocationIds }} />;
 }

@@ -27,6 +27,9 @@ export function normalizeCompactIntake(value: unknown, now: Date) {
   return {
     action: raw.action, idempotencyKey: required("idempotencyKey", 200), reason,
     vehicleId, vin, year: year as number | null, make: optionalIdentity("make"), model: optionalIdentity("model"),
+    ...(raw.color == null || raw.color === "" ? {} : { color: required("color") }),
+    ...(raw.interiorColor == null || raw.interiorColor === "" ? {} : { interiorColor: required("interiorColor") }),
+    ...(raw.captureSpecifications === true ? { captureSpecifications: true } : {}),
     locationId: required("locationId"), ownerUserId: required("ownerUserId"),
     expectedIntakeVersion: normalized.expectedVersion, expectedUnitVersion: normalized.expectedUnitVersion,
     details: normalized.details, concern, ownershipConfirmed: raw.ownershipConfirmed,

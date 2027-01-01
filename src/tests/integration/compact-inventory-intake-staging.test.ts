@@ -101,6 +101,17 @@ describe.skipIf(process.env.RUN_LABOR_STAGING_INTEGRATION !== "1")("isolated com
       return { actor, organizationId, location, request, options: { database: prisma, organizationId, enforceRollout: false, now: () => now } };
     }
 
+    const detailsOnly = await fixture("intake-details");
+    const requestWithFacts = { ...detailsOnly.request, color: "Silver", interiorColor: "Black", details: { ...detailsOnly.request.details, keys: 0, proposedPriceCents: 1699500 } };
+    const added = await saveCompactIntake(detailsOnly.actor, requestWithFacts, detailsOnly.options);
+    const stored = await snapshot(prisma, detailsOnly.organizationId);
+    expect(stored.vehicles).toHaveLength(1);
+    expect(stored.vehicles[0]).toMatchObject({ id: added.result.vehicleId, color: "Silver", specificationSnapshot: expect.objectContaining({ specifications: expect.objectContaining({ interiorColor: "Black" }) }) });
+    expect(stored.revisions.find(row => row.status === "CONFIRMED")).toMatchObject({ details: expect.objectContaining({ keys: 0, proposedPriceCents: 1699500 }) });
+    expect(stored.orders).toHaveLength(0);
+    expect(await saveCompactIntake(detailsOnly.actor, requestWithFacts, detailsOnly.options)).toMatchObject({ duplicate: true, result: added.result });
+    expect(await snapshot(prisma, detailsOnly.organizationId)).toEqual(stored);
+
     const canonical = await fixture("canonical");
     const vehicle = await prisma.vehicle.create({ data: { organizationId: canonical.organizationId, vehicleNumber: `SYNTHETIC-${randomUUID()}`, vin: canonical.request.vin, vinRaw: canonical.request.vin, vinState: "VALID", vinValidationSource: "SYNTHETIC_CHECK_DIGIT", year: 2017, make: "Synthetic", model: "Canonical reuse proof" } });
     await prisma.vehicleRelationship.create({ data: { organizationId: canonical.organizationId, vehicleId: vehicle.id, relationshipType: "DEALERSHIP_OWNED", effectiveFrom: ownershipEffectiveFrom, sourceCode: "SYNTHETIC_ISOLATED_PROOF", sourceReference: canonical.request.idempotencyKey, notes: "Synthetic effective ownership for compact intake proof" } });
