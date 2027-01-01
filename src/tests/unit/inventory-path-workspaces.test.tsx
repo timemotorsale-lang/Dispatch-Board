@@ -85,6 +85,21 @@ describe("inventory path workspaces", () => {
     expect(html).not.toContain("Edit mileage");
     expect(html).not.toContain("Add color");
   });
+  it.each(["Vehicle Info", "Media", "Marketing"] as const)("shares the vehicle forms URL between the header and menu for %s", (initialTab) => {
+    const html = renderToStaticMarkup(<FrontlinePreparationWorkspace journey={journey} initialTab={initialTab} costs={null} pricing={null} documents={[]}/>);
+    const links = [...html.matchAll(/href="([^"]*\/forms\?[^"]*)"/g)].map(match => match[1].replaceAll("&amp;", "&"));
+    expect(links).toHaveLength(2);
+    expect(links[0]).toBe(links[1]);
+    const url = new URL(links[0], "https://inventory.invalid");
+    expect(url.pathname).toBe("/vehicles/vehicle-1/forms");
+    expect(url.searchParams.get("inventoryUnitId")).toBe("unit-1");
+    expect(url.searchParams.get("returnTo")).toBe("/vehicles/vehicle-1/details" + (initialTab === "Vehicle Info" ? "" : "?tab=" + initialTab.toLowerCase()));
+    expect(html.match(/<nav aria-label="Vehicle tools">[\s\S]*?<\/nav>/)?.[0]).toContain("Forms &amp; Documents");
+  });
+  it("keeps catalog actions unavailable when the selected vehicle has no inventory cycle", () => {
+    const html = renderToStaticMarkup(<FrontlinePreparationWorkspace journey={{...journey, unit: null}} costs={null} pricing={null} documents={[]}/>);
+    expect(html).not.toContain("Forms &amp; Documents");
+  });
   it("presents real preparation data without declaring the vehicle released", () => {
     const html = renderToStaticMarkup(<FrontlinePreparationWorkspace journey={journey} costs={null} pricing={null} documents={[]}/>);
     expect(html).toContain("2024 Toyota RAV4 · White");

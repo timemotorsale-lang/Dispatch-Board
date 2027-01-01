@@ -99,3 +99,8 @@
 .recallItem { margin:6px 0; }
 .workspace .refreshResearch { margin-left:8px; min-height:24px; padding:2px 8px; }
 @media(max-width:420px) { .intelligence { margin-inline:10px; } .intelligence summary > span { float:none; display:block; padding-left:15px; } }
+
+.intakeReturnActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.feedback .intakeReturnActions a { text-decoration: underline; }
+.feedback .intakeReturnActions .intakeReturnPrimary { padding: 7px 11px; border-radius: 3px; background: #183a5d; color: #fff; font-weight: 600; text-decoration: none; }
+.intakeReturnActions a:focus-visible { outline: 2px solid #2479c5; outline-offset: 2px; }

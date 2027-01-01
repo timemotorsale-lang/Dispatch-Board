@@ -21,6 +21,21 @@ describe("dedicated inventory acquisition entry", () => {
     const html = renderToStaticMarkup(<CompactInventoryIntake inventoryOnly options={options} context={{ vehicleId: "v1", vehicleNumber: "V1", vin: "3FA6P0K91HR406095", year: 2017, make: "Ford", model: "Fusion", inventoryNumber: "INV-1", inventoryUnitId: "i1" }} />);
     expect(html).toContain("Vehicle already in inventory");
     expect(html).toContain("inventoryUnitId=i1");
+    expect(html).toMatch(/href="\/vehicles\/v1\/intake"[^>]*>Open existing intake<\/a>/);
+    expect(html).toMatch(/<button[^>]*type="button"[^>]*>Back to intake form<\/button>/);
+    expect(html).not.toContain('name="vin"');
+    expect(html).not.toContain('type="submit"');
+  });
+  it("returns an acquisition document to the matching saved intake", () => {
+    const html = renderToStaticMarkup(<CompactInventoryIntake inventoryOnly options={options} context={{ vehicleId: "v 1", vehicleNumber: "V1", vin: null, year: 2017, make: "Ford", model: "Fusion", inventoryNumber: "INV-1", inventoryUnitId: "i1", details: { source: "DIRECT_PURCHASE" } }} />);
+    expect(html).toContain('href="/vehicles/v%201/intake"');
+    const draft = html.match(/href="([^"]+)"[^>]*>Open acquisition document draft<\/a>/)?.[1];
+    expect(draft).toBeDefined();
+    const url = new URL(draft!.replaceAll("&amp;", "&"), "https://inventory.invalid");
+    expect(url.pathname).toBe("/vehicles/v%201/forms");
+    expect(url.searchParams.get("returnTo")).toBe("/vehicles/v%201/intake");
+    expect(url.searchParams.get("inventoryUnitId")).toBe("i1");
+    expect(url.searchParams.get("form")).toBe("inventory-bill-sale");
     expect(html).not.toContain('type="submit"');
   });
   it("shows the inventory worklist door only when permitted", () => {
