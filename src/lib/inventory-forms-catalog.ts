@@ -166,7 +166,7 @@ promo-flyer|Promotional flyer|
 price-sheet|Price sheet|
 windshield-display|Windshield price display|
 `,{type:"Presentation",layout:"sticker",sensitivity:"public"});
-group(6,"ready",`mirror-hanger|Mirror hanger tag|`,{type:"Tag",layout:"tag",sensitivity:"public"});
+group(6,"ready",`mirror-hanger|Mirror hanger tag|Tag note`,{type:"Tag",layout:"tag",sensitivity:"public"});
 group(6,"workflow",`
 reserved-tag|Reserved vehicle tag|reservation
 sold-tag|Sold vehicle tag|sale

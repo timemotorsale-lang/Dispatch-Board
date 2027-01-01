@@ -26,7 +26,7 @@ export function validatePack(value: unknown) {
   return { label, ids: selection(raw.ids) };
 }
 export type PackAction = { action: "create-pack" | "update-pack" | "archive-pack"; id: string; updatedAt?: string; data: ReturnType<typeof validatePack> | null };
-export type OutputAction = { action: "render" | "save"; forms: InventoryForm[]; inputs: InventoryFormInputs; fingerprint?: string; requestId?: string };
+export type OutputAction = { action: "render" | "render-fillable" | "save"; forms: InventoryForm[]; inputs: InventoryFormInputs; fingerprint?: string; requestId?: string };
 export function parseFormsAction(value: unknown): PackAction | OutputAction {
   const raw = object(value);
   if (raw.action === "create-pack" || raw.action === "update-pack" || raw.action === "archive-pack") {
@@ -34,7 +34,7 @@ export function parseFormsAction(value: unknown): PackAction | OutputAction {
     if (raw.action !== "create-pack" && typeof raw.updatedAt !== "string") throw new InventoryFormsError("Reload the pack before making changes.", 409);
     return { action: raw.action, id: raw.id.toLowerCase(), updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : undefined, data: raw.action === "archive-pack" ? null : validatePack(raw) };
   }
-  if (raw.action !== "render" && raw.action !== "save") throw new InventoryFormsError("Choose a supported document action.");
+  if (raw.action !== "render" && raw.action !== "render-fillable" && raw.action !== "save") throw new InventoryFormsError("Choose a supported document action.");
   const forms = selection(raw.ids).map(id => formsById.get(id)!);
   if (forms.some(form => form.status !== "ready")) throw new InventoryFormsError("Remove forms requiring workflow, provider or approval before generating the selection.", 409);
   const allInputs = object(raw.inputs ?? {});

@@ -131,10 +131,10 @@ export async function generateInventoryForms(actor: AuthenticatedUser | null, ve
   if (restriction) throw new InventoryFormsError(restriction, 403);
   if (edit.action === "save" && edit.forms.some(form => form.reviewOnly || formRestricted(form))) throw new InventoryFormsError("Use the owning workflow archive for restricted documents.", 403);
   let bytes: Uint8Array;
-  try { bytes = await renderInventoryFormsPdf(edit.forms, scoped.context, edit.inputs); }
+  try { bytes = await renderInventoryFormsPdf(edit.forms, scoped.context, edit.inputs, {fillable: edit.action === "render-fillable"}); }
   catch (error) { if (error instanceof Error && /^(Some recorded text contains characters|Form field is too long|Presentation content is too long)/.test(error.message)) throw new InventoryFormsError(error.message, 422); throw error; }
   const fingerprint = sha256(JSON.stringify([organizationId, scoped.unitId, scoped.unitVersion, scoped.vehicleVersion, scoped.locationId, sha256(bytes)]));
-  if (edit.action === "render") return { bytes, fingerprint };
+  if (edit.action === "render" || edit.action === "render-fillable") return { bytes, fingerprint };
   if (!await storageAccess(user, scoped)) throw new InventoryFormsError("Private document storage or archive access is unavailable.", 503);
   if (edit.fingerprint !== fingerprint) throw new InventoryFormsError("Vehicle facts or forms changed. Preview the selection again before saving.", 409);
   const name = `TMS-${edit.forms[0].id}${edit.forms.length > 1 ? "-and-" + (edit.forms.length - 1) + "-more" : ""}-${edit.requestId}.pdf`;

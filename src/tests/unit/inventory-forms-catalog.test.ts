@@ -70,3 +70,36 @@ describe("TMS catalog document standard", () => {
     expect(INVENTORY_FORMS.filter(f => f.sourceUrl).every(f => f.status === "approval")).toBe(true);
   });
 });
+describe("editable native PDF output", () => {
+  it("creates real named printable fields for every native template", async () => {
+    for (const f of INVENTORY_FORMS.filter(f => f.status === "ready")) {
+      const bytes = await renderInventoryFormsPdf([f],context,{}, {fillable:true});
+      const pdf = await PDFDocument.load(bytes);
+      const fields = pdf.getForm().getFields();
+      expect(fields.length, f.id).toBeGreaterThan(0);
+      for (const field of f.fields) {
+        const widget = pdf.getForm().getTextField(f.id+"__"+field.key);
+        expect(widget.acroField.getWidgets().length, f.id+" "+field.key).toBe(1);
+      }
+    }
+  }, 120000);
+  it("round trips typed values, multiline notes and distinct form names in packs", async () => {
+    const forms = [form("intake-summary"),form("receiving-report")];
+    const bytes = await renderInventoryFormsPdf(forms,context,{"intake-summary":{field1:"Initial staff"}},{fillable:true});
+    const pdf = await PDFDocument.load(bytes);
+    const first = pdf.getForm().getTextField("intake-summary__field1");
+    expect(first.getText()).toBe("Initial staff");
+    first.setText("Review Staff");
+    expect(pdf.getForm().getTextField("intake-summary__field2").isMultiline()).toBe(false);
+    const note = pdf.getForm().getTextField("intake-summary__field5");
+    expect(note.isMultiline()).toBe(true);
+    pdf.getForm().getTextField(note.getName()).setText("First line\nSecond line");
+    const stored = await PDFDocument.load(await pdf.save());
+    expect(stored.getForm().getTextField("intake-summary__field1").getText()).toBe("Review Staff");
+    expect(stored.getForm().getTextField(note.getName()).getText()).toBe("First line\nSecond line");
+    expect(stored.getForm().getTextField("receiving-report__field1").getText()).toBeUndefined();
+    const flat = await PDFDocument.load(await renderInventoryFormsPdf(forms,context));
+    expect(flat.getForm().getFields()).toHaveLength(0);
+    await expect(renderInventoryFormsPdf([form("buyers-guide")],context,{}, {fillable:true})).rejects.toThrow("ready forms");
+  });
+});

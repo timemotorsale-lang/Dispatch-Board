@@ -27,6 +27,12 @@ describe("inventory forms execution tool", () => {
     expect(markup).toMatch(/<button[^>]*disabled[^>]*>Preview<\/button>/);
   });
 
+  it("offers a fillable PDF action without changing the existing print request", () => {
+    const markup = renderToStaticMarkup(<InventoryFormsWorkspace vehicleId="example-1" initialModel={model} initialSelected={["intake-summary"]}/>);
+    expect(markup).toMatch(/<button[^>]*>Fill PDF<\/button>/);
+    expect(inventoryFormsOutputRequest("render-fillable", ["intake-summary"], {"intake-summary": {field1:"Staff"}})).toMatchObject({action:"render-fillable",ids:["intake-summary"],inputs:{"intake-summary":{field1:"Staff"}}});
+    expect(inventoryFormsOutputRequest("render", ["intake-summary"], {})).toMatchObject({action:"render"});
+  });
   it("keeps document tools and selected fields above an unrestricted catalog", () => {
     const markup = renderToStaticMarkup(<InventoryFormsWorkspace vehicleId="example-1" initialModel={model} initialSelected={["intake-summary"]}/>);
     const actions = markup.indexOf('aria-label="Selected form actions"');

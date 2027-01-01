@@ -32,9 +32,9 @@ export type InventoryFormsModel = {
   unavailable?: Record<string, string>;
 };
 type Editor = { id: string; label: string; updatedAt?: string };
-type Preview = { url: string; fingerprint: string; requestId: string; filename: string; file: File };
+type Preview = { fillable?: boolean; url: string; fingerprint: string; requestId: string; filename: string; file: File };
 
-export function inventoryFormsOutputRequest(action: "render" | "save", ids: string[], inputs: FormInputs, preview?: Pick<Preview, "fingerprint" | "requestId">) {
+export function inventoryFormsOutputRequest(action: "render" | "render-fillable" | "save", ids: string[], inputs: FormInputs, preview?: Pick<Preview, "fingerprint" | "requestId">) {
   return {
     action, ids, inputs: Object.fromEntries(ids.filter(id => inputs[id]).map(id => [id, inputs[id]])),
     ...(action === "save" && preview ? { fingerprint: preview.fingerprint, requestId: preview.requestId } : {}),
@@ -222,20 +222,20 @@ function Workspace({ vehicleId, inventoryUnitId, returnTo, chooseVehicleHref = "
     catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to complete request. Try again."); }
     finally { active.current = false; setBusy(false); }
   }
-  async function prepare() {
+  async function prepare(fillable = false) {
     if (!renderAllowed) { setError(blocked[0] ?? "Choose a vehicle with PDF output access and select an available form."); return; }
     await run(async () => {
-      const response = await request(inventoryFormsOutputRequest("render", selected, inputs));
+      const response = await request(inventoryFormsOutputRequest(fillable ? "render-fillable" : "render", selected, inputs));
       const fingerprint = response.headers.get("X-Inventory-Forms-Fingerprint");
       const blob = await response.blob();
       if (!fingerprint || blob.type.split(";")[0] !== "application/pdf" || !blob.size) throw new Error("No usable PDF returned. Retry preview.");
       setSavedPreview(null);
-      const file = new File([blob], "TMS-inventory-forms.pdf", { type: "application/pdf" });
-      setPreview({ url: URL.createObjectURL(file), fingerprint, requestId: crypto.randomUUID(), filename: file.name, file });
+      const file = new File([blob], fillable ? "TMS-inventory-forms-fillable.pdf" : "TMS-inventory-forms.pdf", { type: "application/pdf" });
+      setPreview({ fillable, url: URL.createObjectURL(file), fingerprint, requestId: crypto.randomUUID(), filename: file.name, file });
     });
   }
   async function saveDocument() {
-    if (!preview || !model?.canSave || restrictedSelection || loading || stale) return;
+    if (!preview || preview.fillable || !model?.canSave || restrictedSelection || loading || stale) return;
     await run(async () => {
       let response: Response;
       try { response = await request(inventoryFormsOutputRequest("save", selected, inputs, preview)); }
@@ -304,11 +304,12 @@ function Workspace({ vehicleId, inventoryUnitId, returnTo, chooseVehicleHref = "
         <div>
           {model?.canManagePacks && !editor && <button type="button" disabled={busy || !selected.length} onClick={() => setEditor({ id: crypto.randomUUID(), label: "" })}>Save as Print Pack</button>}
           <button className={styles.primary} type="button" disabled={busy || !renderAllowed} onClick={() => void prepare()}>{busy ? "Preparing…" : "Preview"}</button>
-          {preview ? <a className={styles.button} href={preview.url} download={preview.filename}>Download PDF</a> : <button type="button" disabled>Download PDF</button>}
+          <button type="button" disabled={busy || !renderAllowed} onClick={() => void prepare(true)}>Fill PDF</button>
+          {preview ? <a className={styles.button} href={preview.url} download={preview.filename}>{preview.fillable ? "Download fillable PDF" : "Download PDF"}</a> : <button type="button" disabled>Download PDF</button>}
           <InventoryFormsPrintAction preview={preview} disabled={busy}/>
-          <button type="button" disabled={!preview || !model?.canSave || restrictedSelection || loading || stale || busy || Boolean(savedPreview)} title={restrictedSelection ? "Use the approved owning workflow archive." : model?.saveUnavailableReason} onClick={() => void saveDocument()}>{savedPreview ? "Copy saved" : "Save copy"}</button>
+          <button type="button" disabled={!preview || preview.fillable || !model?.canSave || restrictedSelection || loading || stale || busy || Boolean(savedPreview)} title={restrictedSelection ? "Use the approved owning workflow archive." : model?.saveUnavailableReason} onClick={() => void saveDocument()}>{savedPreview ? "Copy saved" : "Save copy"}</button>
         </div>
-        {!preview && model?.canRender && <small>{blocked.length ? "Resolve the selected forms before preview." : selected.length ? "Preview first, then print or download the PDF." : "Select a printable form to preview."}</small>}
+        {!preview && model?.canRender && <small>{blocked.length ? "Resolve the selected forms before preview." : selected.length ? "Preview or Fill PDF, then print or download." : "Select a printable form to preview."}</small>}
         {model && !model.canRender && <small>PDF preparation is unavailable for this vehicle or your permissions. Refresh or contact your manager.</small>}
         {preview && restrictedSelection && <small>Restricted or review-draft forms cannot be saved here. Use the approved owning workflow archive.</small>}
         {preview && model && !model.canSave && !restrictedSelection && <small>{model.saveUnavailableReason ?? "Saving is unavailable for this context."}</small>}
@@ -327,7 +328,8 @@ function Workspace({ vehicleId, inventoryUnitId, returnTo, chooseVehicleHref = "
         {vehicleId && blocked.length > 0 && <details open className={styles.requirements}><summary>{blocked.length} item{blocked.length === 1 ? "" : "s"} to resolve before preview</summary><ul>{blocked.map(reason => <li key={reason}>{reason}</li>)}</ul>{unavailableCount > 0 && printable.length > 0 && <button type="button" disabled={busy || Boolean(editor)} onClick={() => select(printable)}>Keep {printable.length} printable forms (remove {unavailableCount})</button>}</details>}
       </div>}
       {preview && <section ref={previewSection} className={styles.preview} aria-label="PDF preview">
-        <div><strong>PDF preview</strong><a href={preview.url} target="_blank" rel="noreferrer">Open PDF viewer to print</a><button type="button" onClick={() => setPreview(null)} disabled={busy}>Close preview</button></div>
+        <div><strong>{preview.fillable ? "Fillable PDF" : "PDF preview"}</strong><a href={preview.url} target="_blank" rel="noreferrer">{preview.fillable ? "Open fillable PDF to type" : "Open PDF viewer to print"}</a><button type="button" onClick={() => setPreview(null)} disabled={busy}>Close preview</button></div>
+        {preview.fillable && <p className={styles.notice}>Open the fillable PDF in a PDF viewer, type into the fields, then use the viewer to save or print your completed copy. Viewer edits are not saved to Dispatch Board. To archive a copy here, enter values in the form fields, then use Preview and Save copy.</p>}
         <PurchasePdfPreview key={preview.requestId} file={preview.file} label="Selected inventory forms PDF"/>
       </section>}
       {tab === "forms" && <>

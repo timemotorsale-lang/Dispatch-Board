@@ -89,6 +89,24 @@ describe("inventory forms server boundaries", () => {
     expect(result.context).not.toHaveProperty("purchasePrice");
     expect(result.canSave).toBe(false);
   });
+  it("renders editable copies under the same permissions without archiving viewer edits", async () => {
+    const f = INVENTORY_FORMS.find(form => form.id === "intake-summary")!;
+    const edit = parseFormsAction({ action: "render-fillable", ids: [f.id], inputs: {} });
+    if (!("forms" in edit)) throw new Error("Bad fixture");
+    const editable = await generateInventoryForms(manager, "vehicle", edit);
+    const flat = await generateInventoryForms(manager, "vehicle", {...edit, action:"render"});
+    if (!("bytes" in editable) || !("bytes" in flat)) throw new Error("Missing PDF");
+    expect(editable.fingerprint).not.toEqual(flat.fingerprint);
+    expect(archive.archiveCaptureBatch).not.toHaveBeenCalled();
+    archive.canCaptureForVehicle.mockResolvedValue(true);
+    vi.stubEnv("DOCUMENT_LIBRARY_LOCAL_STORAGE_ROOT", "synthetic-private-path");
+    try {
+      await expect(generateInventoryForms(manager, "vehicle", {...edit, action:"save", requestId:pack.id, fingerprint:editable.fingerprint})).rejects.toThrow("Preview");
+      expect(archive.archiveCaptureBatch).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+    db.vehicleCapabilityGrant.findMany.mockResolvedValue([{ capability: "VEHICLE_OUTPUT_CREATE", constraints: {}, effect: "DENY", locationId: "store", validFrom: new Date("2025-01-01"), validTo: null }]);
+    await expect(generateInventoryForms(manager, "vehicle", edit)).rejects.toThrow("paused");
+  });
   it("binds preview to identical PDF bytes and source revision", async () => {
     const form = INVENTORY_FORMS.find(form => form.status === "ready" && form.sensitivity === "internal" && form.category !== "Sourcing & appraisal" && form.category !== "Cost & valuation")!;
     const edit = parseFormsAction({ action: "render", ids: [form.id], inputs: { [form.id]: Object.fromEntries(form.fields.map(field => [field.key, "Sample"])) } });
