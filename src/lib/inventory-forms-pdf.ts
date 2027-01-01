@@ -1,5 +1,8 @@
-import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage, type PDFImage } from "pdf-lib";
 import type { InventoryForm } from "./inventory-forms-catalog";
+import { INVENTORY_FORM_DESIGNS, type InventoryFormDesignField } from "./inventory-forms-design";
 
 export type InventoryFormsContext = {
   vehicleId: string; vehicleLabel: string; historicalCycle?: boolean;
@@ -9,119 +12,161 @@ export type InventoryFormsContext = {
   year?: number | string | null; make?: string | null; model?: string | null;
 };
 export type InventoryFormInputs = Record<string, Record<string, string>>;
-const navy = rgb(0.09, 0.15, 0.24), muted = rgb(0.32, 0.37, 0.42), blue = rgb(0.13, 0.32, 0.50);
-const border = rgb(0.76, 0.80, 0.84);
-const width = 612, height = 792, margin = 44;
-function wrap(text: string, font: PDFFont, size: number, maxWidth: number): string[] {
-  // Preserve explicit line breaks and break long tokens without truncation.
-  const result: string[] = [];
-  for (const paragraph of text.replace(/\r\n?/g,"\n").replace(/\t/g,"    ").split("\n")) {
-    if (!paragraph) { result.push(""); continue; }
-    let line = "";
-    for (const char of paragraph) {
-      if (font.widthOfTextAtSize(line + char, size) > maxWidth) {
-        const space = line.lastIndexOf(" ");
-        if (space > 0) { result.push(line.slice(0,space)); line = line.slice(space+1); }
-        else { result.push(line); line = ""; }
+const navy=rgb(.094,.169,.271), blue=rgb(.16,.30,.45), grey=rgb(.32,.38,.45), line=rgb(.66,.71,.77), pale=rgb(.945,.955,.97), black=rgb(.06,.07,.09);
+const W=612,H=792,M=36,R=576,C=540;
+function wrap(value:string,font:PDFFont,size:number,width:number):string[] {
+  const lines:string[]=[];
+  for(const paragraph of value.replace(/\r\n?/g,"\n").replace(/\t/g,"    ").split("\n")){
+    let row="";
+    for(const char of paragraph){
+      if(font.widthOfTextAtSize(row+char,size)>width){
+        const space=row.lastIndexOf(" ");
+        if(space>0){lines.push(row.slice(0,space));row=row.slice(space+1);}
+        else {lines.push(row);row="";}
       }
-      line += char;
+      row+=char;
     }
-    result.push(line);
+    lines.push(row);
   }
-  return result;
+  return lines;
 }
-function textValue(value: string | number | null | undefined) {
-  return value == null || String(value).trim() === "" ? "Not recorded" : String(value);
+const present=(v:unknown):string=>v==null?"":String(v).trim();
+type Layout={pdf:PDFDocument; font:PDFFont; bold:PDFFont; logo:PDFImage};
+function text(l:Layout,p:PDFPage,value:string,x:number,top:number,size=10,strong=false,color=black) {
+  p.drawText(value,{x,y:H-top,size,font:strong?l.bold:l.font,color});
 }
-export async function renderInventoryFormsPdf(forms: readonly InventoryForm[], context: InventoryFormsContext, inputs: InventoryFormInputs = {}): Promise<Uint8Array> {
-  if (!forms.length) throw new Error("Select at least one form.");
-  if (forms.some(form => form.status !== "ready")) throw new Error("Select only ready forms for PDF output.");
-  const pdf = await PDFDocument.create({updateMetadata:false});
-  // Stable output supports preview fingerprint verification and avoids a different PDF just because time elapsed.
-  pdf.setTitle("TMS Inventory Forms");
-  pdf.setAuthor("Time Motor Sales");
-  const epoch = new Date(0);
-  pdf.setCreationDate(epoch); pdf.setModificationDate(epoch);
-  const font = await pdf.embedFont(StandardFonts.Helvetica);
-  const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
-  const draw = (page: PDFPage, text: string, x: number, y: number, size: number, strong = false) =>
-    page.drawText(text, {x,y,size,font:strong ? bold:font,color:strong ? navy:muted});
-  // Fail clearly rather than silently corrupting characters unsupported by installed fonts.
-  try {
-    for (const form of forms) {
-      const supplied = inputs[form.id] || {};
-      const publicForm = form.sensitivity === "public";
-      const worksheet = !form.layout || form.layout === "worksheet";
-      let page: PDFPage, y = 0;
-      let continuation = 0;
-      function startPage() {
-        page = pdf.addPage([width,height]); continuation++;
-        page.drawRectangle({x:0,y:height-34,width,height:34,color:navy});
-        page.drawText("TIME MOTOR SALES", {x:margin,y:height-22,size:12,font:bold,color:rgb(1,1,1)});
-        y = height-68;
-        for (const line of wrap(form.label + (continuation > 1 ? " (continued)" : ""),bold,22,width-margin*2)) {
-          draw(page,line,margin,y,22,true); y-=26;
-        }
-        draw(page, worksheet ? "INTERNAL WORKING COPY - not an approval or authorization" : "Vehicle presentation",margin,y-3,10);
-        y-=24;
-        if (context.historicalCycle) { for (const line of wrap("Closed inventory cycle - current recorded vehicle facts; not a historical snapshot.",bold,10,width-margin*2)) { draw(page,line,margin,y,10,true); y-=13; } y-=5; }
-        page.drawLine({start:{x:margin,y},end:{x:width-margin,y},thickness:1,color:blue});
-        y-=22;
-        for (const line of wrap(context.vehicleLabel,bold,16,width-margin*2)) { draw(page,line,margin,y,16,true); y-=20; }
-        const identity: [string,string | number | null | undefined][] = [
-          ["VIN",context.vin],["Stock",context.stockNumber],["Color",context.color],["Odometer",context.mileage],
-        ];
-        if (!publicForm) identity.push(["Location",context.location],["Acquisition date",context.acquisitionDate]);
-        for (const [label,value] of identity) {
-          // For public-facing presentations omit unknown facts rather than implying they were verified.
-          if (publicForm && (value == null || String(value).trim()==="" || value==="Not recorded")) continue;
-          for (const line of wrap(label+": "+textValue(value),font,11,width-margin*2)) { draw(page,line,margin,y,11); y-=15; }
-        }
-        y-=7;
-        draw(page,`Template ${form.id} / v${form.version} / page ${continuation}`,margin,28,9);
-      }
-      startPage();
-      if (!worksheet) {
-        if (form.layout === "tag") {
-          page!.drawRectangle({x:margin,y:y-130,width:width-margin*2,height:130,borderColor:blue,borderWidth:1.5});
-          draw(page!, "Vehicle identification", margin+15,y-22,13,true);
-          if (context.stockNumber) for (const [i,line] of wrap(context.stockNumber,bold,18,width-margin*2-30).entries()) draw(page!,line,margin+15,y-49-i*22,18,true);
-          y-=150;
-        } else {
-          page!.drawRectangle({x:margin,y:y-68,width:width-margin*2,height:68,color:rgb(.94,.96,.98),borderColor:border,borderWidth:1});
-          // Only a separately verified sellingPrice supplied by the scoped backend can appear.
-          const price = context.sellingPrice?.trim();
-          draw(page!,price ? "Listed price" : "Ask for current price",margin+14,y-24,12,true);
-          if(price) for (const [i,line] of wrap(price,bold,22,width-margin*2-28).entries()) draw(page!,line,margin+14,y-49-i*23,22,true);
-          y-=90;
-          draw(page!,"Vehicle information is based on recorded inventory details.",margin,y,10); y-=15;
-          draw(page!,"This is not a statutory Buyers Guide or warranty document.",margin,y,10); y-=24;
-        }
-      }
-      function ensureRoom(required: number) { if(y-required < 54) startPage(); }
-      for (const field of form.fields) {
-        ensureRoom(48);
-        draw(page!,field.label,margin,y,11,true); y-=20;
-        const value = supplied[field.key];
-        if (value) {
-          for (const line of wrap(value,font,11,width-margin*2-8)) {
-            if(y<62) { startPage(); draw(page!,field.label+" (continued)",margin,y,11,true);y-=20; }
-            draw(page!,line,margin+4,y,11); y-=15;
-          }
-          y-=8;
-        } else {
-          for(let i=0;i<2;i++) { page!.drawLine({start:{x:margin,y},end:{x:width-margin,y},thickness:.65,color:border});y-=17; }
-          y-=4;
-        }
-      }
-    }
-  } catch(error) {
-    if(error instanceof Error && error.message.includes("WinAnsi cannot encode")) {
-      throw new Error("Some recorded text contains characters not supported by the PDF font. Use Latin-script text or an approved localized template.");
-    }
-    throw error;
+function right(l:Layout,p:PDFPage,value:string,x:number,top:number,size=9,strong=false,color=grey) {
+  text(l,p,value,x-(strong?l.bold:l.font).widthOfTextAtSize(value,size),top,size,strong,color);
+}
+function rule(p:PDFPage,x:number,t:number,w:number,color=line) {p.drawLine({start:{x,y:H-t},end:{x:x+w,y:H-t},thickness:.6,color});}
+function rect(p:PDFPage,x:number,t:number,w:number,h:number,fill?:ReturnType<typeof rgb>){p.drawRectangle({x,y:H-t-h,width:w,height:h,borderWidth:.55,borderColor:line,...(fill?{color:fill}:{})});}
+function brand(l:Layout,p:PDFPage) {
+  const h=173*l.logo.height/l.logo.width;
+  p.drawImage(l.logo,{x:M,y:H-30-h,width:173,height:h});
+  text(l,p,"Premier Automotive Group - Trusted Since 1955",M,30+h+10,7,false,grey);
+  right(l,p,"TIME MOTOR SALES",R,36,11,true,navy);
+  right(l,p,"1101 E. Lake Street, Minneapolis, MN 55407",R,49);
+  right(l,p,"612-724-3631 | info@timemotors.net",R,61);
+  right(l,p,"www.timemotors.net",R,73);
+  rule(p,M,87,C,navy);
+}
+function foot(l:Layout,p:PDFPage,f:InventoryForm,page:number,extra="") {
+  rule(p,M,750,C);
+  if(extra) text(l,p,extra,M,762,7.5,false,grey);
+  text(l,p,"TMS | "+f.id+" | Revision "+f.version,M,774,7.5,false,grey);
+  right(l,p,"Page "+page,R,774,7.5,false,grey);
+}
+function band(l:Layout,p:PDFPage,title:string,t:number){p.drawRectangle({x:M,y:H-t-17,width:C,height:17,color:pale});text(l,p,title,M+6,t+12,9.3,true,blue);}
+function title(l:Layout,p:PDFPage,label:string,t=108,size=18){const rows=wrap(label.toUpperCase(),l.bold,size,C);rows.forEach((v,i)=>text(l,p,v,M,t+i*(size+3),size,true,navy));return t+rows.length*(size+3);}
+function box(l:Layout,p:PDFPage,label:string,value:string,x:number,t:number,w:number,h=18,fs=10) {
+  const labels=wrap(label,l.bold,8.1,w); if(labels.length>1) throw Error("Review the form label: "+label);
+  text(l,p,label,x,t,8.1,true,grey);rect(p,x,t+4,w,h);
+  const rows=wrap(value,l.font,fs,w-8);
+  if(value && rows.length>Math.max(1,Math.floor((h-3)/(fs+2))))throw Error("Form field is too long for the printed cell: "+label+". Shorten the value or attach a signed addendum.");
+  if(value)rows.forEach((v,i)=>text(l,p,v,x+4,t+4+fs+2+i*(fs+2),fs));
+}
+function bill(l:Layout,f:InventoryForm,ctx:InventoryFormsContext,v:Record<string,string>) {
+  const p=l.pdf.addPage([W,H]);brand(l,p);
+  text(l,p,"INVENTORY BILL OF SALE",M,108,18,true,navy);
+  text(l,p,"Vehicle acquisition / purchase for resale",M,121,9.4,false,grey);
+  right(l,p,"DRAFT - NOT FOR SIGNING",R,108,8.5,true,rgb(.60,.24,.18));
+  const b=(key:string,label:string,x:number,t:number,w:number,defaultValue="",fs=10)=>box(l,p,label,v[key]||defaultValue,x,t,w,18,fs);
+  band(l,p,"Purchase transaction",132);b("acq_date","Acquisition date",36,161,112,present(ctx.acquisitionDate));b("purchase_price","Total purchase price",156,161,120,present(ctx.purchasePrice));b("payment_method","Payment method",284,161,105);b("payment_reference","Check / transaction ref.",397,161,179);
+  b("amount_received","Amount received by seller",36,196,113);b("payment_status","Payment status / terms",157,196,170);b("delivery","Delivery / possession",335,196,241,"",9);
+  band(l,p,"Buyer and seller information",225);b("buyer","Purchasing dealer",36,254,394,"Time Motor Sales Inc");b("dealer_no","MN dealer license no.",438,254,138,"39116");b("buyer_address","Dealer street address, city, state, ZIP",36,286,540,"1101 E. Lake Street, Minneapolis, MN 55407");
+  b("seller_1","Seller / legal owner 1",36,318,324);b("seller_dealer_number","Seller dealer no. (if applicable)",368,318,208);b("seller_1_address","Seller 1 street address, city, state, ZIP",36,350,540);b("seller_2","Seller / legal owner 2 (if applicable)",36,382,244);b("seller_2_address","Seller 2 street address, city, state, ZIP",288,382,288,"",8.4);
+  band(l,p,"Vehicle identification",411);b("year","Year",36,440,49,present(ctx.year));b("make","Make",93,440,97,present(ctx.make));b("model","Model",198,440,115,present(ctx.model));b("body_style","Body style",321,440,113);b("stock","Stock no.",442,440,134,present(ctx.stockNumber));
+  b("vin","Vehicle identification number (VIN)",36,472,267,present(ctx.vin));b("plate","Plate no.",311,472,154);b("reg_state","Registration state",473,472,103);b("title_no","Title no. (if available)",36,504,175);b("title_state","Title state",219,504,78);b("title_brand","Title brand / status",305,504,104);b("odometer","Odometer reading / unit",417,504,159);
+  b("mileage_status","Mileage status (official disclosure separate)",36,536,267,"",8.5);b("lien_status","Lien status",311,536,265);
+  band(l,p,"Lien, payoff and additional terms (if applicable)",565);b("lienholder","Lienholder",36,594,208);b("payoff_reference","Payoff reference",252,594,111);b("payoff_amount","Payoff amount",371,594,101);b("payoff_valid","Valid through",480,594,96);b("payoff_terms","Payment / lien-release instructions",36,626,540);
+  const clause="By signing, seller sells and dealer purchases the identified vehicle on the stated terms. Seller represents authority to sell, subject to disclosed liens, and acknowledges receipt only of the amount recorded as received. The parties will complete applicable title and odometer documents separately.";
+  wrap(clause,l.font,8.4,C).forEach((row,i)=>text(l,p,row,M,657+i*10,8.4));
+  const sigs=[["Seller 1 signature","seller_1_print",36],["Seller 2 signature (if applicable)","seller_2_print",219],["Authorized dealer signature","buyer_rep",402]] as const;
+  for(const [label,key,x] of sigs){rule(p,x,702,114,navy);rule(p,x+120,702,51,navy);text(l,p,label,x,713,7.2,false,grey);text(l,p,"Date",x+120,713,7.2,false,grey);box(l,p,key==="buyer_rep"?"Printed name / capacity":"Printed name",v[key]||"",x,726,171,15,8.5);}
+  foot(l,p,f,1,"Additional sellers: attach signed addendum with names and addresses. Keep required purchase, title and odometer records.");
+  // Review watermark remains on every output even if the PDF is printed or downloaded.
+}
+function identity(l:Layout,p:PDFPage,ctx:InventoryFormsContext,t:number,publicOnly=false) {
+  const label=present(ctx.vehicleLabel)||"Vehicle";
+  const rows=wrap(label,l.bold,13,C);
+  rows.forEach((v,i)=>text(l,p,v,M,t+i*15,13,true,navy));t+=rows.length*15+2;
+  const facts=[["VIN",ctx.vin],["Stock",ctx.stockNumber],["Color",ctx.color],["Odometer",ctx.mileage],...(!publicOnly?[["Location",ctx.location],["Acquired",ctx.acquisitionDate]]:[])] as [string,unknown][];
+  const parts=facts.filter(([,v])=>!publicOnly||present(v)).map(([k,v])=>k+": "+(present(v)||"Not recorded"));
+  for(const row of wrap(parts.join("   |   "),l.font,9,C)){text(l,p,row,M,t,9,false,grey);t+=12;}
+  if(ctx.historicalCycle){text(l,p,"Closed cycle - current vehicle facts, not a historical snapshot.",M,t+2,8.5,true,grey);t+=14;}
+  return t+3;
+}
+function worksheet(l:Layout,f:InventoryForm,ctx:InventoryFormsContext,values:Record<string,string>) {
+  const design=INVENTORY_FORM_DESIGNS[f.id]; if(!design)throw Error("No purpose-built design is registered for "+f.id);
+  let p:PDFPage;let y=0,pg=0;let activeSection="";
+  const page=()=>{p=l.pdf.addPage([W,H]);pg++;brand(l,p);y=title(l,p,f.label+(pg>1?" (continued)":""));y+=1;text(l,p,"Internal working copy - not an issued approval or authorization",M,y,9,false,grey);y+=18;y=identity(l,p,ctx,y);foot(l,p,f,pg);};
+  const ensure=(h:number)=>{if(y+h>731){page();if(activeSection){band(l,p!,activeSection+" (continued)",y);y+=22;}}};
+  const fieldMap=new Map(f.fields.map(field=>[field.key,field]));
+  const lookup=(d:InventoryFormDesignField)=>{const field=fieldMap.get(d.key);if(!field)throw Error("Incorrect template field "+d.key);return field;};
+  const drawRow=(ds:InventoryFormDesignField[])=>{
+    const widths=ds.length===2?[266,266]:[C];
+    // Long content is continued in a full-width record, rather than clipping or shrinking text.
+    const specs=ds.map((d,i)=>{const field=lookup(d),w=widths[i],value=values[d.key]||"",rows=wrap(value,l.font,10,w-12),labels=wrap(field.label,l.bold,8.8,w-10);const min=d.kind==="narrative"?40:d.kind==="checklist"?27:20;return {d,field,w,value,rows,labels,min,h:Math.max(min,rows.length*13+8)+labels.length*11+6};});
+    if(specs.some(a=>a.h>420)){for(const a of specs){const full=wrap(a.value,l.font,10,C-12);let start=0;do{ensure(52);const label=a.field.label+(start?" (continued)":"");const lab=wrap(label,l.bold,8.8,C-10);const capacity=Math.max(1,Math.floor((729-y-lab.length*11-12)/13));const slice=full.slice(start,start+capacity);const h=Math.max(a.min,slice.length*13+8);lab.forEach((v,i)=>text(l,p,v,M,y+9+i*11,8.8,true,grey));const t=y+lab.length*11+3;rect(p,M,t,C,h);slice.forEach((v,i)=>text(l,p,v,M+6,t+13+i*13,10));y=t+h+7;start+=slice.length;}while(start<full.length);}return;}
+    const h=Math.max(...specs.map(a=>a.h));ensure(h+4);
+    let x=M;for(const a of specs){a.labels.forEach((v,i)=>text(l,p,v,x,y+9+i*11,8.8,true,grey));const t=y+a.labels.length*11+3;const bh=y+h-4-t;rect(p,x,t,a.w,bh);
+      if(a.value)a.rows.forEach((v,i)=>text(l,p,v,x+6,t+13+i*13,10));
+      else if(a.d.kind==="narrative"){for(let t2=t+14;t2<t+bh-3;t2+=13)rule(p,x+6,t2,a.w-12);}
+      else if(a.d.kind==="checklist"){text(l,p,"OK / Issue / N/A / Notes:",x+5,t+13,8,false,grey);}
+      x+=a.w+8;
+    }y+=h+3;
+  };
+  page();for(const section of design.sections){activeSection="";ensure(95);activeSection=section.title;band(l,p!,section.title,y);y+=22;
+    for(let i=0;i<section.fields.length;i++){const d=section.fields[i];if(d.width===1&&section.fields[i+1]?.width===1){drawRow([d,section.fields[++i]]);}else drawRow([d]);}
+    y+=4;
   }
+  activeSection="";if(design.acknowledgment?.length){ensure(65);band(l,p!,"Completion / acknowledgment",y);y+=38;
+    const w=(C-(design.acknowledgment.length-1)*12)/design.acknowledgment.length;
+    design.acknowledgment.forEach((v,i)=>{const x=M+i*(w+12);rule(p!,x,y,w,navy);wrap(v,l.font,8,w).forEach((row,j)=>text(l,p!,row,x,y+12+j*10,8,false,grey));});
+  }
+}
+function tag(l:Layout,f:InventoryForm,ctx:InventoryFormsContext,v:Record<string,string>){
+  const p=l.pdf.addPage([W,H]);const compact=f.id==="key-tag", hanger=f.id==="mirror-hanger";
+  const x=compact?135:90,w=compact?342:432,t=100,h=compact?190:hanger?398:275;
+  rect(p,x,t,w,h,pale);if(hanger){p.drawCircle({x:x+w/2,y:H-t-34,size:19,borderColor:line,borderWidth:1});}
+  const top=t+(hanger?72:29);text(l,p,f.label.toUpperCase(),x+16,top,13,true,navy);
+  const stock=present(ctx.stockNumber)||"Stock not recorded";
+  const stockRows=wrap(stock,l.bold,compact?25:32,w-32);
+  if(stockRows.length>1)throw Error("Form field is too long for the printed tag: Stock number");
+  stockRows.forEach((row,i)=>text(l,p,row,x+16,top+38+i*30,compact?25:32,true,navy));
+  let y=top+75;const guard=(label:string,extra=0)=>{if(y+extra>t+h-12)throw Error("Form field is too long for the printed tag: "+label);};for(const row of wrap(present(ctx.vehicleLabel),l.font,14,w-32)){guard("Vehicle identity");text(l,p,row,x+16,y,14);y+=16;}
+  if(ctx.vin)for(const row of wrap("VIN: "+ctx.vin,l.font,9,w-32)){guard("VIN");text(l,p,row,x+16,y,9);y+=12;}
+  for(const field of f.fields){const value=v[field.key]||"";for(const row of wrap(field.label+": "+value,l.font,10,w-32)){if(y>t+h-15)throw Error("Form field is too long for the printed tag: "+field.label);text(l,p,row,x+16,y,10);y+=13;}if(!value){guard(field.label);rule(p,x+16,y,w-32);y+=12;}}
+  foot(l,p,f,1,"Cut along the outer border. Vehicle inventory identification only.");
+}
+function sticker(l:Layout,f:InventoryForm,ctx:InventoryFormsContext,v:Record<string,string>){
+  const p=l.pdf.addPage([W,H]);brand(l,p);let y=title(l,p,f.label,108,16)+15;
+  const vehicle=present(ctx.vehicleLabel)||"Vehicle";
+  for(const row of wrap(vehicle,l.bold,f.id==="windshield-display"?32:25,C)){text(l,p,row,M,y, f.id==="windshield-display"?32:25,true,navy);y+=36;}
+  const manualPrice=present(v.asking_price);
+  if(manualPrice && !/^\$?\d{1,3}(,\d{3})*(\.\d{1,2})?$|^\$?\d+(\.\d{1,2})?$/.test(manualPrice))throw Error("Form field is too long or invalid for the printed presentation: Enter an asking price in USD.");
+  const amount=manualPrice ? Number(manualPrice.replace(/[$,]/g,"")) : null;
+  if(amount!==null && (!Number.isFinite(amount)||amount<=0||amount>10000000))throw Error("Form field is too long or invalid for the printed presentation: Check the asking price.");
+  const price=amount!==null ? new Intl.NumberFormat("en-US",{style:"currency",currency:"USD",maximumFractionDigits:2}).format(amount) : present(ctx.sellingPrice);
+  if(f.id!=="feature-sheet"){const h=f.id==="windshield-display"?180:f.id==="window-compact"?75:115;rect(p,M,y,C,h,pale);text(l,p,price?(manualPrice?"Confirmed asking price":"Recorded asking price"):"Ask for current price",M+14,y+24,12,true,blue);if(price)for(const [i,row] of wrap(price,l.bold,f.id==="windshield-display"?55:35,C-28).entries())text(l,p,row,M+14,y+(f.id==="windshield-display"?104:65)+i*38,f.id==="windshield-display"?55:35,true,navy);y+=h+20;}
+  if(f.id!=="windshield-display"){band(l,p,"Vehicle details",y);y+=32;const details=[["VIN",ctx.vin],["Stock number",ctx.stockNumber],["Exterior color",ctx.color],["Odometer",ctx.mileage]].filter(([,val])=>present(val));for(const [k,val] of details){for(const row of wrap(k+": "+present(val),l.font,12,C)){text(l,p,row,M+6,y,12);y+=17;}}}
+  for(const field of f.fields){if(field.key==="asking_price")continue;
+    const value=v[field.key];if(value){y+=8;band(l,p,field.label,y);y+=32;for(const row of wrap(value,l.font,11,C-12)){if(y>680)throw Error("Form field is too long for the printed presentation: "+field.label);text(l,p,row,M+6,y,11);y+=15;}}
+    else if(f.id==="feature-sheet"){y+=8;band(l,p,field.label,y);y+=23;rect(p,M,y,C,48);rule(p,M+6,y+16,C-12);rule(p,M+6,y+32,C-12);y+=48;}
+  }
+  y=Math.max(y+20, f.id==="window-compact"?420:590);
+  if(y>705)throw Error("Presentation content is too long for one page.");
+  text(l,p,"Time Motor Sales  |  612-724-3631  |  www.timemotors.net",M,y,12,true,navy);
+  text(l,p,"Vehicle facts are based on recorded inventory details. Not a statutory Buyers Guide or warranty.",M,y+15,8.3,false,grey);
+  foot(l,p,f,1);
+}
+export async function renderInventoryFormsPdf(forms:readonly InventoryForm[],context:InventoryFormsContext,inputs:InventoryFormInputs={}):Promise<Uint8Array>{
+  if(!forms.length)throw Error("Select at least one form.");
+  if(forms.some(f=>f.status!=="ready"))throw Error("Select only ready forms for PDF output.");
+  const pdf=await PDFDocument.create({updateMetadata:false});
+  pdf.setTitle("TMS Inventory Forms");pdf.setAuthor("Time Motor Sales");pdf.setCreationDate(new Date(0));pdf.setModificationDate(new Date(0));
+  const l:Layout={pdf,font:await pdf.embedFont(StandardFonts.Helvetica),bold:await pdf.embedFont(StandardFonts.HelveticaBold),logo:await pdf.embedPng(await readFile(join(process.cwd(),"public","brand","time-motor-sales-horizontal.png")))};
+  try{for(const f of forms){const v=inputs[f.id]||{};if(f.layout==="billOfSale")bill(l,f,context,v);else if(f.layout==="tag")tag(l,f,context,v);else if(f.layout==="sticker")sticker(l,f,context,v);else worksheet(l,f,context,v);}}
+  catch(e){if(e instanceof Error&&e.message.includes("WinAnsi cannot encode"))throw Error("Some recorded text contains characters not supported by the PDF font. Use Latin-script text or an approved localized template.");throw e;}
   return pdf.save({useObjectStreams:false});
 }
-
-

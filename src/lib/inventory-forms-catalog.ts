@@ -8,7 +8,8 @@ export type InventoryForm = {
   fields: InventoryFormField[]; hrefKind?: string; type: string;
   sensitivity: "internal" | "public" | "restricted"; jurisdiction: string;
   aliases: string[]; signatureCapability: "none" | "workflow"; applicableContext: "vehicle";
-  layout?: "worksheet" | "sticker" | "tag";
+  layout?: "worksheet" | "sticker" | "tag" | "billOfSale";
+  reviewOnly?: boolean; sourceUrl?: string;
 };
 export const INVENTORY_FORM_CATEGORIES = [
   "Sourcing & appraisal","Acquisition & purchase","Intake & custody","Title & ownership",
@@ -272,6 +273,75 @@ outstanding-we-owe|Outstanding We Owe|sale
 post-sale-repair|Post-sale repair authorization|recon
 `);
 
+// The baseline was approved as a design, not as an executed legal agreement.
+const acquisitionBill = INVENTORY_FORMS.find(form => form.id === "inventory-bill-sale")!;
+Object.assign(acquisitionBill, {
+  status: "ready", version: "0.1-review", type: "Review draft", source: "TMS acquisition bill of sale - owner-approved design; legal release pending",
+  layout: "billOfSale", reviewOnly: true, fields: [
+    {key:"acq_date",label:"Acquisition date (if different from recorded date)"},
+    {key:"purchase_price",label:"Total purchase price"},
+    {key:"payment_method",label:"Payment method"},
+    {key:"payment_reference",label:"Check / transaction reference"},
+    {key:"amount_received",label:"Amount received by seller"},
+    {key:"payment_status",label:"Payment status / terms"},
+    {key:"delivery",label:"Delivery / possession"},
+    {key:"seller_1",label:"Seller / legal owner 1"},
+    {key:"seller_1_address",label:"Seller 1 street address, city, state, ZIP"},
+    {key:"seller_dealer_number",label:"Seller dealer number (if applicable)"},
+    {key:"seller_2",label:"Seller / legal owner 2 (if applicable)"},
+    {key:"seller_2_address",label:"Seller 2 street address, city, state, ZIP"},
+    {key:"body_style",label:"Body style"},
+    {key:"plate",label:"Plate number"},
+    {key:"reg_state",label:"Registration state"},
+    {key:"title_no",label:"Title number (if available)"},
+    {key:"title_state",label:"Title state"},
+    {key:"title_brand",label:"Title brand / status"},
+    {key:"odometer",label:"Odometer at acquisition (do not use today's mileage)"},
+    {key:"mileage_status",label:"Mileage status / evidence"},
+    {key:"lien_status",label:"Lien status"},
+    {key:"lienholder",label:"Lienholder"},
+    {key:"payoff_reference",label:"Payoff reference"},
+    {key:"payoff_amount",label:"Payoff amount"},
+    {key:"payoff_valid",label:"Payoff valid through"},
+    {key:"payoff_terms",label:"Payment / lien-release instructions"},
+    {key:"seller_1_print",label:"Seller 1 printed name"},
+    {key:"seller_2_print",label:"Seller 2 printed name"},
+    {key:"buyer_rep",label:"Authorized dealer representative / capacity"}
+  ],
+} satisfies Partial<InventoryForm>);
+// Preserve regulator-issued documents exactly as furnished by the issuing agency.
+const officialSources: Record<string, [string, string]> = {
+  "buyers-guide": ["https://www.ftc.gov/system/files/documents/plain-language/cfr_buyers_guides_english.pdf", "FTC original: choose applicable front (page 1 as-is or page 2 implied warranty) and page 3 reverse; verify eligibility before use."],
+  "buyers-guide-implied": ["https://www.ftc.gov/system/files/documents/plain-language/cfr_buyers_guides_english.pdf", "FTC original: implied-warranty front (page 2) and page 3 reverse; verify applicability."],
+  "buyers-guide-es": ["https://www.ftc.gov/system/files/documents/plain-language/cfr_buyers_guides_spanish_form.pdf", "FTC original Spanish: select applicable front and page 3 reverse."],
+  "buyers-guide-implied-es": ["https://www.ftc.gov/system/files/documents/plain-language/cfr_buyers_guides_spanish_form.pdf", "FTC original Spanish: implied-warranty front and page 3 reverse."],
+  "mn-title-registration": ["https://assets.dps.mn.gov/files/dvs/dvs-ps2000a-application-to-title-register-a-vehicle.pdf?v=1797625412", "Minnesota DVS original PS2000A; use the current official form and instructions."]
+};
+for (const form of INVENTORY_FORMS) {
+  const official = officialSources[form.id];
+  if (official) { form.sourceUrl = official[0]; form.source = official[1]; }
+}
+const presentationFields: Record<string, string[]> = {
+  "window-standard": ["Verified equipment / features"],
+  "window-premium": ["Verified highlights", "Verified equipment"],
+  "window-compact": ["Verified highlights"],
+  "feature-sheet": ["Verified exterior features", "Verified interior features", "Verified equipment"],
+  "promo-flyer": ["Verified highlights", "Confirmed promotion terms"],
+  "price-sheet": ["Confirmed pricing notes"],
+};
+for (const form of INVENTORY_FORMS) {
+  if (form.layout === "sticker") {
+    form.fields = (presentationFields[form.id] || []).map((label, i) => ({key: "field" + (i+1), label}));
+    if (form.id !== "feature-sheet") form.fields.unshift({key:"asking_price", label:"Confirmed asking price (USD; optional)"});
+  }
+}
+// Version stamps identify the new purpose-built native documents, and never revise existing provider/workflow forms.
+for (const form of INVENTORY_FORMS) {
+  if (form.status === "ready" && !form.reviewOnly) {
+    form.version = "2.0";
+    form.source = "TMS document standard - original operational template";
+  }
+}
 const commonAliases: Record<string, string[]> = { "inventory-bill-sale": ["bill of sale inv"], "trade-appraisal": ["trade-in appraisal"], "key-tag": ["key label"], "mirror-hanger": ["hang tag", "hanger tag"], "window-standard": ["non-book window sticker", "window label"], "buyers-guide": ["buyer guide", "FTC disclosure"], "we-owe": ["you owe", "due bill"], "one-page-cost-sheet": ["vehicle cost AS one page"], "detailed-cost-sheet": ["vehicle cost adds with details"], "vehicle-inspection": ["vehicle inspection form"], "structural-inspection": ["vehicle structural damage"], "odometer-disclosure": ["odometer disclosure inv"], "retail-sales-agreement": ["vehicle sales agreement"] };
 for (const form of INVENTORY_FORMS) form.aliases = commonAliases[form.id] || [];
 // The broad catalog is a reference register; availability is never inferred from a title.

@@ -53,23 +53,25 @@ describe("inventory forms execution tool", () => {
     expect(markup).toMatch(/<input type="checkbox"[^>]*\/><span>Acquisition\/intake summary/);
   });
 
-  it("shows actionable handoffs instead of a printable checkbox for either bill of sale", () => {
+  it("shows draft acquisition output and preserves the retail workflow", () => {
     const html = renderToStaticMarkup(<InventoryFormsWorkspace vehicleId="example-1" initialModel={model}/>);
     expect(html).toContain("Template not installed");
     expect(html).toContain("Manager must supply the approved template");
-    expect(html).not.toMatch(/<input[^>]+type="checkbox"[^>]*\/><span>Inventory bill of sale/);
+    expect(html).toMatch(/<input[^>]+type="checkbox"[^>]*\/><span>Inventory bill of sale/);
+    expect(html).toContain("Draft preview");
+    expect(html).toContain("Open official PDF");
     expect(html).not.toMatch(/<input[^>]+type="checkbox"[^>]*\/><span>Retail bill of sale/);
     expect(html).toContain("Open sales documents");
   });
   it("keeps a mixed pack intact until explicitly choosing its printable subset", () => {
     const ids = ["inventory-bill-sale", "intake-summary", "sale-bill"];
-    expect(printableInventoryFormIds(ids, model)).toEqual(["intake-summary"]);
+    expect(printableInventoryFormIds(ids, model)).toEqual(["inventory-bill-sale", "intake-summary"]);
     const blocked = renderToStaticMarkup(<InventoryFormsWorkspace vehicleId="example-1" initialModel={model} initialSelected={ids}/>);
-    expect(blocked).toContain("Keep 1 printable forms (remove 2)");
+    expect(blocked).toContain("Keep 2 printable forms (remove 1)");
     expect(blocked).toMatch(/<button[^>]*disabled[^>]*>Preview<\/button>/);
     const recovered = renderToStaticMarkup(<InventoryFormsWorkspace vehicleId="example-1" initialModel={model} initialSelected={printableInventoryFormIds(ids, model)}/>);
     expect(recovered).not.toMatch(/<button[^>]*disabled[^>]*>Preview<\/button>/);
-    expect(recovered).toContain("1 selected");
+    expect(recovered).toContain("2 selected");
     expect(printableInventoryFormIds(ids, {...model, canRender:false})).toEqual([]);
     expect(inventoryFormSelectionReason(INVENTORY_FORMS.find(f => f.id === "intake-summary")!, {...model, unavailable:{"intake-summary":"Role restricted"}})).toBe("Role restricted");
   });

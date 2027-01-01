@@ -129,10 +129,10 @@ export async function generateInventoryForms(actor: AuthenticatedUser | null, ve
   if (!scoped.canRender) throw new InventoryFormsError("Document output is paused or outside your access.", 403);
   const restriction = edit.forms.map(form => formUnavailable(form, scoped)).find(Boolean);
   if (restriction) throw new InventoryFormsError(restriction, 403);
-  if (edit.action === "save" && edit.forms.some(formRestricted)) throw new InventoryFormsError("Use the owning workflow archive for restricted documents.", 403);
+  if (edit.action === "save" && edit.forms.some(form => form.reviewOnly || formRestricted(form))) throw new InventoryFormsError("Use the owning workflow archive for restricted documents.", 403);
   let bytes: Uint8Array;
   try { bytes = await renderInventoryFormsPdf(edit.forms, scoped.context, edit.inputs); }
-  catch (error) { if (error instanceof Error && error.message.startsWith("Some recorded text contains characters")) throw new InventoryFormsError(error.message, 422); throw error; }
+  catch (error) { if (error instanceof Error && /^(Some recorded text contains characters|Form field is too long|Presentation content is too long)/.test(error.message)) throw new InventoryFormsError(error.message, 422); throw error; }
   const fingerprint = sha256(JSON.stringify([organizationId, scoped.unitId, scoped.unitVersion, scoped.vehicleVersion, scoped.locationId, sha256(bytes)]));
   if (edit.action === "render") return { bytes, fingerprint };
   if (!await storageAccess(user, scoped)) throw new InventoryFormsError("Private document storage or archive access is unavailable.", 503);

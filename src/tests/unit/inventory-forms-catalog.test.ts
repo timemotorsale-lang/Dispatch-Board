@@ -47,3 +47,26 @@ describe("inventory forms original PDF rendering", () => {
   });
 });
 
+
+describe("TMS catalog document standard", () => {
+  it("generates every native document in the catalog without using private data", async () => {
+    const native = INVENTORY_FORMS.filter(form => form.status === "ready");
+    expect(native.length).toBeGreaterThan(80);
+    for (const form of native) {
+      const pdf = await renderInventoryFormsPdf([form], {vehicleId:"review",vehicleLabel:"2020 Example Vehicle", stockNumber:"SYN-001", year:2020,make:"Example",model:"Vehicle",vin:"SYNTHETIC",color:"Silver"});
+      const doc = await PDFDocument.load(pdf);
+      expect(doc.getPageCount(), form.id).toBe(1);
+    }
+  }, 60000);
+  it("accepts a confirmed display price and rejects invalid amounts and overflowing tags", async () => {
+    const f = form("windshield-display");
+    await expect(renderInventoryFormsPdf([f],context,{[f.id]:{asking_price:"12995"}})).resolves.toBeInstanceOf(Uint8Array);
+    await expect(renderInventoryFormsPdf([f],context,{[f.id]:{asking_price:"negative"}})).rejects.toThrow("asking price");
+    await expect(renderInventoryFormsPdf([form("key-tag")],{...context,stockNumber:"S".repeat(200)})).rejects.toThrow("printed tag");
+  });
+  it("preserves official originals and marks the acquisition bill as review only", () => {
+    expect(form("inventory-bill-sale")).toMatchObject({status:"ready",reviewOnly:true,layout:"billOfSale"});
+    expect(INVENTORY_FORMS.filter(f => f.sourceUrl)).toHaveLength(5);
+    expect(INVENTORY_FORMS.filter(f => f.sourceUrl).every(f => f.status === "approval")).toBe(true);
+  });
+});

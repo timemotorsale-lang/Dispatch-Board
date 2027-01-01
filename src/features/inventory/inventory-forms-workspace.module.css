@@ -4,7 +4,7 @@
 .workspace button,.workspace .button { display:inline-flex; justify-content:center; align-items:center; gap:5px; border:1px solid var(--line); padding:5px 10px; min-height:33px; font:inherit; color:var(--ink); background:var(--panel); border-radius:4px; cursor:pointer; white-space:nowrap; text-decoration:none; }
 .workspace button:hover:not(:disabled),.workspace .button:hover { border-color:var(--primary,#4776a8); }
 .workspace button:disabled { opacity:.52; cursor:default; }
-.workspace input:not([type=checkbox]),.workspace select { font:inherit; color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:4px; padding:5px 8px; min-height:32px; min-width:0; max-width:100%; }
+.workspace input:not([type=checkbox]),.workspace textarea,.workspace select { font:inherit; color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:4px; padding:5px 8px; min-height:32px; min-width:0; max-width:100%; }
 .workspace input[type=checkbox] { width:16px;height:16px;margin:0;flex:none;accent-color:#45649a; }
 .workspace :focus-visible { outline:2px solid #4b7ebc; outline-offset:2px; }
 .context { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px 16px; border-bottom:1px solid var(--line); position:sticky; top:0; z-index:3; background:var(--panel); }
@@ -85,3 +85,4 @@
 .requirements {background:var(--panel);color:var(--ink);border:1px solid var(--line);border-left:3px solid #a97a38;}
 .error,.notice {background:var(--panel);color:var(--ink);}
 .preview {scroll-margin-top:85px;}
+.fields textarea { resize:vertical; min-height:48px; width:100%; }

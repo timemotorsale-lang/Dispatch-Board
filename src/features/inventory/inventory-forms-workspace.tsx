@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { INVENTORY_FORMS, INVENTORY_FORM_CATEGORIES, INVENTORY_FORM_PACKS, type InventoryForm } from "@/lib/inventory-forms-catalog";
+import { INVENTORY_FORM_DESIGNS } from "@/lib/inventory-forms-design";
 import { inventoryFormsHrefWithSelection, inventoryFormsSelection } from "@/lib/inventory-forms-navigation";
 import styles from "./inventory-forms-workspace.module.css";
 import { PurchasePdfPreview } from "./purchase-pdf-preview";
@@ -55,6 +56,7 @@ export function matchingInventoryForms(search: string, category: string, languag
 }
 
 export function inventoryFormSelectionReason(form: InventoryForm, model: InventoryFormsModel | null) {
+  if (form.sourceUrl) return "Use the original official form; see source instructions." ;
   if (form.status === "approval") return `Not printable: ${form.source}. Manager must supply the approved template.`;
   if (form.status === "provider") return `Not printable: ${form.source}. Licensed source required.`;
   if (form.status === "workflow") return "Open the owning workflow to prepare this document.";
@@ -197,7 +199,7 @@ function Workspace({ vehicleId, inventoryUnitId, returnTo, chooseVehicleHref = "
   const unavailableCount = selected.length - printable.length;
   const selectedForms = selected.flatMap(id => { const form = byId.get(id); return form ? [form] : []; });
   const packs: Pack[] = [...INVENTORY_FORM_PACKS, ...(model?.packs ?? [])];
-  const restrictedSelection = selectedForms.some(form => form.sensitivity === "restricted");
+  const restrictedSelection = selectedForms.some(form => form.sensitivity === "restricted" || form.reviewOnly || ["Sourcing & appraisal", "Cost & valuation"].includes(form.category));
   const invalidate = () => { setPreview(null); setSavedPreview(null); setNotice(""); };
   const select = (ids: string[]) => { setSelected([...new Set(ids)]); invalidate(); };
   const toggle = (id: string) => select(selected.includes(id) ? selected.filter(item => item !== id) : [...selected, id]);
@@ -264,7 +266,7 @@ function Workspace({ vehicleId, inventoryUnitId, returnTo, chooseVehicleHref = "
       setArchive(null); setNotice("Print pack archived.");
     });
   }
-  const result = (form: InventoryForm) => model?.unavailable?.[form.id] ?? (form.status === "ready" && model && !model.canRender ? "Output unavailable" : form.status === "ready" && model?.canRender && !stale && !loading ? "Ready" : form.status === "approval" ? "Template not installed" : form.status === "workflow" ? "Open workflow" : statusLabel[form.status]);
+  const result = (form: InventoryForm) => model?.unavailable?.[form.id] ?? (form.status === "ready" && model && !model.canRender ? "Output unavailable" : form.status === "ready" && model?.canRender && !stale && !loading ? (form.reviewOnly ? "Draft preview" : "Ready") : form.sourceUrl ? "Official source" : form.status === "approval" ? "Template not installed" : form.status === "workflow" ? "Open workflow" : statusLabel[form.status]);
   return (
     <section className={styles.workspace} aria-label="Forms & Documents">
       <header className={styles.context}>
@@ -310,10 +312,10 @@ function Workspace({ vehicleId, inventoryUnitId, returnTo, chooseVehicleHref = "
               const link = model?.historicalCycle ? null : inventoryFormWorkflowHref(form, vehicleId, model?.context);
               const reason = inventoryFormSelectionReason(form, model);
               return <tr key={form.id}>
-                <td>{!reason || editor || selected.includes(form.id) ? <label className={styles.select}><input type="checkbox" checked={selected.includes(form.id)} disabled={busy} onChange={() => toggle(form.id)}/><span>{form.label}</span></label> : <span className={styles.unselectable}>{form.label}</span>}
+                <td>{!reason || editor || selected.includes(form.id) ? <label className={styles.select}><input type="checkbox" checked={selected.includes(form.id)} disabled={busy} onChange={() => toggle(form.id)}/><span>{form.label}{form.reviewOnly && " (review draft)"}</span></label> : <span className={styles.unselectable}>{form.label}</span>}
                   <details className={styles.meta}><summary>Details</summary><div>ID: {form.id} · Rev: {form.version} · {form.type} · {form.jurisdiction} · Source: {form.source} · Signature: {form.signatureCapability}</div></details>
                 </td>
-                <td>{form.category}</td><td>{form.language}</td><td><span className={form.status === "ready" && model?.canRender && !model?.unavailable?.[form.id] ? styles.ready : styles.restricted}>{result(form)}</span>{link ? <a className={styles.workflow} href={link.href}>{link.label}</a> : reason && <small className={styles.blockReason}>{reason}</small>}</td>
+                <td>{form.category}</td><td>{form.language}</td><td><span className={form.status === "ready" && model?.canRender && !model?.unavailable?.[form.id] ? styles.ready : styles.restricted}>{result(form)}</span>{form.sourceUrl ? <><a className={styles.workflow} href={form.sourceUrl} target="_blank" rel="noopener noreferrer">Open official PDF</a><small className={styles.blockReason}>{form.source}</small></> : link ? <a className={styles.workflow} href={link.href}>{link.label}</a> : reason && <small className={styles.blockReason}>{reason}</small>}</td>
               </tr>;
             })}</tbody>
           </table>
@@ -341,7 +343,7 @@ function Workspace({ vehicleId, inventoryUnitId, returnTo, chooseVehicleHref = "
             const form = byId.get(id);
             return <li key={id}>
               <span>{form?.label ?? id}</span>{form && inventoryFormSelectionReason(form, model) && <small className={styles.blockReason}>{inventoryFormSelectionReason(form, model)} {vehicleId && !model?.historicalCycle && inventoryFormWorkflowHref(form, vehicleId, model?.context) && <a href={inventoryFormWorkflowHref(form, vehicleId, model?.context)!.href}>{inventoryFormWorkflowHref(form, vehicleId, model?.context)!.label}</a>}</small>}<button type="button" disabled={busy} aria-label={`Remove ${form?.label ?? id}`} onClick={() => toggle(id)}>Remove</button>
-              {vehicleId && form?.status === "ready" && !model?.unavailable?.[id] && form.fields.length > 0 && <div className={styles.fields}>{form.fields.map(field => <label key={field.key}>{field.label}{field.required && " *"} <input maxLength={1000} value={inputs[id]?.[field.key] ?? ""} required={field.required} disabled={busy} onChange={event => changeField(id, field.key, event.target.value)}/></label>)}</div>}
+              {vehicleId && form?.status === "ready" && !model?.unavailable?.[id] && form.fields.length > 0 && <div className={styles.fields}>{form.fields.map(field => <label key={field.key}>{field.label}{field.required && " *"} {INVENTORY_FORM_DESIGNS[id]?.sections.some(section => section.fields.some(design => design.key === field.key && ["narrative","checklist"].includes(design.kind))) ? <textarea rows={2} maxLength={1000} value={inputs[id]?.[field.key] ?? ""} required={field.required} disabled={busy} onChange={event => changeField(id, field.key, event.target.value)}/> : <input maxLength={1000} value={inputs[id]?.[field.key] ?? ""} required={field.required} disabled={busy} onChange={event => changeField(id, field.key, event.target.value)}/>}</label>)}</div>}
             </li>;
           })}</ol>
         </details>
@@ -363,7 +365,7 @@ function Workspace({ vehicleId, inventoryUnitId, returnTo, chooseVehicleHref = "
         </div>
         {!preview && model?.canRender && <small>{blocked.length ? "Resolve the selected forms above before preview." : selected.length ? "Preview first, then print or download the PDF." : "Select a printable form to preview."}</small>}
         {model && !model.canRender && <small>PDF preparation is unavailable for this vehicle or your permissions. Refresh or contact your manager.</small>}
-        {preview && restrictedSelection && <small>Restricted forms: use the approved owning workflow archive.</small>}
+        {preview && restrictedSelection && <small>Restricted or review-draft forms cannot be saved here. Use the approved owning workflow archive.</small>}
         {preview && model && !model.canSave && !restrictedSelection && <small>{model.saveUnavailableReason ?? "Saving is unavailable for this context."}</small>}
       </footer>}
     </section>
