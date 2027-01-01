@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { inventoryFormSelectionReason, printableInventoryFormIds, InventoryFormsPrintAction, InventoryFormsWorkspace, inventoryFormsEndpoint, inventoryFormBlockers, inventoryFormsOutputRequest, inventoryFormWorkflowHref, matchingInventoryForms, type InventoryFormsModel } from "@/features/inventory/inventory-forms-workspace";
 import { INVENTORY_FORMS } from "@/lib/inventory-forms-catalog";
@@ -24,6 +25,36 @@ describe("inventory forms execution tool", () => {
     expect(markup).toContain('href="/vehicles/inventory/units"');
     expect(markup).not.toContain("Save as Print Pack");
     expect(markup).toMatch(/<button[^>]*disabled[^>]*>Preview<\/button>/);
+  });
+
+  it("keeps document tools and selected fields above an unrestricted catalog", () => {
+    const markup = renderToStaticMarkup(<InventoryFormsWorkspace vehicleId="example-1" initialModel={model} initialSelected={["intake-summary"]}/>);
+    const actions = markup.indexOf('aria-label="Selected form actions"');
+    const selected = markup.indexOf("Selected forms (1)");
+    const list = markup.indexOf('aria-label="Forms list"');
+    expect(actions).toBeGreaterThan(0);
+    expect(selected).toBeGreaterThan(actions);
+    expect(list).toBeGreaterThan(selected);
+    expect(markup).not.toContain("<footer");
+    expect((markup.match(/<tr>/g) ?? []).length).toBe(INVENTORY_FORMS.length + 1);
+    const css = readFileSync(new URL("../../features/inventory/inventory-forms-workspace.module.css", import.meta.url), "utf8");
+    for (const cls of ["list", "list thead", "context", "actions"]) {
+      const declaration = css.match(new RegExp("\\." + cls + " \\{([^}]+)\\}"))?.[1];
+      expect(declaration, cls).toBeDefined();
+      expect(declaration, cls).not.toMatch(/max-height|height:.*vh|overflow(?:-y)?:\s*(?:auto|scroll)|position:\s*(?:sticky|fixed)/);
+    }
+  });
+
+  it("keeps document metadata inside an inline disclosure and preserves actionable availability", () => {
+    const html = renderToStaticMarkup(<InventoryFormsWorkspace vehicleId="example-1" initialModel={model}/>);
+    const row = html.match(/<tr[^>]*>[^]*?Details for Acquisition\/intake summary[^]*?<\/tr>/)?.[0];
+    expect(row).toBeDefined();
+    expect(html).toMatch(/scope="col"[^>]*>Type/);
+    expect(html).toMatch(/scope="col"[^>]*>Revision/);
+    expect(html).toContain('aria-label="Details for Acquisition/intake summary"');
+    expect(html).toContain("Manager must supply the approved template.");
+    expect(html).toContain("Open official PDF");
+    expect(html).toContain("Open sales documents");
   });
 
   it("supports name, category, form id, alias and language search", () => {

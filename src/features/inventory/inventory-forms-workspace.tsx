@@ -298,43 +298,20 @@ function Workspace({ vehicleId, inventoryUnitId, returnTo, chooseVehicleHref = "
         <button type="button" disabled={busy || loading || stale || !selected.length || selected.length > 30 || !editor.label.trim()} onClick={() => void savePack()}>Save pack</button>
         <button type="button" disabled={busy} onClick={() => setEditor(null)}>Cancel</button>
       </div>}
-      {tab === "forms" && <>
-        <div className={styles.filters}>
-          <label className={styles.search}>Search forms <input value={query} placeholder="Form name, alias or ID" onChange={event => setQuery(event.target.value)}/></label>
-          <label>Category <select value={category} onChange={event => setCategory(event.target.value)}><option value="">All</option>{INVENTORY_FORM_CATEGORIES.map(item => <option key={item}>{item}</option>)}</select></label>
-          <label>Language <select value={language} onChange={event => setLanguage(event.target.value)}><option value="">All</option>{languages.map(item => <option key={item}>{item}</option>)}</select></label>
-          <button className={styles.reset} type="button" onClick={() => { setQuery(""); setCategory(""); setLanguage(""); }}>Reset</button>
+      {!vehicleId && <div className={styles.actions} role="group" aria-label="Selected form actions"><span>{selected.length} selected <button type="button" onClick={() => select([])} disabled={!selected.length}>Clear</button></span><small>Select a vehicle above to open the chosen forms, preview, print or download.</small></div>}
+      {vehicleId && <div className={styles.actions} role="group" aria-label="Selected form actions">
+        <span>{selected.length} selected <button type="button" onClick={() => select([])} disabled={busy || !selected.length}>Clear</button></span>
+        <div>
+          {model?.canManagePacks && !editor && <button type="button" disabled={busy || !selected.length} onClick={() => setEditor({ id: crypto.randomUUID(), label: "" })}>Save as Print Pack</button>}
+          <button className={styles.primary} type="button" disabled={busy || !renderAllowed} onClick={() => void prepare()}>{busy ? "Preparing…" : "Preview"}</button>
+          {preview ? <a className={styles.button} href={preview.url} download={preview.filename}>Download PDF</a> : <button type="button" disabled>Download PDF</button>}
+          <InventoryFormsPrintAction preview={preview} disabled={busy}/>
+          <button type="button" disabled={!preview || !model?.canSave || restrictedSelection || loading || stale || busy || Boolean(savedPreview)} title={restrictedSelection ? "Use the approved owning workflow archive." : model?.saveUnavailableReason} onClick={() => void saveDocument()}>{savedPreview ? "Copy saved" : "Save copy"}</button>
         </div>
-        <div className={styles.list} tabIndex={0} aria-label="Forms list">
-          <table>
-            <thead><tr><th scope="col">Form</th><th scope="col">Category</th><th scope="col">Language</th><th scope="col">Availability</th></tr></thead>
-            <tbody>{visible.map(form => {
-              const link = model?.historicalCycle ? null : inventoryFormWorkflowHref(form, vehicleId, model?.context);
-              const reason = inventoryFormSelectionReason(form, model);
-              return <tr key={form.id}>
-                <td>{!reason || editor || selected.includes(form.id) ? <label className={styles.select}><input type="checkbox" checked={selected.includes(form.id)} disabled={busy} onChange={() => toggle(form.id)}/><span>{form.label}{form.reviewOnly && " (review draft)"}</span></label> : <span className={styles.unselectable}>{form.label}</span>}
-                  <details className={styles.meta}><summary>Details</summary><div>ID: {form.id} · Rev: {form.version} · {form.type} · {form.jurisdiction} · Source: {form.source} · Signature: {form.signatureCapability}</div></details>
-                </td>
-                <td>{form.category}</td><td>{form.language}</td><td><span className={form.status === "ready" && model?.canRender && !model?.unavailable?.[form.id] ? styles.ready : styles.restricted}>{result(form)}</span>{form.sourceUrl ? <><a className={styles.workflow} href={form.sourceUrl} target="_blank" rel="noopener noreferrer">Open official PDF</a><small className={styles.blockReason}>{form.source}</small></> : link ? <a className={styles.workflow} href={link.href}>{link.label}</a> : reason && <small className={styles.blockReason}>{reason}</small>}</td>
-              </tr>;
-            })}</tbody>
-          </table>
-          {!visible.length && <p className={styles.empty}>No forms match your filters.</p>}
-        </div>
-      </>}
-      {tab === "packs" && <div className={styles.list} tabIndex={0} aria-label="Print packs">
-        {packs.map(pack => <div className={styles.pack} key={pack.id}>
-          <div><strong>{pack.label}</strong> <span className={styles.muted}>· {pack.ids.length} forms</span><details><summary>View forms</summary><ul>{pack.ids.map(id => <li key={id}>{byId.get(id)?.label ?? id}{byId.get(id)?.status !== "ready" && " — not directly printable"}</li>)}</ul></details></div>
-          <div className={styles.packActions}>
-            <button type="button" disabled={busy} onClick={() => { select(pack.ids); setTab("forms"); }}>Select pack</button>
-            {pack.canEdit && model?.canManagePacks && <><button type="button" disabled={busy} onClick={() => { select(pack.ids); setEditor({ id: pack.id, label: pack.label, updatedAt: pack.updatedAt }); setTab("forms"); }}>Edit</button><button type="button" disabled={busy} onClick={() => setArchive(pack)}>Archive</button></>}
-          </div>
-        </div>)}
-        {archive && <div className={styles.editor} role="alert"><span>Archive {archive.label}?</span><button disabled={busy} type="button" onClick={() => void archivePack(archive)}>Confirm archive</button><button type="button" disabled={busy} onClick={() => setArchive(null)}>Cancel</button></div>}
-      </div>}
-      {tab === "saved" && <div className={styles.list} tabIndex={0} aria-label="Saved documents">
-        {!vehicleId ? <p className={styles.empty}>Choose a vehicle first.</p> : !(model?.saved?.length) ? <p className={styles.empty}>No generated copies saved here yet.</p> : model.saved.map(row => <div className={styles.pack} key={row.id}><span>{row.name} <span className={styles.muted}>· {new Date(row.createdAt).toLocaleDateString()}</span></span><div className={styles.packActions}><a href={localHref(row.href, "/document-library")} target="_blank" rel="noopener noreferrer">Open PDF / Print</a><a href={localHref(row.href, "/document-library")} download={row.name}>Download PDF</a></div></div>)}
-        {vehicleId && <p><a href={`/vehicles/360/${encodeURIComponent(vehicleId)}?section=documents`}>Open vehicle document archive</a> · <a href="/document-library">Document Library</a></p>}
+        {!preview && model?.canRender && <small>{blocked.length ? "Resolve the selected forms before preview." : selected.length ? "Preview first, then print or download the PDF." : "Select a printable form to preview."}</small>}
+        {model && !model.canRender && <small>PDF preparation is unavailable for this vehicle or your permissions. Refresh or contact your manager.</small>}
+        {preview && restrictedSelection && <small>Restricted or review-draft forms cannot be saved here. Use the approved owning workflow archive.</small>}
+        {preview && model && !model.canSave && !restrictedSelection && <small>{model.saveUnavailableReason ?? "Saving is unavailable for this context."}</small>}
       </div>}
       {selected.length > 0 && <div className={styles.selection}>
         <details open={Boolean(editor || unavailableCount || selectedForms.some(form => form.status === "ready" && form.fields.length))}>
@@ -353,21 +330,47 @@ function Workspace({ vehicleId, inventoryUnitId, returnTo, chooseVehicleHref = "
         <div><strong>PDF preview</strong><a href={preview.url} target="_blank" rel="noreferrer">Open PDF viewer to print</a><button type="button" onClick={() => setPreview(null)} disabled={busy}>Close preview</button></div>
         <PurchasePdfPreview key={preview.requestId} file={preview.file} label="Selected inventory forms PDF"/>
       </section>}
-      {!vehicleId && <footer className={styles.footer}><span>{selected.length} selected <button type="button" onClick={() => select([])} disabled={!selected.length}>Clear</button></span><small>Select a vehicle above to open the chosen forms, preview, print or download.</small></footer>}
-      {vehicleId && <footer className={styles.footer}>
-        <span>{selected.length} selected <button type="button" onClick={() => select([])} disabled={busy || !selected.length}>Clear</button></span>
-        <div>
-          {model?.canManagePacks && !editor && <button type="button" disabled={busy || !selected.length} onClick={() => setEditor({ id: crypto.randomUUID(), label: "" })}>Save as Print Pack</button>}
-          <button className={styles.primary} type="button" disabled={busy || !renderAllowed} onClick={() => void prepare()}>{busy ? "Preparing…" : "Preview"}</button>
-          {preview ? <a className={styles.button} href={preview.url} download={preview.filename}>Download PDF</a> : <button type="button" disabled>Download PDF</button>}
-          <InventoryFormsPrintAction preview={preview} disabled={busy}/>
-          <button type="button" disabled={!preview || !model?.canSave || restrictedSelection || loading || stale || busy || Boolean(savedPreview)} title={restrictedSelection ? "Use the approved owning workflow archive." : model?.saveUnavailableReason} onClick={() => void saveDocument()}>{savedPreview ? "Copy saved" : "Save copy"}</button>
+      {tab === "forms" && <>
+        <div className={styles.filters}>
+          <label className={styles.search}>Search forms <input value={query} placeholder="Form name, alias or ID" onChange={event => setQuery(event.target.value)}/></label>
+          <label>Category <select value={category} onChange={event => setCategory(event.target.value)}><option value="">All</option>{INVENTORY_FORM_CATEGORIES.map(item => <option key={item}>{item}</option>)}</select></label>
+          <label>Language <select value={language} onChange={event => setLanguage(event.target.value)}><option value="">All</option>{languages.map(item => <option key={item}>{item}</option>)}</select></label>
+          <button className={styles.reset} type="button" onClick={() => { setQuery(""); setCategory(""); setLanguage(""); }}>Reset</button>
         </div>
-        {!preview && model?.canRender && <small>{blocked.length ? "Resolve the selected forms above before preview." : selected.length ? "Preview first, then print or download the PDF." : "Select a printable form to preview."}</small>}
-        {model && !model.canRender && <small>PDF preparation is unavailable for this vehicle or your permissions. Refresh or contact your manager.</small>}
-        {preview && restrictedSelection && <small>Restricted or review-draft forms cannot be saved here. Use the approved owning workflow archive.</small>}
-        {preview && model && !model.canSave && !restrictedSelection && <small>{model.saveUnavailableReason ?? "Saving is unavailable for this context."}</small>}
-      </footer>}
+        <div className={styles.list} role="region" aria-label="Forms list" tabIndex={0}>
+          <table>
+            <thead><tr><th scope="col">Form</th><th scope="col">Category</th><th scope="col">Language</th><th scope="col" className={styles.typeColumn}>Type</th><th scope="col" className={styles.revisionColumn}>Revision</th><th scope="col">Availability</th></tr></thead>
+            <tbody>{visible.map(form => {
+              const link = model?.historicalCycle ? null : inventoryFormWorkflowHref(form, vehicleId, model?.context);
+              const reason = inventoryFormSelectionReason(form, model);
+              return <tr key={form.id}>
+                <td><div className={styles.formIdentity}>
+                  {!reason || editor || selected.includes(form.id) ? <label className={styles.select}><input type="checkbox" checked={selected.includes(form.id)} disabled={busy} onChange={() => toggle(form.id)}/><span>{form.label}{form.reviewOnly && " (review draft)"}</span></label> : <span className={styles.unselectable}>{form.label}</span>}
+                  <details className={styles.meta}><summary aria-label={`Details for ${form.label}`}>Details</summary><div>ID: {form.id} · Rev: {form.version} · {form.type} · {form.jurisdiction} · Source: {form.source} · Signature: {form.signatureCapability}{reason && <small className={styles.blockReason}>{reason}</small>}</div></details>
+                </div></td>
+                <td>{form.category}</td><td>{form.language}</td>
+                <td className={styles.typeColumn}>{form.type}</td><td className={styles.revisionColumn}>{form.version}</td>
+                <td><div className={styles.availability}><span title={reason ?? undefined} className={form.status === "ready" && model?.canRender && !model?.unavailable?.[form.id] ? styles.ready : styles.restricted}>{result(form)}</span>{form.sourceUrl ? <a className={styles.workflow} href={form.sourceUrl} target="_blank" rel="noopener noreferrer">Open official PDF</a> : link ? <a className={styles.workflow} href={link.href}>{link.label}</a> : null}</div></td>
+              </tr>;
+            })}</tbody>
+          </table>
+          {!visible.length && <p className={styles.empty}>No forms match your filters.</p>}
+        </div>
+      </>}
+      {tab === "packs" && <div className={styles.list} role="region" aria-label="Print packs">
+        {packs.map(pack => <div className={styles.pack} key={pack.id}>
+          <div><strong>{pack.label}</strong> <span className={styles.muted}>· {pack.ids.length} forms</span><details><summary>View forms</summary><ul>{pack.ids.map(id => <li key={id}>{byId.get(id)?.label ?? id}{byId.get(id)?.status !== "ready" && " — not directly printable"}</li>)}</ul></details></div>
+          <div className={styles.packActions}>
+            <button type="button" disabled={busy} onClick={() => { select(pack.ids); setTab("forms"); }}>Select pack</button>
+            {pack.canEdit && model?.canManagePacks && <><button type="button" disabled={busy} onClick={() => { select(pack.ids); setEditor({ id: pack.id, label: pack.label, updatedAt: pack.updatedAt }); setTab("forms"); }}>Edit</button><button type="button" disabled={busy} onClick={() => setArchive(pack)}>Archive</button></>}
+          </div>
+        </div>)}
+        {archive && <div className={styles.editor} role="alert"><span>Archive {archive.label}?</span><button disabled={busy} type="button" onClick={() => void archivePack(archive)}>Confirm archive</button><button type="button" disabled={busy} onClick={() => setArchive(null)}>Cancel</button></div>}
+      </div>}
+      {tab === "saved" && <div className={styles.list} role="region" aria-label="Saved documents">
+        {!vehicleId ? <p className={styles.empty}>Choose a vehicle first.</p> : !(model?.saved?.length) ? <p className={styles.empty}>No generated copies saved here yet.</p> : model.saved.map(row => <div className={styles.pack} key={row.id}><span>{row.name} <span className={styles.muted}>· {new Date(row.createdAt).toLocaleDateString()}</span></span><div className={styles.packActions}><a href={localHref(row.href, "/document-library")} target="_blank" rel="noopener noreferrer">Open PDF / Print</a><a href={localHref(row.href, "/document-library")} download={row.name}>Download PDF</a></div></div>)}
+        {vehicleId && <p><a href={`/vehicles/360/${encodeURIComponent(vehicleId)}?section=documents`}>Open vehicle document archive</a> · <a href="/document-library">Document Library</a></p>}
+      </div>}
     </section>
   );
 }
