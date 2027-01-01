@@ -79,3 +79,6 @@
 .vehicleDesk a:focus-visible,.table a:focus-visible { outline:2px solid #174c82; outline-offset:3px; }
 @media (max-width:700px) { .deskBody { grid-template-columns:minmax(0,1fr); } .vehicleDesk { scroll-margin-top:8px; } }
 .deskPhoto { float:right; width:min(37%,240px); height:auto; max-height:145px; object-fit:cover; border-radius:5px; margin:0 0 8px 12px; }
+
+.header nav { align-items: center; }
+.header .addInventory { display: inline-flex; align-items: center; min-height: 36px; padding: 6px 12px; background: #204eb8; border-radius: 5px; color: #fff; font-weight: 650; text-decoration: none; }

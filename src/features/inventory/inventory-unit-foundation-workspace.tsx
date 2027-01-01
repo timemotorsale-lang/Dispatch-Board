@@ -29,7 +29,7 @@ function vehicleLabel(item: { vehicle: Pick<ListItem["vehicle"], "year" | "make"
   return deskVehicleName(item.vehicle);
 }
 
-export function InventoryUnitFoundationWorkspace({ initial, initialSelected = null, initialView = "units", initialVehicleId, initialInventoryUnitId, returnTo, options, selectionPhoto = null, layout = "compact", sort = "target" }: { initial: ListModel; initialSelected?: Detail | null; initialView?: InventoryWorklistView; layout?: InventoryWorklistLayout; sort?: string; selectionPhoto?: string | null; initialVehicleId?: string; initialInventoryUnitId?: string; returnTo?: string; options: Options }) {
+export function InventoryUnitFoundationWorkspace({ initial, initialSelected = null, initialView = "units", initialVehicleId, initialInventoryUnitId, returnTo, options, selectionPhoto = null, layout = "compact", sort = "target", addInventoryHref }: { initial: ListModel; initialSelected?: Detail | null; initialView?: InventoryWorklistView; layout?: InventoryWorklistLayout; sort?: string; selectionPhoto?: string | null; initialVehicleId?: string; initialInventoryUnitId?: string; returnTo?: string; options: Options; addInventoryHref?: string }) {
   const router = useRouter();
   const pathDialog = useRef<HTMLDialogElement>(null);
   const [pendingPath, setPendingPath] = useState<"frontline" | "inventory-planning">("frontline");
@@ -97,9 +97,9 @@ export function InventoryUnitFoundationWorkspace({ initial, initialSelected = nu
   const listHref = inventoryWorklistHref({ ...viewContext, page: list.page, inventoryUnitId: undefined });
   const selectionHref = (item: ListItem) => inventoryWorklistHref({ ...viewContext, page: list.page, inventoryUnitId: item.id }) + "#inventory-vehicle-desk";
   return <section className={styles.workspace}>
-    <Link href={initialVehicleId ? `/prototype/inventory-intake?${new URLSearchParams({ vehicleId: initialVehicleId })}` : "/prototype/inventory-intake"} target="_blank" rel="noopener noreferrer">Try compact intake · New form for review</Link>
+
     {returnTo?.startsWith("/vehicles/repair-orders?") ? <Link href={returnTo}>← Return to vehicle check-in</Link> : null}
-    <header className={styles.header}><div><h1>Inventory unit worklist</h1><span>{list.total} {hasFilters ? "matching units" : scope === "closed" ? "closed cycles" : scope === "all" ? "inventory cycles" : "open units"}</span></div><nav aria-label="Inventory navigation"><Link href="/vehicles/inventory">Inventory Lifecycle</Link><Link href="/vehicles/control-tower">Control Tower</Link><Link href="/vehicles/forms">Forms &amp; Documents</Link><Link href="/vehicles/registry">Vehicle Registry</Link><Link href="/vehicles/import-export?mode=desk">Transfer desk</Link><Link href="/settings/vehicle-operations">Rollout &amp; health</Link></nav></header>
+    <header className={styles.header}><div><h1>Inventory unit worklist</h1><span>{list.total} {hasFilters ? "matching units" : scope === "closed" ? "closed cycles" : scope === "all" ? "inventory cycles" : "open units"}</span></div><nav aria-label="Inventory navigation">{addInventoryHref && <Link className={styles.addInventory} href={addInventoryHref}>+ Add inventory vehicle</Link>}<Link href="/vehicles/inventory">Inventory Lifecycle</Link><Link href="/vehicles/control-tower">Control Tower</Link><Link href="/vehicles/forms">Forms &amp; Documents</Link><Link href="/vehicles/registry">Vehicle Registry</Link><Link href="/vehicles/import-export?mode=desk">Transfer desk</Link><Link href="/settings/vehicle-operations">Rollout &amp; health</Link></nav></header>
     {initialInventoryUnitId && !visibleSelected && !initialSelected && <p role="status">That inventory cycle is unavailable. Choose another result below.</p>}
     {visibleSelected ? <InventoryDeskVehicle item={visibleSelected} photo={visibleSelected.desk?.canViewMedia && !visibleSelected.closedAt && visibleSelected.id === initialSelected?.id && visibleSelected.location.id === initialSelected.location.id ? selectionPhoto : null} busy={busy} backHref={listHref} formsReturnTo={selectionHref(visibleSelected)}
       previousHref={selectedIndex > 0 ? selectionHref(list.items[selectedIndex - 1]) : undefined}

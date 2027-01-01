@@ -13,6 +13,8 @@ import { evaluateVehicleCapability } from "@/server/enterprise-command/vehicle-c
 import { canCreateAppointment, canUseOwnDeals, canViewFullBoard } from "@/server/policies/access";
 import { getRetailDmsAccess } from "@/server/retail-dms/access";
 import { readRetailHome, searchRetailHome } from "@/server/retail-dms/home";
+import { inventoryAddHref } from "@/lib/inventory-add-navigation";
+import { allowedInventoryAddLocations } from "@/server/inventory-unit/inventory-add-access";
 import styles from "./retail.module.css";
 
 export default async function RetailDmsPage({ searchParams }: { searchParams?: Promise<{ view?: string; q?: string; area?: string }> }) {
@@ -36,6 +38,7 @@ export default async function RetailDmsPage({ searchParams }: { searchParams?: P
   const inventorySearchAllowed = inventoryAllowed && grants !== null &&
     [null, access.locationId].every(locationId => ["id", "inventoryNumber", "lifecycleStage", "year", "make", "model", "vin", "vehicleNumber", "stockNumber"].every(field =>
       evaluateVehicleCapability({ actor: user, capability: "INVENTORY_UNIT_VIEW", locationId, now: new Date(), grants, requestedFields: [field] }).allowed));
+  const inventoryAddAllowed = inventoryAllowed && (await allowedInventoryAddLocations(user, [access.locationId]).catch((): string[] => [])).length > 0;
   const inventoryHref = RETAIL_DMS_DESTINATIONS.inventory + "?" + new URLSearchParams({ locationId: access.locationId });
   const appointmentHref = "/appointments?view=board&localDate=" + home.date;
   const canSchedule = canCreateAppointment({ actor: user, locationAccess: home.calendar, ownerUserId: user.id });
@@ -53,6 +56,7 @@ export default async function RetailDmsPage({ searchParams }: { searchParams?: P
   const shortcuts = [
     { title: "Start deal", icon: Plus, href: "/crm-next/deals/start?new=1", allowed: crmDeals, primary: true },
     { title: "Add prospect", icon: UserPlus, href: "/crm-next/pipeline?intake=1", allowed: intake?.organizationId === access.organizationId },
+    { title: "Add inventory vehicle", icon: Plus, href: inventoryAddHref(access.locationId, true), allowed: inventoryAddAllowed },
     { title: "Find vehicle", icon: CarFront, href: inventoryHref + "&layout=detail", allowed: inventoryAllowed },
     { title: "Schedule visit", icon: CalendarDays, href: "/appointments?action=new&returnTo=%2Fretail", allowed: canSchedule },
   ].filter(tool => tool.allowed);
