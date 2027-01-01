@@ -4660,6 +4660,7 @@ export function OutsideFinanceExecutionDesk({
         {!expandedWorksheet && <p className={styles.outsideFinanceCalculation}>Existing deal totals are unchanged. <button type="button" onClick={() => updateWorksheet("active", "true")}>Enable itemized pricing</button> to apply fees, taxes and products.</p>}
         <div className={styles.outsideFinanceChargeGroups}>
           {chargeDropdown("Government fees (title, registration & fees)", "outside-government-fees", OUTSIDE_GOVERNMENT_FEES, worksheetTotals?.government)}
+          <a href="/retail?area=products" target="_blank" rel="noopener noreferrer">Browse TMS product catalog (new tab)</a>
           {chargeDropdown("Optional products & accessories", "outside-optional-products", OUTSIDE_OPTIONAL_PRODUCTS, worksheetTotals?.products)}
           {chargeDropdown("Dealer fees", "outside-dealer-fees", OUTSIDE_DEALER_FEES, worksheetTotals ? worksheetTotals.fees - worksheetTotals.government : undefined)}
           <details id="outside-sales-tax" className={styles.outsideFinanceDisclosure}>

@@ -32,6 +32,7 @@ export function BhphOptionalProducts({ facts, onChange, onAcceptQuote, focus = f
   const option = (label: string, key: keyof BhphFinancingFacts) => <label><input type="checkbox" checked={facts[key] === "true"} onChange={event => onChange(key, String(event.target.checked))} /><span>{label}</span></label>;
   return <section ref={section} tabIndex={-1} aria-label="Optional products and accessories" data-deal-state-managed>
     <h3>Optional products & accessories</h3>
+    <a href="/retail?area=products" target="_blank" rel="noopener noreferrer">Browse TMS product catalog (new tab)</a>
     <p>Offer or quote products here. Only selected items are added to the deal. Enter each charge once; do not repeat it in other fees or base accessories.</p>
     <details ref={quotePanel}><summary>Itemized accessory quote</summary>
       <p>Quote equipment or installation without changing deal totals. Add the quote only after the customer accepts it.</p>

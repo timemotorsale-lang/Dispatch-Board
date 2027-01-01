@@ -9,6 +9,15 @@ export const RETAIL_FINANCE_PATHWAYS = {
   finance: "Dealer-arranged financing", "outside-finance-one-pay": "Outside financing", bhph: "Buy here, pay here",
 } as const;
 
+// Only paths with an existing, authoritative optional-products editor.
+export const RETAIL_PRODUCT_PATHWAYS = ["bhph", "outside-finance-one-pay"] as const;
+
+export function retailProductEditor(id: string, pathway: string): string | undefined {
+  if (pathway === "bhph") return retailDealEditor(id, "products");
+  if (pathway === "outside-finance-one-pay") return retailDealEditor(id, "terms") + "#outside-optional-products";
+  return undefined;
+}
+
 export const RETAIL_DMS_DESTINATIONS = {
   inventory: "/vehicles/inventory/units",
   customers: "/crm-next/customers",

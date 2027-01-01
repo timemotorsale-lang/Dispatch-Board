@@ -3796,6 +3796,7 @@ model DocumentLibraryPacket {
 }
 
 model DealDeskDraft {
+  productCases       RetailProductCase[]
   continuity DealWorkflowContext? @relation("ContextDraft")
   relatedDealContexts DealWorkflowContext[] @relation("SourceDealDraft")
   id                 String @id
@@ -13281,4 +13282,83 @@ model TmsReconInboundMessage {
   @@unique([organizationId, channel, providerMessageId], map: "TmsReconInboundMessage_org_channel_provider_key")
   @@index([organizationId, locationId, state, receivedAt], map: "TmsReconInboundMessage_org_location_state_received_idx")
   @@index([organizationId, channel, senderHash, keyword, receivedAt], map: "TmsReconInboundMessage_org_channel_sender_keyword_at_idx")
+}
+
+model RetailProductProvider {
+  id String @id
+  organizationId String
+  locationId String
+  revision Int @default(1)
+  name String
+  category String
+  contact String
+  reference String
+  status String
+  createdByUserId String
+  updatedByUserId String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  products RetailProductCatalogEntry[]
+  @@unique([organizationId, locationId, name])
+  @@unique([organizationId, locationId, id])
+}
+
+model RetailProductCatalogEntry {
+  id String @id
+  organizationId String
+  locationId String
+  revision Int @default(1)
+  code String
+  name String
+  category String
+  providerId String?
+  provider RetailProductProvider? @relation(fields: [organizationId, locationId, providerId], references: [organizationId, locationId, id], onDelete: Restrict)
+  pricingMethod String
+  priceCents Int?
+  costCents Int?
+  pathways String[]
+  fitment String
+  taxBasis String
+  installationRequired Boolean
+  terms String
+  status String
+  createdByUserId String
+  updatedByUserId String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([organizationId, locationId, code])
+  @@index([organizationId, locationId, providerId, status])
+}
+
+model RetailProductCase {
+  id String @id
+  organizationId String
+  locationId String
+  revision Int @default(1)
+  dealId String
+  deal DealDeskDraft @relation(fields: [dealId], references: [id], onDelete: Restrict)
+  kind String
+  name String
+  reference String
+  notes String
+  status String
+  createdByUserId String
+  updatedByUserId String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([organizationId, locationId, dealId])
+}
+
+model RetailProductAuditEvent {
+  id String @id @default(cuid())
+  organizationId String
+  locationId String
+  entityType String
+  entityId String
+  revision Int
+  actorUserId String
+  snapshot Json
+  createdAt DateTime @default(now())
+  @@unique([entityType, entityId, revision])
+  @@index([organizationId, locationId, entityType, entityId])
 }

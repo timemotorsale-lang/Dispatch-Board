@@ -2,6 +2,7 @@ import { CalendarDays, CarFront, ChevronRight, ClipboardList, ContactRound, File
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { RetailHomeSearch, RetailToolDirectory, RetailWorklist } from "@/features/retail-dms/retail-home";
+import { ProductsWorkspace } from "@/features/retail-dms/products-workspace";
 import { RETAIL_DMS_DESTINATIONS, RETAIL_DMS_HREF, RETAIL_FINANCE_PATHWAYS } from "@/features/retail-dms/routes";
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
 import { requireCurrentUser } from "@/server/auth/current-user";
@@ -17,7 +18,7 @@ import { inventoryAddHref } from "@/lib/inventory-add-navigation";
 import { allowedInventoryAddLocations } from "@/server/inventory-unit/inventory-add-access";
 import styles from "./retail.module.css";
 
-export default async function RetailDmsPage({ searchParams }: { searchParams?: Promise<{ view?: string; q?: string; area?: string }> }) {
+export default async function RetailDmsPage({ searchParams }: { searchParams?: Promise<{ view?: string; q?: string; area?: string; productsTab?: string }> }) {
   const [user, params] = await Promise.all([requireCurrentUser(RETAIL_DMS_HREF), searchParams]);
   const access = await getRetailDmsAccess(user);
   if (!access) notFound();
@@ -98,10 +99,10 @@ export default async function RetailDmsPage({ searchParams }: { searchParams?: P
           <Link href={home.store ? "/retail?view=store" : "/retail"}>Back to work</Link>
           {area === "financing" && Object.entries(RETAIL_FINANCE_PATHWAYS).map(([pathway, name]) =>
             <Link key={pathway} prefetch={false} href={"/crm-next/deals/start?" + new URLSearchParams({ new: "1", pathway })}>Start {name.toLowerCase()}</Link>)}
-          {area === "products" && <span>Optional products are available on in-progress BHPH deals.</span>}
+
         </nav>}
-        <RetailWorklist key={area ?? "work"} rows={rows} date={home.date} viewerKey={access.userId + ":" + access.locationId}
-          store={home.store} canSeeStore={home.canSeeStore} incomplete={home.incomplete} area={area ?? undefined} title={label} />
+        {area === "products" ? <ProductsWorkspace key={home.store ? "store" : "mine"} initialTab={params?.productsTab} dealRows={rows} store={home.store} canSeeStore={home.canSeeStore} incomplete={home.incomplete} /> : <RetailWorklist key={area ?? "work"} rows={rows} date={home.date} viewerKey={access.userId + ":" + access.locationId}
+          store={home.store} canSeeStore={home.canSeeStore} incomplete={home.incomplete} area={area ?? undefined} title={label} />}
       </>}
   </div>;
 }

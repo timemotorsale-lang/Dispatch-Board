@@ -43,8 +43,12 @@ describe("Retail Today", () => {
     await readRetailToday(manager, "financing");
     expect(m.drafts.mock.lastCall?.[0].where.pathway).toEqual({ in: ["finance", "outside-finance-one-pay", "bhph"] });
     await readRetailToday(manager, "products");
-    expect(m.drafts.mock.lastCall?.[0].where.pathway).toBe("bhph");
-    expect(m.drafts.mock.lastCall?.[0].where.status).toBe("IN_PROGRESS");
+    expect(m.drafts.mock.lastCall?.[0]).toMatchObject({
+      where: { pathway: { in: ["bhph", "outside-finance-one-pay"] }, status: "IN_PROGRESS",
+        ownerUserId: manager.id, continuity: { is: { organizationId: scope.organizationId,
+          inventoryUnit: { is: { organizationId: scope.organizationId, locationId: scope.locationId } } } } },
+      take: 10,
+    });
   });
   it("shows independent unexpired requests at the selected store", async () => {
     const future = new Date(Date.now() + 60000).toISOString();

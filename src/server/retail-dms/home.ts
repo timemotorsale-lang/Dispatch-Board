@@ -11,7 +11,7 @@ import { readRetailDispatchFollowUps } from "./dispatch-follow-ups";
 import { readRetailToday, type RetailWorkArea } from "./today";
 import { getRetailSharedCashDraftIds } from "./shared-cash-terms";
 import { retailVisibleDraftWhere, type RetailScope } from "./workbench-scope";
-import { RETAIL_FINANCE_PATHWAYS, retailDealEditor } from "@/features/retail-dms/routes";
+import { RETAIL_FINANCE_PATHWAYS, retailDealEditor, retailProductEditor } from "@/features/retail-dms/routes";
 
 const timezone = "America/Chicago";
 const clock = new Intl.DateTimeFormat("en-US", { timeZone: timezone, hour: "numeric", minute: "2-digit" });
@@ -78,12 +78,13 @@ export async function readRetailHome(actor: AuthenticatedUser, scope: RetailScop
   if (today?.actions.status === "fulfilled") for (const deal of today.actions.value ?? []) {
     const finance = Object.hasOwn(RETAIL_FINANCE_PATHWAYS, deal.pathway);
     const editable = !deal.pending && ["retail-sale", "lease-to-own", "wholesale", ...Object.keys(RETAIL_FINANCE_PATHWAYS)].includes(deal.pathway);
+    const productsHref = editable && !deal.unwindPending ? retailProductEditor(deal.id, deal.pathway) : undefined;
     const next = deal.unwindPending ? "Review the pending unwind" : deal.pending ? "Review the pending deal" : deal.termsError || (finance ? "Continue saved financing terms" : "Continue the saved transaction");
     rows.push({ id: "deal:" + deal.id, title: "Deal #" + deal.number, context: [deal.buyer, deal.vehicle].filter(Boolean).join(" · "), owner: deal.owner,
       date: deal.updatedAt.toISOString(), timeLabel: dateLabel(deal.updatedAt), next, attention: Boolean(deal.pending || deal.termsError), finance,
       action: !editable ? "Open workbench" : deal.termsError ? "Review terms" : finance ? "Review financing" : "Desk deal",
       href: editable ? retailDealEditor(deal.id) : dealHref(deal.id), recordHref: dealHref(deal.id),
-      ...(editable && deal.pathway === "bhph" ? { productsHref: retailDealEditor(deal.id, "products") } : {}) });
+      ...(productsHref ? { productsHref } : {}) });
   }
   if (store) for (const deal of shared ?? []) {
     rows.push({ id: "deal:" + deal.id, title: "Deal #" + deal.dealNumber, context: [deal.customerName, deal.vehicleReference].filter(Boolean).join(" · "),
