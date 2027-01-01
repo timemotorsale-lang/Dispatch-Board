@@ -95,7 +95,7 @@ export function createInventoryUnitRepository(database: PrismaClient = prisma) {
         id: true, locationId: true, closedAt: true,
         titleReadiness: { orderBy: { version: "desc" }, take: 1, select: { status: true } },
         vehicle: { select: { color: true, specificationSnapshot: true, odometerObservations: {
-          where: { organizationId, status: "ACCEPTED", observedAt: { lte: now } },
+          where: { organizationId, status: { in: ["ACCEPTED", "CORRECTED"] }, observedAt: { lte: now } },
           orderBy: [{ observedAt: "desc" }, { id: "desc" }], take: 1,
           select: { reading: true, unit: true, observedAt: true },
         } } },

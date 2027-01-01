@@ -1,6 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { VehicleFactEditor } from "./vehicle-fact-editor";
+import { SharedDealCustomerPicker } from "@/features/crm-next/shared-deal-identities";
+import type { DealCustomerChoice } from "@/lib/deal-continuity";
 import { CaptureShortcut } from "@/features/mobile-capture/capture-shortcut";
 import Image from "next/image";
 import { useId, useState } from "react";
@@ -20,10 +23,12 @@ const tabs = ["Vehicle Info", "Marketing", "Media", "Market Data", "Purchase Inf
 type Tab = typeof tabs[number];
 const money = (value: number | undefined) => value === undefined ? "Not recorded" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(value / 100);
 
-export function FrontlinePreparationWorkspace({ captureHref, journey, pricing, costs, documents, mediaUnavailable = false, intake = null, recordContext = null, salesMedia = null, initialTab = "Vehicle Info", initialMediaKind = "photos" }: { captureHref?: string; journey: VehicleJourneyModel; pricing: PricingModel | null; costs: VehicleCostModel | null; documents: Document[]; mediaUnavailable?: boolean; intake?: VehicleIntakeModel | null; recordContext?: VehicleRecordContext | null; salesMedia?: SalesMediaModel | null; initialTab?: Tab; initialMediaKind?: string }) {
+export function FrontlinePreparationWorkspace({ captureHref, journey, pricing, costs, documents, mediaUnavailable = false, intake = null, recordContext = null, salesMedia = null, initialTab = "Vehicle Info", initialMediaKind = "photos", depositAccess = false, depositHoldCustomerId = null, hasDepositHold = false, canStartReservation = false }: { captureHref?: string; journey: VehicleJourneyModel; pricing: PricingModel | null; costs: VehicleCostModel | null; documents: Document[]; mediaUnavailable?: boolean; intake?: VehicleIntakeModel | null; recordContext?: VehicleRecordContext | null; salesMedia?: SalesMediaModel | null; initialTab?: Tab; initialMediaKind?: string; depositAccess?: boolean; depositHoldCustomerId?: string | null; hasDepositHold?: boolean; canStartReservation?: boolean }) {
   const [tab, setTab] = useState<Tab>(initialTab);
   const [info, setInfo] = useState("Summary");
   const [gallery, setGallery] = useState(salesMedia);
+  const [depositOpen, setDepositOpen] = useState(false);
+  const [buyer, setBuyer] = useState<DealCustomerChoice | null>(null);
   const [intakeDirty, setIntakeDirty] = useState(false);
   const [pricingDirty, setPricingDirty] = useState(false);
   const tabGroup = useId();
@@ -31,6 +36,9 @@ export function FrontlinePreparationWorkspace({ captureHref, journey, pricing, c
   const photo = gallery?.items.find(item => item.contentType.startsWith("image/") && item.href);
   const ready = journey.frontline?.stage === "POST_RELEASE_VERIFICATION" && journey.frontline.operatingState === "COMPLETED";
   const title = [vehicle.year, vehicle.make, vehicle.model].filter(Boolean).join(" ") || vehicle.vehicleNumber;
+  const color = vehicle.color ?? "";
+  const reading = journey.odometer ?? null;
+  const facts = { vehicleId: vehicle.id, version: vehicle.version, locationId: journey.vehicleFactsLocationId ?? null, editable: journey.canEditVehicleFacts === true };
   const status = journey.blocked ? "On hold" : ready ? "Frontline verified" : "Preparation required";
   const reconHref = journey.canOpenRecon ? `/vehicles/${id}/inventory-planning` : undefined;
   const allowReconNavigation = () => ((!intake || !intakeDirty) && (!journey.access.pricing || !pricingDirty)) ||
@@ -41,12 +49,19 @@ export function FrontlinePreparationWorkspace({ captureHref, journey, pricing, c
   const intakeRecorded = recordedSellingPrice(null, intakePrice, pricing?.intakePriceCents);
   const separateIntakePrice = price && proposal && intakeRecorded.cents != null ? intakeRecorded : null;
   return <section className={styles.workspace}>
-    <header className={styles.header}><div><Link href="/vehicles/registry"><ArrowLeft size={16}/>Inventory vehicles</Link><h1>{title}</h1><span>Vehicle Details · {vehicle.stockNumber ?? vehicle.vehicleNumber} / {journey.unit?.inventoryNumber ?? "No inventory cycle"}</span></div><div className={styles.commands}>{captureHref && <CaptureShortcut href={captureHref} />}<Link href={`/vehicles/${id}/intake`}>Acquisition &amp; Intake</Link><Link className={styles.primary} href={`/vehicles/inventory-to-frontline?vehicleId=${id}`}><CheckCircle2 size={16}/>Review release<ArrowRight size={16}/></Link><VehicleTools vehicleId={vehicle.id} reconHref={reconHref} allowReconNavigation={allowReconNavigation}/></div></header>
+    <header className={styles.header}><div><Link href="/vehicles/registry"><ArrowLeft size={16}/>Inventory vehicles</Link><h1>{title} · {color || "Color not recorded"}</h1><span>Vehicle Details · {vehicle.stockNumber ?? vehicle.vehicleNumber} / {journey.unit?.inventoryNumber ?? "No inventory cycle"}</span></div><div className={styles.commands}>{captureHref && <CaptureShortcut href={captureHref} />}<Link href={`/vehicles/${id}/intake`}>Acquisition &amp; Intake</Link><Link className={styles.primary} href={`/vehicles/inventory-to-frontline?vehicleId=${id}`}><CheckCircle2 size={16}/>Review release<ArrowRight size={16}/></Link><VehicleTools vehicleId={vehicle.id} reconHref={reconHref} allowReconNavigation={allowReconNavigation} onOpenDeposit={() => setDepositOpen(true)}/></div></header>
+    {depositOpen && <section className={styles.description} aria-label="Deposit and reservation"><h2>Deposit / reservation</h2><p>{title} · {color || "Color not recorded"} · {vehicle.stockNumber ?? vehicle.vehicleNumber}</p>
+      {!depositAccess ? <p>Customer deposit access is required. Ask a manager or authorized sales staff member.</p> : hasDepositHold ? depositHoldCustomerId ? <Link href={`/crm-next/customers/${encodeURIComponent(depositHoldCustomerId)}#deals`} onNavigate={event => { if (!allowReconNavigation()) event.preventDefault(); }}>Review existing customer deposit</Link> : <p>This vehicle is held. Ask the authorized customer owner or manager to review the existing deposit.</p> : !canStartReservation ? <p>A manager must record received deposits and reservations.</p> : <><SharedDealCustomerPicker selected={buyer} onSelect={setBuyer}/>{buyer && <Link className={styles.primary} href={`/crm-next/customers/${encodeURIComponent(buyer.id)}?${new URLSearchParams({ reservationVehicleId: vehicle.id })}#deals`} onNavigate={event => { if (!allowReconNavigation()) event.preventDefault(); }}>Open customer deposit / reservation</Link>}</>}
+      <button type="button" onClick={() => setDepositOpen(false)}>Close</button>
+    </section>}
     <div className={styles.layout}>
       <aside className={styles.identity}>
         <div className={styles.photo}>{photo?.href ? <Image src={photo.href} alt={title} width={640} height={480} unoptimized/> : <Car size={56} aria-label="Vehicle photo not available"/>}</div>
         <span className={styles.status}>{status}</span>
-        <dl>{[["VIN", vehicle.vin ?? "Pending"], ["Stock", vehicle.stockNumber ?? "Pending"], ["Owner", journey.unit?.ownerUser.name ?? "Unassigned"], ["Location", journey.unit?.location.name ?? "Pending"], ["Stage", journey.unit?.lifecycleStage.replaceAll("_", " ") ?? "No cycle"], ["Intake", journey.intake?.status ?? "Not started"], ["Odometer", journey.intake?.handoff?.odometer == null ? "Not recorded" : `${journey.intake.handoff.odometer.toLocaleString()} ${journey.intake.handoff.odometerUnit.toLowerCase()}`]].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+        <dl>{[["VIN", vehicle.vin ?? "Pending"], ["Stock", vehicle.stockNumber ?? "Pending"], ["Owner", journey.unit?.ownerUser.name ?? "Unassigned"], ["Location", journey.unit?.location.name ?? "Pending"], ["Stage", journey.unit?.lifecycleStage.replaceAll("_", " ") ?? "No cycle"], ["Intake", journey.intake?.status ?? "Not started"], ["Color", color || "Not recorded"], ["Odometer", reading ? `${reading.reading.toLocaleString()} ${reading.unit.toLowerCase()}${reading.source === "DRAFT" ? " (intake draft)" : ""}` : "Not recorded"]].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+        <VehicleFactEditor {...facts} kind="color" value={color || null} />
+        <VehicleFactEditor {...facts} kind="odometer" value={reading ? String(reading.reading) : null} unit={reading?.unit} observationId={reading?.observationId ?? null}/>
+        {intake && <Link href={`/vehicles/${id}/intake`} onNavigate={event => { if (!allowReconNavigation()) event.preventDefault(); }}>Edit intake mileage</Link>}
         <Link href={`/vehicles/360/${id}`}>Vehicle record<ArrowRight size={16}/></Link>
       </aside>
       <div className={styles.workbench}>

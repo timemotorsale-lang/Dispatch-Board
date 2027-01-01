@@ -12,6 +12,7 @@ type Editor = { action: "receive"; id: string } | { action: "refund"; id: string
 
 export function CustomerSalesDeposits({ customerId }: { customerId: string }) {
   const url = `/api/crm-next/customers/${encodeURIComponent(customerId)}/deposits`;
+  const [reservationContext, setReservationContext] = useState<string | null>(null);
   const [ledger, setLedger] = useState<Ledger | null>(null);
   const [loadError, setLoadError] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -46,7 +47,10 @@ export function CustomerSalesDeposits({ customerId }: { customerId: string }) {
     void read(controller.signal).then(result => {
       if (controller.signal.aborted) return;
       setLedger(result);
-      const receipt = new URLSearchParams(window.location.search).get("depositReceipt");
+      const params = new URLSearchParams(window.location.search);
+      const receipt = params.get("depositReceipt");
+      const reservationId = params.get("reservationVehicleId");
+      if (reservationId) setReservationContext(reservationId);
       if (receipt && result.deposits.some(row => row.id === receipt)) setReceiptOptions({ id: receipt, newlySaved: false });
     }).catch(() => {
       if (!controller.signal.aborted) setLoadError("Deposits could not be loaded.");
@@ -58,9 +62,21 @@ export function CustomerSalesDeposits({ customerId }: { customerId: string }) {
     else if (editorAction === "refund") formRef.current?.focus();
   }, [editorAction]);
 
-  function start() {
+  async function start() {
     setError(""); setNotice(null); setReceiptOptions(null); setSearch(""); setVehicles(null); setVehicle(null);
     setKind("GENERAL"); setShowroom(false); setAgreementFields({}); setAgreementRevision(0); setPaymentAmount(""); setNonRefundable(false); setMethod("CASH");
+    if (reservationContext) {
+      setFinding(true);
+      try {
+        const response = await fetch(`${url}?reservationVehicleId=${encodeURIComponent(reservationContext)}`, { cache: "no-store" });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Could not review this vehicle.");
+        const selected = (data.vehicles as Vehicle[]).find(item => item.id === reservationContext);
+        if (!selected) throw new Error("This vehicle is not available for reservation. It must be frontline ready and free of existing deposit holds.");
+        setKind("RESERVATION"); setVehicle(selected);
+      } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not review this vehicle."); return; }
+      finally { setFinding(false); }
+    }
     setEditor({ action: "receive", id: crypto.randomUUID() });
   }
   async function findVehicle() {
@@ -139,18 +155,20 @@ export function CustomerSalesDeposits({ customerId }: { customerId: string }) {
   return <div className={styles.wishSection}>
     <div className={styles.wishHeader}>
       <div><h3>Customer deposits</h3><p>Reserve a vehicle, record a sourcing order, or record a general deposit.</p></div>
-      {ledger?.canRecord && !editor && <button type="button" disabled={busy} onClick={start}>Record deposit</button>}
+      {ledger?.canRecord && !editor && <button type="button" disabled={busy || finding} onClick={() => void start()}>{reservationContext ? "Record reservation for selected vehicle" : "Record deposit"}</button>}
     </div>
     {loadError ? <div className={styles.actions}><p role="alert">{loadError}</p><button type="button" onClick={() => { setLoadError(""); setLoadAttempt(i => i + 1); }}>Reload deposits</button></div>
       : !ledger ? <p role="status">Loading deposits…</p> : null}
     {ledger && !ledger.canRecord && <p>A manager can record deposits and refunds.</p>}
+    {reservationContext && !editor && <div className={styles.actions}><a href={`/vehicles/${encodeURIComponent(reservationContext)}/details`}>Return to Vehicle Details</a><a href={`/crm-next/customers/${encodeURIComponent(customerId)}#deals`}>Clear selected vehicle</a></div>}
+    {!editor && error && <p role="alert">{error}</p>}
     {notice && <div className={styles.actions}><span role="status">{notice.label}</span></div>}
     {receiptOptions && <DepositReceiptOptions key={receiptOptions.id} url={url} id={receiptOptions.id} newlySaved={receiptOptions.newlySaved}
       canRecord={ledger?.canRecord === true} onClose={() => setReceiptOptions(null)} />}
     {editor && <form ref={formRef} tabIndex={-1} className={styles.form} noValidate onSubmit={save} aria-label={editor.action === "receive" ? "Record deposit" : "Record full refund"}>
       <fieldset disabled={busy} className={styles.depositFields}>
       {editor.action === "receive" ? <>
-        <div className={styles.wishFields}><label><span>Deposit type</span><select value={kind} disabled={finding} onChange={event => {
+        <div className={styles.wishFields}><label><span>Deposit type</span><select value={kind} disabled={finding || !!reservationContext} onChange={event => {
           setKind(event.target.value as DepositKind); setShowroom(false); setVehicle(null); setVehicles(null); setSearch(""); setAgreementFields({});
         }}>{Object.entries(depositKinds).map(([value, title]) => <option key={value} value={value}>{title}</option>)}</select></label></div>
         <div className={styles.wishFields}>
@@ -164,11 +182,11 @@ export function CustomerSalesDeposits({ customerId }: { customerId: string }) {
           <label><span>Transaction reference {method === "CASH" ? "(optional)" : ""}</span><input name="reference" maxLength={64} required={method !== "CASH"} /></label>
         </div>
         {(["CREDIT_CARD", "DEBIT_CARD", "OTHER_CARD", "MOBILE_WALLET"] as DepositMethod[]).includes(method) && <p>Record the approval reference from your card terminal. This does not charge the card. Do not enter a card number.</p>}
-        {kind === "RESERVATION" && <label className={styles.depositCheck}><input type="checkbox" checked={showroom} disabled={finding} onChange={event => {
+        {kind === "RESERVATION" && !reservationContext && <label className={styles.depositCheck}><input type="checkbox" checked={showroom} disabled={finding} onChange={event => {
           setShowroom(event.target.checked); setVehicle(null); setVehicles(null); setAgreementFields({});
         }} /> Showroom vehicle not in inventory</label>}
         {kind === "RESERVATION" && !showroom && (vehicle ? <div className={styles.actions}><strong>{vehicle.label}</strong><span>{vehicle.vin}</span>
-          <button type="button" onClick={() => { setVehicle(null); setVehicles(null); }}>Change vehicle</button></div>
+          {!reservationContext && <button type="button" onClick={() => { setVehicle(null); setVehicles(null); }}>Change vehicle</button>}</div>
           : <div className={styles.depositFields}>
             <div className={styles.wishFields}><label><span>Search ready inventory by VIN, stock number, year, make, model or color</span>
               <input value={search} maxLength={60} onChange={event => { setSearch(event.target.value); setVehicles(null); }}

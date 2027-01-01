@@ -58,20 +58,25 @@ describe("existing team functions authorize inventory pricing", () => {
 
   it("projects only the authorized selling price from saved intake and checks Recon destination access", async () => {
     const tx = {
-      vehicle: { findFirst: vi.fn().mockResolvedValue({ id: "vehicle" }) },
+      vehicle: { findFirst: vi.fn().mockResolvedValue({ id: "vehicle", color: "Blue", version: 1, odometerObservations: [] }) },
       inventoryUnit: { findFirst: vi.fn().mockResolvedValue(null) },
       vehicleCustodyEvent: { findFirst: vi.fn().mockResolvedValue(null) },
-      inventoryIntakeRevision: { findFirst: vi.fn().mockResolvedValue({ status: "DRAFT", inventoryUnitId: null, details: { proposedPriceCents: 1199500, seller: "Private seller detail" } }) },
+      inventoryIntakeRevision: { findFirst: vi.fn().mockResolvedValue({ status: "DRAFT", inventoryUnitId: null, details: { proposedPriceCents: 1199500, odometer: 183000, odometerUnit: "MILES", seller: "Private seller detail" } }) },
     };
     const database = { $transaction: (run: (transaction: typeof tx) => unknown) => run(tx) } as never;
     const pricingOnly = { ...authorized("direct"), roles: [] };
     const record = await getVehicleJourney(pricingOnly, "vehicle", { ...dependencies().input, database });
     expect(record).toMatchObject({ intake: null, intakePrice: { cents: 1199500, draft: true }, canOpenRecon: false });
     expect(JSON.stringify(record)).not.toContain("Private seller detail");
+    expect(record?.odometer).toBeNull();
     expect(await getVehicleJourney(staff, "vehicle", { ...dependencies().input, database })).toMatchObject({ intakePrice: null });
     const manager: AuthenticatedUser = { ...staff, roles: ["General Manager"] };
     const denied = dependencies([{ capability: "VEHICLE_OPERATIONS_VIEW", effect: "DENY", locationId: null, validFrom: new Date("2026-01-01"), validTo: null }]);
     expect(await getVehicleJourney(manager, "vehicle", { ...denied.input, database })).toMatchObject({ access: { repair: true }, canOpenRecon: false });
-    expect(await getVehicleJourney(manager, "vehicle", { ...dependencies().input, database })).toMatchObject({ canOpenRecon: true });
+    expect(await getVehicleJourney(manager, "vehicle", { ...dependencies().input, database })).toMatchObject({ canOpenRecon: true, vehicle: { color: "Blue" }, odometer: { reading: 183000, unit: "MILES", source: "DRAFT" }, intake: { status: "DRAFT", handoff: null } });
+    tx.vehicle.findFirst.mockResolvedValue({ id: "vehicle", color: "Blue", version: 2, odometerObservations: [{ id: "correction-1", reading: 184000, unit: "MILES" }] });
+    expect(await getVehicleJourney(manager, "vehicle", { ...dependencies().input, database })).toMatchObject({ odometer: { reading: 184000, unit: "MILES", observationId: "correction-1", source: "REGISTRY" } });
+    expect(await getVehicleJourney(pricingOnly, "vehicle", { ...dependencies().input, database })).toMatchObject({ odometer: null });
+    expect(JSON.stringify(await getVehicleJourney(pricingOnly, "vehicle", { ...dependencies().input, database }))).not.toContain("184000");
   });
 });

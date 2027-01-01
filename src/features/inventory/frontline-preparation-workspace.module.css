@@ -32,6 +32,8 @@
 .tools nav { position: absolute; right: 0; top: 42px; width: 240px; background: #fff; border: 1px solid #bac9d6; box-shadow: 0 6px 16px #172b4026; z-index: 10; padding: 4px; }
 .tools nav a { display: flex; padding: 10px; font-size: 13px; }
 .tools nav a:hover { background: #edf4fa; }
+.tools nav button:not(:disabled) { color: #22578c; font-size: 13px; cursor: pointer; }
+.tools nav button:not(:disabled):hover { background: #edf4fa; }
 .tools nav button { width: 100%; text-align: left; font: inherit; font-size: 12px; padding: 10px; border: 0; background: #fff; color: #657286; }
 .filters { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; padding: 12px; background: #f3f6f8; margin-bottom: 16px; }
 .filters label { display: grid; gap: 6px; font-size: 12px; flex: 1 1 140px; min-width: 0; }

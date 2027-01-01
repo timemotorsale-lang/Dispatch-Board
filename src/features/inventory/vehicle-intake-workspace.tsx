@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { VehicleFactEditor } from "./vehicle-fact-editor";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, Save, Plus, X, Car, Banknote, MapPin, Info } from "lucide-react";
@@ -15,6 +16,7 @@ type EstablishmentOptions = { locations: { id: string; name: string }[]; users: 
 export function VehicleIntakeWorkspace({ model, costs = null, embedded = false, onDirtyChange, reconReturnTo, establishmentOptions, currentUserId }: { model: VehicleIntakeModel; costs?: VehicleCostModel | null; embedded?: boolean; onDirtyChange?: (dirty: boolean) => void; reconReturnTo?: string; establishmentOptions?: EstablishmentOptions; currentUserId?: string }) {
   const router = useRouter(), [details, setDetails] = useState(model.details);
   const [purchase, setPurchase] = useState(dollars(model.details.purchaseCents)), [price, setPrice] = useState(dollars(model.details.proposedPriceCents));
+  const vehicleColor = model.vehicle.color ?? "";
   const [notice, setNotice] = useState(""), [busy, setBusy] = useState(false);
   const form = useRef<HTMLFormElement>(null);
   const [failed, setFailed] = useState(false);
@@ -119,7 +121,8 @@ export function VehicleIntakeWorkspace({ model, costs = null, embedded = false, 
     {model.unit?.operatingState === "BLOCKED" ? <p className={styles.hold} role="alert">Hold retained: {model.unit.stateReason ?? "Review required"}</p> : null}
     <form ref={form} aria-busy={busy} onSubmit={event => { event.preventDefault(); nextAction(); }}><fieldset disabled={busy} className={styles.columns}>
       <section className={styles.vehicle} aria-labelledby="vehicle-heading"><h2 id="vehicle-heading"><Car size={18}/>Vehicle</h2>
-        <dl className={styles.identity}>{[["VIN", model.vehicle.vin ?? "VIN pending"], ["Stock number", model.vehicle.stockNumber ?? model.vehicle.vehicleNumber], ["Color", model.vehicle.color ?? "Not recorded"], ["Year", model.vehicle.year ?? "Pending"], ["Make", model.vehicle.make ?? "Pending"], ["Model", model.vehicle.model ?? "Pending"]].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+        <dl className={styles.identity}>{[["VIN", model.vehicle.vin ?? "VIN pending"], ["Stock number", model.vehicle.stockNumber ?? model.vehicle.vehicleNumber], ["Color", vehicleColor || "Not recorded"], ["Year", model.vehicle.year ?? "Pending"], ["Make", model.vehicle.make ?? "Pending"], ["Model", model.vehicle.model ?? "Pending"]].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+        <VehicleFactEditor vehicleId={model.vehicle.id} version={model.vehicle.version} locationId={model.vehicleFactsLocationId ?? null} kind="color" value={vehicleColor || null} editable={model.canEditVehicleFacts === true} />
         <div className={styles.fields}>{field("odometer", "Odometer", "number")}
         <div><label htmlFor="intake-odometer-unit">Odometer unit</label><select id="intake-odometer-unit" value={details.odometerUnit} onChange={event => update("odometerUnit", event.target.value)}><option value="MILES">Miles</option><option value="KILOMETERS">Kilometers</option></select></div></div>
         <Link href={`/vehicles/${id}/details`} onClick={event => { if (dirty && !window.confirm("Leave without saving your intake changes?")) event.preventDefault(); }}>Vehicle details &amp; photos</Link>
