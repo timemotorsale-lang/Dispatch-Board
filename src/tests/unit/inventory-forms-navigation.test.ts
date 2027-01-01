@@ -12,10 +12,12 @@ describe("inventory forms return navigation", () => {
   });
   it("carries ordered form selections and exact inventory cycle into and back from a vehicle", () => {
     const ids = ["intake-summary", "receiving-report"];
-    const href = new URL(inventoryFormsHrefWithSelection("vehicle-id", "cycle-id", ids), "https://inventory.invalid");
+    const href = new URL(inventoryFormsHrefWithSelection("vehicle-id", "cycle-id", ids, "acquisition-intake"), "https://inventory.invalid");
     expect(href.pathname).toBe("/vehicles/vehicle-id/forms");
     expect(href.searchParams.get("inventoryUnitId")).toBe("cycle-id");
     expect(href.searchParams.getAll("form")).toEqual(ids);
+    expect(href.searchParams.get("pack")).toBe("acquisition-intake");
+    expect(new URL(href.searchParams.get("returnTo")!, "https://inventory.invalid").searchParams.get("pack")).toBe("acquisition-intake");
     expect(new URL(href.searchParams.get("returnTo")!, "https://inventory.invalid").searchParams.getAll("form")).toEqual(ids);
     expect(inventoryFormsSelection(["intake-summary", "intake-summary", "../../invalid"])).toEqual(["intake-summary"]);
   });

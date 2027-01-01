@@ -1,8 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { INVENTORY_FORMS, INVENTORY_FORM_CATEGORIES, INVENTORY_FORM_PACKS, INVENTORY_FORM_SOURCE_GROUPS, inventoryFormSourceGroup, type InventoryForm } from "@/lib/inventory-forms-catalog";
 import { externalSourceAction, externalSourceStatus } from "@/lib/inventory-forms-sources";
+import { dailyForms, groupPacks, isResource, issuerFallback, ISSUER_DIRECTORIES, lifecycleGroup, LIFECYCLE_GROUPS, searchInventoryForms, validFavoriteIds } from "@/lib/inventory-forms-discovery";
+import { readBrowserPreference, writeBrowserPreference } from "@/lib/browser-preferences";
 import { INVENTORY_FORM_DESIGNS } from "@/lib/inventory-forms-design";
 import { inventoryFormsHrefWithSelection, inventoryFormsSelection } from "@/lib/inventory-forms-navigation";
 import styles from "./inventory-forms-workspace.module.css";
@@ -45,16 +47,7 @@ const byId = new Map(INVENTORY_FORMS.map(form => [form.id, form]));
 const statusLabel = { ready: "Template available", workflow: "In workflow", approval: "Approval required", provider: "Provider required" };
 
 export function matchingInventoryForms(search: string, category: string, language: string, source = "") {
-  const terms = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const matches = INVENTORY_FORMS.filter(form => (
-    (!category || form.category === category) &&
-    (!language || form.language === language) &&
-    (!source || inventoryFormSourceGroup(form) === source) &&
-    terms.every(term => [form.id, form.label, form.sourceFormId, form.sourceAgency, ...form.aliases].join(" ").toLowerCase().includes(term))
-  ));
-  if (terms.length || category || language || source) return matches;
-  const commonIds = ["intake-summary", "receiving-report", "appraisal-summary", "trade-appraisal", "mileage-worksheet", "key-accessory-checklist", "inventory-bill-sale", "acquisition-cost-summary", "vin-verification"];
-  return [...matches.filter(form => commonIds.includes(form.id)).sort((a,b) => commonIds.indexOf(a.id)-commonIds.indexOf(b.id)), ...matches.filter(form => !commonIds.includes(form.id))];
+  return searchInventoryForms(search, category, language, source);
 }
 
 export function inventoryFormSelectionReason(form: InventoryForm, model: InventoryFormsModel | null) {
@@ -136,9 +129,13 @@ type WorkspaceProps = {
   chooseVehicleHref?: string;
   initialModel?: InventoryFormsModel;
   initialSelected?: string[];
+  initialPackId?: string;
+  roles?: string[];
+  favoriteScope?: string;
+  initialTab?: "daily" | "forms" | "packs" | "saved" | "resources";
 };
 export function InventoryFormsWorkspace(props: WorkspaceProps) {
-  return <Workspace key={`${props.vehicleId ?? "catalog"}:${props.inventoryUnitId ?? "active"}`} {...props}/>;
+  return <Workspace key={`${props.favoriteScope ?? "anonymous"}:${props.vehicleId ?? "catalog"}:${props.inventoryUnitId ?? "active"}`} {...props}/>;
 }
 export function inventoryFormsEndpoint(vehicleId?: string, inventoryUnitId?: string) {
   return vehicleId ? `/api/vehicles/${encodeURIComponent(vehicleId)}/forms${inventoryUnitId ? "?" + new URLSearchParams({ inventoryUnitId }) : ""}` : null;
@@ -146,10 +143,14 @@ export function inventoryFormsEndpoint(vehicleId?: string, inventoryUnitId?: str
 export function InventoryFormsPrintAction({ preview, disabled }: { preview: Pick<Preview, "url"> | null; disabled?: boolean }) {
   return preview && !disabled ? <a className={styles.button} href={preview.url} target="_blank" rel="noopener noreferrer" title="Use the PDF viewer Print control; download the PDF if your browser has no viewer.">Print</a> : <button type="button" disabled>Print</button>;
 }
-function ExternalSourceLink({form}: {form:InventoryForm}) {
-  return form.sourceUrl ? <a className={styles.workflow} href={form.sourceUrl} target="_blank" rel="noopener noreferrer" title={form.sourceAgency ?? form.source}>{externalSourceAction(form.sourceKind)}</a> : null;
+function unverifiedDirectSource(form: InventoryForm) {
+  return ["mn-demo-plates","mn-dealer-new-checklist","mn-dealer-workers-comp"].includes(form.id);
 }
-function Workspace({ vehicleId, inventoryUnitId, returnTo, chooseVehicleHref = "/vehicles", initialModel, initialSelected = [] }: WorkspaceProps) {
+function ExternalSourceLink({form}: {form:InventoryForm}) {
+  const fallback = issuerFallback(form);
+  return form.sourceUrl ? <><a className={styles.workflow} href={form.sourceUrl} target="_blank" rel="noopener noreferrer" title={form.sourceAgency ?? form.source}>{unverifiedDirectSource(form) ? "Try original PDF" : externalSourceAction(form.sourceKind)}</a>{fallback && form.sourceKind === "official-pdf" && <a className={styles.workflow} href={fallback.url} target="_blank" rel="noopener noreferrer" title={fallback.label}>Issuer reference</a>}</> : null;
+}
+function Workspace({ vehicleId, inventoryUnitId, returnTo, chooseVehicleHref = "/vehicles", initialModel, initialSelected = [], initialPackId, roles = [], favoriteScope, initialTab = "daily" }: WorkspaceProps) {
   const endpoint = inventoryFormsEndpoint(vehicleId, inventoryUnitId);
   const [model, setModel] = useState<InventoryFormsModel | null>(initialModel ?? null);
   const [loading, setLoading] = useState(Boolean(endpoint && !initialModel));
@@ -157,7 +158,29 @@ function Workspace({ vehicleId, inventoryUnitId, returnTo, chooseVehicleHref = "
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [tab, setTab] = useState<"forms" | "packs" | "saved">("forms");
+  const [tab, setTab] = useState<NonNullable<WorkspaceProps["initialTab"]>>(initialTab);
+  const [lifecycle, setLifecycle] = useState("");
+  const [resourceQuery, setResourceQuery] = useState("");
+  const [packQuery, setPackQuery] = useState("");
+  const [packContext, setPackContext] = useState<Pack | null>(()=>[...INVENTORY_FORM_PACKS,...(initialModel?.packs ?? [])].find(pack=>pack.id===initialPackId) ?? null);
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [volatileFavorites, setVolatileFavorites] = useState<string[] | null>(null);
+  const favoriteKey = favoriteScope ? "tms:inventory-forms:favorites:v2:"+favoriteScope : "";
+  const subscribeFavorites = useCallback((listener: () => void) => {
+    window.addEventListener("storage", listener);
+    window.addEventListener("tms-inventory-favorites", listener);
+    return () => {window.removeEventListener("storage", listener); window.removeEventListener("tms-inventory-favorites", listener);};
+  },[]);
+  const favoriteSnapshot = useSyncExternalStore(subscribeFavorites, () => favoriteKey ? readBrowserPreference(favoriteKey) ?? "[]" : "[]", () => "[]");
+  let storedFavorites: string[] = [];
+  try { storedFavorites = validFavoriteIds(JSON.parse(favoriteSnapshot)); } catch { /* malformed preference is nonessential */ }
+  const favorites = volatileFavorites ?? storedFavorites;
+  function toggleFavorite(id: string) {
+    const next = validFavoriteIds(favorites.includes(id) ? favorites.filter(x=>x!==id) : [...favorites,id]);
+    if (favoriteKey && writeBrowserPreference(favoriteKey,JSON.stringify(next))) {
+      setVolatileFavorites(null); window.dispatchEvent(new Event("tms-inventory-favorites"));
+    } else setVolatileFavorites(next);
+  }
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("");
   const [language, setLanguage] = useState("");
@@ -189,7 +212,7 @@ function Workspace({ vehicleId, inventoryUnitId, returnTo, chooseVehicleHref = "
   useEffect(() => {
     if (initialModel) return;
     const controller = new AbortController();
-    void refresh(controller.signal);
+    void Promise.resolve().then(() => { if (!controller.signal.aborted) return refresh(controller.signal); });
     return () => controller.abort();
   }, [refresh, initialModel]);
   useEffect(() => {
@@ -198,13 +221,19 @@ function Workspace({ vehicleId, inventoryUnitId, returnTo, chooseVehicleHref = "
 
   useEffect(() => { if (preview) previewSection.current?.scrollIntoView({ block: "start" }); }, [preview]);
 
-  const visible = matchingInventoryForms(query, category, language, source);
+  const hasFilters = Boolean(query.trim() || category || language || source || lifecycle);
+  const matches = searchInventoryForms(query, category, language, source, lifecycle);
+  const visible = (tab === "daily" && !hasFilters && !favoritesOnly ? dailyForms(roles,favorites,model?.historicalCycle) :
+    matches.filter(form => (hasFilters || !isResource(form)) && (!favoritesOnly || favorites.includes(form.id))));
+  const resources = INVENTORY_FORMS.filter(isResource).filter(form=>[form.label,form.sourceAgency,form.source].join(" ").toLowerCase().includes(resourceQuery.trim().toLowerCase()));
+  const issuerResources = ISSUER_DIRECTORIES.filter(row=>[row.label,row.purpose].join(" ").toLowerCase().includes(resourceQuery.trim().toLowerCase()));
   const languages = [...new Set(INVENTORY_FORMS.map(form => form.language))];
   const blocked = inventoryFormBlockers(selected, inputs, model);
   const printable = printableInventoryFormIds(selected, model);
   const unavailableCount = selected.length - printable.length;
   const selectedForms = selected.flatMap(id => { const form = byId.get(id); return form ? [form] : []; });
   const packs: Pack[] = [...INVENTORY_FORM_PACKS, ...(model?.packs ?? [])];
+  const packGroups = groupPacks(packs.filter(pack=>[pack.label,...pack.ids.map(id=>byId.get(id)?.label)].join(" ").toLowerCase().includes(packQuery.trim().toLowerCase())));
   const restrictedSelection = selectedForms.some(form => form.sensitivity === "restricted" || form.reviewOnly || ["Sourcing & appraisal", "Cost & valuation"].includes(form.category));
   const invalidate = () => { setPreview(null); setSavedPreview(null); setNotice(""); };
   const select = (ids: string[]) => { setSelected([...new Set(ids)]); invalidate(); };
@@ -272,7 +301,14 @@ function Workspace({ vehicleId, inventoryUnitId, returnTo, chooseVehicleHref = "
       setArchive(null); setNotice("Print pack archived.");
     });
   }
-  const result = (form: InventoryForm) => model?.unavailable?.[form.id] ?? (form.status === "ready" && model && !model.canRender ? "Output unavailable" : form.status === "ready" && model?.canRender && !stale && !loading ? (form.reviewOnly ? "Draft preview" : "Ready") : form.sourceUrl ? externalSourceStatus(form.sourceKind) : form.status === "approval" ? "Template not installed" : form.status === "workflow" ? "Open workflow" : statusLabel[form.status]);
+  function renderPackMember(id: string) {
+    const form = byId.get(id);
+    if (!form) return <span className={styles.muted}>Unavailable template</span>;
+    const reason = inventoryFormSelectionReason(form,model);
+    const link = !model?.historicalCycle ? inventoryFormWorkflowHref(form,vehicleId,model?.context) : null;
+    return form.sourceUrl ? <ExternalSourceLink form={form}/> : link ? <a className={styles.workflow} href={link.href}>{link.label}</a> : reason ? <span className={styles.muted}>{reason}</span> : <span className={styles.muted}>{form.reviewOnly ? "Review draft" : "Native form"}</span>;
+  }
+  const result = (form: InventoryForm) => model?.unavailable?.[form.id] ?? (form.status === "ready" && model && !model.canRender ? "Output unavailable" : form.status === "ready" && model?.canRender && !stale && !loading ? (form.reviewOnly ? "Draft preview" : "Ready") : form.sourceUrl ? (unverifiedDirectSource(form) ? "PDF link not reverified" : externalSourceStatus(form.sourceKind)) : form.status === "approval" ? "Template not installed" : form.status === "workflow" ? "Open workflow" : statusLabel[form.status]);
   return (
     <section className={styles.workspace} aria-label="Forms & Documents">
       <header className={styles.context}>
@@ -289,11 +325,13 @@ function Workspace({ vehicleId, inventoryUnitId, returnTo, chooseVehicleHref = "
         </div>
         <a href={localHref(returnTo, vehicleId ? `/vehicles/${encodeURIComponent(vehicleId)}/details` : "/vehicles")}>← Return</a>
       </header>
-      {!vehicleId && <InventoryFormsVehiclePicker selected={selected} fallback={chooseVehicleHref}/>}
+      {!vehicleId && <InventoryFormsVehiclePicker selected={selected} packId={packContext?.id} fallback={chooseVehicleHref}/>}
       <nav className={styles.tabs} aria-label="Document tools">
-        <button type="button" aria-pressed={tab === "forms"} onClick={() => setTab("forms")}>Forms</button>
+        <button type="button" aria-pressed={tab === "daily"} onClick={() => {setTab("daily"); setFavoritesOnly(false);}}>Frequently Used</button>
+        <button type="button" aria-pressed={tab === "forms"} onClick={() => {setTab("forms"); setFavoritesOnly(false);}}>All Forms</button>
         <button type="button" aria-pressed={tab === "packs"} onClick={() => setTab("packs")}>Print Packs</button>
-        <button type="button" aria-pressed={tab === "saved"} onClick={() => setTab("saved")}>Saved documents</button>
+        <button type="button" aria-pressed={tab === "saved"} onClick={() => setTab("saved")}>Saved Documents</button>
+        <button type="button" aria-pressed={tab === "resources"} onClick={() => setTab("resources")}>Supplies &amp; Resources</button>
         {endpoint && <button className={styles.refresh} type="button" onClick={() => { invalidate(); void refresh(); }} disabled={busy || loading}>Refresh</button>}
       </nav>
       {error && <p className={styles.error} role="alert">{error}</p>}
@@ -338,44 +376,75 @@ function Workspace({ vehicleId, inventoryUnitId, returnTo, chooseVehicleHref = "
         {preview.fillable && <p className={styles.notice}>Open the fillable PDF in a PDF viewer, type into the fields, then use the viewer to save or print your completed copy. Viewer edits are not saved to Dispatch Board. To archive a copy here, enter values in the form fields, then use Preview and Save copy.</p>}
         <PurchasePdfPreview key={preview.requestId} file={preview.file} label="Selected inventory forms PDF"/>
       </section>}
-      {tab === "forms" && <>
+      {packContext && <section className={styles.packContext} aria-label="Selected pack checklist">
+        <div><strong>{packContext.label} — pack checklist</strong><button type="button" onClick={() => setPackContext(null)}>Dismiss checklist</button></div>
+        <p className={styles.muted}>Native selection is not a complete transaction packet. Open remaining sources separately.</p>
+        <ul>{packContext.ids.map(id => <li key={id}>{byId.get(id)?.label ?? id} — {selected.includes(id) ? "Selected" : "Not selected"} {renderPackMember(id)}</li>)}</ul>
+      </section>}
+      {(tab === "forms" || tab === "daily") && <>
         <div className={styles.filters}>
           <label className={styles.search}>Search forms <input value={query} placeholder="Form name, alias or ID" onChange={event => setQuery(event.target.value)}/></label>
+          <label>Lifecycle <select value={lifecycle} onChange={event => setLifecycle(event.target.value)}><option value="">All</option>{LIFECYCLE_GROUPS.map(item=><option key={item}>{item}</option>)}</select></label>
           <label>Category <select value={category} onChange={event => setCategory(event.target.value)}><option value="">All</option>{INVENTORY_FORM_CATEGORIES.map(item => <option key={item}>{item}</option>)}</select></label>
           <label>Language <select value={language} onChange={event => setLanguage(event.target.value)}><option value="">All</option>{languages.map(item => <option key={item}>{item}</option>)}</select></label>
           <label>Source <select value={source} onChange={event => setSource(event.target.value)}><option value="">All</option>{INVENTORY_FORM_SOURCE_GROUPS.map(item => <option key={item}>{item}</option>)}</select></label>
-          <button className={styles.reset} type="button" onClick={() => { setQuery(""); setCategory(""); setLanguage(""); setSource(""); }}>Reset</button>
+          <label className={styles.favoriteFilter}><input type="checkbox" checked={favoritesOnly} onChange={event=>setFavoritesOnly(event.target.checked)}/> Favorites</label>
+          <button className={styles.reset} type="button" onClick={() => { setQuery(""); setCategory(""); setLanguage(""); setSource(""); setLifecycle(""); setFavoritesOnly(false); }}>Reset</button>
         </div>
+        <div className={styles.listSummary}><span>{visible.length} {hasFilters ? "matches across catalog" : favoritesOnly ? "favorites" : tab === "daily" ? "frequently used forms" : "forms"}</span><span>{volatileFavorites ? "Favorites for this session" : "Favorites on this device"}</span></div>
         <div className={styles.list} role="region" aria-label="Forms list" tabIndex={0}>
           <table>
-            <thead><tr><th scope="col">Form</th><th scope="col">Category</th><th scope="col">Language</th><th scope="col" className={styles.typeColumn}>Type</th><th scope="col" className={styles.sourceColumn}>Source</th><th scope="col" className={styles.revisionColumn}>Revision</th><th scope="col">Availability</th></tr></thead>
+            <thead><tr><th scope="col">Form</th><th scope="col">Lifecycle / Category</th><th scope="col" className={styles.languageColumn}>Language</th><th scope="col" className={styles.typeColumn}>Type</th><th scope="col" className={styles.sourceColumn}>Source</th><th scope="col" className={styles.revisionColumn}>Revision</th><th scope="col">Availability</th></tr></thead>
             <tbody>{visible.map(form => {
               const link = model?.historicalCycle ? null : inventoryFormWorkflowHref(form, vehicleId, model?.context);
               const reason = inventoryFormSelectionReason(form, model);
               return <tr key={form.id}>
                 <td><div className={styles.formIdentity}>
                   {!reason || editor || selected.includes(form.id) ? <label className={styles.select}><input type="checkbox" checked={selected.includes(form.id)} disabled={busy} onChange={() => toggle(form.id)}/><span>{form.label}{form.reviewOnly && " (review draft)"}</span></label> : <span className={styles.unselectable}>{form.label}</span>}
-                  <details className={styles.meta}><summary aria-label={`Details for ${form.label}`}>Details</summary><div>ID: {form.sourceFormId ?? form.id} · Rev: {form.version} · {form.type} · {form.jurisdiction} · Source: {form.sourceAgency && <>{form.sourceAgency} · </>}{form.source} · Signature: {form.signatureCapability}{form.sourceCheckedOn && <small className={styles.blockReason}>Source reviewed {form.sourceCheckedOn}; confirm current edition before use.</small>}{reason && !form.sourceUrl && <small className={styles.blockReason}>{reason}</small>}</div></details>
+                  {!isResource(form) && <button type="button" className={styles.favorite} aria-pressed={favorites.includes(form.id)} aria-label={(favorites.includes(form.id) ? "Remove favorite: " : "Add favorite: ")+form.label} onClick={()=>toggleFavorite(form.id)}>{favorites.includes(form.id) ? "★" : "☆"}</button>}
+                  <details className={styles.meta}><summary aria-label={`Details for ${form.label}`}>Details</summary><div>ID: {form.sourceFormId ?? form.id} · Rev: {form.version} · {form.type} · {form.jurisdiction} · Category: {form.category} · Language: {form.language} · Source: {form.sourceAgency && <>{form.sourceAgency} · </>}{form.source} · Signature: {form.signatureCapability}{form.sourceCheckedOn && <small className={styles.blockReason}>Source reviewed {form.sourceCheckedOn}; confirm current edition before use.</small>}{reason && !form.sourceUrl && <small className={styles.blockReason}>{reason}</small>}</div></details>
                 </div></td>
-                <td>{form.category}</td><td>{form.language}</td>
+                <td title={form.category}>{lifecycleGroup(form)}</td><td className={styles.languageColumn}>{form.language}</td>
                 <td className={styles.typeColumn}>{form.type}</td><td className={styles.sourceColumn}>{inventoryFormSourceGroup(form)}</td><td className={styles.revisionColumn}>{form.version}</td>
-                <td><div className={styles.availability}><span title={reason ?? undefined} className={form.status === "ready" && model?.canRender && !model?.unavailable?.[form.id] ? styles.ready : styles.restricted}>{result(form)}</span>{form.sourceUrl ? <ExternalSourceLink form={form}/> : link ? <a className={styles.workflow} href={link.href}>{link.label}</a> : null}</div></td>
+                <td><div className={styles.availability}><span title={reason ?? undefined} className={form.status === "ready" && model?.canRender && !model?.unavailable?.[form.id] ? styles.ready : styles.restricted}>{result(form)}</span>{form.sourceUrl ? <ExternalSourceLink form={form}/> : link ? <a className={styles.workflow} href={link.href}>{link.label}</a> : form.status === "workflow" && !vehicleId ? <span className={styles.muted}>Choose vehicle</span> : null}</div></td>
               </tr>;
             })}</tbody>
           </table>
           {!visible.length && <p className={styles.empty}>No forms match your filters.</p>}
         </div>
       </>}
-      {tab === "packs" && <div className={styles.list} role="region" aria-label="Print packs">
-        {packs.map(pack => { const nativeCount = pack.ids.filter(id => byId.get(id)?.status === "ready").length; return <div className={styles.pack} key={pack.id}>
-          <div><strong>{pack.label}</strong> <span className={styles.muted}>· {nativeCount} native / {pack.ids.length - nativeCount} external or workflow</span><details><summary>View forms</summary><ul>{pack.ids.map(id => { const form = byId.get(id); return <li key={id}>{form?.label ?? id}{form?.sourceUrl ? <> - <ExternalSourceLink form={form}/></> : form?.status !== "ready" && " - not directly printable"}</li>; })}</ul></details></div>
-          <div className={styles.packActions}>
-            {nativeCount > 0 ? <button type="button" disabled={busy} onClick={() => { select(pack.ids); setTab("forms"); }}>Select pack</button> : <span className={styles.muted}>Expand View forms to open sources individually</span>}
-            {pack.canEdit && model?.canManagePacks && <><button type="button" disabled={busy} onClick={() => { select(pack.ids); setEditor({ id: pack.id, label: pack.label, updatedAt: pack.updatedAt }); setTab("forms"); }}>Edit</button><button type="button" disabled={busy} onClick={() => setArchive(pack)}>Archive</button></>}
-          </div>
-        </div>; })}
-        {archive && <div className={styles.editor} role="alert"><span>Archive {archive.label}?</span><button disabled={busy} type="button" onClick={() => void archivePack(archive)}>Confirm archive</button><button type="button" disabled={busy} onClick={() => setArchive(null)}>Cancel</button></div>}
-      </div>}
+      {tab === "packs" && <>
+        <div className={styles.filters}><label className={styles.search}>Search packs <input value={packQuery} onChange={e=>setPackQuery(e.target.value)} placeholder="Pack or form name"/></label></div>
+        <div className={styles.list} role="region" aria-label="Print packs">
+          {packGroups.map(group=><section key={group.label}><h2 className={styles.groupHeading}>{group.label}</h2>
+            {group.packs.map(pack => {
+              const nativeIds = printableInventoryFormIds(pack.ids,model);
+              return <div className={styles.pack} key={pack.id}>
+                <div><strong>{pack.label}</strong> <span className={styles.muted}>· {nativeIds.length} {model ? "eligible" : "native"} / {pack.ids.length - nativeIds.length} separate or blocked</span>
+                  <details><summary>View forms ({pack.ids.length})</summary><ul>{pack.ids.map(id=><li key={id}>{byId.get(id)?.label ?? id} {renderPackMember(id)}</li>)}</ul></details>
+                </div>
+                <div className={styles.packActions}>
+                  {nativeIds.length > 0 && <button type="button" disabled={busy || Boolean(editor)} onClick={()=>{setPackContext(pack);select(nativeIds);setTab("forms");}}>Select {nativeIds.length} {nativeIds.length===pack.ids.length?"forms":"native forms only"}</button>}
+                  {pack.canEdit && model?.canManagePacks && <><button type="button" disabled={busy} onClick={()=>{setPackContext(null);select(pack.ids);setEditor({id:pack.id,label:pack.label,updatedAt:pack.updatedAt});setTab("forms");}}>Edit</button><button type="button" disabled={busy} onClick={()=>setArchive(pack)}>Archive</button></>}
+                </div>
+              </div>;
+            })}
+          </section>)}
+          {!packGroups.length && <p className={styles.empty}>No matching packs.</p>}
+          {archive && <div className={styles.editor} role="alert"><span>Archive {archive.label}?</span><button disabled={busy} type="button" onClick={() => void archivePack(archive)}>Confirm archive</button><button type="button" disabled={busy} onClick={() => setArchive(null)}>Cancel</button></div>}
+        </div>
+      </>}
+      {tab === "resources" && <>
+        <div className={styles.filters}><label className={styles.search}>Search supplies &amp; resources <input value={resourceQuery} onChange={event=>setResourceQuery(event.target.value)} placeholder="Provider or resource"/></label></div>
+        <div className={styles.list} role="region" aria-label="Supplies and resources">
+          <h2 className={styles.groupHeading}>Dealership suppliers &amp; industry references</h2>
+          {resources.map(form=><div className={styles.pack} key={form.id}><div><strong>{form.label}</strong> <span className={styles.muted}>· {externalSourceStatus(form.sourceKind)}</span><div className={styles.muted}>{form.source}</div></div><ExternalSourceLink form={form}/></div>)}
+          {!resources.length && <p className={styles.empty}>No matching suppliers or industry resources.</p>}
+          <h2 className={styles.groupHeading}>Official issuer directories</h2>
+          {issuerResources.map(row=><div className={styles.pack} key={row.label}><span><strong>{row.label}</strong> <span className={styles.muted}>· {row.purpose}</span></span><a className={styles.workflow} href={row.url} target="_blank" rel="noopener noreferrer">Open issuer</a></div>)}
+          {!issuerResources.length && <p className={styles.empty}>No matching issuer directories.</p>}
+        </div>
+      </>}
       {tab === "saved" && <div className={styles.list} role="region" aria-label="Saved documents">
         {!vehicleId ? <p className={styles.empty}>Choose a vehicle first.</p> : !(model?.saved?.length) ? <p className={styles.empty}>No generated copies saved here yet.</p> : model.saved.map(row => <div className={styles.pack} key={row.id}><span>{row.name} <span className={styles.muted}>· {new Date(row.createdAt).toLocaleDateString()}</span></span><div className={styles.packActions}><a href={localHref(row.href, "/document-library")} target="_blank" rel="noopener noreferrer">Open PDF / Print</a><a href={localHref(row.href, "/document-library")} download={row.name}>Download PDF</a></div></div>)}
         {vehicleId && <p><a href={`/vehicles/360/${encodeURIComponent(vehicleId)}?section=documents`}>Open vehicle document archive</a> · <a href="/document-library">Document Library</a></p>}
@@ -392,7 +461,7 @@ function Workspace({ vehicleId, inventoryUnitId, returnTo, chooseVehicleHref = "
 
 type PickerRow = { id: string; inventoryNumber?: string | null; vehicle: { id: string; year?: number | null; make?: string | null; model?: string | null; vin?: string | null; stockNumber?: string | null; vehicleNumber?: string | null }; location?: { name: string } };
 type PickerResult = { items: PickerRow[]; page: number; totalPages: number };
-export function InventoryFormsVehiclePicker({ selected, fallback }: { selected: string[]; fallback: string }) {
+export function InventoryFormsVehiclePicker({ selected, fallback, packId }: { selected: string[]; fallback: string; packId?: string }) {
   const [draft, setDraft] = useState("");
   const [search, setSearch] = useState({ query: "", page: 1, retry: 0 });
   const [result, setResult] = useState<PickerResult | null>(null);
@@ -429,7 +498,7 @@ export function InventoryFormsVehiclePicker({ selected, fallback }: { selected: 
       <option value="">{loading ? "Loading vehicles…" : "Select vehicle"}</option>
       {result?.items.map(item => <option key={item.id} value={item.id}>{label(item)}</option>)}
     </select></label>
-    {row && selected.length <= 30 ? <a className={`${styles.button} ${styles.primary}`} href={inventoryFormsHrefWithSelection(row.vehicle.id, row.id, selected)}>Open forms</a> : <button type="button" disabled>Open forms</button>}
+    {row && selected.length <= 30 ? <a className={`${styles.button} ${styles.primary}`} href={inventoryFormsHrefWithSelection(row.vehicle.id, row.id, selected, packId)}>Open forms</a> : <button type="button" disabled>Open forms</button>}
     {result && result.totalPages > 1 && <div className={styles.pickerPages}><button type="button" disabled={result.page <= 1} onClick={() => find(search.query, result.page - 1)}>Previous</button><span>{result.page} / {result.totalPages}</span><button type="button" disabled={result.page >= result.totalPages} onClick={() => find(search.query, result.page + 1)}>Next</button></div>}
     <a href={localHref(fallback, "/vehicles/inventory/units")}>Inventory list</a>
     {failure && <small role="alert">{failure} <button type="button" onClick={() => find(search.query, search.page)}>Retry</button></small>}

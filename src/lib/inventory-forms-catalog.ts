@@ -276,6 +276,11 @@ outstanding-we-owe|Outstanding We Owe|sale
 post-sale-repair|Post-sale repair authorization|recon
 `);
 
+// Original operational additions; no change to existing workflow or approval state.
+group(2,"ready",`inventory-deal-jacket|Inventory deal jacket cover|Prepared by;Acquisition source / reference;Assigned owner;Physical jacket location;Documents present;Missing documents and next action`);
+group(6,"ready",`lot-hold-tag|Internal lot hold observation tag|Recorded hold reference;Contact / responsible department`,{type:"Tag",layout:"tag"});
+group(10,"ready",`auction-arbitration-evidence|Auction arbitration evidence worksheet|Auction and transaction reference;Date observed;Observed discrepancy;Evidence reference;Auction contact;Reported deadline;Follow-up and response`,{sensitivity:"restricted"});
+
 // The baseline was approved as a design, not as an executed legal agreement.
 const acquisitionBill = INVENTORY_FORMS.find(form => form.id === "inventory-bill-sale")!;
 Object.assign(acquisitionBill, {

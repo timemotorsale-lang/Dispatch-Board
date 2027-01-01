@@ -51,6 +51,14 @@ const recorded = ["Recorded by (initials / date)"];
 const handoff = ["Released by (initials / date)", "Received by (initials / date)"];
 
 export const INVENTORY_FORM_DESIGNS: Record<string, InventoryFormDesign> = {
+  "inventory-deal-jacket": design([
+    ["Intake and acquisition reference", "1s 2s"], ["Custody and filing", "3s 4s"],
+    ["Document completeness and next action", "5c 6n"],
+  ], recorded),
+  "auction-arbitration-evidence": design([
+    ["Auction transaction and observation", "1s 2d"], ["Discrepancy and evidence", "3n 4n"],
+    ["Contact and follow-up", "5s 6d 7n"],
+  ], recorded),
   // Sourcing and appraisal
   "appraisal-summary": design([
     ["Appraisal record", "1s2"], ["Condition assessment", "2n 3n 4n"],

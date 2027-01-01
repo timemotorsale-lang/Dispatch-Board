@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { inventoryFormSelectionReason, printableInventoryFormIds, InventoryFormsPrintAction, InventoryFormsWorkspace, inventoryFormsEndpoint, inventoryFormBlockers, inventoryFormsOutputRequest, inventoryFormWorkflowHref, matchingInventoryForms, type InventoryFormsModel } from "@/features/inventory/inventory-forms-workspace";
+import { isResource, dailyForms } from "@/lib/inventory-forms-discovery";
 import { INVENTORY_FORMS } from "@/lib/inventory-forms-catalog";
 
 const model: InventoryFormsModel = {
@@ -21,7 +22,7 @@ describe("inventory forms execution tool", () => {
   });
   it("shows a compact vehicle-specific tool with preview and print controls", () => {
     const markup = renderToStaticMarkup(<InventoryFormsWorkspace vehicleId="example-1" returnTo="/vehicles/inventory/units" initialModel={model}/>);
-    for (const text of ["2020 Example", "Silver", "42000 mi", "TMS-01", "VIN-example", "Forms &amp; Documents", "Print Packs", "Saved documents", "Download PDF", "Preview", "Print", "Category", "Language"]) expect(markup).toContain(text);
+    for (const text of ["2020 Example", "Silver", "42000 mi", "TMS-01", "VIN-example", "Forms &amp; Documents", "Print Packs", "Saved Documents", "Download PDF", "Preview", "Print", "Category", "Language"]) expect(markup).toContain(text);
     expect(markup).toContain('href="/vehicles/inventory/units"');
     expect(markup).not.toContain("Save as Print Pack");
     expect(markup).toMatch(/<button[^>]*disabled[^>]*>Preview<\/button>/);
@@ -42,7 +43,7 @@ describe("inventory forms execution tool", () => {
     expect(selected).toBeGreaterThan(actions);
     expect(list).toBeGreaterThan(selected);
     expect(markup).not.toContain("<footer");
-    expect((markup.match(/<tr>/g) ?? []).length).toBe(INVENTORY_FORMS.length + 1);
+    expect((markup.match(/<tr>/g) ?? []).length).toBe(dailyForms([],[]).length + 1);
     const css = readFileSync(new URL("../../features/inventory/inventory-forms-workspace.module.css", import.meta.url), "utf8");
     for (const cls of ["list", "list thead", "context", "actions"]) {
       const declaration = css.match(new RegExp("\\." + cls + " \\{([^}]+)\\}"))?.[1];
@@ -52,7 +53,7 @@ describe("inventory forms execution tool", () => {
   });
 
   it("keeps document metadata inside an inline disclosure and preserves actionable availability", () => {
-    const html = renderToStaticMarkup(<InventoryFormsWorkspace vehicleId="example-1" initialModel={model}/>);
+    const html = renderToStaticMarkup(<InventoryFormsWorkspace vehicleId="example-1" initialModel={model} initialTab="forms"/>);
     const row = html.match(/<tr[^>]*>[^]*?Details for Acquisition\/intake summary[^]*?<\/tr>/)?.[0];
     expect(row).toBeDefined();
     expect(html).toMatch(/scope="col"[^>]*>Type/);
@@ -63,6 +64,21 @@ describe("inventory forms execution tool", () => {
     expect(html).toContain("Open sales documents");
   });
 
+  it("renders the full document register and the separate reference directory", () => {
+    const all = renderToStaticMarkup(<InventoryFormsWorkspace initialModel={model} vehicleId="example-1" initialTab="forms"/>);
+    expect((all.match(/<tr>/g) ?? []).length).toBe(INVENTORY_FORMS.filter(f=>!isResource(f)).length+1);
+    const resources = renderToStaticMarkup(<InventoryFormsWorkspace initialTab="resources"/>);
+    for (const name of ["Northland","NIADA","NADA","Reynolds","MADA","Official issuer directories"]) expect(resources).toContain(name);
+    expect(resources).not.toContain("Add favorite:");
+    const packs = renderToStaticMarkup(<InventoryFormsWorkspace initialModel={model} vehicleId="example-1" initialTab="packs"/>);
+    expect(packs).toContain("Frequently used packs");
+    expect(packs).toContain("native forms only");
+    expect(packs).toContain("Open official PDF");
+    const handoff = renderToStaticMarkup(<InventoryFormsWorkspace initialModel={model} vehicleId="example-1" initialPackId="acquisition-intake" initialSelected={["intake-summary"]}/>);
+    expect(handoff).toContain("Selected pack checklist");
+    expect(handoff).toContain("Native selection is not a complete transaction packet");
+    expect(handoff).toContain("Minnesota title and registration application");
+  });
   it("supports name, category, form id, alias and language search", () => {
     const first = INVENTORY_FORMS[0];
     expect(matchingInventoryForms(first.id, "", "")).toContain(first);
@@ -102,7 +118,7 @@ describe("inventory forms execution tool", () => {
   });
 
   it("shows draft acquisition output and preserves the retail workflow", () => {
-    const html = renderToStaticMarkup(<InventoryFormsWorkspace vehicleId="example-1" initialModel={model}/>);
+    const html = renderToStaticMarkup(<InventoryFormsWorkspace vehicleId="example-1" initialModel={model} initialTab="forms"/>);
     expect(html).toContain("Template not installed");
     expect(html).toContain("Manager must supply the approved template");
     expect(html).toMatch(/<input[^>]+type="checkbox"[^>]*\/><span>Inventory bill of sale/);

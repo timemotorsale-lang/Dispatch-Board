@@ -22,12 +22,14 @@ export function inventoryFormsSelection(value: unknown): string[] {
   const ids = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
   return [...new Set(ids.filter((id): id is string => typeof id === "string" && /^[a-z0-9-]{1,100}$/.test(id)))].slice(0, 184);
 }
-export function inventoryFormsHrefWithSelection(vehicleId: string, inventoryUnitId: string, ids: string[]): string {
+export function inventoryFormsHrefWithSelection(vehicleId: string, inventoryUnitId: string, ids: string[], packId?: string): string {
   const selected = inventoryFormsSelection(ids);
   const catalog = new URLSearchParams();
   selected.forEach(id => catalog.append("form", id));
+  if (packId && /^[a-z0-9-]{1,100}$/.test(packId)) catalog.set("pack",packId);
   const returnTo = "/vehicles/forms" + (catalog.size ? "?" + catalog : "");
   const href = new URL(inventoryFormsHref(vehicleId, returnTo, inventoryUnitId), "https://inventory.invalid");
   selected.forEach(id => href.searchParams.append("form", id));
+  if (catalog.has("pack")) href.searchParams.set("pack",catalog.get("pack")!);
   return href.pathname + href.search;
 }

@@ -139,7 +139,7 @@ function worksheet(l:Layout,f:InventoryForm,ctx:InventoryFormsContext,values:Rec
 }
 function tag(l:Layout,f:InventoryForm,ctx:InventoryFormsContext,v:Record<string,string>){
   const p=l.pdf.addPage([W,H]);const compact=f.id==="key-tag", hanger=f.id==="mirror-hanger";
-  const x=compact?135:90,w=compact?342:432,t=100,h=compact?190:hanger?398:275;
+  const x=compact?135:90,w=compact?342:432,t=100,h=compact?190:hanger?398:f.id==="lot-hold-tag"?325:275;
   rect(p,x,t,w,h,pale);if(hanger){p.drawCircle({x:x+w/2,y:H-t-34,size:19,borderColor:line,borderWidth:1});}
   const top=t+(hanger?72:29);text(l,p,f.label.toUpperCase(),x+16,top,13,true,navy);
   const stock=present(ctx.stockNumber)||"Stock not recorded";
@@ -149,7 +149,8 @@ function tag(l:Layout,f:InventoryForm,ctx:InventoryFormsContext,v:Record<string,
   let y=top+75;const guard=(label:string,extra=0)=>{if(y+extra>t+h-12)throw Error("Form field is too long for the printed tag: "+label);};for(const row of wrap(present(ctx.vehicleLabel),l.font,14,w-32)){guard("Vehicle identity");text(l,p,row,x+16,y,14);y+=16;}
   if(ctx.vin)for(const row of wrap("VIN: "+ctx.vin,l.font,9,w-32)){guard("VIN");text(l,p,row,x+16,y,9);y+=12;}
   for(const field of f.fields){const value=v[field.key]||"";if(l.fillable){guard(field.label,26);text(l,p,field.label,x+16,y,10);rule(p,x+16,y+21,w-32);editable(l,p,f.id+"__"+field.key,value,x+16,y+3,w-32,18,10,false,pale);y+=28;continue;}for(const row of wrap(field.label+": "+value,l.font,10,w-32)){if(y>t+h-15)throw Error("Form field is too long for the printed tag: "+field.label);text(l,p,row,x+16,y,10);y+=13;}if(!value){guard(field.label);rule(p,x+16,y,w-32);y+=12;}}
-  foot(l,p,f,1,"Cut along the outer border. Vehicle inventory identification only.");
+  if(f.id==="lot-hold-tag"){guard("Hold disclaimer",30);text(l,p,"IDENTIFICATION ONLY",x+16,y+10,10,true,navy);text(l,p,"Does not create, change or release a hold.",x+16,y+25,9);}
+  foot(l,p,f,1,f.id==="lot-hold-tag"?"Identification only. Does not create, change or release an operational hold.":"Cut along the outer border. Vehicle inventory identification only.");
 }
 function sticker(l:Layout,f:InventoryForm,ctx:InventoryFormsContext,v:Record<string,string>){
   const p=l.pdf.addPage([W,H]);brand(l,p);let y=title(l,p,f.label,108,16)+15;

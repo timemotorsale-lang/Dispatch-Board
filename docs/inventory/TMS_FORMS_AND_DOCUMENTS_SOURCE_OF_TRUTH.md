@@ -1,10 +1,10 @@
 # TMS Forms & Documents — Implementation Source of Truth
 
 **Product:** Time Motor Sales Dispatch Board  
-**Version:** 1.0.0  
+**Version:** 2.0.0  
 **Date:** 2027-01-01  
 **Owner:** Time Motor Sales / General Manager  
-**Status:** Proposed governing specification for owner adoption; no implementation or release implied  
+**Status:** Revision 2.0 prepared for owner adoption before implementation; prior approved document designs remain in force. No implementation or release implied.  
 **Target branch:** `codex/general-operational-refinement`  
 **Intended repository path:** `docs/inventory/TMS_FORMS_AND_DOCUMENTS_SOURCE_OF_TRUTH.md`
 
@@ -24,7 +24,7 @@ The catalog is a shared native mini-application. It does not introduce a second 
 
 - **Forms & Documents** is the visible staff-facing action and window title.
 - **TMS Forms Catalog** is the central template administration name.
-- **Forms**, **Print Packs**, **Saved documents** are the three contextual views. Default to Forms, not a dashboard or a menu of modules.
+- The five contextual views are **Frequently Used**, **All Forms**, **Print Packs**, **Saved Documents**, and **Supplies & Resources**. Default to Frequently Used; global form search remains available. See the binding revision 2.0 contract below.
 - On Vehicle Details, show a recognizable Forms & Documents action near Capture/Acquisition & Intake, not buried solely in the overflow menu; overflow may repeat it on constrained widths.
 - In the selected Inventory unit worklist, add Forms & Documents to the existing horizontal vehicle links (alongside Vehicle journey).
 - Expose the same context-aware tool from Acquisition & Intake, Recon/Repair Workbench, Customer 360, Retail DMS and Inventory Console as appropriate; retain existing primary actions.
@@ -33,11 +33,11 @@ The catalog is a shared native mini-application. It does not introduce a second 
 
 ## 4. Compact interaction contract
 
-Desktop: a wide, focused dialog or dedicated tool surface using TMS design tokens. Use a narrow sticky vehicle context header (year/make/model, color where recorded, stock; VIN when needed), a single search/filter toolbar, a scrollable dense list and a sticky action row. On smaller widths, use a full-screen sheet or responsive page with accessible labels; preserve selection, keyboard focus, error feedback and return navigation. Do not copy proprietary UI artwork, trade dress or document text.
+Desktop: a focused existing tool surface using TMS design tokens. Use a narrow vehicle context header (year/make/model, color where recorded, stock; VIN when needed), a single search/filter toolbar and a dense list that expands down the page. Use ordinary page scrolling, not an inner vertical scroll or pinned action strip. On smaller widths, use a full-screen sheet or responsive page with accessible labels; preserve selection, keyboard focus, error feedback and return navigation. Do not copy proprietary UI artwork, trade dress or document text.
 
-Default list: frequently used and lifecycle-relevant forms first, then searchable catalog; search by name, alias, form ID and category. Categories and language are compact filters. Show form name, category and language in the default list; form ID, revision, type, provider, jurisdiction, signature support and actual availability in details or optional columns. Select with checkboxes; allow one or many forms, with visible count and clear selection. Selecting a pack expands its members for review, and staff can adjust that selection without changing the saved pack. No forced filtering or category navigation.
+Default list: approximately 15-25 frequently used and lifecycle-relevant forms, with the full register available in All Forms; search by name, alias, form ID and category. Categories and language are compact filters. Show form name, category and language in the default list; form ID, revision, type, provider, jurisdiction, signature support and actual availability in details or optional columns. Select with checkboxes; allow one or many forms, with visible count and clear selection. Selecting a pack expands its members for review, and staff can adjust that selection without changing the saved pack. No forced filtering or category navigation.
 
-Footer: **Preview | Download PDF | Print**, with **Save as Print Pack** when authorized. Preview shows the exact selected form sequence, vehicle context and required inputs. The PDF/print output must match preview and must not include application chrome or unintended internal information. In the Saved documents view, provide open/download and existing authorized capture/upload/review actions; do not duplicate storage. A failed operation must preserve selections and entered values, explain the actionable cause and permit a safe retry.
+Compact in-flow action row near the selection: **Preview | Fill PDF | Download PDF | Print | Save copy**, with **Save as Print Pack** when authorized. Preview shows the exact selected form sequence, vehicle context and required inputs. The PDF/print output must match preview and must not include application chrome or unintended internal information. In the Saved documents view, provide open/download and existing authorized capture/upload/review actions; do not duplicate storage. A failed operation must preserve selections and entered values, explain the actionable cause and permit a safe retry.
 
 Keep status text short and only where it affects an action. Do not hide legal disclosures, validation, missing required values, permission restrictions or preview warnings for density. A new section must justify itself by enabling an actual task.
 
@@ -157,3 +157,141 @@ For native TMS templates, the Forms & Documents tool offers **Fill PDF**. It gen
 The source register extends the compact catalog in this order: Minnesota title, ownership, dealer licensing and tax originals; federal disclosure, tax, financing and import sources; then industry references. The Source filter and original-source action are available without selecting a vehicle. The registry records issuer, form identifier, known revision (otherwise unverified), source URL, source kind and handling instructions. Links are reviewed against publicly indexed issuer publications; not all endpoints were independently downloaded and tested on the review host. Recheck the issuer before regulated use.
 
 A direct official PDF opens unchanged at its issuer. Guidance and portals are distinct from PDFs; secure reassignment and secure power-of-attorney stock must be obtained through authorized channels. Industry and valuation-provider entries are references, not licenses or downloadable substitutes. No customer or vehicle information is passed to any external source. Official forms retain their original format and any issuer-provided fillability; there is no automated filling, signing, filing, local caching or merger of external PDFs in this release. The six additional source-oriented packs organize applicable sources and native worksheets. Individual source links remain accessible within packs. Mixed selections cannot silently drop a controlled form: staff may explicitly retain the printable native subset, then open the original sources individually. Existing native fillable forms, existing owning workflows, authorization and archive rules are unchanged. No database migration or new external integration is required.
+
+## 15. Hybrid dealership document library — revision 2.0 (2027-01-01)
+
+### 15.1 Scope and governing precedence
+
+The owner-approved direction is to retain the entire useful catalog and improve its practical organization, not to build another dashboard. The five mutually reinforcing pillars are daily usability, enterprise-quality TMS originals, comprehensive Minnesota and federal references, lifecycle print packs, and an automotive supplies/resource directory.
+
+This revision governs presentation, discovery, source classification, and catalog growth. Where an older paragraph differs, this revision prevails. Historical coverage counts describe past implementation stages, not current inventory counts. All prior security, approved-document, legal, rendering, archival, and workflow boundaries remain in force. This is a refinement of the existing mini-application, not a replacement system.
+
+Baseline for implementation: operational branch codex/general-operational-refinement, commit 6ccf97548344f49f8befdaf683061757a26a9a44. The existing register includes 23 built-in print packs, 17 underlying categories, and an expanded external-source register (56 entries, including direct PDFs, guidance, portals, secure originals, and industry references). Source records that match existing IDs may enrich those records rather than add new forms. Determine exact live counts from the canonical register at implementation time. Do not remove entries, renumber stable IDs, change the approved PDF designs, or invalidate saved document or custom-pack references merely to reorganize the catalog.
+
+### 15.2 Staff-facing information architecture
+
+| View | Operational purpose and behavior |
+| --- | --- |
+| Frequently Used (default) | A short list of approximately 15–25 practical forms. Show store staples, relevant departmental and vehicle-stage suggestions, and staff favorites, without fabricating usage history. |
+| All Forms | Complete canonical document register. Search by name, aliases, form ID, category, issuer, and source; filter by lifecycle group, category, language, source and availability when useful. Includes government documents and transparent controlled/workflow references. |
+| Print Packs | Existing 23 built-ins plus existing user-created authorized packs, grouped by lifecycle and with common packs first. Review members and select only applicable documents. |
+| Saved Documents | Existing authorized vehicle-linked copies; retrieve/download/print exact saved revisions. Continue to use the existing archive and access policies. |
+| Supplies & Resources | A compact searchable directory of dealership suppliers, associations, official issuer libraries and reference resources. Direct source links, not fictitious print templates or a purchasing or inventory dashboard. |
+
+Use one canonical registry and shared discovery logic. A supplier listing can be discoverable through global search, but must not masquerade as a printable form. Preserve all existing source records and links; classify and present provider-only references in the directory. Government form entries remain discoverable in All Forms and frequently used where relevant. Do not create duplicative records for another tab, category, alias, or favorite.
+
+Search from Frequently Used must find the complete catalog, including results outside the short list, with a clear indication of the search scope. Clearing search restores the default short list. An explicit All Forms view remains available. Do not silently hide or clear selections when changing views, filters, or search terms; show selection count and allow a deliberate clear or removal of individual items.
+
+Use a concise vehicle context, one horizontal navigation, one filter line that wraps on smaller screens, and dense rows. At rest each row has one line at normal desktop width, with name and selection, lifecycle/category, source or language/type where useful, and a truthful availability/action. Secondary metadata is an inline accessible disclosure or optional column, not a second mandatory line. On narrow screens, prioritize name and action; metadata can move into an accessible disclosure. It is acceptable for long content to wrap, not to become unreadable. Avoid a nested vertical scroll, sticky bottom bar, unnecessary horizontal scroll, dashboard cards, large empty areas, or decorative badges. Actions remain in normal document flow above or adjacent to the selection so that staff need not scroll to the end of the entire catalog to print.
+
+### 15.3 Lifecycle organization
+
+Retain the existing category values and stable document IDs as authoritative metadata. Add a presentation grouping, which is not a data migration. Every document has one primary group; secondary tags may improve discovery without duplication.
+
+| Lifecycle group | Included categories and examples |
+| --- | --- |
+| Acquisition & Appraisal | Sourcing/appraisal, acquisition/purchase; acquisition bill of sale, trade appraisal, auction assessment, purchase worksheet |
+| Intake & Transportation | Intake/custody and transport-related documents; receiving, VIN and mileage checks, keys, movement and custody |
+| Title & Compliance | Title/ownership, tax/disclosure and import/special-title material; title application, lien release, official disclosures and title tracking |
+| Recon & Inspection | Inspection/recon; approved existing inspection and repair workflows, vendor work, diagnosis and quality control |
+| Lot & Merchandising | Marketing/frontline and lot-control tasks; window stickers, key/lot tags, pricing display, photography and readiness |
+| Sale & Delivery | Reservation/test drive, sale/delivery, finance/leasing references; sales and funding documents stay in their owning workflows |
+| Wholesale & Disposition | Wholesale/disposition and post-sale/archive; auction, transfer, exit, delivery/retention references |
+| Management & Administration | Inventory control/audit, cost/valuation, management and dealer administration; inventory audit and cost analysis |
+
+Industry resources form a separate directory classification, not a ninth print category. Where a record has multiple possible groups, choose according to its business purpose (for example, transport request belongs with intake even if its legacy category is acquisition). Preserve original category filters and support all legacy metadata.
+
+### 15.4 Frequently used and favorites
+
+Initial store staples: acquisition/intake summary, receiving report, inventory bill of sale (review draft until separately released), appraisal summary, trade appraisal, mileage/VIN verification, keys and accessories, acquisition cost summary, title application, lien release, title tracking, vehicle inspection, final QC, window sticker, key tag, applicable Buyers Guide, test drive, and delivery-oriented documents. Actual list must be audited against available IDs and allowed actions; do not claim an unavailable template is ready.
+
+Use trusted role/department and recorded lifecycle context if already provided by the authorized server model. Do not infer access or staff identity from name, browser storage, role labels in private screenshots, or query parameters. When role or stage is unavailable, use a predictable store-default list. Department suggestions for rollout review:
+
+- Inventory/service (Brock): receiving, appraisal, inventory cost, inspection, recon, vendor, tags, frontline release.
+- Office/title (Ancilla): purchase documents, title application, reassignment source, lien release, tracking, correction, missing documents.
+- Sales/marketing (Baraka): window stickers, vehicle/feature sheets, appropriate disclosure source, reservation, test drive, delivery.
+- Mechanic (Walter): existing inspections, work orders, diagnosis and QC.
+- Management (Eli): acquisition reviews, appraisals, cost, audit, wholesale and compliance.
+
+These are proposed duty-based defaults, not permission grants or individual hard-coded identities. Favorites should be a simple toggle with accessible labels, stable IDs and persisted user/store scope; use an existing preference mechanism if available. If only browser-local persistence is feasible, explicitly label it device-local, isolate by authenticated scope where possible, and do not store personal/vehicle data or imply cross-device support. Favorites can be removed and never override availability. Do not build usage tracking infrastructure merely to rank forms.
+
+### 15.5 Document source and operational actions
+
+| Classification | Required treatment |
+| --- | --- |
+| TMS Original | Independently authored, purpose-specific, approved version using the TMS design standard. Native fillable or static PDF only where supported and authorized. |
+| Government Official | Original issuer PDF, guidance, portal, or secure-original instructions; distinguish these subtypes explicitly. Preserve format, issuing authority, revision and any original fillable fields. |
+| Licensed / Controlled | Source, purchase/license or approval path, applicable terms and restrictions. No fictional equivalent, reproduction or generated substitute. |
+| Existing Workflow | Route directly to the existing document's owning operation with the correct vehicle/deal/work context; no competing duplicate. |
+
+Status and action must correspond to actual capability: ready/draft -> select, fill or preview only as permitted; official PDF -> open PDF; guidance/portal -> open current issuer; secure original -> authorized stock instructions; workflow -> open workflow; licensed -> open supplier; approval required -> identify the approved template needed and responsible role. A failure must differentiate a broken source, server error, no vehicle, missing required input, permissions, and actual approval requirement. Never use a disabled control as the only explanation. Keep external links accessible without requiring a vehicle selection when safe. Do not send vehicle, customer or staff data to an external resource.
+
+Keep all current Minnesota and federal entries, including title/registration, lien, ownership, dealer administration, tax, FTC Buyers Guide variants, IRS/FinCEN, federal finance models and import references. Add a clear Minnesota/Federal source filter and discoverable issuer directories. A comprehensive library means all relevant verified sources and applicability, not every government PDF regardless of purpose. Audit for gaps and verify original URLs, correct file identifiers, editions, language, link response/content and issuer authority. A direct PDF must serve the real PDF; an access-denied XML, stale link, portal, or guidance is not a verified PDF. If inaccessible, give a verified issuer landing page and a truthful status. No automatic selection of warranty terms or government filing eligibility. Source validation is required before claiming a particular form is usable; do not invent completed verification.
+
+### 15.6 Professional TMS native document quality and gap development
+
+The owner-approved Inventory Bill of Sale visual standard from section 14 remains the model. A new native form must solve a real staff task with the right fields, logical sections, professional TMS corporate header (logo left, tagline below; company/address/contact right), readable type, appropriate handwriting/digital space, revision/footer, and purpose-appropriate US Letter or tag/sticker design. One page when practical; continuation pages rather than clipping. Respect existing one-page work-order standards. Native editable PDF fields must save/print with values; catalog-entered values, native PDF viewer edits, and archive behavior must remain distinct as described in Editable PDF output.
+
+Audit candidate gaps against canonical IDs and existing owning workflows before authoring. Prioritize (1) intake/receiving, appraisal, acquisition cost and document completeness; (2) deal jacket cover, lot/key/tag/sticker variations, vehicle hold/ready/sold identification, physical inventory; (3) transport/custody, recall verification, test drive departure/return, delivery checklist and internal follow-up; (4) wholesale/auction and archive. A tag or internal worksheet records observations only; it does not authorize vehicle movement, release, warranty, payment, disposition or a legal transaction. Preserve existing approved sale, lease, rental, inspection, and repair documents unchanged. Never create a new form just because a vendor has a product with a similar title.
+
+For each proposed original, record reference product/category, intended staff/task, business outcome, overlap audit, required data fields, authoritative field sources, legal/approval classification, owner, revision, and print test. Study public product descriptions and operational concepts; independently author TMS text and design. Vendor contracts, valuation reports and proprietary templates remain licensed/controlled; no copying branded layouts, contractual language, or unauthorized downloadable assets. Approval of design does not equal legal authorization to issue or sign. Route regulated or binding agreements to the appropriate compliance/legal review.
+
+### 15.7 Lifecycle print packs
+
+All 23 existing built-ins and existing custom packs must remain reachable. Display common packs first: Acquisition & Intake, Appraisal, Trade-In, Recon, Frontline Release, Active Inventory, Title & Ownership, Test Drive, Wholesale, and Retail Cash Sale as applicable. More specialized packs (outside vendor, reservation, outside finance, BHPH, lease, audit, missing title, title correction, salvage/rebuilt, import, compliance, administration, archive) remain accessible in their lifecycle groups. Do not revise existing pack IDs/members solely for reordering.
+
+Show actual native-ready, official/manual, existing workflow, and controlled/blocked members. For a mixed pack, present two clear paths: view all pack members and explicitly select the eligible native printable subset, while retaining the remaining members in an accessible checklist with source links or owning-workflow actions. Do not silently omit required members or claim the native subset constitutes a complete regulatory packet. Staff may modify task-specific selection without editing the shared pack. Creating/editing/archiving shared packs remains scoped to current permissions, audit and concurrency policies. No new pack storage unless required and approved.
+
+### 15.8 Integrated supplies and resources
+
+Use compact rows with provider, resource type, practical use and direct action. Maintain separate labels for shopping, learning/reference, and official sources. Record verified URL, provider/issuer, jurisdiction, category, access/rights, last review date and known constraints. Preserve existing provider entries and expand with reputable sources.
+
+| Source | Purpose | Reference starting point |
+| --- | --- | --- |
+| Northland Auto Solutions / Northland Supply Store | Minnesota dealership forms, office supplies, tags, inspection and purchase paperwork; public product categories for gap research | https://northlandsupplystore.com/collections/forms-minnesota |
+| Reynolds & Reynolds | Licensed LAW F&I and dealership document/supply categories; compliance/version and professional form governance benchmark | https://www.reyrey.com/document-services/law-fi-library |
+| MADA | Minnesota dealer supplies and secure forms ordering; original stock when required | https://shop.mada.org/ |
+| NIADA | Independent dealer education, compliance resources, state affiliate directory; identify relevant operational needs | https://niada.com/ and https://members.niada.com/aecdirectory/Find |
+| NADA | Dealership management education, inventory lifecycle and operational controls benchmark | https://www.nada.org/ |
+| DealerCenter | Functional document-selection, pack and print workflow benchmark; not redistribution rights | https://get.dealercenter.com/dms/ |
+| Minnesota DVS / Department of Revenue | Official Minnesota documents, licensing, title/registration, tax and instructions | Existing canonical issuer source records and official directories |
+| FTC / NHTSA / IRS / CFPB / EPA / CBP | Relevant federal forms and original issuer guidance | Existing canonical issuer source records and official directories |
+
+Other reputable references already in the registry remain available, including any provider-specific terms. NIADA and NADA are industry associations; do not present them as direct retail suppliers unless a verified shop link exists. Review actual destination before release. Never automatically purchase, create a vendor account, send staff/customer data, or import a commercial form without authorization. Supplier information is for discovery, legitimate purchasing, and original-form requirements research; external availability is not a license. No new external integration, payment, or credential collection is required.
+
+### 15.9 Implementation sequence and definition of done
+
+Owner approves this governing revision before code changes. Implement all five pillars as one coordinated change, with internally verified steps:
+
+1. Snapshot canonical register, IDs, existing packs, approved templates and external links, and audit current entry routes. Define acceptance fixtures and role/context availability.
+2. Implement five-view navigation, lifecycle mapping, dense rows, complete search, filters and favorites/suggestions. Preserve existing control behavior and selections.
+3. Organize packs, distinguish ready/manual/controlled members and preserve explicit selection plus exact PDF output.
+4. Organize official entries and supplier/reference directory, review sources and correct broken or misleading links. Record missing official/licensed assets honestly.
+5. Audit and implement prioritized missing native operational forms where independently authorable, preserving the existing TMS design and fillable output. Verify each new form; defer controlled documents to legitimate source/approval, not placeholders.
+6. Run focused and adjacent regression tests, inspect rendered PDFs, and exercise the actual authenticated isolated application at the expected local review URL. Provide evidence and manageable remaining issues before asking the owner to approve a commit.
+
+Observable acceptance criteria supplement section 10:
+
+- Five views open with Frequently Used initially showing a target 15–25 rows; no dashboard, pinned footer or inner vertical clipping. At normal desktop width aim for one compact row per form; verify mobile and zoom, keyboard, and focus.
+- From vehicle details/worklist, common ready forms are reachable in ideally 2–3 deliberate actions, excluding required input or approval; no claim of elapsed-time improvement without a measured staff test.
+- All prior stable form IDs and 23 built-in pack IDs remain reachable; exact existing pack membership and saved document links survive. Registry completeness tests prove no loss, duplicates or hidden official sources. Global search finds rare form IDs, aliases and issuers, even from the daily view.
+- Staff favorites are retained within documented scope; unrelated user/store scope cannot see preferences if account-scoped. Role/lifecycle suggestions are advisory and cannot expose restricted output. Missing context uses safe defaults.
+- Representative native form (including editable worksheet and bill of sale draft) preview, Fill PDF, download and print match vehicle/inputs and remain usable. Confirm manual handwriting spaces, populated digital values, overflow/continuation, draft warning, and saved-copy behavior. Do not rely on UI mocks alone.
+- Ready-only and mixed packs retain all members; explicit printable subset works without blocking on nonprintable members; manual/official/controlled paths remain visible with actual actions. No silent omission or false complete packet status.
+- Verify representative Minnesota title and lien-release source, applicable FTC Buyers Guide variants, federal specialized form and supplier links against the actual source. Record HTTP/file validation or external access limitation. Never report an inaccessible PDF as passed.
+- Existing sales, recon, title, rental, lease, repair, document archive and authorization behavior is preserved. Verify forbidden direct API requests cannot issue or reveal restricted data. No feature/profile change may inadvertently enable external messaging, government filing, signatures or purchasing.
+- Test the actual operational checkout and isolated sample vehicle, not a separate visual mockup or stale server. Report test outcomes, exact revision/diff, genuine PDF examples and any source/approval/test limitations. Owner review precedes commit; push and deployment require separate authorization.
+
+### 15.10 Change and ownership record
+
+Revision 2.0 changes the organization and discovery of the catalog, not the approved design of the TMS originals or the legal state of any template. The General Manager owns the governing specification and approves changes. Department owners validate day-to-day usefulness; authorized compliance/legal personnel determine applicability of regulated forms. Engineering maintains stable IDs, template versions, source evidence, safeguards and regression tests. New candidate forms must be reviewed for duplication, authorization and usefulness prior to inclusion.
+
+Source basis: prior owner-supplied DealerCenter examples, public DealerCenter help, supplier public product categories, MADA/NIADA/NADA official resource descriptions, and the committed TMS registry inspected at 6ccf9754. These establish benchmark direction but do not prove rights to reproduce or live availability of every source. This specification is ready for owner review; implementation, application tests, source revalidation and deployment are not completed by this documentation change.
+
+## Revision 2.0 implementation evidence
+
+- Source register audit checked issuer content by public retrieval, not the authenticated local application. Minnesota PS2000A and PS2017, both English and Spanish three-page FTC originals, IRS Form 8300, EPA 3520-1 and MN ST3 returned application/pdf. Most other DVS PDF links returned PDFs. Direct demo/in-transit plate, dealer new-license checklist and workers compensation certification URLs could not be independently reopened; retained original links labeled as not reverified, with the verified DVS dealer guide as recovery. No alternate forms or statutory eligibility invented.
+- Supplier references confirmed: Northland Minnesota collection, MADA shop and secure reassignment stock, Reynolds LAW library, NIADA, NADA vehicle inventory management training. These are sources for legitimate purchasing or knowledge, not licenses.
+- Three original internal gap documents: Inventory deal jacket cover (acquisition/filing completeness, not a second deal archive); Internal lot hold observation tag (not an instruction or authorization to create/release a hold); Auction arbitration evidence worksheet (internal observations, evidence and follow-up, not a filing or contract). Native render paths and current authorization are reused. All existing IDs and pack memberships retained. New templates covered by static/AcroForm all-native regression loops.
+- Favorites store stable IDs only, scoped to a hash of authenticated account and known organization on this device; browser storage failure falls back to session. Role suggestions use trusted server-supplied roles. Historical cycle is the only available trusted stage signal; no guessed stage.
+- Local review evidence: targeted + adjacent suite 190 passed in 9 files; TypeScript no-emit pass, focused ESLint pass. Actual authenticated browser review, live PDF printing and archive persistence not run: isolated database listener not responding; port 55482 conflicting; alternate fixture start did not produce a responsive connection. No production data accessed, no unknown process stopped. Second-agent review findings addressed; owner review is still required before commit or deployment.
