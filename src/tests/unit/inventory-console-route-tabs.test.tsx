@@ -8,6 +8,8 @@ describe("Inventory Console route tabs", () => {
     const markup = renderToStaticMarkup(<InventoryConsoleRouteTabs allowedHrefs={["/vehicles/inventory"]} pathname="/vehicles/import-export" searchParams={new URLSearchParams()} />);
     expect(markup).toContain('href="/vehicles/import-export"');
     expect(markup).toContain("Import / Export");
+    expect(markup).toContain('href="/vehicles/forms"');
+    expect(markup).toContain("Forms &amp; Documents");
     expect(markup).toContain('aria-current="page"');
   });
   it("provides a return link, shared pages, and vehicle-context tabs", () => {
@@ -45,5 +47,6 @@ describe("Inventory Console route tabs", () => {
     expect(markup).toContain("Vehicle Workbench");
     expect(markup).not.toContain("Inventory Planning");
     expect(markup).not.toContain("Add Vehicle");
+    expect(markup).not.toContain("Forms &amp; Documents");
   });
 });

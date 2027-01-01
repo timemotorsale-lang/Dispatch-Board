@@ -1,0 +1,102 @@
+import { describe, expect, it } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import { inventoryFormSelectionReason, printableInventoryFormIds, InventoryFormsPrintAction, InventoryFormsWorkspace, inventoryFormsEndpoint, inventoryFormBlockers, inventoryFormsOutputRequest, inventoryFormWorkflowHref, matchingInventoryForms, type InventoryFormsModel } from "@/features/inventory/inventory-forms-workspace";
+import { INVENTORY_FORMS } from "@/lib/inventory-forms-catalog";
+
+const model: InventoryFormsModel = {
+  context: { vehicleId: "example-1", vehicleLabel: "2020 Example", color: "Silver", vin: "VIN-example", mileage: 42000, stockNumber: "TMS-01" },
+  packs: [], saved: [], canManagePacks: false, canRender: true, canSave: false,
+};
+
+describe("inventory forms execution tool", () => {
+  it("opens the exact preview PDF in a top-level viewer without printing the application", () => {
+    const preview = { url: "blob:http://localhost:3001/synthetic-preview" };
+    const html = renderToStaticMarkup(<InventoryFormsPrintAction preview={preview}/>);
+    expect(html).toContain('href="blob:http://localhost:3001/synthetic-preview"');
+    expect(html).toContain('target="_blank"');
+    expect(html).toContain('rel="noopener noreferrer"');
+    expect(renderToStaticMarkup(<InventoryFormsPrintAction preview={null}/>)).toMatch(/<button[^>]*disabled[^>]*>Print<\/button>/);
+    expect(renderToStaticMarkup(<InventoryFormsPrintAction preview={preview} disabled/>)).not.toContain("href=");
+  });
+  it("shows a compact vehicle-specific tool with preview and print controls", () => {
+    const markup = renderToStaticMarkup(<InventoryFormsWorkspace vehicleId="example-1" returnTo="/vehicles/inventory/units" initialModel={model}/>);
+    for (const text of ["2020 Example", "Silver", "42000 mi", "TMS-01", "VIN-example", "Forms &amp; Documents", "Print Packs", "Saved documents", "Download PDF", "Preview", "Print", "Category", "Language"]) expect(markup).toContain(text);
+    expect(markup).toContain('href="/vehicles/inventory/units"');
+    expect(markup).not.toContain("Save as Print Pack");
+    expect(markup).toMatch(/<button[^>]*disabled[^>]*>Preview<\/button>/);
+  });
+
+  it("supports name, category, form id, alias and language search", () => {
+    const first = INVENTORY_FORMS[0];
+    expect(matchingInventoryForms(first.id, "", "")).toContain(first);
+    expect(matchingInventoryForms("Eli", "", "").some(form => form.label === "Retail bill of sale")).toBe(false);
+    expect(matchingInventoryForms(first.label, first.category, first.language)).toContain(first);
+    expect(matchingInventoryForms(first.id, "wrong-category", "")).toHaveLength(0);
+    expect(matchingInventoryForms(first.id, "", "wrong-language")).toHaveLength(0);
+    const aliased = INVENTORY_FORMS.find(form => form.aliases.length > 0)!;
+    expect(matchingInventoryForms(aliased.aliases[0], "", "")).toContain(aliased);
+  });
+
+  it("never silently drops a blocked or missing pack member", () => {
+    const unavailable = INVENTORY_FORMS.find(form => form.status !== "ready")!;
+    const ready = INVENTORY_FORMS.find(form => form.status === "ready")!;
+    const blockers = inventoryFormBlockers([ready.id, unavailable.id, "removed-revision"], {}, { ...model, unavailable: { [ready.id]: "Role restricted" } });
+    expect(blockers).toEqual(expect.arrayContaining([expect.stringContaining("Role restricted"), expect.stringContaining(unavailable.label), expect.stringContaining("removed-revision")]));
+  });
+
+  it("offers a selectable catalog and inline vehicle picker without rendering before context", () => {
+    const markup = renderToStaticMarkup(<InventoryFormsWorkspace chooseVehicleHref="/vehicles/inventory/units"/>);
+    expect(markup).toContain("Choose a vehicle to prepare forms");
+    expect(markup).toContain('href="/vehicles/inventory/units"');
+    expect(markup).toContain("Find vehicle");
+    expect(markup).toContain("Open forms");
+    expect(markup).toMatch(/<input type="checkbox"[^>]*\/><span>Acquisition\/intake summary/);
+  });
+
+  it("shows actionable handoffs instead of a printable checkbox for either bill of sale", () => {
+    const html = renderToStaticMarkup(<InventoryFormsWorkspace vehicleId="example-1" initialModel={model}/>);
+    expect(html).toContain("Template not installed");
+    expect(html).toContain("Manager must supply the approved template");
+    expect(html).not.toMatch(/<input[^>]+type="checkbox"[^>]*\/><span>Inventory bill of sale/);
+    expect(html).not.toMatch(/<input[^>]+type="checkbox"[^>]*\/><span>Retail bill of sale/);
+    expect(html).toContain("Open sales documents");
+  });
+  it("keeps a mixed pack intact until explicitly choosing its printable subset", () => {
+    const ids = ["inventory-bill-sale", "intake-summary", "sale-bill"];
+    expect(printableInventoryFormIds(ids, model)).toEqual(["intake-summary"]);
+    const blocked = renderToStaticMarkup(<InventoryFormsWorkspace vehicleId="example-1" initialModel={model} initialSelected={ids}/>);
+    expect(blocked).toContain("Keep 1 printable forms (remove 2)");
+    expect(blocked).toMatch(/<button[^>]*disabled[^>]*>Preview<\/button>/);
+    const recovered = renderToStaticMarkup(<InventoryFormsWorkspace vehicleId="example-1" initialModel={model} initialSelected={printableInventoryFormIds(ids, model)}/>);
+    expect(recovered).not.toMatch(/<button[^>]*disabled[^>]*>Preview<\/button>/);
+    expect(recovered).toContain("1 selected");
+    expect(printableInventoryFormIds(ids, {...model, canRender:false})).toEqual([]);
+    expect(inventoryFormSelectionReason(INVENTORY_FORMS.find(f => f.id === "intake-summary")!, {...model, unavailable:{"intake-summary":"Role restricted"}})).toBe("Role restricted");
+  });
+  it("omits stale inputs for deselected forms while retaining preview fingerprint and retry id", () => {
+    const fields = { first: { field1: "saved locally" }, second: { field1: "selected" } };
+    expect(inventoryFormsOutputRequest("render", ["second"], fields)).toEqual({ action: "render", ids: ["second"], inputs: { second: fields.second } });
+    const preview = { fingerprint: "server-digest", requestId: "stable-id" };
+    const save = inventoryFormsOutputRequest("save", ["second"], fields, preview);
+    expect(save).toEqual({ action: "save", ids: ["second"], inputs: { second: fields.second }, ...preview });
+    expect(inventoryFormsOutputRequest("save", ["second"], fields, preview)).toEqual(save);
+    expect(fields.first.field1).toBe("saved locally");
+  });
+
+  it("routes official forms only to verified domain workspaces; no route for unapproved template", () => {
+    const sale = INVENTORY_FORMS.find(form => form.hrefKind === "sale" && form.status === "workflow")!;
+    expect(inventoryFormWorkflowHref(sale, model.context.vehicleId, model.context)?.href).toBe("/sales-documents?q=VIN-example");
+    const regulated = INVENTORY_FORMS.find(form => form.status === "approval")!;
+    expect(inventoryFormWorkflowHref(regulated, model.context.vehicleId, model.context)).toBeNull();
+  });
+
+  it("uses explicit cycle context for historical archive forms", () => {
+    expect(inventoryFormsEndpoint("example-1", "cycle-2")).toBe("/api/vehicles/example-1/forms?inventoryUnitId=cycle-2");
+    expect(inventoryFormsEndpoint("example-1")).toBe("/api/vehicles/example-1/forms");
+    const html = renderToStaticMarkup(<InventoryFormsWorkspace vehicleId="example-1" inventoryUnitId="cycle-2" initialModel={{...model, inventoryUnitId:"cycle-2", historicalCycle:true}}/>);
+    expect(html).toContain("Closed cycle · Current vehicle facts");
+    expect(html).not.toContain("Open sales documents");
+  });
+});
+
+

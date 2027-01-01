@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { inventoryFormsHref } from "@/lib/inventory-forms-navigation";
 import { formsLibraryDealHref } from "@/lib/forms-library-navigation";
 import { notFound } from "next/navigation";
 import { requireCurrentUser } from "@/server/auth/current-user";
@@ -46,6 +47,7 @@ export default async function RetailDealPage({ params }: { params: Promise<{ id:
       <Link href={retailDealEditor(id)} prefetch={false}>{Object.hasOwn(RETAIL_FINANCE_PATHWAYS, deal.pathwayId) ? "Financing terms" : "Desk deal"}</Link>
       {deal.pathwayId === "bhph" && <Link href={retailDealEditor(id, "products")} prefetch={false}>Products &amp; accessories</Link>}
       {deal.canReadPaperwork && <Link href={retailDealEditor(id, "documents")} prefetch={false}>Deal documents</Link>}
+      {deal.canReadPaperwork && deal.inventoryVehicleId && <Link href={inventoryFormsHref(deal.inventoryVehicleId, "/retail/deals/" + encodeURIComponent(id), deal.inventoryUnitId)}>Inventory forms</Link>}
     </nav>}
     <section className={styles.next} aria-label="Next action"><h2>{deal.action.label}</h2>
       <p>{deal.action.detail}</p>{deal.action.href && <Link href={deal.action.href} prefetch={false}>{deal.action.label}</Link>}

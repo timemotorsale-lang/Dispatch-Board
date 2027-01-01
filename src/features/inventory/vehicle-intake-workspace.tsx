@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { inventoryFormsHref } from "@/lib/inventory-forms-navigation";
 import { VehicleFactEditor } from "./vehicle-fact-editor";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -113,7 +114,7 @@ export function VehicleIntakeWorkspace({ model, costs = null, embedded = false, 
       </div>
     </div>
     <header className={styles.context}>
-      <nav onClick={event => { if (dirty && !window.confirm("Leave without saving your intake changes?")) event.preventDefault(); }}>{reconReturnTo ? <Link href={reconReturnTo}>← Return to vehicle check-in</Link> : <span aria-current="step">Acquisition &amp; Intake</span>}<Link href={`/vehicles/${id}/details`}>Vehicle Details</Link><Link href={`/vehicles/${id}/journey`}>Inventory Journey</Link></nav>
+      <nav onClick={event => { if (dirty && !window.confirm("Leave without saving your intake changes?")) event.preventDefault(); }}>{reconReturnTo ? <Link href={reconReturnTo}>← Return to vehicle check-in</Link> : <span aria-current="step">Acquisition &amp; Intake</span>}<Link href={`/vehicles/${id}/details`}>Vehicle Details</Link><Link href={`/vehicles/${id}/journey`}>Inventory Journey</Link>{model.unit && <Link href={inventoryFormsHref(model.vehicle.id, `/vehicles/${id}/intake`, model.unit.id)}>Forms &amp; Documents</Link>}</nav>
       <p role="status">{model.status === "CONFIRMED" ? "Intake confirmed" : model.status === "DRAFT" ? "Intake draft" : "Intake not started"} · {model.unit?.inventoryNumber ?? "No inventory cycle"}</p>
     </header>
     {establishing && !canEstablish && <p className={styles.hold} role="alert">Inventory establishment is unavailable to this account. Ask a manager with acquisition authority to complete this vehicle&apos;s intake.</p>}

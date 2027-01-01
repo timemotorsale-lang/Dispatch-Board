@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { inventoryFormsHref } from "@/lib/inventory-forms-navigation";
 import { Camera, ChevronDown, Paperclip, Search } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useTransition, type ReactNode } from "react";
@@ -357,6 +358,7 @@ export function RepairWorkflowFrame({
     {concern && <p className={styles.concern}><strong>Concern</strong> {concern}</p>}
     <nav className={styles.recordTools} aria-label="Repair task shortcuts">
       {shortcutLinks()}
+      {inventoryRecon && !customerOwned && <Link href={inventoryFormsHref(vehicleId, currentHref)}>Forms &amp; Documents</Link>}
       <button className={styles.researchShortcut} type="button" aria-haspopup="dialog" onClick={event => { event.currentTarget.focus(); setResearchOpen(true); }}><Search size={16} aria-hidden="true" /> Vehicle Research</button>
       {rapid ? <Link href={shopHref}>Full repair stages</Link> : !closed && <Link href={rapidHref}>Rapid Shop Repair</Link>}
     </nav>

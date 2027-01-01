@@ -1,11 +1,12 @@
 import Image from "next/image";
 import Link from "next/link";
+import { inventoryFormsHref } from "@/lib/inventory-forms-navigation";
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp } from "lucide-react";
 import { inventoryDeskAction, inventoryDeskDate, inventoryDeskOdometer, inventoryDeskPrice, inventoryLabel, type InventoryDeskFacts } from "@/lib/inventory-desk";
 import styles from "./inventory-unit-foundation-workspace.module.css";
 
 type Selection = {
-  inventoryNumber: string; lifecycleStage: string; operatingState: string; closedAt?: string | null; custodyLabel?: string | null;
+  id?: string; inventoryNumber: string; lifecycleStage: string; operatingState: string; closedAt?: string | null; custodyLabel?: string | null;
   stateReason: string | null; nextAction: string; targetAt: string; financialAcquiredAt: string;
   age: { overdue: boolean; totalAgeHours: number };
   vehicle: { id: string; vehicleNumber: string; vin: string | null; stockNumber: string | null; year: number | null; make: string | null; model: string | null };
@@ -13,8 +14,8 @@ type Selection = {
 };
 export const deskVehicleName = (vehicle: { year: number | null; make: string | null; model: string | null }) => [vehicle.year, vehicle.make, vehicle.model].filter(Boolean).join(" ") || "Vehicle details not recorded";
 
-export function InventoryDeskVehicle({ item, backHref, previousHref, nextHref, position, busy, photo }: {
-  item: Selection; backHref: string; previousHref?: string; nextHref?: string; position?: string; busy: boolean; photo?: string | null;
+export function InventoryDeskVehicle({ item, backHref, previousHref, nextHref, position, busy, photo, formsReturnTo }: {
+  item: Selection; backHref: string; previousHref?: string; nextHref?: string; position?: string; busy: boolean; photo?: string | null; formsReturnTo?: string;
 }) {
   const action = inventoryDeskAction(item);
   const vehicle = "/vehicles/" + encodeURIComponent(item.vehicle.id);
@@ -64,6 +65,8 @@ export function InventoryDeskVehicle({ item, backHref, previousHref, nextHref, p
       {item.desk?.canViewMedia && <Link href={vehicle + "/details?tab=media"} prefetch={false}>Photos &amp; media</Link>}
       {item.desk?.canOpenPricing && <Link href={vehicle + "/pricing"} prefetch={false}>Pricing</Link>}
       <Link href={vehicle + "/journey"} prefetch={false}>Vehicle journey</Link>
+      <Link href={inventoryFormsHref(item.vehicle.id, formsReturnTo ?? backHref, item.id)} prefetch={false}>Forms &amp; Documents</Link>
     </nav>}
+    {item.closedAt && !busy && item.id && <nav className={styles.recordTools} aria-label="Historical vehicle documents"><Link href={inventoryFormsHref(item.vehicle.id, formsReturnTo ?? backHref, item.id)} prefetch={false}>Forms &amp; Documents</Link></nav>}
   </section>;
 }

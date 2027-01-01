@@ -1,5 +1,6 @@
 "use client";
 
+import { inventoryFormsHref } from "@/lib/inventory-forms-navigation";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { depositAgreementIssue, depositAmount, depositCurrency, depositDate, depositDisclosure, depositKinds, depositMethods, depositNumber, depositTerms, readDepositAgreement, safeDepositReference, vehicleDepositTerms, type DepositKind, type DepositMethod } from "@/lib/customer-sales-deposits";
 import { DepositReceiptOptions } from "./deposit-receipt-options";
@@ -160,7 +161,7 @@ export function CustomerSalesDeposits({ customerId }: { customerId: string }) {
     {loadError ? <div className={styles.actions}><p role="alert">{loadError}</p><button type="button" onClick={() => { setLoadError(""); setLoadAttempt(i => i + 1); }}>Reload deposits</button></div>
       : !ledger ? <p role="status">Loading deposits…</p> : null}
     {ledger && !ledger.canRecord && <p>A manager can record deposits and refunds.</p>}
-    {reservationContext && !editor && <div className={styles.actions}><a href={`/vehicles/${encodeURIComponent(reservationContext)}/details`}>Return to Vehicle Details</a><a href={`/crm-next/customers/${encodeURIComponent(customerId)}#deals`}>Clear selected vehicle</a></div>}
+    {reservationContext && !editor && <div className={styles.actions}><a href={`/vehicles/${encodeURIComponent(reservationContext)}/details`}>Return to Vehicle Details</a><a href={inventoryFormsHref(reservationContext, `/crm-next/customers/${encodeURIComponent(customerId)}?${new URLSearchParams({ reservationVehicleId: reservationContext })}#deals`)}>Forms &amp; Documents</a><a href={`/crm-next/customers/${encodeURIComponent(customerId)}#deals`}>Clear selected vehicle</a></div>}
     {!editor && error && <p role="alert">{error}</p>}
     {notice && <div className={styles.actions}><span role="status">{notice.label}</span></div>}
     {receiptOptions && <DepositReceiptOptions key={receiptOptions.id} url={url} id={receiptOptions.id} newlySaved={receiptOptions.newlySaved}

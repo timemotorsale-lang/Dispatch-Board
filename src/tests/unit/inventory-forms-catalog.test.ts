@@ -1,0 +1,49 @@
+import { describe, expect, it } from "vitest";
+import { PDFDocument } from "pdf-lib";
+import { INVENTORY_FORMS, INVENTORY_FORM_CATEGORIES, INVENTORY_FORM_PACKS } from "@/lib/inventory-forms-catalog";
+import { renderInventoryFormsPdf } from "@/lib/inventory-forms-pdf";
+
+const context = {vehicleId:"synthetic",vehicleLabel:"2020 Example Test Vehicle",stockNumber:"SYN-001",vin:"SYNTHETIC",color:"Silver",mileage:"100 mi",purchasePrice:"PRIVATE-COST"};
+const form = (id: string) => INVENTORY_FORMS.find(item => item.id === id)!;
+
+describe("inventory forms register", () => {
+  it("registers all lifecycle categories and uniquely references forms and packs", () => {
+    const ids = INVENTORY_FORMS.map(item => item.id);
+    expect(ids.length).toBeGreaterThanOrEqual(180);
+    expect(new Set(ids).size).toEqual(ids.length);
+    expect(INVENTORY_FORM_CATEGORIES.every(category => INVENTORY_FORMS.some(item => item.category===category))).toBe(true);
+    expect(INVENTORY_FORM_PACKS).toHaveLength(17);
+    expect(INVENTORY_FORM_PACKS.every(pack => pack.ids.every(id => ids.includes(id)))).toBe(true);
+  });
+  it("does not render approved, commercial or licensed documents as generic forms", () => {
+    expect(form("vehicle-inspection")).toMatchObject({status:"workflow",hrefKind:"inspection"});
+    expect(form("buyers-guide-es")).toMatchObject({status:"approval",language:"Spanish"});
+    expect(form("kbb-trade").status).toBe("provider");
+    expect(form("mn-title-registration").status).toBe("approval");
+    expect(form("maximum-purchase").sensitivity).toBe("restricted");
+    expect(form("window-standard").sensitivity).toBe("public");
+  });
+});
+describe("inventory forms original PDF rendering", () => {
+  it("renders ordered forms as a stable downloadable PDF", async () => {
+    const forms = [form("receiving-report"), form("window-standard"), form("key-tag")];
+    const values = {"receiving-report":{field1:"Synthetic reviewer"}};
+    const first = await renderInventoryFormsPdf(forms, context, values);
+    const second = await renderInventoryFormsPdf(forms, context, values);
+    expect(first).toEqual(second);
+    expect((await PDFDocument.load(first)).getPageCount()).toBe(3);
+    const changed = await renderInventoryFormsPdf(forms, context, {"receiving-report":{field1:"Other reviewer"}});
+    expect(changed).not.toEqual(first);
+  });
+  it("keeps long inputs printable across continuation pages", async () => {
+    const f = form("appraisal-summary");
+    const values = Object.fromEntries(f.fields.map(field => [field.key, "Long observation ".repeat(60)]));
+    const pdf = await renderInventoryFormsPdf([f], context, {[f.id]:values});
+    expect((await PDFDocument.load(pdf)).getPageCount()).toBeGreaterThan(1);
+  });
+  it("refuses non-ready forms or unsupported characters", async () => {
+    await expect(renderInventoryFormsPdf([form("buyers-guide")],context)).rejects.toThrow("ready forms");
+    await expect(renderInventoryFormsPdf([form("receiving-report")],context,{"receiving-report":{field1:"🚗"}})).rejects.toThrow("PDF font");
+  });
+});
+
