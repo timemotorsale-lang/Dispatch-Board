@@ -23,16 +23,17 @@ it("keeps vendor routing under the existing Recon path badge and leaves the Work
         { action: "vendor-repair", label: "Request outside repair approval" },
       ]} />}><p>Diagnosis record</p></RepairWorkflowFrame>);
   const header = html.split("</header>")[0];
-  expect(header).toMatch(/aria-controls="recon-path-options" aria-expanded="false"[^>]*><strong>Recon path<\/strong>/);
-  expect(header).toMatch(/id="recon-path-options"[^>]* hidden=""/);
-  expect(header).toContain("Confirm return to dealership");
-  expect(header).toContain("Request outside repair approval");
+  expect(header).toMatch(/aria-controls="recon-path-options" aria-expanded="false"[^>]*><strong>Recon path /);
+  expect(header).not.toContain('id="recon-path-options"');
   const overview = html.slice(header.length);
+  expect(overview).toMatch(/id="recon-path-options"[^>]* hidden=""/);
+  expect(overview).toContain("Confirm return to dealership");
+  expect(overview).toContain("Request outside repair approval");
   expect(overview).toContain('aria-label="Repair task shortcuts"');
   expect(overview).toContain('aria-label="Next action"');
   expect(overview).toContain("Custody / location");
   expect(overview).toContain('aria-label="Repair record tools"');
-  expect(overview).not.toContain("Confirm return to dealership");
+  expect(header).not.toContain("Confirm return to dealership");
 });
 
 it("adds an explicit route change under the same badge without replacing the current repair action", () => {
@@ -44,12 +45,34 @@ it("adds an explicit route change under the same badge without replacing the cur
       links={[{ label: "Open current repair step", href: "#repair-workflow-action" }, { label: "Open bodywork planning", href: "/vehicles/shop-planning?repairOrderId=ro-42&reconPlan=BODYWORK" }]}
       choices={[{ action: "change-route", label: "Change route" }]} />}><p>Parts and release</p></RepairWorkflowFrame>);
   const [header, overview] = html.split("</header>", 2);
-  expect(header).toContain("<strong>Recon path</strong><small>Bodywork</small>");
-  expect(header).toContain(">Change route</button>");
-  expect(header).toContain("Open current repair step");
-  expect(header).toContain("Open bodywork planning");
-  expect(header).toContain("Panel damage confirmed");
+  expect(header).toContain("<strong>Recon path ");
+  expect(header).toContain("<small>Bodywork</small>");
+  expect(header).not.toContain('aria-label="Recon workflow options"');
+  expect(overview).toContain('aria-label="Recon workflow options"');
+  expect(overview).not.toContain("Reason for changing the route");
+  expect(overview).not.toContain("Save route change");
+  expect(overview.match(/data-recon-path-change="true"/g) ?? overview.match(/data-recon-path-change=""/g)).toHaveLength(5);
+  for (const path of ["Mechanical Repair", "Bodywork", "Outside vendor", "Detail / prep", "Inspection only"]) expect(overview).toContain(path);
+  expect(overview).toContain("Open current repair step");
+  expect(overview).toContain("Open bodywork planning");
+  expect(overview).toContain("Panel damage confirmed");
   expect(overview).toContain("Create technician work order");
+});
+
+it.each([
+  "Continue the existing vendor workflow before changing the recon route.",
+  "An authorized advisor or manager can change the recon route.",
+  "Use the existing path and diagnosis tools until findings are saved.",
+])("shows all recon paths but preserves the restriction: %s", blocker => {
+  const html = renderToStaticMarkup(<ReconWorkRouting orderId="ro-42" version={2} canUpdate={false} choices={[]}
+    history={[]} routeChange={{ blocker }} links={[{label:"Record vendor return", href:"/vehicles/shop-planning?repairOrderId=ro-42"}]} />);
+  expect(html).toContain(blocker);
+  for (const path of ["Mechanical Repair", "Bodywork", "Outside vendor", "Detail / prep", "Inspection only"]) {
+    expect(html).toContain(`<strong>${path}</strong>`);
+  }
+  expect(html.match(/<button[^>]*disabled=""/g)).toHaveLength(5);
+  expect(html).toContain("Record vendor return");
+  expect(html).not.toContain("Save route change");
 });
 
 it("uses the same order and current step in Rapid Shop Repair and keeps real tools reachable", () => {

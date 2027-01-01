@@ -149,7 +149,7 @@ export function normalizeDiagnosisWork(action: DiagnosisWorkAction, value: unkno
   if (action === "change-route") {
     const next = findReconRepairPath(typeof raw.path === "string" ? raw.path : undefined);
     if (!next) throw new Error("Choose a valid recon route.");
-    return { ...base, kind: action, path: next.value, note: text(raw.note, "Reason for changing the route", 500) };
+    return { ...base, kind: action, path: next.value, note: text(raw.note, "Reason for changing the route", 500, true) || "Recon path selected." };
   }
   if (action === "vendor-repair") {
     const rawEstimate = text(raw.estimate, "Vendor estimate", 16, true);

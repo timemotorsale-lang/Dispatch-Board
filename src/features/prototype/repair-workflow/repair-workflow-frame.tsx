@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Camera, Paperclip, Search } from "lucide-react";
+import { Camera, ChevronDown, Paperclip, Search } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useTransition, type ReactNode } from "react";
 import { repairReviewHref, repairWorkflowLabels, repairWorkflowSteps, type RepairWorkflowStep } from "@/lib/repair-workflow-review";
@@ -187,11 +187,11 @@ export function RepairWorkflowFrame({
       pathInvoker.current = event.currentTarget;
       setPathOpen(open => !open);
     }}>
-    <strong>{workRouting ? pathCaption : `${chosenPath ? "Change" : "Choose"} ${pathType} path`}</strong>
+    <strong>{workRouting ? pathCaption : `${chosenPath ? "Change" : "Choose"} ${pathType} path`} <ChevronDown size={16} aria-hidden="true" /></strong>
     {pathLabel && <small>{pathLabel}</small>}
   </button>;
 
-  const pathOptions = hasPathPanel && <section className={workRouting ? `${styles.pathPanel} ${styles.routingPopover}` : styles.pathPanel}
+  const pathOptions = hasPathPanel && <section className={styles.pathPanel}
     id="recon-path-options" aria-busy={pathPending} aria-labelledby="recon-path-title" hidden={!pathOpen} ref={pathPanel} tabIndex={-1}
     onKeyDown={event => {
       if (event.key !== "Escape") return;
@@ -199,7 +199,7 @@ export function RepairWorkflowFrame({
       closePath();
     }}>
     <div className={workRouting ? styles.routingHeading : undefined}>
-      <h2 id="recon-path-title">{workRouting ? `${pathCaption} actions` : `Choose ${pathType} path`}</h2>
+      <h2 id="recon-path-title">{`Choose ${pathType} path`}</h2>
       {workRouting && <button type="button" onClick={closePath}>Close</button>}
     </div>
     {workRouting}
@@ -280,6 +280,11 @@ export function RepairWorkflowFrame({
       }
       return;
     }
+    if (target.closest("[data-recon-path-change]") && !mayLeave()) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     const link = target.closest("a");
     if (link && !link.getAttribute("href")?.startsWith("#") && !mayLeave()) {
       event.preventDefault();
@@ -298,8 +303,7 @@ export function RepairWorkflowFrame({
         <p>{inventoryRecon ? "Inventory recon" : "Customer repair"} · {stock} · VIN {vin || "not recorded"} · Color {color || "not recorded"}{!inventoryRecon && <> · Customer {customerName || "not recorded"}</>}</p>
         {canEditEstimate && !closed && <Link className="button button-secondary" href={`/prototype/repair-explorer?${new URLSearchParams({ repairOrderId, editEstimate: "1", returnTo: workOrderReturn })}`}>Edit estimate</Link>}
       </div>
-      {workRouting ? <div className={styles.routingAnchor}>{pathButton}{pathOptions}</div>
-        : canChoosePath ? pathButton
+      {hasPathPanel ? pathButton
         : pathLabel && <div className={styles.pathToggle}><strong>{pathCaption}</strong><small>{pathLabel}</small></div>}
       <details className={styles.toolsMenu} ref={menu} onKeyDown={event => {
         if (event.key === "Escape" && menu.current?.open) {
@@ -348,7 +352,7 @@ export function RepairWorkflowFrame({
       </details>
     </header>
 
-    {!workRouting && pathOptions}
+    {pathOptions}
 
     {concern && <p className={styles.concern}><strong>Concern</strong> {concern}</p>}
     <nav className={styles.recordTools} aria-label="Repair task shortcuts">

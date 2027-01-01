@@ -199,9 +199,11 @@ describe("recon diagnosis and outside repair routing", () => {
     expect(normalizeDiagnosisWork("vendor-repair", { expectedVersion: 2, idempotencyKey: "review", scope: "Injectors", estimate: "420.53" })).toMatchObject({ estimateAmountCents: 42053 });
   });
 
-  it("requires a supported recon route and a reason", () => {
+  it("requires a supported recon route but generates an audit note without staff input", () => {
     const base = { expectedVersion: 3, idempotencyKey: "route" };
     expect(() => normalizeDiagnosisWork("change-route", { ...base, path: "UNKNOWN", note: "New scope" })).toThrow("valid recon route");
-    expect(() => normalizeDiagnosisWork("change-route", { ...base, path: "BODYWORK", note: "   " })).toThrow("Reason for changing the route is required");
+    expect(normalizeDiagnosisWork("change-route", { ...base, path: "BODYWORK" })).toMatchObject({ path: "BODYWORK", note: "Recon path selected." });
+    expect(normalizeDiagnosisWork("change-route", { ...base, path: "BODYWORK", note: "   " })).toMatchObject({ note: "Recon path selected." });
+    expect(normalizeDiagnosisWork("change-route", { ...base, path: "BODYWORK", note: "New scope" })).toMatchObject({ note: "New scope" });
   });
 });
