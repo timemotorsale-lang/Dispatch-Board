@@ -18,3 +18,82 @@
 .marketing label{display:grid;gap:5px;font-size:12px;color:inherit}.marketing input:not([type=checkbox]),.marketing textarea,.marketing select{box-sizing:border-box;width:100%;padding:8px;border:1px solid #bac9d6;border-radius:4px;color:inherit;background:var(--surface,#fff);font:inherit}.marketing textarea{resize:vertical}.marketing pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f6f8;padding:12px;font:inherit}.editor button,.editor a{justify-self:start}
 @media(max-width:780px){.editor{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(prefers-color-scheme:dark){.marketing{color:inherit}}
+
+/* Compact task tools: local overrides only; retain the app's readable text scale. */
+.marketing { gap: 8px; min-width: 0; }
+.marketing .heading, .marketing .toolbar { gap: 8px; }
+.marketing .heading h2 { font-size: 17px; line-height: 1.3; }
+.marketing .actions { gap: 5px; }
+.marketing button, .marketing a { gap: 5px; min-height: 28px; }
+.marketing button { padding: 4px 8px; font-size: var(--text-meta, 13px); line-height: 1.35; }
+.marketing .stats { gap: 0; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); border: 1px solid #d6dce4; background: #f5f8fb; }
+.marketing .stats > div { gap: 2px; padding: 6px 8px; border: 0; border-inline-end: 1px solid #d6dce4; background: transparent; }
+.marketing .stats > div > :is(span, small) { font-size: var(--text-meta, 13px); line-height: 1.35; }
+.marketing .stats > div > strong { font-size: 15px; line-height: 1.35; }
+.marketing .stats button { padding: 2px 6px; }
+.marketing :is(.warning, .success, .alert) { padding: 6px 9px; line-height: 1.35; }
+/* All blockers stay visible: wrap into columns according to actual panel width. */
+.marketing .warning ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  column-gap: 16px;
+  row-gap: 2px;
+  margin: 4px 0;
+  padding-left: 17px;
+}
+.marketing .warning ul li {
+  font-size: var(--text-compact, 14px) !important;
+  line-height: 1.38 !important;
+  margin: 0;
+}
+.marketing .warning a, .marketing .success a { min-height: 28px; }
+.marketing .tabs { gap: 2px; }
+.marketing .tabs button { padding: 5px 9px; min-height: 32px; }
+.marketing .toolbar { align-items: center; }
+.marketing .toolbar > div:first-child { flex: 1 1 180px; min-width: 0; }
+.marketing .toolbar p { font-size: var(--text-meta, 13px) !important; line-height: 1.35 !important; margin: 1px 0; }
+.marketing .toolbar label { display: flex; align-items: center; gap: 5px; flex: 0 1 auto; }
+.marketing .toolbar select { width: auto; max-width: 100%; }
+.marketing .table { min-width: 0; max-width: 100%; overflow-x: auto; }
+.marketing .table table { min-width: 640px; font-size: var(--text-compact, 14px); }
+.marketing .table :is(th, td) { padding: 5px 7px; font-size: var(--text-compact, 14px); line-height: 1.38; overflow-wrap: anywhere; }
+.marketing .table th:first-child, .marketing .table td:first-child { width: 44px; text-align: center; }
+.marketing .table tbody th { min-width: 190px; width: 33%; }
+.marketing .table td:nth-child(3) { width: 12%; }
+.marketing .table td:nth-child(4) { width: 28%; }
+.marketing .table td:nth-child(5) { width: 12%; }
+.marketing .table td:last-child { min-width: 104px; }
+.marketing .table :is(th, td) small {
+  font-size: var(--text-meta, 13px);
+  line-height: 1.35;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+.marketing .table td:last-child :is(a, button) { min-height: 28px; margin: 0 0 2px; font-size: var(--text-meta, 13px); }
+.marketing .table td:last-child button { padding: 3px 6px; }
+.marketing .table td:last-child a { padding: 0 2px; }
+.marketing .table input[type="checkbox"] { width: 18px; height: 18px; margin: 3px; cursor: pointer; }
+.marketing .table input[type="checkbox"]:disabled { cursor: not-allowed; }
+.marketing .editor { gap: 8px; }
+.marketing :is(.editor > div, .report, .insights) { padding: 8px; gap: 6px; }
+.marketing :is(.editor, .report, .insights) p { font-size: var(--text-compact, 14px) !important; line-height: 1.4 !important; margin: 0; }
+.marketing label { gap: 3px; }
+.marketing :is(input:not([type="checkbox"]), textarea, select) { padding: 5px 7px; }
+.marketing textarea { min-height: 96px; }
+.marketing pre { padding: 8px; margin: 0; }
+.marketing .insights ul { margin: 0; padding-left: 18px; }
+.marketing .insights li { line-height: 1.4 !important; }
+.marketing button:focus-visible, .marketing a:focus-visible, .marketing input:focus-visible, .marketing select:focus-visible, .marketing textarea:focus-visible {
+  outline: 2px solid #3478df;
+  outline-offset: 2px;
+}
+@media (max-width: 780px) {
+  .marketing .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .marketing .toolbar > div:first-child { flex: 1 0 100%; }
+  .marketing .toolbar label { flex-wrap: wrap; }
+}
+@media (pointer: coarse) {
+  .marketing button, .marketing a, .marketing select, .marketing .tabs button, .marketing .warning a, .marketing .success a { min-height: 44px; }
+  .marketing .table td:last-child :is(button, a) { min-height: 44px; }
+  .marketing .table input[type="checkbox"] { width: 24px; height: 24px; margin: 10px; }
+}

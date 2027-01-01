@@ -11,7 +11,7 @@ describe("vehicle marketing workspace", () => {
   });
   it("does not invent a listing state before the authoritative response arrives", () => {
     const markup = renderToStaticMarkup(<VehicleMarketingWorkspace vehicleId="v1" title="2020 Example" color="Blue" mileage="100 mi" stock="123" media={null} active={true} canOpenPricing={false} onOpenMedia={()=>{}} onOpenPricing={()=>{}} onDirtyChange={()=>{}} />);
-    expect(markup).toContain("Marketing &amp; Merchandising");
+    expect(markup).toContain("Listing tools");
     expect(markup).toContain("Loading marketing workspace");
     expect(markup).not.toContain("Release readiness verified");
     expect(markup).not.toContain("Copy approved listing");
