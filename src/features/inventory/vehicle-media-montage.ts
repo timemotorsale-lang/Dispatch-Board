@@ -2,7 +2,7 @@ import type { SalesMediaItem } from "@/server/vehicle-360/sales-media-domain";
 import { SALES_VIDEO_MAX_BYTES } from "@/server/vehicle-360/sales-media-domain";
 
 type Format = "landscape" | "vertical";
-export type MontageOptions = { title: string; script: string; format: Format; seconds: number; photos: SalesMediaItem[]; narration?: File };
+export type MontageOptions = { title: string; script: string; format: Format; seconds: number; photos: SalesMediaItem[]; narration?: File; aiNarration?: boolean };
 
 export function montageSources(photos: SalesMediaItem[], seconds: number) {
   // Keep each shot on screen for at least two seconds. The gallery itself is not limited.
@@ -76,7 +76,7 @@ export async function renderVehicleMontage(options: MontageOptions, signal: Abor
   const canvas = document.createElement("canvas");
   canvas.width = portrait ? 720 : 1280; canvas.height = portrait ? 1280 : 720;
   const context = canvasContext(canvas), { width, height } = canvas;
-  const top = portrait ? 170 : 130, footer = portrait ? 200 : 124, photoHeight = height - top - footer;
+  const top = portrait ? 170 : 130, footer = (portrait ? 200 : 124) + (options.aiNarration ? 30 : 0), photoHeight = height - top - footer;
   const shots: HTMLCanvasElement[] = [];
   let recorder: MediaRecorder | undefined, stream: MediaStream | undefined, voice: AudioBufferSourceNode | undefined, audioContext: AudioContext | undefined;
   let destination: MediaStreamAudioDestinationNode | undefined;
@@ -113,17 +113,23 @@ export async function renderVehicleMontage(options: MontageOptions, signal: Abor
     }
     checkAbort(signal);
 
-    function draw(index: number, captionIndex: number) {
+    function draw(index: number, captionIndex: number, transition = 1) {
       context.fillStyle = "#13243a"; context.fillRect(0, 0, width, height);
       context.fillStyle = "#ffffff"; context.textBaseline = "middle";
       context.font = `bold ${portrait ? 30 : 25}px Arial, sans-serif`;
       context.fillText("TIME MOTOR SALES", 32, 30);
       context.font = `bold ${portrait ? 35 : 32}px Arial, sans-serif`;
       wrapText(context, options.title || "Vehicle presentation", width - 64, 2).forEach((line, row) => context.fillText(line, 32, 67 + row * 34));
+      if (index > 0 && transition < 1) {
+        context.drawImage(shots[index - 1], 0, top);
+        context.globalAlpha = transition;
+      }
       context.drawImage(shots[index], 0, top);
+      context.globalAlpha = 1;
       context.fillStyle = "#ffffff"; context.font = `${portrait ? 30 : 26}px Arial, sans-serif`;
       if (captions.length) wrapText(context, captions[captionIndex], width - 64, portrait ? 4 : 2).forEach((line, row) => context.fillText(line, 32, height - footer + 29 + row * 32));
       context.fillStyle = "#d5e4f4"; context.font = "20px Arial, sans-serif";
+      if (options.aiNarration) context.fillText("AI-generated narration", 32, height - 47);
       context.fillText("Schedule a test drive", 32, height - 23);
       context.textAlign = "right"; context.fillText("timemotors.net", width - 32, height - 23); context.textAlign = "left";
     }
@@ -166,7 +172,12 @@ export async function renderVehicleMontage(options: MontageOptions, signal: Abor
         if (hidden) { finish(new Error("Keep this tab visible while creating a video. Try again.")); return; }
         const elapsed = performance.now() - started;
         const fraction = Math.min(0.999999, elapsed / (options.seconds * 1000));
-        try { draw(Math.min(shots.length - 1, Math.floor(fraction * shots.length)), Math.min(captions.length - 1, Math.floor(fraction * captions.length))); }
+        try {
+          const shot = fraction * shots.length;
+          const index = Math.min(shots.length - 1, Math.floor(shot));
+          const transition = Math.min(1, (shot - index) * options.seconds * 1000 / shots.length / 300);
+          draw(index, Math.min(captions.length - 1, Math.floor(fraction * captions.length)), transition);
+        }
         catch (error) { finish(error instanceof Error ? error : new Error("A video frame could not be rendered.")); return; }
         const seconds = Math.floor(elapsed / 1000);
         if (seconds !== lastSecond) { lastSecond = seconds; progress(`Rendering ${Math.min(options.seconds, seconds)} / ${options.seconds}s…`); }
