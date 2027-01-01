@@ -24,6 +24,7 @@ import { getActiveLaborRate } from "@/server/services/labor-rate-settings";
 import { canManageSettings, isManager } from "@/server/policies/access";
 import { currentRepairAdvisorReason, currentRepairWorkflowStep, pendingApprovedLabor, repairReviewHref, repairWorkflowLabels, repairWorkflowSteps, scopedRepairOrders, type RepairWorkflowStep } from "@/lib/repair-workflow-review";
 import { ShopPlanningWorkspace } from "@/features/inventory/shop-planning-workspace";
+import { dispatchQueue } from "@/lib/dispatch-queue";
 import { ShopExecutionWorkspace } from "@/features/inventory/shop-execution-workspace";
 import { ServiceClosePartsWorkspace } from "@/features/inventory/service-close-parts-workspace";
 import { InventoryQcChecklistPreview, QualityControlWorkspace } from "@/features/inventory/quality-control-workspace";
@@ -463,7 +464,7 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
         const canManageRollout = canManageSettings(user) && (["VEHICLE_HEALTH_VIEW", "VEHICLE_ROLLOUT_MANAGE"] as const).every(capability => evaluateVehicleCapability({actor:user,grants,locationId:null,capability}).allowed);
         const mutationAvailability = {allowed:rollout.executable,reason:rollout.executable?null:describeVehicleOperationsBlock(rollout.reason),canManageRollout};
         tool = <RepairExecutionTool key={`${params.repairJobId ?? ""}:${params.repairAction ?? ""}:${params.quickAction ?? ""}`} repairOrderId={order.id} jobs={serialized(jobs)} actorId={user.id} manager={isManager(user)} initialJobId={params.repairJobId} openProgress={params.repairAction === "progress"} initialQuickAction={normalizeRepairQuickAction(params.quickAction)} quickRequested={Boolean(params.quickAction)} orderLocationId={order.locationId} recoveryHref={repairReviewHref(order.id,"repair",context)} mutationAvailability={mutationAvailability} />;
-      } else tool = <ShopExecutionWorkspace initial={serialized({ ...model, jobs, repairOrders: model.repairOrders.filter(row => row.id === order.id) })} initialRepairOrderId={order.id} reviewOrderId={order.id} />;
+      } else tool = <ShopExecutionWorkspace initial={serialized({ ...model, jobs, queueAssignments: dispatchQueue(model.jobs), repairOrders: model.repairOrders.filter(row => row.id === order.id) })} initialRepairOrderId={order.id} reviewOrderId={order.id} />;
     } else if (selected === "parts") {
       const ledgerHref = `/vehicles/parts?${new URLSearchParams({ repairOrderId: order.id, returnTo: repairReviewHref(order.id, "parts", context) })}`;
       if (needsWorkOrder && estimate && authorization) {

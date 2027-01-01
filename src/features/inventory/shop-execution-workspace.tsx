@@ -6,6 +6,7 @@ import { missingCatalogResourceCapabilities } from "@/lib/catalog-resource-readi
 import { waitingJobPartsReady } from "@/lib/repair-job-parts-readiness";
 import { notifyRepairReviewSaved } from "@/lib/repair-workflow-review";
 import { FormEvent, useMemo, useState } from "react";
+import { dispatchQueue, technicianQueue, type QueueAssignment, type QueuePosition } from "@/lib/dispatch-queue";
 
 type User = { id: string; name: string; roles?: string[] };
 type Resource = { id: string; code: string; name: string; locationId: string; userId: string | null; attributes?: unknown; resourceType: { kind: string; name: string } };
@@ -59,6 +60,7 @@ type Model = {
   canPublishProcedure?: boolean;
   procedures?: { workTypeCode: string; effectiveFrom: string; effectiveTo: string | null }[];
   jobs: Job[];
+  queueAssignments?: QueueAssignment[];
   repairOrders?: RepairOrderSummary[];
   users: User[];
   resources: Resource[];
@@ -125,7 +127,7 @@ export function ShopExecutionWorkspace({ initial, initialRepairOrderId, initialV
     technicianUserId: firstTechnicianId,
     bayResourceId: "",
     resourceIds: [] as string[],
-    position: "CURRENT",
+    position: undefined as QueuePosition | undefined,
     scheduledStartAt: local(now),
     scheduledEndAt: local(later),
     overrideReason: "",
@@ -182,14 +184,18 @@ export function ShopExecutionWorkspace({ initial, initialRepairOrderId, initialV
     && !locationResources.some(resource => resource.userId === user.id));
   const technicianUserId = locationTechnicians.some(user => user.id === assignment.technicianUserId)
     ? assignment.technicianUserId : locationTechnicians[0]?.id ?? "";
+  const openDispatches = model.queueAssignments ?? dispatchQueue(model.jobs);
+  const workload = technicianQueue(openDispatches, technicianUserId, selectedJob?.id, assignment.position);
+  const queueFull = Boolean(technicianUserId && !workload.position);
   const canBookJob = Boolean(selectedJob && executableJob(selectedJob));
   const bookingStatus = !canBookJob ? "Planning assignment"
     : !technicianUserId ? "Technician setup needed"
+    : queueFull ? "Technician fully assigned"
     : !validBookingTime ? "Booking time needed"
     : procedureBlocksBooking ? "Procedure required"
     : bayRequired ? "Service bay required"
     : "Ready to book";
-  const openDispatches = model.jobs.flatMap((job) => job.dispatches.filter((dispatch) => ["ACTIVE", "STAGED"].includes(dispatch.status)).map((dispatch) => ({ job, ...dispatch })));
+
 
   async function request(url: string, init?: RequestInit) {
     const response = await fetch(url, init);
@@ -206,10 +212,21 @@ export function ShopExecutionWorkspace({ initial, initialRepairOrderId, initialV
       afterSave?.();
       setNotice(success);
       const next = await request("/api/shop-execution") as Model;
-      setModel(reviewOrderId ? { ...next, jobs: next.jobs.filter(job => job.repairOrder.id === reviewOrderId), repairOrders: derivedRepairOrders(next).filter(order => order.id === reviewOrderId) } : next);
+      setModel(reviewOrderId ? { ...next, queueAssignments: dispatchQueue(next.jobs), jobs: next.jobs.filter(job => job.repairOrder.id === reviewOrderId), repairOrders: derivedRepairOrders(next).filter(order => order.id === reviewOrderId) } : next);
       if (reviewOrderId) notifyRepairReviewSaved(reviewOrderId, stayOnAssignment ? "assignment" : undefined);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Shop dispatch request failed.");
+      const message = error instanceof Error ? error.message : "Shop dispatch request failed.";
+      setNotice(message);
+      if (/Technician already has a (current|next) job/i.test(message)) {
+        try {
+          const next = await request("/api/shop-execution") as Model;
+          setModel(reviewOrderId ? { ...next, queueAssignments: dispatchQueue(next.jobs), jobs: next.jobs.filter(job => job.repairOrder.id === reviewOrderId), repairOrders: derivedRepairOrders(next).filter(order => order.id === reviewOrderId) } : next);
+          setAssignment(current => ({ ...current, position: undefined }));
+          setNotice("Technician already has an assignment in that position. Workload refreshed; review the available position or choose another technician before booking.");
+        } catch {
+          setNotice(message + " Refresh the assignment and review technician workload before retrying.");
+        }
+      }
     } finally {
       setBusy(false);
     }
@@ -221,14 +238,14 @@ export function ShopExecutionWorkspace({ initial, initialRepairOrderId, initialV
     const technicianUserId = nextJob?.dispatches.find((item) => ["ACTIVE", "STAGED"].includes(item.status))?.technicianUserId ?? nextOrder?.assignedTechnicianUserId ?? nextOrder?.ownerUser.id ?? "";
     setRepairOrderId(nextRepairOrderId);
     setJobId(nextJob?.id ?? "");
-    setAssignment((current) => ({ ...current, technicianUserId }));
+    setAssignment((current) => ({ ...current, technicianUserId, position: undefined }));
   }
 
   function chooseJob(nextJobId: string) {
     const nextJob = model.jobs.find((job) => job.id === nextJobId);
     const technicianUserId = nextJob?.dispatches.find((item) => ["ACTIVE", "STAGED"].includes(item.status))?.technicianUserId ?? selectedOrder?.assignedTechnicianUserId ?? assignment.technicianUserId;
     setJobId(nextJobId);
-    setAssignment((current) => ({ ...current, technicianUserId }));
+    setAssignment((current) => ({ ...current, technicianUserId, position: undefined }));
   }
 
   return <section className="page-stack shop-dispatch-workspace">
@@ -251,7 +268,7 @@ export function ShopExecutionWorkspace({ initial, initialRepairOrderId, initialV
     <section className="panel-card page-stack shop-dispatch-desk">
       <header><div><span className="eyebrow">One-step assignment</span><h2>Repair job assignment</h2></div><span className={bookingStatus === "Ready to book" ? "shop-dispatch-ready" : "shop-dispatch-waiting"}>{bookingStatus}</span></header>
 
-      <section className="shop-dispatch-picker" aria-label="Choose vehicle for dispatch">
+      {!reviewOrderId && <section className="shop-dispatch-picker" aria-label="Choose vehicle for dispatch">
         <header><strong>Choose the vehicle first</strong><span>Pick by vehicle, stock/inventory, concern, and current stage — not by internal RO codes.</span></header>
         <label className="shop-dispatch-search"><span>Search vehicle, RO, concern, stage, location, or technician</span><input aria-label="Search dispatch vehicles" onChange={(event) => setVehicleQuery(event.target.value)} placeholder="Example: Corolla, 137543, check engine, Walter, intake" value={vehicleQuery} /></label>
         <div>
@@ -269,10 +286,10 @@ export function ShopExecutionWorkspace({ initial, initialRepairOrderId, initialV
           </button>)}
           {visibleRepairOrders.length ? null : <p className="shop-dispatch-no-results">No dispatch vehicles match “{vehicleQuery}”. Clear the search or check the originating workbench.</p>}
         </div>
-      </section>
+      </section>}
 
       <div className="shop-dispatch-context-grid">
-        <label className="form-field"><span>Vehicle / repair order</span><select aria-label="Vehicle and repair order" value={repairOrderId} onChange={(event) => chooseRepairOrder(event.target.value)}><option value="">Select vehicle to assign</option>{repairOrders.map((order) => <option key={order.id} value={order.id}>{vehicleName(order.vehicle)} · {order.inventoryUnit?.inventoryNumber ? `Stock ${order.inventoryUnit.inventoryNumber} · ` : ""}{order.vehicle.vehicleNumber} · {shortConcern(order.serviceVisit.concernSummary, 42)} · {stageLabel(order.stage)}</option>)}</select></label>
+        {!reviewOrderId && <label className="form-field"><span>Vehicle / repair order</span><select aria-label="Vehicle and repair order" value={repairOrderId} onChange={(event) => chooseRepairOrder(event.target.value)}><option value="">Select vehicle to assign</option>{repairOrders.map((order) => <option key={order.id} value={order.id}>{vehicleName(order.vehicle)} · {order.inventoryUnit?.inventoryNumber ? `Stock ${order.inventoryUnit.inventoryNumber} · ` : ""}{order.vehicle.vehicleNumber} · {shortConcern(order.serviceVisit.concernSummary, 42)} · {stageLabel(order.stage)}</option>)}</select></label>}
         <label className="form-field"><span>Repair job</span><select aria-label="Repair job" disabled={!orderJobs.length} value={jobId} onChange={(event) => chooseJob(event.target.value)}><option value="">{orderJobs.length ? "Select repair job for this vehicle" : "No repair job created yet"}</option>{orderJobs.map((job) => <option key={job.id} value={job.id}>{job.description} · {stageLabel(job.status === "WAITING_PARTS" && waitingJobPartsReady(job) ? "READY_FOR_REPAIR" : job.status)}</option>)}</select></label>
       </div>
 
@@ -280,7 +297,7 @@ export function ShopExecutionWorkspace({ initial, initialRepairOrderId, initialV
         <section className="shop-dispatch-vehicle-summary"><div><small>Selected vehicle</small><strong>{vehicleName(selectedOrder.vehicle)}</strong><span>{selectedOrder.vehicle.vehicleNumber} · {selectedOrder.inventoryUnit?.inventoryNumber ? `Stock ${selectedOrder.inventoryUnit.inventoryNumber} · ` : ""}{selectedOrder.repairOrderNumber} · {selectedOrder.location.name}</span></div><div><small>Concern</small><strong>{selectedOrder.serviceVisit.concernSummary}</strong>{!reviewOrderId && <span>Next: {selectedOrder.nextAction || "Complete repair planning"}</span>}</div></section>
 
         <form className="shop-dispatch-preassign" onSubmit={(event: FormEvent) => { event.preventDefault(); if (technicianUserId) submit(`/api/repair-orders/${selectedOrder.id}/technician-assignment`, { technicianUserId, reason: "Preassign the accountable technician from the Shop Dispatch assignment desk." }, "Technician assignment saved."); }}>
-          <label className="form-field"><span>Technician</span><select aria-label="Technician" disabled={!locationTechnicians.length} value={technicianUserId} onChange={(event) => setAssignment((current) => ({ ...current, technicianUserId: event.target.value }))}>{!locationTechnicians.length && <option value="">No technician at this site</option>}{locationTechnicians.map((technician) => <option key={technician.id} value={technician.id}>{technician.name}</option>)}</select></label>
+          <label className="form-field"><span>Technician</span><select aria-label="Technician" disabled={!locationTechnicians.length} value={technicianUserId} onChange={(event) => setAssignment((current) => ({ ...current, technicianUserId: event.target.value, position: undefined }))}>{!locationTechnicians.length && <option value="">No technician at this site</option>}{locationTechnicians.map((technician) => <option key={technician.id} value={technician.id}>{technician.name}</option>)}</select></label>
           {!reviewOrderId && <button className="button button-secondary" disabled={busy || !technicianUserId}>Save technician</button>}
           {!reviewOrderId && <small>This selection carries forward. Final booking stays protected until an authorized repair job is ready.</small>}
         </form>
@@ -361,26 +378,42 @@ export function ShopExecutionWorkspace({ initial, initialRepairOrderId, initialV
             setNotice(`Booking requires an active ${workTypeCode} procedure covering the selected time. ${model.canPublishProcedure ? "Publish the reviewed procedure above or choose a covered time." : "Ask a shop manager to publish the reviewed procedure, then reopen this assignment."}`);
             return;
           }
-          if (technicianUserId && validBookingTime && !bayRequired) submit(`/api/repair-jobs/${selectedJob.id}/dispatch`, { ...assignment, bayResourceId, scheduledStartAt: new Date(bookingStart).toISOString(), scheduledEndAt: new Date(bookingEnd).toISOString(), technicianUserId, reason: "Assign qualified technician and protected resources to repair work." }, "Repair job dispatched."); }}>
-          <label className="form-field"><span>Queue position</span><select value={assignment.position} onChange={(event) => setAssignment((current) => ({ ...current, position: event.target.value }))}><option value="CURRENT">Current</option><option value="NEXT">Next</option></select></label>
+          if (technicianUserId && workload.position && validBookingTime && !bayRequired) submit(`/api/repair-jobs/${selectedJob.id}/dispatch`, { ...assignment, position: workload.position, bayResourceId, scheduledStartAt: new Date(bookingStart).toISOString(), scheduledEndAt: new Date(bookingEnd).toISOString(), technicianUserId, reason: "Assign qualified technician and protected resources to repair work." }, "Repair job dispatched."); }}>
+          <label className="form-field"><span>Queue position</span><select aria-label="Queue position" value={workload.position ?? ""} disabled={queueFull || !technicianUserId} onChange={(event) => setAssignment((current) => ({ ...current, position: event.target.value as QueuePosition }))}>
+            {!workload.position && <option value="">No open position</option>}
+            <option value="CURRENT" disabled={Boolean(workload.current)}>Current{workload.current ? " — occupied" : ""}</option>
+            <option value="NEXT" disabled={Boolean(workload.next)}>Next{workload.next ? " — occupied" : ""}</option>
+          </select></label>
           {serviceBays.length > 0 ? <label className="form-field"><span>{requiresServiceBay ? "Service bay" : "Service bay (optional)"}</span><select value={bayResourceId} onChange={(event) => setAssignment((current) => ({ ...current, bayResourceId: event.target.value }))}><option value="">{requiresServiceBay ? "Choose a service bay" : "No dedicated bay"}</option>{serviceBays.map(bay => <option key={bay.id} value={bay.id}>{bay.code} · {bay.name}</option>)}</select></label>
             : <div className="form-field"><span>Service bay</span><span>{requiresServiceBay ? "No suitable service bay at this site" : "No dedicated bay needed"}</span></div>}
           <label className="form-field"><span>Start</span><input type="datetime-local" value={assignment.scheduledStartAt} onChange={(event) => setAssignment((current) => ({ ...current, scheduledStartAt: event.target.value }))} /></label>
           <label className="form-field"><span>End</span><input type="datetime-local" value={assignment.scheduledEndAt} onChange={(event) => setAssignment((current) => ({ ...current, scheduledEndAt: event.target.value }))} /></label>
           <label className="form-field shop-dispatch-override"><span>Conflict note (only if needed)</span><input value={assignment.overrideReason} onChange={(event) => setAssignment((current) => ({ ...current, overrideReason: event.target.value }))} /></label>
+          {technicianUserId && <div className="shop-dispatch-gate" style={{ gridColumn: "1 / -1" }}><div>
+            <strong>Technician workload</strong>
+            <span>Current: {workload.current ? workload.current.job.jobNumber + " · " + workload.current.job.description : workload.existing?.position === "CURRENT" ? "This job" : "Available"}</span>
+            <span>Next: {workload.next ? workload.next.job.jobNumber + " · " + workload.next.job.description : workload.existing?.position === "NEXT" ? "This job" : "Available"}</span>
+            {queueFull && <span id="booking-workload-required" role="status">Both positions are occupied. Choose another technician or have an authorized dispatcher resolve the existing workload.</span>}
+            {!queueFull && workload.position === "NEXT" && workload.current && <span>Stage this job next. It cannot start before it becomes the current assignment.</span>}
+          </div>{workload.position === "NEXT" && workload.current && Date.parse(String(workload.current.scheduledEndAt)) > bookingStart &&
+            <button className="button button-secondary" type="button" onClick={() => {
+              const start = Math.ceil(Date.parse(String(workload.current!.scheduledEndAt)) / 60_000) * 60_000;
+              setAssignment(current => ({ ...current, scheduledStartAt: local(new Date(start)), scheduledEndAt: local(new Date(start + (validBookingTime ? bookingDuration : 60 * 60_000))) }));
+            }}>Use next available time</button>}</div>}
           {!technicianUserId && <p id="booking-technician-required" role="status">Booking requires an active technician at <strong>{selectedOrder.location.name}</strong>, the repair order’s scheduling site.</p>}
           {!validBookingTime && <p id="booking-time-required" role="status">Enter a start time and an end time after it.</p>}
           {bayRequired && <p id="booking-bay-required" role="status">{serviceBays.length ? "Choose a service bay that meets this job’s requirements." : "Ask a manager to set up a suitable service bay at this site before booking this job."}</p>}
-          <button className="button button-primary" disabled={busy || !technicianUserId || !validBookingTime || bayRequired} aria-describedby={[
+          <button className="button button-primary" disabled={busy || !technicianUserId || queueFull || !validBookingTime || bayRequired} aria-describedby={[
             !technicianUserId && "booking-technician-required",
+            queueFull && "booking-workload-required",
             !validBookingTime && "booking-time-required",
             procedureBlocksBooking && "booking-procedure-required",
             bayRequired && "booking-bay-required",
-          ].filter(Boolean).join(" ") || undefined}>Book work</button>
+          ].filter(Boolean).join(" ") || undefined}>{workload.position === "NEXT" ? "Stage next job" : "Book work"}</button>
         </form> : <section className="shop-dispatch-gate"><div><strong>{orderJobs.length ? "Repair job is not ready to book" : "Repair job has not been created"}</strong><span>Your technician choice can be saved now. Finish the repair plan, authorization, and parts readiness; then booking unlocks here.</span></div><Link className="button button-primary" href={`/vehicles/repair-workbench?repairOrderId=${selectedOrder.id}`}>Prepare repair job</Link></section>}
       </> : <div className="shop-dispatch-empty"><strong>Select a vehicle or repair order</strong><span>The technician assignment appears immediately—even before the repair job is ready.</span></div>}
     </section>
 
-    <section className="panel-card page-stack shop-dispatch-queues"><h2>Technician current / next</h2><div>{technicians.map((technician) => { const queue = openDispatches.filter((item) => item.technicianUserId === technician.id); return <article key={technician.id}><h3>{technician.name}</h3>{queue.length ? queue.sort((a, b) => a.position.localeCompare(b.position)).map((item) => <p key={item.id}><strong>{item.position}</strong> · {item.job.jobNumber} · {item.job.description}</p>) : <p>Available · no work staged</p>}</article>; })}</div></section>
+    {!reviewOrderId && <section className="panel-card page-stack shop-dispatch-queues"><h2>Technician current / next</h2><div>{technicians.map((technician) => { const queue = openDispatches.filter((item) => item.technicianUserId === technician.id); return <article key={technician.id}><h3>{technician.name}</h3>{queue.length ? queue.sort((a, b) => a.position.localeCompare(b.position)).map((item) => <p key={item.id}><strong>{item.position}</strong> · {item.job.jobNumber} · {item.job.description}</p>) : <p>Available · no work staged</p>}</article>; })}</div></section>}
   </section>;
 }
