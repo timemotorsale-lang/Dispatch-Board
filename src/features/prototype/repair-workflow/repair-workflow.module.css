@@ -311,3 +311,6 @@ button.pathToggle:hover, button.pathToggle[aria-expanded="true"] { background: #
 .toolsMenu nav button { border: 0; padding: 8px 10px; text-align: start; background: transparent; color: inherit; font: inherit; cursor: pointer; border-radius: 5px; }
 .toolsMenu nav button:hover, .toolsMenu nav button:focus-visible { background: var(--surface-soft, #edf3fa); }
 .researchShortcut { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--line, #ccd7e4); border-radius: 5px; color: inherit; background: var(--surface-soft, #edf3fa); font: inherit; cursor: pointer; }
+
+button.pathToggle { cursor: pointer; }
+button.pathToggle strong { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }

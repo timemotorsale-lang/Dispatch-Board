@@ -12,3 +12,12 @@
 .row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; align-items: end; }
 .actions { display: flex; flex-wrap: wrap; justify-content: end; gap: .5rem; padding-top: .3rem; }
 @media (max-width: 600px) { .row { grid-template-columns: minmax(0, 1fr); } }
+
+.routingTool { max-width: none; padding: 0; }
+.routeChoices { display: grid; gap: .5rem; margin-bottom: .6rem; }
+.routeGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: .4rem; }
+.routeGrid button { display: grid; align-content: start; min-width: 0; gap: .25rem; text-align: start; font: inherit; color: inherit; background: var(--surface, #fff); border: 1px solid var(--line, #ccd7e4); border-radius: .4rem; padding: .5rem; cursor: pointer; }
+.routeGrid button span { font-size: .84em; }
+.routeGrid button[aria-pressed="true"] { border-color: #3d53be; background: var(--surface-soft, #eef1ff); }
+.routeGrid button:disabled { cursor: not-allowed; opacity: .65; }
+.routeGrid button[aria-pressed="true"]:disabled { opacity: 1; cursor: default; }

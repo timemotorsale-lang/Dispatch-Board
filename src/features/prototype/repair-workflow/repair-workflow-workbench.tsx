@@ -288,13 +288,17 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
     }
   }
   const plannedRoute = routing?.plannedPath;
-  const routeChange = inventoryRecon && !closed && findings && await canChangeReconRoute(user, order.locationId)
+  // Keep the path chooser visible even when the current workflow must finish first.
+  const routeChange = inventoryRecon && !closed && !canChoosePath
     ? {
-        current: plannedRoute ?? recordedReconPath(findings.cause),
-        blocker: reconRouteChangeBlocker({
-          inventoryRecon, closed, hasFindings: true, blocked: order.operatingState === "BLOCKED",
-          activeVendor: Boolean(activeVendor), offsite: custody?.custodianType === "VENDOR" || routing?.custody === "AT_VENDOR",
-        }) ?? undefined,
+        current: activeVendor || custody?.custodianType === "VENDOR" || routing?.custody === "AT_VENDOR"
+          ? "OUTSIDE_VENDOR" as const : plannedRoute ?? (findings ? recordedReconPath(findings.cause) : undefined),
+        blocker: !(await canChangeReconRoute(user, order.locationId))
+          ? "An authorized advisor or manager can change the recon route."
+          : reconRouteChangeBlocker({
+              inventoryRecon, closed, hasFindings: Boolean(findings), blocked: order.operatingState === "BLOCKED",
+              activeVendor: Boolean(activeVendor), offsite: custody?.custodianType === "VENDOR" || routing?.custody === "AT_VENDOR",
+            }) ?? undefined,
       }
     : undefined;
   if (routeChange && !routeChange.blocker) routingChoices.push({ action: "change-route", label: "Change route" });
@@ -308,7 +312,7 @@ export async function RepairWorkflowWorkbench({ user, order, params, returnTo, r
         : { href: planning, label: `Open ${plannedRoute === "BODYWORK" ? "bodywork" : plannedRoute === "OUTSIDE_VENDOR" ? "vendor" : "mechanical"} planning` });
     }
   }
-  const workRouting = inventoryRecon && (routing?.history.length || activeVendor || (!canChoosePath && repairPath))
+  const workRouting = inventoryRecon && (routeChange || routing?.history.length || activeVendor || (!canChoosePath && repairPath))
     ? <ReconWorkRouting orderId={order.id} version={order.version} vendor={diagnosingVendor}
         timeZone={order.location.timezone} choices={routingChoices} canUpdate={!closed && routingChoices.length > 0} history={routing?.history ?? []}
         suggestedScope={findings?.proposedCorrection ?? undefined} finding={diagnosingVendor ? findings?.recommendation : undefined}
