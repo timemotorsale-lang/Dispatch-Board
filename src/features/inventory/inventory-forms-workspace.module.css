@@ -33,7 +33,7 @@
 .meta summary { cursor:pointer; width:fit-content; white-space:nowrap; }
 .meta div { margin-top:4px; padding:4px 6px; border-left:2px solid var(--line); overflow-wrap:anywhere; }
 .availability {display:flex; align-items:center; flex-wrap:wrap; gap:1px 8px;}
-.typeColumn,.revisionColumn {font-size:12px;color:var(--muted);}
+.typeColumn,.revisionColumn,.sourceColumn {font-size:12px;color:var(--muted);}
 .workflow { display:inline; font-size:12px; }
 .ready { color:#266847; font-size:12px; }
 .restricted { color:var(--muted); font-size:12px; }
@@ -72,7 +72,7 @@
   .list,.preview {margin:0 8px;}
   .list {overflow-x:auto;}
   .list table {min-width:610px;}
-  .typeColumn,.revisionColumn {display:none;}
+  .typeColumn,.revisionColumn,.sourceColumn {display:none;}
   .tabs button {padding:6px 8px;}
   .filters label {flex-grow:1;}
   .actions > div {width:100%;}
@@ -97,4 +97,6 @@
 /* The document catalog uses the page scroll; no vertical inner scroller or pinned action strip. */
 .workspace > .list:last-child { margin-bottom:12px; }
 
-@media(min-width:701px) { .list {overflow-x:auto;} .list table {min-width:820px;} .list th:first-child {width:34%;} }
+@media(min-width:701px) { .list {overflow-x:auto;} .list table {min-width:900px;} .list th:first-child {width:31%;} }
+
+@media(max-width:700px) { .list .sourceColumn {display:none;} }

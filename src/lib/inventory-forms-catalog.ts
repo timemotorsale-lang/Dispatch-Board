@@ -1,3 +1,5 @@
+import { INVENTORY_EXTERNAL_SOURCES, type InventoryExternalKind, type InventorySourceGroup } from "./inventory-forms-sources";
+
 /** The canonical inventory forms register. Only original TMS operational forms are renderable. */
 export type InventoryFormStatus = "ready" | "workflow" | "approval" | "provider";
 export type InventoryFormField = { key: string; label: string; required?: boolean };
@@ -9,12 +11,13 @@ export type InventoryForm = {
   sensitivity: "internal" | "public" | "restricted"; jurisdiction: string;
   aliases: string[]; signatureCapability: "none" | "workflow"; applicableContext: "vehicle";
   layout?: "worksheet" | "sticker" | "tag" | "billOfSale";
-  reviewOnly?: boolean; sourceUrl?: string;
+  reviewOnly?: boolean; sourceUrl?: string; sourceKind?: InventoryExternalKind; sourceGroup?: InventorySourceGroup; sourceAgency?: string; sourceFormId?: string; sourceCheckedOn?: string;
 };
 export const INVENTORY_FORM_CATEGORIES = [
   "Sourcing & appraisal","Acquisition & purchase","Intake & custody","Title & ownership",
   "Inspection & recon","Cost & valuation","Marketing & frontline","Inventory control",
   "Reservations & test drives","Sale & delivery","Wholesale & disposition","Post-sale & archive",
+  "Tax & compliance","Finance & leasing","Import & special titles","Dealership administration","Industry resources",
 ] as const;
 export const INVENTORY_FORMS: InventoryForm[] = [];
 /** Compact declarative rows: id | title | route, source or semicolon-separated inputs. */
@@ -309,18 +312,26 @@ Object.assign(acquisitionBill, {
     {key:"buyer_rep",label:"Authorized dealer representative / capacity"}
   ],
 } satisfies Partial<InventoryForm>);
-// Preserve regulator-issued documents exactly as furnished by the issuing agency.
-const officialSources: Record<string, [string, string]> = {
-  "buyers-guide": ["https://www.ftc.gov/system/files/documents/plain-language/cfr_buyers_guides_english.pdf", "FTC original: choose applicable front (page 1 as-is or page 2 implied warranty) and page 3 reverse; verify eligibility before use."],
-  "buyers-guide-implied": ["https://www.ftc.gov/system/files/documents/plain-language/cfr_buyers_guides_english.pdf", "FTC original: implied-warranty front (page 2) and page 3 reverse; verify applicability."],
-  "buyers-guide-es": ["https://www.ftc.gov/system/files/documents/plain-language/cfr_buyers_guides_spanish_form.pdf", "FTC original Spanish: select applicable front and page 3 reverse."],
-  "buyers-guide-implied-es": ["https://www.ftc.gov/system/files/documents/plain-language/cfr_buyers_guides_spanish_form.pdf", "FTC original Spanish: implied-warranty front and page 3 reverse."],
-  "mn-title-registration": ["https://assets.dps.mn.gov/files/dvs/dvs-ps2000a-application-to-title-register-a-vehicle.pdf?v=1797625412", "Minnesota DVS original PS2000A; use the current official form and instructions."]
-};
-for (const form of INVENTORY_FORMS) {
-  const official = officialSources[form.id];
-  if (official) { form.sourceUrl = official[0]; form.source = official[1]; }
+// External blank forms and references remain outside the native renderer.
+for (const external of INVENTORY_EXTERNAL_SOURCES) {
+  let form = INVENTORY_FORMS.find(item=>item.id===external.id);
+  if (!form) {
+    form = {id:external.id,label:external.label ?? external.id,category:external.category ?? "Industry resources",language:external.language ?? "English",
+      status:external.group==="Industry"?"provider":"approval",version:"Check issuer",source:"",fields:[],type:"Controlled form",
+      sensitivity:external.public?"public":"restricted",jurisdiction:external.group,aliases:[],signatureCapability:"none",applicableContext:"vehicle"};
+    INVENTORY_FORMS.push(form);
+  }
+  // Any future collision with a native or owning-workflow document is a catalog error, not an overwrite.
+  if (form.status==="ready" || form.status==="workflow") throw Error("External source cannot replace TMS document: "+form.id);
+  Object.assign(form,{sourceUrl:external.url,sourceKind:external.kind,sourceGroup:external.group,sourceAgency:external.agency,
+    sourceFormId:external.formId,sourceCheckedOn:"2027-01-01",source:external.notes,version:external.revision ?? "Check issuer",
+    type:external.kind==="official-pdf"?"Official form":external.kind==="secure-original"?"Secure form":external.kind==="licensed-catalog"?"Licensed catalog":"Source reference",
+    jurisdiction:external.group==="Minnesota"?"Minnesota":external.group==="Federal"?"United States":"Provider"});
 }
+export function inventoryFormSourceGroup(form:InventoryForm):InventorySourceGroup {
+  return form.sourceGroup ?? (form.status==="ready"?"TMS":form.status==="workflow"?"Existing workflow":form.status==="provider"?"Industry":"Controlled");
+}
+export const INVENTORY_FORM_SOURCE_GROUPS: readonly InventorySourceGroup[] = ["Minnesota","Federal","TMS","Existing workflow","Industry","Controlled"];
 const presentationFields: Record<string, string[]> = {
   "window-standard": ["Verified equipment / features"],
   "window-premium": ["Verified highlights", "Verified equipment"],
@@ -343,7 +354,7 @@ for (const form of INVENTORY_FORMS) {
   }
 }
 const commonAliases: Record<string, string[]> = { "inventory-bill-sale": ["bill of sale inv"], "trade-appraisal": ["trade-in appraisal"], "key-tag": ["key label"], "mirror-hanger": ["hang tag", "hanger tag"], "window-standard": ["non-book window sticker", "window label"], "buyers-guide": ["buyer guide", "FTC disclosure"], "we-owe": ["you owe", "due bill"], "one-page-cost-sheet": ["vehicle cost AS one page"], "detailed-cost-sheet": ["vehicle cost adds with details"], "vehicle-inspection": ["vehicle inspection form"], "structural-inspection": ["vehicle structural damage"], "odometer-disclosure": ["odometer disclosure inv"], "retail-sales-agreement": ["vehicle sales agreement"] };
-for (const form of INVENTORY_FORMS) form.aliases = commonAliases[form.id] || [];
+for (const form of INVENTORY_FORMS) form.aliases = [...(commonAliases[form.id] || []), ...(form.sourceFormId?[form.sourceFormId]:[]), ...(form.id==="mn-reconstruction"?["PS2015"]:[]), ...(form.id==="mn-dealer-central-records" || form.id==="mn-dealer-electronic-records"?["PS2430","PS2440"]:[])];
 // The broad catalog is a reference register; availability is never inferred from a title.
 for (const form of INVENTORY_FORMS) {
   if ([0,1,3,5,8,9].some(index => INVENTORY_FORM_CATEGORIES[index] === form.category) ||
@@ -353,22 +364,28 @@ for (const form of INVENTORY_FORMS) {
 }
 export interface InventoryFormPack { id: string; label: string; ids: string[] }
 export const INVENTORY_FORM_PACKS: InventoryFormPack[] = [
-  {id:"acquisition-intake",label:"Acquisition & Intake",ids:["purchase-agreement","inventory-bill-sale","intake-summary","receiving-report","vin-verification","mileage-worksheet","missing-docs"]},
+  {id:"acquisition-intake",label:"Acquisition & Intake",ids:["purchase-agreement","inventory-bill-sale","intake-summary","receiving-report","vin-verification","mileage-worksheet","missing-docs","mn-title-registration"]},
   {id:"appraisal",label:"Appraisal",ids:["appraisal-summary","mechanical-appraisal","body-appraisal","recon-cost-estimate","comparables","acquisition-decision"]},
-  {id:"trade-in",label:"Trade-In",ids:["trade-appraisal","trade-acquisition","payoff-authorization","odometer-disclosure","title-receipt"]},
+  {id:"trade-in",label:"Trade-In",ids:["trade-appraisal","trade-acquisition","payoff-authorization","odometer-disclosure","title-receipt","mn-title-registration","lien-release"]},
   {id:"recon",label:"Recon",ids:["vehicle-inspection","recon-work-order","repair-work-order","diagnosis","detailing-checklist","road-test","final-qc","recon-completion"]},
   {id:"outside-vendor",label:"Outside Vendor",ids:["vendor-authorization","vendor-custody","vendor-completion","transport-condition"]},
   {id:"frontline-release",label:"Frontline Release",ids:["photo-checklist","marketing-readiness","buyers-guide","window-standard","frontline-release"]},
   {id:"active-inventory",label:"Active Inventory",ids:["physical-inventory","key-tag","window-standard","buyers-guide","marketing-readiness"]},
-  {id:"title-ownership",label:"Title & Ownership",ids:["mn-title-registration","dealer-reassignment","odometer-disclosure","lien-release","title-tracking"]},
+  {id:"title-ownership",label:"Title & Ownership",ids:["mn-title-registration","dealer-reassignment","odometer-disclosure","lien-release","title-tracking","mn-duplicate-title","mn-corrected-title","mn-ownership-correction"]},
   {id:"reservation",label:"Reservation",ids:["reservation-agreement","deposit-receipt","reserved-tag"]},
   {id:"test-drive",label:"Test Drive",ids:["test-drive-agreement","test-drive-departure","condition-ack","test-drive-return"]},
-  {id:"wholesale",label:"Wholesale",ids:["wholesale-agreement","wholesale-bill-sale","wholesale-condition","disposition-summary","listing-removal"]},
-  {id:"retail-cash",label:"Retail Cash Sale",ids:["retail-sales-agreement","sale-bill","we-owe","closing-checklist","delivery-inspection","delivery-acceptance"]},
-  {id:"outside-finance",label:"Outside Finance",ids:["retail-sales-agreement","outside-finance-contract","privacy-notice","insurance-checklist","closing-checklist","delivery-acceptance"]},
-  {id:"bhph",label:"BHPH",ids:["retail-sales-agreement","bhph-contract","privacy-notice","insurance-checklist","closing-checklist","we-owe"]},
-  {id:"lease",label:"Lease",ids:["lease-contract","privacy-notice","insurance-checklist","delivery-inspection","delivery-acceptance"]},
+  {id:"wholesale",label:"Wholesale",ids:["wholesale-agreement","wholesale-bill-sale","wholesale-condition","disposition-summary","listing-removal","dealer-reassignment","odometer-disclosure"]},
+  {id:"retail-cash",label:"Retail Cash Sale",ids:["retail-sales-agreement","sale-bill","we-owe","closing-checklist","delivery-inspection","delivery-acceptance","mn-title-registration","buyers-guide","federal-8300"]},
+  {id:"outside-finance",label:"Outside Finance",ids:["retail-sales-agreement","outside-finance-contract","privacy-notice","insurance-checklist","closing-checklist","delivery-acceptance","mn-title-registration","federal-tila","federal-credit-application","federal-adverse-action","federal-risk-pricing"]},
+  {id:"bhph",label:"BHPH",ids:["retail-sales-agreement","bhph-contract","privacy-notice","insurance-checklist","closing-checklist","we-owe","mn-title-registration","federal-tila","federal-credit-application","federal-adverse-action","federal-risk-pricing"]},
+  {id:"lease",label:"Lease",ids:["lease-contract","privacy-notice","insurance-checklist","delivery-inspection","delivery-acceptance","mn-title-registration","federal-lease"]},
   {id:"inventory-audit",label:"Inventory Audit",ids:["physical-inventory","daily-lot-list","key-control","inventory-discrepancy","title-tracking"]},
+  {id:"missing-title",label:"Missing Title",ids:["missing-title","title-tracking","mn-duplicate-title","mn-due-diligence","mn-statement-facts","mn-conditional-transfer"]},
+  {id:"title-correction",label:"Title Correction",ids:["title-correction","mn-corrected-title","mn-ownership-correction","lien-release"]},
+  {id:"salvage-rebuilt",label:"Salvage / Rebuilt",ids:["structural-inspection","title-brand-disclosure","prior-damage-disclosure","mn-reconstruction","mn-salvage-inspection","mn-title-registration"]},
+  {id:"import-special",label:"Import & Special Titles",ids:["out-state-title","federal-hs7","federal-epa3520","federal-cbp7501","mn-title-registration"]},
+  {id:"compliance-audit",label:"Compliance Audit",ids:["closing-checklist","document-index","archive-checklist","mn-record-request","mn-dealer-electronic-records","federal-8300"]},
+  {id:"dealer-administration",label:"Dealership Administration",ids:["mn-dealer-license","mn-dealer-renewal","mn-dealer-location","mn-dealer-zoning","mn-dealer-bond","mn-dealer-property","mn-dealer-workers-comp","mn-demo-plates","mn-dealer-electronic-records"]},
   {id:"vehicle-archive",label:"Vehicle Archive",ids:["lifecycle-report","document-index","title-delivery","listing-removal","archive-checklist"]},
 ];
 

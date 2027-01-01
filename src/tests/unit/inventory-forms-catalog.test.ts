@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { PDFDocument } from "pdf-lib";
 import { INVENTORY_FORMS, INVENTORY_FORM_CATEGORIES, INVENTORY_FORM_PACKS } from "@/lib/inventory-forms-catalog";
+import { INVENTORY_EXTERNAL_SOURCES } from "@/lib/inventory-forms-sources";
 import { renderInventoryFormsPdf } from "@/lib/inventory-forms-pdf";
 
 const context = {vehicleId:"synthetic",vehicleLabel:"2020 Example Test Vehicle",stockNumber:"SYN-001",vin:"SYNTHETIC",color:"Silver",mileage:"100 mi",purchasePrice:"PRIVATE-COST"};
@@ -12,7 +13,7 @@ describe("inventory forms register", () => {
     expect(ids.length).toBeGreaterThanOrEqual(180);
     expect(new Set(ids).size).toEqual(ids.length);
     expect(INVENTORY_FORM_CATEGORIES.every(category => INVENTORY_FORMS.some(item => item.category===category))).toBe(true);
-    expect(INVENTORY_FORM_PACKS).toHaveLength(17);
+    expect(INVENTORY_FORM_PACKS).toHaveLength(23);
     expect(INVENTORY_FORM_PACKS.every(pack => pack.ids.every(id => ids.includes(id)))).toBe(true);
   });
   it("does not render approved, commercial or licensed documents as generic forms", () => {
@@ -64,10 +65,20 @@ describe("TMS catalog document standard", () => {
     await expect(renderInventoryFormsPdf([f],context,{[f.id]:{asking_price:"negative"}})).rejects.toThrow("asking price");
     await expect(renderInventoryFormsPdf([form("key-tag")],{...context,stockNumber:"S".repeat(200)})).rejects.toThrow("printed tag");
   });
+  it("uses the current issuer-hosted lien release rather than the retired storage URL", () => {
+    expect(form("lien-release")).toMatchObject({sourceFormId:"PS2017",sourceKind:"official-pdf",version:"05/2026",sourceUrl:"https://assets.dps.mn.gov/files/dvs/dvs-ps2017-secured-interest-change-from.pdf",status:"approval"});
+  });
   it("preserves official originals and marks the acquisition bill as review only", () => {
     expect(form("inventory-bill-sale")).toMatchObject({status:"ready",reviewOnly:true,layout:"billOfSale"});
-    expect(INVENTORY_FORMS.filter(f => f.sourceUrl)).toHaveLength(5);
-    expect(INVENTORY_FORMS.filter(f => f.sourceUrl).every(f => f.status === "approval")).toBe(true);
+    expect(INVENTORY_FORMS.filter(f => f.sourceUrl)).toHaveLength(INVENTORY_EXTERNAL_SOURCES.length);
+    for (const source of INVENTORY_EXTERNAL_SOURCES) {
+      const entry = form(source.id);
+      expect(entry).toMatchObject({sourceUrl:source.url,sourceKind:source.kind,sourceAgency:source.agency});
+      expect(["approval","provider"]).toContain(entry.status);
+      expect(new URL(source.url).protocol).toBe("https:");
+    }
+    expect(new Set(INVENTORY_EXTERNAL_SOURCES.map(s => s.id)).size).toBe(INVENTORY_EXTERNAL_SOURCES.length);
+    expect(INVENTORY_EXTERNAL_SOURCES.filter(s => s.kind === "secure-original").length).toBeGreaterThanOrEqual(2);
   });
 });
 describe("editable native PDF output", () => {

@@ -74,6 +74,17 @@ describe("inventory forms execution tool", () => {
     expect(matchingInventoryForms(aliased.aliases[0], "", "")).toContain(aliased);
   });
 
+  it("filters official source entries and preserves original document links", () => {
+    const entries = matchingInventoryForms("PS2067A", "", "", "Minnesota");
+    expect(entries.map(f => f.id)).toContain("mn-duplicate-title");
+    expect(matchingInventoryForms("PS2067A", "", "", "Federal")).toHaveLength(0);
+    const html = renderToStaticMarkup(<InventoryFormsWorkspace vehicleId="example-1" initialModel={model} initialSelected={["intake-summary","mn-duplicate-title"]}/>);
+    expect(html).toContain("Open official PDF");
+    expect(html).toContain("Keep 1 printable form (remove 1)");
+    expect(printableInventoryFormIds(["intake-summary","mn-duplicate-title"],model)).toEqual(["intake-summary"]);
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>Preview<\/button>/);
+  });
+
   it("never silently drops a blocked or missing pack member", () => {
     const unavailable = INVENTORY_FORMS.find(form => form.status !== "ready")!;
     const ready = INVENTORY_FORMS.find(form => form.status === "ready")!;
@@ -137,5 +148,3 @@ describe("inventory forms execution tool", () => {
     expect(html).not.toContain("Open sales documents");
   });
 });
-
-

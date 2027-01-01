@@ -40,6 +40,18 @@ beforeEach(() => {
   db.documentLibraryPacketTemplate.count.mockResolvedValue(0);
   db.documentLibraryAuditEvent.findMany.mockResolvedValue([]);
 });
+describe("external sources", () => {
+  it("does not permit external or secure documents to be rendered as native output", () => {
+    const sources = INVENTORY_FORMS.filter(f => f.sourceUrl);
+    expect(sources.length).toBeGreaterThan(40);
+    for (const f of sources) {
+      for (const action of ["render","render-fillable","save"]) {
+        expect(() => parseFormsAction({action,ids:[f.id],inputs:{}}), f.id).toThrow();
+      }
+    }
+  });
+});
+
 describe("inventory forms server boundaries", () => {
   it("reopens exact archived PDF bytes only through the matching authorized inventory cycle", async () => {
     const id = "b".repeat(64) + "-0";
@@ -187,7 +199,3 @@ describe("inventory forms server boundaries", () => {
     expect(db.documentLibraryAuditEvent.create).not.toHaveBeenCalled();
   });
 });
-
-
-
-
