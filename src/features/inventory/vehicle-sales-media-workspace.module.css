@@ -36,3 +36,39 @@
 .confirm h2 { font-size: 18px; }
 .confirm p { line-height: 1.5; }
 @media (max-width: 650px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; } .large { grid-template-columns: 1fr; } .toolbar label { margin-left: 0; } .toolbar button { min-height: 40px; } }
+.studioHead { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:0 0 5px; }
+.studioHead strong {font-size:16px;}
+.studioHead span {font-size:12px; color:var(--muted-foreground,#667487);}
+.studioHead button {margin-left:auto;}
+.stages {display:flex; flex-wrap:wrap; gap:5px; padding:8px 0; border-bottom:1px solid #d6dce4;}
+.stages button {font-size:13px; min-height:34px; padding:5px 9px;}
+.stages button[aria-pressed="true"] {background:#e7eff9; border-color:#4776a8;}
+.toolPanel {border:1px solid #d6dce4; border-radius:5px; padding:9px; margin:8px 0; display:grid; gap:8px; font-size:13px;}
+.toolPanel p {margin:0;}
+.inline {display:flex; flex-wrap:wrap; align-items:center; gap:8px;}
+.inline label {display:flex; gap:5px; flex-wrap:wrap; align-items:center;}
+.inline select,.inline input:not([type=range]) {max-width:220px; min-width:0; padding:5px; border:1px solid #bac9d6; border-radius:4px;}
+.shots {display:grid; gap:7px; margin-top:7px;}
+.shots > div > div {display:flex; flex-wrap:wrap; gap:4px; margin-top:3px;}
+.shots button {font-size:12px; padding:4px 7px;}
+.shots button[aria-pressed="true"] {background:#e7eff9; border-color:#4776a8;}
+.editPreview {width:min(100%,360px); overflow:hidden; display:flex; align-items:center; justify-content:center; background:#e8edf2;}
+.editPreview img {width:100%; height:100%;}
+.listingPreview {display:grid; grid-template-columns:repeat(auto-fill,minmax(100px,1fr)); gap:5px;}
+.listingPreview button {padding:0; overflow:hidden; aspect-ratio:4/3;}
+.listingPreview img {width:100%;height:100%;object-fit:contain;}
+.listingVideo {width:min(100%,360px); max-height:250px;}
+.toolbar {gap:5px; padding:7px 0;}
+.grid {gap:8px; padding:7px 0;}
+.selectAll {margin:7px 0;}
+@media(max-width:650px){.studioHead button{margin-left:0;} .stages button{min-height:40px;} .inline label{max-width:100%;}}
+.editPreview { aspect-ratio:auto; min-height:80px; }
+.editPreview img {height:auto; width:100%; max-height:320px; object-fit:contain;}
+.tile[draggable="true"] {cursor:grab;}
+.captureActions {display:flex; flex-wrap:wrap; gap:6px; margin:10px 0;}
+.captureGrid {display:grid; grid-template-columns:repeat(auto-fill,minmax(95px,1fr)); gap:6px; max-height:220px; overflow:auto;}
+.captureGrid > div {position:relative; min-width:0;}
+.dialog .captureGrid img {width:100%; height:78px; object-fit:cover; margin:0;}
+.dialog .captureGrid button {position:absolute; top:3px; right:3px; min-height:28px; padding:4px;}
+.dialog video[hidden] {display:none;}
+.dialog details {margin:8px 0;}

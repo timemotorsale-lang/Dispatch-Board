@@ -11,6 +11,7 @@ import { assertVehicleCapability, evaluateVehicleCapability, type VehicleCapabil
 import { assertAuthenticatedUser } from "@/server/policies/access";
 import { normalizeEvidenceGovernance, normalizeEvidenceUpload, stableEvidenceId, VEHICLE_EVIDENCE_MAX_BYTES } from "./domain";
 import { createVehicle360Repository, type Vehicle360Repository } from "./repository";
+import { SALES_PHOTO_LIMIT, SALES_VIDEO_LIMIT } from "./sales-media-domain";
 
 type Dependencies = { now?: () => Date; organizationId?: string; repository?: Vehicle360Repository; foundationRepository?: EnterpriseCommandRepository; enforceRollout?: boolean };
 function deps(input: Dependencies) { return { now: input.now ?? (() => new Date()), organizationId: input.organizationId ?? INITIAL_ORGANIZATION.id, repository: input.repository ?? createVehicle360Repository(), foundationRepository: input.foundationRepository ?? createEnterpriseCommandRepository(), enforceRollout: input.enforceRollout ?? true }; }
@@ -187,8 +188,8 @@ export async function changeVehicleSalesMedia(actor: AuthenticatedUser | null, v
   if (!Number.isInteger(expectedVersion) || expectedVersion < 0) throw new Error("Expected media version is invalid.");
   const removeIds = raw.removeIds ?? [];
   const addIds = raw.addIds ?? [];
-  if (!Array.isArray(addIds) || addIds.some(id => typeof id !== "string") || new Set(addIds).size !== addIds.length || addIds.length > 40) throw new Error("Intake photo selection is invalid.");
-  if (!Array.isArray(removeIds) || removeIds.some(id => typeof id !== "string") || new Set(removeIds).size !== removeIds.length || removeIds.length > 45) throw new Error("Removal selection is invalid.");
+  if (!Array.isArray(addIds) || addIds.some(id => typeof id !== "string") || new Set(addIds).size !== addIds.length || addIds.length > SALES_PHOTO_LIMIT) throw new Error("Intake photo selection is invalid.");
+  if (!Array.isArray(removeIds) || removeIds.some(id => typeof id !== "string") || new Set(removeIds).size !== removeIds.length || removeIds.length > SALES_PHOTO_LIMIT + SALES_VIDEO_LIMIT) throw new Error("Removal selection is invalid.");
   const id = required(vehicleId, "Vehicle ID", 100);
   return context.repository.changeSalesMedia(normalizeEnterpriseCommand({ actorUserId: user.id, commandType: "UPDATE_SALES_MEDIA", expectedVersion, idempotencyKey: required(raw.idempotencyKey, "Idempotency key", 200), organizationId: context.organizationId, domain: "VEHICLE_EVIDENCE", subjectType: "SALES_MEDIA", subjectId: id, locationId: null, payload: { order: raw.order, removeIds, addIds }, reason: required(raw.reason, "Business reason", 500) }), { order: raw.order, removeIds, addIds });
 }
