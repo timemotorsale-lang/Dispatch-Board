@@ -1,3 +1,4 @@
+import { consignmentIssue } from "@/lib/acquisition-source-details";
 import { normalizeCanonicalVin } from "@/server/vehicle-registry/domain";
 import { normalizeIntake } from "./intake-domain";
 
@@ -15,6 +16,7 @@ export function normalizeCompactIntake(value: unknown, now: Date) {
   if (raw.expectedUnitVersion !== null && (!Number.isSafeInteger(raw.expectedUnitVersion) || Number(raw.expectedUnitVersion) < 1)) throw new Error("Expected unit version must be positive or null.");
   const normalized = normalizeIntake({ ...raw, status: "CONFIRMED", expectedVersion: raw.expectedIntakeVersion }, now);
   if (!normalized.details.source || !normalized.details.acquiredOn) throw new Error("Acquisition source and date are required to open inventory.");
+  if (raw.expectedUnitVersion === null && normalized.details.source === "CONSIGNMENT") { const issue=consignmentIssue(normalized.details.source,normalized.details.sourceDetails,normalized.details.purchaseCents,normalized.details.acquiredOn, now.toISOString().slice(0,10)); if(issue) throw Error(issue); }
   if (normalized.details.purchaseCents === null && normalized.details.priceStatus !== "PENDING") throw new Error("A missing purchase amount must be explicitly pending.");
   const vehicleId = raw.vehicleId == null || raw.vehicleId === "" ? null : required("vehicleId");
   const vin = raw.vin == null || raw.vin === "" ? null : normalizeCanonicalVin({ vin: raw.vin }).normalized;

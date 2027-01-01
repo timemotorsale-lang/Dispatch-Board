@@ -5,6 +5,7 @@ import { parseFormsAction } from "@/server/inventory-forms/domain";
 
 const db = vi.hoisted(() => ({
   inventoryUnit: { findMany: vi.fn(), findFirst: vi.fn() },
+  inventoryIntakeRevision: {findFirst:vi.fn()},
   vehicleCapabilityGrant: { findMany: vi.fn() },
   vehicleOperationsFeatureFlag: { findMany: vi.fn() },
   documentLibraryPacketTemplate: { findMany: vi.fn(), findFirst: vi.fn(), update: vi.fn(), create: vi.fn(), count: vi.fn() },
@@ -33,6 +34,7 @@ beforeEach(() => {
   db.captureArchiveItem.findMany.mockResolvedValue([]);
   db.inventoryUnit.findMany.mockResolvedValue([unit]);
   db.inventoryUnit.findFirst.mockResolvedValue(null);
+  db.inventoryIntakeRevision.findFirst.mockResolvedValue(null);
   db.vehicleCapabilityGrant.findMany.mockResolvedValue([]);
   db.vehicleOperationsFeatureFlag.findMany.mockResolvedValue(["VEHICLE_OPERATIONS_MASTER", "ENTERPRISE_COMMANDS"].map(code => ({ code, mode: "ON", locationId: null, allowedUserIds: [], rolloutPercent: 100, targetAt: null })));
   db.documentLibraryPacketTemplate.findMany.mockResolvedValue([]);
@@ -93,6 +95,15 @@ describe("inventory forms server boundaries", () => {
     const output = parseFormsAction({ action: "render", ids: [ready.id], inputs });
     if (!("forms" in output)) throw new Error("Bad fixture");
     await expect(generateInventoryForms(manager, "vehicle", output)).rejects.toThrow("paused");
+  });
+  it("prefills a direct purchase only within the authorized cycle", async () => {
+    db.inventoryIntakeRevision.findFirst.mockResolvedValue({details:{source:"DIRECT_PURCHASE",seller:"Synthetic seller",acquiredOn:"2026-01-01",purchaseCents:123450,reference:"SYN",odometer:123,odometerUnit:"MILES",whereabouts:"Lot",sourceDetails:{source:"DIRECT_PURCHASE",fields:{sellerAddress:"Synthetic address"}}}});
+    const model=await readInventoryForms(manager,"vehicle");
+    expect(model.defaultInputs["inventory-bill-sale"]).toMatchObject({seller_1:"Synthetic seller",seller_1_address:"Synthetic address",purchase_price:"1234.50"});
+    expect(db.inventoryIntakeRevision.findFirst).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({vehicleId:"vehicle",inventoryUnitId:"cycle",status:"CONFIRMED"})}));
+    db.vehicleCapabilityGrant.findMany.mockResolvedValue([{capability:"VEHICLE_OUTPUT_RESTRICTED",constraints:{},effect:"DENY",locationId:"store",validFrom:new Date("2025-01-01"),validTo:null}]);
+    const restricted=await readInventoryForms(manager,"vehicle");
+    expect(restricted.defaultInputs).toEqual({});
   });
   it("leaves an unverified odometer and financial data unfilled", async () => {
     db.inventoryUnit.findMany.mockResolvedValue([{ ...unit, vehicle: { ...unit.vehicle, odometerObservations: [{ reading: 9999, unit: "MILES", status: "EXCEPTION" }] } }]);

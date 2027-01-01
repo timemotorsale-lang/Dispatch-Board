@@ -24,6 +24,7 @@ type Pack = { id: string; label: string; ids: string[]; updatedAt?: string; canE
 type Saved = { id: string; name: string; href: string; createdAt: string };
 export type InventoryFormsModel = {
   context: VehicleContext;
+  defaultInputs?: FormInputs;
   inventoryUnitId?: string;
   historicalCycle?: boolean;
   packs: Pack[];
@@ -186,7 +187,7 @@ function Workspace({ vehicleId, inventoryUnitId, returnTo, chooseVehicleHref = "
   const [language, setLanguage] = useState("");
   const [source, setSource] = useState("");
   const [selected, setSelected] = useState<string[]>(() => inventoryFormsSelection(initialSelected));
-  const [inputs, setInputs] = useState<FormInputs>({});
+  const [inputs, setInputs] = useState<FormInputs>(()=>initialModel?.defaultInputs ?? {});
   const [editor, setEditor] = useState<Editor | null>(null);
   const [archive, setArchive] = useState<Pack | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);

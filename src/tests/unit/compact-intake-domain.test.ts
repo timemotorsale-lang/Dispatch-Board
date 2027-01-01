@@ -22,6 +22,11 @@ describe("compact intake contract", () => {
     expect(() => normalizeCompactIntake({ ...input, details: { ...details, keys: 1.5 } }, now)).toThrow();
     expect(() => normalizeCompactIntake({ ...input, details: { ...details, proposedPriceCents: -1 } }, now)).toThrow();
   });
+  it("requires signed consignment facts and prevents cross-source data", () => {
+    expect(()=>normalizeCompactIntake({...input,details:{...details,source:"CONSIGNMENT",purchaseCents:null,priceStatus:"PENDING"}},now)).toThrow("Consignment");
+    expect(()=>normalizeCompactIntake({...input,details:{...details,source:"TRADE",sourceDetails:{source:"AUCTION",fields:{auctionName:"Synthetic"}}}},now)).toThrow("match the selected source");
+    expect(normalizeCompactIntake({...input,details:{...details,source:"DIRECT_PURCHASE",sourceDetails:{source:"DIRECT_PURCHASE",fields:{sellerAddress:" Synthetic address "}}}},now).details.sourceDetails).toEqual({source:"DIRECT_PURCHASE",fields:{sellerAddress:"Synthetic address"}});
+  });
   it("preserves missing purchase amount as explicitly pending", () => {
     expect(normalizeCompactIntake({ ...input, details: { ...details, purchaseCents: null, priceStatus: "PENDING", reference: "", pendingNotes: "Acquisition owner will confirm invoice amount" } }, now).details).toMatchObject({ purchaseCents: null, priceStatus: "PENDING", reference: "" });
   });

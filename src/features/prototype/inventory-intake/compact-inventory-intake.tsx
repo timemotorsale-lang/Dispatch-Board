@@ -1,6 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { AcquisitionSourcePanel } from "@/features/inventory/acquisition-source-panel";
+import { consignmentIssue, sourceForm, type AcquisitionSourceDetails } from "@/lib/acquisition-source-details";
+import { inventoryFormsHref } from "@/lib/inventory-forms-navigation";
 import { inventoryAddedHref, INVENTORY_UNITS_PATH } from "@/lib/inventory-add-navigation";
 import { repairReviewHref } from "@/lib/repair-workflow-review";
 import { useRouter } from "next/navigation";
@@ -48,6 +51,7 @@ export function CompactInventoryIntake({ context: initialContext, options = { lo
   const router = useRouter();
   const interactive = useSyncExternalStore(subscribeToHydration, () => true, () => false);
   const [context, setContext] = useState(initialContext);
+  const [sourceDetails,setSourceDetails]=useState<AcquisitionSourceDetails|undefined>(initialContext?.details?.sourceDetails);
   const [decode, setDecode] = useState<NhtsaDecodeResult | null>(null);
   const lookupBusy = useRef(false);
   const lastLookupVin = useRef("");
@@ -71,6 +75,7 @@ export function CompactInventoryIntake({ context: initialContext, options = { lo
   }, []);
   function update(name: Field, value: string) {
     dirty.current = true;
+    if (name === "source" && value !== fields.source) { setSourceDetails(undefined); setOwnershipConfirmed(false); if(value==="CONSIGNMENT") setFields(previous=>({...previous,purchaseAmount:"",priceStatus:"PENDING"})); }
     if (name === "vin") { setDecode(null); lastLookupVin.current = ""; }
     setFields(previous => ({ ...previous, [name]: value }));
     if (!invalidReceivingField || name === invalidReceivingField) {
@@ -87,7 +92,7 @@ export function CompactInventoryIntake({ context: initialContext, options = { lo
     return { source: fields.source, seller: fields.seller, boughtFrom: fields.boughtFrom, buyer: fields.buyer, acquiredOn: fields.acquiredOn,
       reference: fields.reference, purchaseCents: cents(fields.purchaseAmount), proposedPriceCents: cents(fields.askingPrice), priceStatus: fields.priceStatus,
       whereabouts: fields.whereabouts, condition: fields.condition, odometer: fields.odometer === "" ? null : Number(fields.odometer), odometerUnit: fields.odometerUnit,
-      keys: fields.keys === "" ? null : Number(fields.keys), titleStatus: fields.titleStatus, documents: fields.documents, pendingNotes: fields.pendingNotes };
+      keys: fields.keys === "" ? null : Number(fields.keys), titleStatus: fields.titleStatus, documents: fields.documents, pendingNotes: fields.pendingNotes, ...(sourceDetails?.source === fields.source ? { sourceDetails } : {}) };
   }
   const canEnterPrice = inventoryOnly ? Boolean(options.pricingLocationIds?.includes(fields.location)) : Boolean(context?.canPrice);
   const pendingItems = intakePending({ ...fields, purchaseCents: fields.purchaseAmount ? 1 : null, proposedPriceCents: null, odometer: fields.odometer === "" ? null : Number(fields.odometer), keys: fields.keys === "" ? null : Number(fields.keys) });
@@ -104,7 +109,7 @@ export function CompactInventoryIntake({ context: initialContext, options = { lo
       const found = await requestJson(`/api/inventory-units/compact-intake?${new URLSearchParams({ vin })}`);
       if (found.intake) {
         replaced = true;
-        setContext(found.intake); setFields(initialFields(found.intake, options));
+        setContext(found.intake); setFields(initialFields(found.intake, options)); setSourceDetails(found.intake.details?.sourceDetails);
         setMessage("Existing vehicle selected.");
         if (inventoryOnly) {
           const preview = await requestJson("/api/inventory-console/workflows/add-vehicle/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ vin }) }).catch(() => null);
@@ -117,7 +122,7 @@ export function CompactInventoryIntake({ context: initialContext, options = { lo
           const existing = await requestJson(`/api/inventory-units/compact-intake?${new URLSearchParams({ vehicleId: decoded.potentialDuplicate.id })}`);
           const match = existing.intake ?? existing;
           if (!match.vehicleId) throw new Error("Existing vehicle could not be opened. Your entries were kept.");
-          replaced = true; setContext(match); setFields(initialFields(match, options));
+          replaced = true; setContext(match); setFields(initialFields(match, options)); setSourceDetails(match.details?.sourceDetails);
           setMessage("Existing vehicle selected. No duplicate will be added.");
         } else {
           const identity = decoded.decode?.decoded;
@@ -132,7 +137,7 @@ export function CompactInventoryIntake({ context: initialContext, options = { lo
   function changeVehicle() {
     if (dirty.current && !window.confirm("Clear this form to select another vehicle?")) return;
     setDecode(null); lastLookupVin.current = "";
-    setContext(undefined); setFields(initialFields(undefined, options)); setReceipt(null); setOwnershipConfirmed(false);
+    setSourceDetails(undefined); setContext(undefined); setFields(initialFields(undefined, options)); setReceipt(null); setOwnershipConfirmed(false);
     setMessage(""); setError(""); setInvalidReceivingField(undefined); pending.current = null; dirty.current = false;
     setNumberEdit(""); setNumberReason(""); correction.current = null;
   }
@@ -167,6 +172,7 @@ export function CompactInventoryIntake({ context: initialContext, options = { lo
       if (!fields.source || !fields.acquiredOn) throw new Error("Select the acquisition source and date.");
       if (inventoryOnly && fields.askingPrice && !canEnterPrice && fields.askingPrice !== initialFields(context, options).askingPrice) throw new Error("Choose a location where you have pricing access, or clear the selling price.");
       const values = details();
+      if (!context?.inventoryUnitId && values.source==="CONSIGNMENT") {const issue=consignmentIssue(values.source,values.sourceDetails,values.purchaseCents,values.acquiredOn,new Date().toISOString().slice(0,10));if(issue) throw Error(issue);}
       const issue = intakeConfirmationIssue(values);
       if (issue) {
         setInvalidReceivingField(issue.field);
@@ -188,7 +194,7 @@ export function CompactInventoryIntake({ context: initialContext, options = { lo
         locationId: fields.location, ownerUserId: fields.staff, details: values });
       setReceipt(result); pending.current = null; dirty.current = false;
       setMessage(result.repairOrderId ? "Inventory saved. Linked repair order is ready for work planning; repairs are not authorized by intake." : "Inventory saved and linked to this vehicle.");
-      if (inventoryOnly) router.push(inventoryAddedHref(result.inventoryUnitId));
+      if (inventoryOnly && !sourceForm(values.source)?.formId) router.push(inventoryAddedHref(result.inventoryUnitId));
       else if (reviewWorkbench && next && result.repairOrderId) router.push(repairReviewHref(result.repairOrderId));
       else if (advisor && next && result.repairOrderId) router.push(`/vehicles/shop-planning?${new URLSearchParams({ repairOrderId: result.repairOrderId, returnTo: "/vehicles/recon-repair-advisor" })}`);
       else if (next && workType === "sale") router.push(`/vehicles/${encodeURIComponent(result.vehicleId)}/frontline`);
@@ -214,8 +220,8 @@ export function CompactInventoryIntake({ context: initialContext, options = { lo
     {advisor && <Link href={reviewWorkbench ? "/prototype/repair-workflow" : "/vehicles/recon-repair-advisor"}>← Return to advisor</Link>}
     <div className={styles.context}><strong>{context ? `${context.vehicleNumber} · ${context.inventoryNumber ?? "Inventory will be linked on save"}` : "VIN lookup prevents duplicate records"}</strong><span>{inventoryOnly ? "Acquisition & receiving" : "Save writes real records. Current intake remains available."}</span></div>
     {!inventoryOnly && <fieldset className={styles.workTypes} disabled={!interactive || busy || checking}><legend>Work type</legend>{([["sale", "Prepare for Sale"], ["recon", "Dealership Repair / Recon"], ["customer", "Customer Repair"]] as const).map(([value, label]) => <label key={value}><input type="radio" name="workType" value={value} checked={workType === value} onChange={() => setWorkType(value)} />{label}</label>)}</fieldset>}
-    {inventoryOnly && context?.inventoryUnitId ? <div className={styles.feedback} role="status"><h2>{receipt ? "Inventory saved" : "Vehicle already in inventory"}</h2><p>Open the existing inventory record instead of creating another unit.</p>
-    <InventoryIntakeIntelligence vin={fields.vin} year={fields.year} make={fields.make} model={fields.model} vehicleId={context.vehicleId} decode={decode} snapshot={context.specificationSnapshot} /><nav><Link href={inventoryAddedHref(context.inventoryUnitId)}>Open inventory record</Link> · <button type="button" onClick={changeVehicle}>Add another vehicle</button></nav></div> : workType === "customer" ? <div className={styles.feedback}><h2>Customer repair</h2><p>Customer-owned vehicles do not create dealership inventory. Continue with the existing customer check-in using this same vehicle.</p><Link onClick={event => { if (dirty.current && !window.confirm("Leave this intake without saving the entered inventory details?")) event.preventDefault(); }} href={`/vehicles/repair-orders?${new URLSearchParams({ intakeSource: "WALK_IN", ...(reviewWorkbench ? { reviewWorkbench: "1", returnTo: "/prototype/repair-workflow" } : {}), ...(context?.vehicleId ? { vehicleId: context.vehicleId } : {}) })}`}>Open customer check-in</Link></div> : <form method="post" noValidate onSubmit={save}>
+    {inventoryOnly && context?.inventoryUnitId ? <div className={styles.feedback} role="status"><h2>{receipt ? "Inventory saved" : "Vehicle already in inventory"}</h2><p>{receipt?"Acquisition details saved.":"Open the existing inventory record instead of creating another unit."}</p>
+    <InventoryIntakeIntelligence vin={fields.vin} year={fields.year} make={fields.make} model={fields.model} vehicleId={context.vehicleId} decode={decode} snapshot={context.specificationSnapshot} /><nav>{sourceForm(fields.source)?.formId && <><Link href={inventoryFormsHref(context.vehicleId,inventoryAddedHref(context.inventoryUnitId),context.inventoryUnitId)+"&form="+sourceForm(fields.source)!.formId}>Open acquisition document draft</Link>{" · "}</>}<Link href={inventoryAddedHref(context.inventoryUnitId)}>Open inventory record</Link> · <button type="button" onClick={changeVehicle}>Add another vehicle</button></nav></div> : workType === "customer" ? <div className={styles.feedback}><h2>Customer repair</h2><p>Customer-owned vehicles do not create dealership inventory. Continue with the existing customer check-in using this same vehicle.</p><Link onClick={event => { if (dirty.current && !window.confirm("Leave this intake without saving the entered inventory details?")) event.preventDefault(); }} href={`/vehicles/repair-orders?${new URLSearchParams({ intakeSource: "WALK_IN", ...(reviewWorkbench ? { reviewWorkbench: "1", returnTo: "/prototype/repair-workflow" } : {}), ...(context?.vehicleId ? { vehicleId: context.vehicleId } : {}) })}`}>Open customer check-in</Link></div> : <form method="post" noValidate onSubmit={save}>
       <fieldset className={styles.columns} disabled={!interactive || busy || checking}>
         <section className={styles.column}><h2>Vehicle identification</h2><div className={styles.vinRow}><div className={styles.field}><label htmlFor={`${prefix}-vin`}>VIN</label><input id={`${prefix}-vin`} name="vin" value={fields.vin} readOnly={Boolean(context?.vehicleId)} onBlur={() => { if (inventoryOnly && !context && !checking && /^[A-HJ-NPR-Z0-9]{17}$/.test(fields.vin) && lastLookupVin.current !== fields.vin) void lookup(); }} onChange={event => update("vin", event.target.value.toUpperCase())} /></div>{context ? <button type="button" onClick={changeVehicle}>Change vehicle</button> : <button type="button" onClick={lookup}>VIN Lookup</button>}</div>
           <div className={styles.pair}>{input("year", "Year", "number", !context)}{input("odometer", "Odometer", "number")}</div>{input("make", "Make", "text", !context)}{input("model", "Model", "text", !context)}
@@ -225,9 +231,10 @@ export function CompactInventoryIntake({ context: initialContext, options = { lo
           {(context?.inventoryUnitId || receipt?.inventoryUnitId) && <details className={styles.optional}><summary>Correct inventory number · authorized staff</summary><div className={styles.field}><label htmlFor={`${prefix}-numberEdit`}>Corrected inventory number</label><input id={`${prefix}-numberEdit`} value={numberEdit} maxLength={100} onChange={event => setNumberEdit(event.target.value)} /></div><div className={styles.field}><label htmlFor={`${prefix}-numberReason`}>Correction reason</label><input id={`${prefix}-numberReason`} value={numberReason} maxLength={500} onChange={event => setNumberReason(event.target.value)} /></div><button type="button" disabled={busy || checking} onClick={correctNumber}>Save number correction</button><p className={styles.hint}>Changes the display number only. Permission, duplicate and version checks still apply.</p></details>}
           {!context?.inventoryNumber && <label className={styles.confirm}><input type="checkbox" checked={ownershipConfirmed} onChange={event => setOwnershipConfirmed(event.target.checked)} />I confirm dealership ownership or consignment authority.</label>}
         </section>
-        <section className={styles.column}><h2>Purchase &amp; acquisition</h2>{select("source", "Acquisition source", INTAKE_SOURCES.map(source => ({ id: source, name: source.replaceAll("_", " ") })), true)}{input("acquiredOn", "Acquisition date", "date", true)}{input("seller", "Seller / acquired from")}
+        <section className={styles.column}><h2>Purchase &amp; acquisition</h2>{select("source", "Acquisition source", INTAKE_SOURCES.map(source => ({ id: source, name: source.replaceAll("_", " ") })), true)}{input("acquiredOn", "Acquisition date", "date", true)}{input("seller", fields.source==="CONSIGNMENT"?"Owner / consignor":"Seller / acquired from")}
+          <AcquisitionSourcePanel key={fields.source} source={fields.source} value={sourceDetails} onChange={value=>{dirty.current=true;setSourceDetails(value);setError("");}}/>
           {advisor && <p className={styles.hint}>Record the acquisition source and date, receiving details and repair concern. Missing paperwork can stay pending.</p>}
-          <details className={styles.optional} open={advisor ? undefined : true}><summary>Purchase details · optional</summary><div className={styles.pair}>{input("purchaseAmount", "Purchase amount ($)", "number")}{select("priceStatus", "Cost status", [{ id: "PENDING", name: "Pending" }, { id: "INCURRED", name: "Incurred" }, { id: "ESTIMATED", name: "Estimated" }])}</div>{input("reference", "Purchase invoice / reference (optional)")}</details>
+          {fields.source!=="CONSIGNMENT" && <details className={styles.optional} open={advisor ? undefined : true}><summary>Purchase details · optional</summary><div className={styles.pair}>{input("purchaseAmount", "Purchase amount ($)", "number")}{select("priceStatus", "Cost status", [{ id: "PENDING", name: "Pending" }, { id: "INCURRED", name: "Incurred" }, { id: "ESTIMATED", name: "Estimated" }])}</div>{input("reference", "Purchase invoice / reference (optional)")}</details>}
           {inventoryOnly && (canEnterPrice ? <>{input("askingPrice", "Selling price ($)", "number")}</> : <div className={styles.field}><label>Selling price ($)</label><span className={styles.hint}>Pricing permission required at this location.</span>{fields.askingPrice && <button type="button" onClick={() => update("askingPrice", "")}>Clear entered price</button>}</div>)}
           {!inventoryOnly && <p className={styles.hint}>Blank cost remains pending—not zero. Existing purchase records must reconcile.</p>}
           {!inventoryOnly && pendingItems.length > 0 && area("pendingNotes", "Pending details / follow-up (optional)")}

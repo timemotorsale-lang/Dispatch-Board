@@ -1,3 +1,4 @@
+import { consignmentIssue, normalizeSourceDetails } from "@/lib/acquisition-source-details";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { prisma } from "@/server/db/client";
@@ -55,6 +56,21 @@ export type VehicleIntakeModel = Awaited<ReturnType<typeof getVehicleIntake>>;
 
 export async function saveVehicleIntake(actor: AuthenticatedUser | null, vehicleId: string, value: unknown, input: Dependencies & { initialReceivingLocationId?: string } = {}) {
   const c = await context(actor, vehicleId, input), data = normalizeIntake(value, c.now);
+  // Old clients omit the optional source payload. Preserve only same cycle, source and revision.
+  const prior = await c.database.inventoryIntakeRevision.findFirst({where:{organizationId:c.organizationId,vehicleId,version:data.expectedVersion}});
+  const priorDetails=prior && (prior.inventoryUnitId===null || prior.inventoryUnitId===c.unit?.id) && prior.version===data.expectedVersion ? object(prior.details):{};
+  if (!data.details.sourceDetails && priorDetails.source===data.details.source && priorDetails.sourceDetails) data.details.sourceDetails=normalizeSourceDetails(priorDetails.sourceDetails,data.details.source);
+  data.pendingItems=intakePending(data.details);
+  const recordedSource=text(priorDetails.source) || text(object(object(c.vehicle.specificationSnapshot).specifications).acquisitionSource);
+  if (c.unit && recordedSource && recordedSource!==data.details.source && [recordedSource,data.details.source].includes("CONSIGNMENT")) throw Error("Consignment ownership differs from the existing inventory cycle. Review the cycle with the inventory manager.");
+  if (c.unit && (!recordedSource || recordedSource!==data.details.source) && data.details.source==="CONSIGNMENT") {
+    const relationships=await c.database.vehicleRelationship.findMany({where:{organizationId:c.organizationId,vehicleId,relationshipType:{in:["DEALERSHIP_OWNED","TRADE_IN","CONSIGNMENT"]},effectiveFrom:{lte:c.now},OR:[{effectiveTo:null},{effectiveTo:{gte:c.now}}]},select:{relationshipType:true}});
+    if(!relationships.some(rel=>rel.relationshipType==="CONSIGNMENT") || relationships.some(rel=>rel.relationshipType!=="CONSIGNMENT")) throw Error("Review registry consignment authority before changing the source.");
+  }
+  if (data.status==="CONFIRMED" && data.details.source==="CONSIGNMENT" && (data.details.sourceDetails || !c.unit)) {
+    const issue=consignmentIssue(data.details.source,data.details.sourceDetails,data.details.purchaseCents,data.details.acquiredOn,c.now.toISOString().slice(0,10)); if(issue) throw Error(issue);
+  }
+  if (data.details.source==="CONSIGNMENT" && data.details.purchaseCents!==null) throw Error("Consignment is not a purchase cost.");
   const locationId = c.locationId ?? (data.status === "DRAFT" ? input.initialReceivingLocationId ?? null : null);
   if (locationId !== c.locationId) assertIntakeAccess({ actor: c.user, grants: c.grants, locationId, now: c.now });
   if (input.undoImportRevisionId) {

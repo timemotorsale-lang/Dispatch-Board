@@ -56,7 +56,7 @@ describe("TMS catalog document standard", () => {
     for (const form of native) {
       const pdf = await renderInventoryFormsPdf([form], {vehicleId:"review",vehicleLabel:"2020 Example Vehicle", stockNumber:"SYN-001", year:2020,make:"Example",model:"Vehicle",vin:"SYNTHETIC",color:"Silver"});
       const doc = await PDFDocument.load(pdf);
-      expect(doc.getPageCount(), form.id).toBe(1);
+      expect(doc.getPageCount(), form.id).toBe(form.id==="consignment-acquisition-review"?2:1);
     }
   }, 60000);
   it("accepts a confirmed display price and rejects invalid amounts and overflowing tags", async () => {

@@ -67,7 +67,8 @@ describe("unified intake workspace", () => {
     expect(html).toContain("$10,100.00");
     expect(html).toContain("$4,900.00");
     expect(html).toContain("$200.00");
-    expect(html).not.toContain("<details");
+    expect(html).toContain("Auction acquisition");
+    expect(html).not.toContain("Consignment agreement");
     expect(html).not.toContain("Intake confirmation is not");
     expect(html).not.toContain("Use added costs &amp; corrections to reconcile");
     expect(html).toContain('id="intake-documents"');

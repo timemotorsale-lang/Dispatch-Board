@@ -12,6 +12,8 @@ import { resolveDocumentStorageRuntimeFromEnv } from "@/server/document-library/
 import { INVENTORY_FORMS, type InventoryForm } from "@/lib/inventory-forms-catalog";
 import { renderInventoryFormsPdf, type InventoryFormsContext } from "@/lib/inventory-forms-pdf";
 import { InventoryFormsError, validatePack, type OutputAction, type PackAction } from "./domain";
+import { sourceDraftInputs } from "@/lib/acquisition-source-details";
+import type { IntakeDetails } from "@/server/inventory-unit/intake-domain";
 
 const organizationId = INITIAL_ORGANIZATION.id;
 const workflow = "TMS_INVENTORY_FORM_SELECTION", packetType = "INVENTORY_LIFECYCLE_PRINT_SELECTION";
@@ -96,7 +98,11 @@ export async function readInventoryForms(actor: AuthenticatedUser | null, vehicl
     prisma.documentLibraryPacketTemplate.findMany({ where: { ...packWhere(scoped), status: "ACTIVE" }, orderBy: [{ title: "asc" }, { id: "asc" }], take: 100 }),
     readSavedRows(user, scoped), storageAccess(user, scoped),
   ]);
-  return { context: scoped.context, inventoryUnitId: scoped.unitId, historicalCycle: scoped.historicalCycle, packs: records.map(record => packModel(record, scoped)), saved, canRender: scoped.canRender, canManagePacks: scoped.canManagePacks, canSave,
+  // Only approved output roles receive source facts; no PII in URLs or browser storage.
+  const eligible = INVENTORY_FORMS.filter(form => ["inventory-bill-sale","consignment-acquisition-review"].includes(form.id) && scoped.canRender && !formUnavailable(form,scoped));
+  const revision = eligible.length && !scoped.historicalCycle ? await prisma.inventoryIntakeRevision.findFirst({where:{organizationId,vehicleId,inventoryUnitId:scoped.unitId,status:"CONFIRMED"},orderBy:{version:"desc"},select:{details:true}}):null;
+  const defaultInputs = revision ? Object.fromEntries(Object.entries(sourceDraftInputs(revision.details as unknown as IntakeDetails)).filter(([id])=>eligible.some(form=>form.id===id))) : {};
+  return { context: scoped.context, defaultInputs, inventoryUnitId: scoped.unitId, historicalCycle: scoped.historicalCycle, packs: records.map(record => packModel(record, scoped)), saved, canRender: scoped.canRender, canManagePacks: scoped.canManagePacks, canSave,
     unavailable: Object.fromEntries(INVENTORY_FORMS.flatMap(form => { const reason = form.status === "ready" ? formUnavailable(form, scoped) : null; return reason ? [[form.id, reason] as const] : []; })),
     saveUnavailableReason: canSave ? undefined : "Private document storage, output or archive access is unavailable." };
 }

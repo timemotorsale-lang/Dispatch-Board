@@ -317,6 +317,8 @@ Object.assign(acquisitionBill, {
     {key:"buyer_rep",label:"Authorized dealer representative / capacity"}
   ],
 } satisfies Partial<InventoryForm>);
+// Source-specific consignment review worksheet is never the executed agreement.
+group(1,"ready",`consignment-acquisition-review|Consignment agreement - review draft|All owners (names, addresses, phones);All dealers (names, addresses, phones, licenses);Agreement begins;Agreement ends;Body style;Plate;Registration state;Title number;Title state;Odometer at signing / exception reference;Sale terms and permitted price;Dealer compensation calculation;Insurance responsible party;Insurer;Policy number;Title custodian;Signed agreement reference;Owner copies reference;Return arrangements / follow-up`,{sensitivity:"restricted",reviewOnly:true,version:"0.1-review",type:"Review draft",jurisdiction:"MN",source:"TMS review worksheet based on MN Rule 7400.5300; actual signed agreement required"});
 // External blank forms and references remain outside the native renderer.
 for (const external of INVENTORY_EXTERNAL_SOURCES) {
   let form = INVENTORY_FORMS.find(item=>item.id===external.id);

@@ -110,7 +110,7 @@ function identity(l:Layout,p:PDFPage,ctx:InventoryFormsContext,t:number,publicOn
 function worksheet(l:Layout,f:InventoryForm,ctx:InventoryFormsContext,values:Record<string,string>) {
   const design=INVENTORY_FORM_DESIGNS[f.id]; if(!design)throw Error("No purpose-built design is registered for "+f.id);
   let p:PDFPage;let y=0,pg=0;let activeSection="";
-  const page=()=>{p=l.pdf.addPage([W,H]);pg++;brand(l,p);y=title(l,p,f.label+(pg>1?" (continued)":""));y+=1;text(l,p,"Internal working copy - not an issued approval or authorization",M,y,9,false,grey);y+=18;y=identity(l,p,ctx,y);foot(l,p,f,pg);};
+  const page=()=>{p=l.pdf.addPage([W,H]);pg++;brand(l,p);y=title(l,p,f.label+(pg>1?" (continued)":""));y+=1;text(l,p,f.reviewOnly?"DRAFT - NOT FOR SIGNING":"Internal working copy - not an issued approval or authorization",M,y,9,false,grey);y+=18;y=identity(l,p,ctx,y);foot(l,p,f,pg);};
   const ensure=(h:number)=>{if(y+h>731){page();if(activeSection){band(l,p!,activeSection+" (continued)",y);y+=22;}}};
   const fieldMap=new Map(f.fields.map(field=>[field.key,field]));
   const lookup=(d:InventoryFormDesignField)=>{const field=fieldMap.get(d.key);if(!field)throw Error("Incorrect template field "+d.key);return field;};
@@ -134,7 +134,7 @@ function worksheet(l:Layout,f:InventoryForm,ctx:InventoryFormsContext,values:Rec
   }
   activeSection="";if(design.acknowledgment?.length){ensure(65);band(l,p!,"Completion / acknowledgment",y);y+=38;
     const w=(C-(design.acknowledgment.length-1)*12)/design.acknowledgment.length;
-    design.acknowledgment.forEach((v,i)=>{const x=M+i*(w+12);rule(p!,x,y,w,navy);if(l.fillable) editable(l,p!,f.id+"__acknowledgment_"+i,"",x,y-18,w,18,9);wrap(v,l.font,8,w).forEach((row,j)=>text(l,p!,row,x,y+12+j*10,8,false,grey));});
+    design.acknowledgment.forEach((v,i)=>{const x=M+i*(w+12);rule(p!,x,y,w,navy);if(l.fillable && !f.reviewOnly) editable(l,p!,f.id+"__acknowledgment_"+i,"",x,y-18,w,18,9);wrap(v,l.font,8,w).forEach((row,j)=>text(l,p!,row,x,y+12+j*10,8,false,grey));});
   }
 }
 function tag(l:Layout,f:InventoryForm,ctx:InventoryFormsContext,v:Record<string,string>){
