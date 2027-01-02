@@ -30,7 +30,7 @@ export default async function InventoryMediaCapturePage({ searchParams }: {
       <Link className={styles.back} href={href(query, page)}><ChevronLeft size={18}/>Choose another vehicle</Link>
       {unit && media ? <>
         <header><h1>{title}{color ? " · " + color : ""}</h1><p>Stock {unit.vehicle.stockNumber ?? unit.inventoryNumber} · VIN {unit.vehicle.vin ?? "not recorded"}</p></header>
-        <p className={styles.note}>Photos saved here go directly to this vehicle's internal Media Studio. Nothing is published.</p>
+        <p className={styles.note}>Photos saved here go directly to this vehicle&apos;s internal Media Studio. Nothing is published.</p>
         <VehicleSalesMediaWorkspace key={unit.vehicle.id} vehicleId={unit.vehicle.id} initialModel={media} title={title} photoCaptureOnly/>
         <Link className={styles.back} href={`/vehicles/${encodeURIComponent(unit.vehicle.id)}/details?tab=media`}>Open Media Studio <ChevronRight size={18}/></Link>
       </> : <p role="alert">This vehicle is unavailable for photo capture. Choose an active inventory unit or contact your manager.</p>}

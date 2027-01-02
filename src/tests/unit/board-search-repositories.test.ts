@@ -20,7 +20,7 @@ describe("board-wide search repository", () => {
   });
 
   it("binds CRM token patterns and retains owner and organization predicates", async () => {
-    const queryRaw = vi.fn(async (_query: Prisma.Sql) => []);
+    const queryRaw = vi.fn<(query: Prisma.Sql) => Promise<never[]>>(async () => []);
     const database = { $queryRaw: queryRaw } as unknown as PrismaClient;
     await createUnifiedCrmGlobalSearchRepository(database).search({ q: "Pilot 2019 %_", limit: 25, organizationId: "org", recordScope: { kind: "OWNER", ownerUserId: "owner" }, viewerUserId: "owner" });
     const query = queryRaw.mock.calls[0][0];

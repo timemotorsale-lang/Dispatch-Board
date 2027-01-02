@@ -33,7 +33,7 @@ describe("TMS video assistant", () => {
   });
   it("voice provider accepts only prepared script and valid voice, and returns actual MP3 bytes", async () => {
     const drafts = videoDrafts({ year: 2020 });
-    const request = vi.fn(async (_url: string, _init: RequestInit) => new Response(new Uint8Array([73, 68, 51, 1]), { headers: { "Content-Type": "audio/mpeg" } }));
+    const request = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () => new Response(new Uint8Array([73, 68, 51, 1]), { headers: { "Content-Type": "audio/mpeg" } }));
     await expect(narrateVideo(drafts, "unapproved data", "nova", env, request as typeof fetch)).rejects.toThrow("approved");
     await expect(narrateVideo(drafts, drafts[0], "invalid", env, request as typeof fetch)).rejects.toThrow("supported voice");
     expect(request).not.toHaveBeenCalled();

@@ -142,7 +142,7 @@ export async function renderVehicleMontage(options: MontageOptions, signal: Abor
     const chunks: Blob[] = [];
     let totalBytes = 0;
     const output = await new Promise<Blob>((resolve, reject) => {
-      let settled = false, abortListener: () => void;
+      let settled = false;
       const finish = (error?: Error) => {
         if (settled) return;
         settled = true;
@@ -152,7 +152,7 @@ export async function renderVehicleMontage(options: MontageOptions, signal: Abor
         if (error) reject(error);
         else resolve(new Blob(chunks, { type: capture.mimeType.startsWith("video/mp4") ? "video/mp4" : "video/webm" }));
       };
-      abortListener = () => finish(new DOMException("Video creation cancelled.", "AbortError"));
+      const abortListener = () => finish(new DOMException("Video creation cancelled.", "AbortError"));
       signal.addEventListener("abort", abortListener, { once: true });
       capture.ondataavailable = event => {
         if (!event.data.size || settled) return;

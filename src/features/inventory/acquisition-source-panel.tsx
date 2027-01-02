@@ -22,7 +22,7 @@ export function AcquisitionSourcePanel({source,value,onChange,disabled=false}:{s
  return <details key={source} open className={styles.panel}>
   <summary>{form.title} <span>{Object.values(fields).filter(Boolean).length} entered</span></summary>
   <div className={styles.content}>
-   {source==="CONSIGNMENT" && <p>Record the signed agreement before adding stock. <a href="https://www.revisor.mn.gov/rules/7400.5300/" target="_blank" rel="noreferrer">MN Rule 7400.5300</a>. Do not record the owner's proceeds as purchase cost.</p>}
+   {source==="CONSIGNMENT" && <p>Record the signed agreement before adding stock. <a href="https://www.revisor.mn.gov/rules/7400.5300/" target="_blank" rel="noreferrer">MN Rule 7400.5300</a>. Do not record the owner&apos;s proceeds as purchase cost.</p>}
    {source==="DIRECT_PURCHASE" && <p>Prefills the inventory bill of sale review draft. <a href="https://www.revisor.mn.gov/rules/7400.5100/" target="_blank" rel="noreferrer">MN purchase records</a>.</p>}
    <div className={styles.grid}>{form.fields.map(field=>renderField(field))}</div>
    {source==="CONSIGNMENT" && <small>Retain agreement, give each owner a copy, record sale or signed return at disposition. Draft data is not a signature or approval.</small>}
