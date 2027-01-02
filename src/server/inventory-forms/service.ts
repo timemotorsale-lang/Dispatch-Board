@@ -13,6 +13,7 @@ import { INVENTORY_FORMS, type InventoryForm } from "@/lib/inventory-forms-catal
 import { renderInventoryFormsPdf, type InventoryFormsContext } from "@/lib/inventory-forms-pdf";
 import { InventoryFormsError, validatePack, type OutputAction, type PackAction } from "./domain";
 import { sourceDraftInputs } from "@/lib/acquisition-source-details";
+import { formRestricted, formRestriction } from "./output-policy";
 import type { IntakeDetails } from "@/server/inventory-unit/intake-domain";
 
 const organizationId = INITIAL_ORGANIZATION.id;
@@ -70,8 +71,7 @@ function savedModel(item: { id: string; fileName: string; createdAt: Date }, sco
   return { id: item.id, name: item.fileName, href: `/api/vehicles/${encodeURIComponent(scoped.context.vehicleId)}/forms?saved=${encodeURIComponent(item.id)}&inventoryUnitId=${encodeURIComponent(scoped.unitId)}`, createdAt: item.createdAt.toISOString() };
 }
 const savedAction = "INVENTORY_FORMS_PDF_SAVED";
-function formRestricted(form: InventoryForm) { return form.sensitivity === "restricted" || ["Sourcing & appraisal", "Cost & valuation"].includes(form.category); }
-function formUnavailable(form: InventoryForm, scoped: Scope) { if (scoped.historicalCycle && (form.category !== "Post-sale & archive" || form.sensitivity !== "internal")) return "Closed cycles allow post-sale and archive worksheets only."; return formRestricted(form) && (!scoped.permit("VEHICLE_OUTPUT_RESTRICTED") || ((["Sourcing & appraisal", "Cost & valuation", "Acquisition & purchase"].includes(form.category) || ["mechanical-estimate", "body-estimate"].includes(form.id)) && !scoped.permit("INVENTORY_COST_VIEW", ["cost"]))) ? "Restricted output requires authorized access." : null; }
+function formUnavailable(form: InventoryForm, scoped: Scope) { if (scoped.historicalCycle && (form.category !== "Post-sale & archive" || form.sensitivity !== "internal")) return "Closed cycles allow post-sale and archive worksheets only."; return formRestriction(form, scoped.permit); }
 function savedAuditWhere(scoped: Scope) {
   return { organizationId, locationId: scoped.locationId, subjectType: "INVENTORY_FORMS_PDF", action: savedAction, metadata: { path: ["inventoryUnitId"], equals: scoped.unitId } } satisfies Prisma.DocumentLibraryAuditEventWhereInput;
 }

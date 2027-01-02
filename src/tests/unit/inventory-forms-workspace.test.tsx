@@ -108,13 +108,37 @@ describe("inventory forms execution tool", () => {
     expect(blockers).toEqual(expect.arrayContaining([expect.stringContaining("Role restricted"), expect.stringContaining(unavailable.label), expect.stringContaining("removed-revision")]));
   });
 
-  it("offers a selectable catalog and inline vehicle picker without rendering before context", () => {
-    const markup = renderToStaticMarkup(<InventoryFormsWorkspace chooseVehicleHref="/vehicles/inventory/units"/>);
-    expect(markup).toContain("Choose a vehicle to prepare forms");
+  it("offers blank preview and an optional vehicle picker", () => {
+    const markup = renderToStaticMarkup(<InventoryFormsWorkspace chooseVehicleHref="/vehicles/inventory/units" blankAccess={{canRender:true}}/>);
+    expect(markup).toContain("Preview blank forms or choose a vehicle to prefill.");
+    expect(markup).toMatch(/<button[^>]*disabled[^>]*>Preview blank<\/button>/);
     expect(markup).toContain('href="/vehicles/inventory/units"');
     expect(markup).toContain("Find vehicle");
     expect(markup).toContain("Open forms");
     expect(markup).toMatch(/<input type="checkbox"[^>]*\/><span>Acquisition\/intake summary/);
+  });
+
+  it("enables blank preview and fill without vehicle context or entering required fields", () => {
+    const draft = INVENTORY_FORMS.find(form => form.reviewOnly && form.label.toLowerCase().includes("consignment"))!;
+    expect(draft).toBeDefined();
+    const html = renderToStaticMarkup(<InventoryFormsWorkspace blankAccess={{canRender:true}} initialSelected={[draft.id]} />);
+    expect(html).toMatch(/<button(?:(?!disabled)[^>])*>Preview blank<\/button>/);
+    expect(html).toMatch(/<button(?:(?!disabled)[^>])*>Fill blank PDF<\/button>/);
+    expect(html).not.toContain("Save copy");
+    expect(html).not.toContain("items to resolve before preview");
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>Print<\/button>/);
+  });
+
+  it("blocks unavailable blank selections and preserves official sources", () => {
+    const html = renderToStaticMarkup(<InventoryFormsWorkspace blankAccess={{canRender:true}} initialSelected={["intake-summary","mn-duplicate-title"]} />);
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>Preview blank<\/button>/);
+    expect(html).toContain("Keep 1 printable form (remove 1)");
+    expect(html).toContain("Open official PDF");
+    const denied = renderToStaticMarkup(<InventoryFormsWorkspace blankAccess={{canRender:false}} initialSelected={["intake-summary"]}/>);
+    expect(denied).toMatch(/<button[^>]*disabled[^>]*>Preview blank<\/button>/);
+    const restricted = renderToStaticMarkup(<InventoryFormsWorkspace blankAccess={{canRender:true,unavailable:{"intake-summary":"Role restricted"}}} initialSelected={["intake-summary"]}/>);
+    expect(restricted).toContain("Role restricted");
+    expect(restricted).toMatch(/<button[^>]*disabled[^>]*>Preview blank<\/button>/);
   });
 
   it("shows draft acquisition output and preserves the retail workflow", () => {
