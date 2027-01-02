@@ -762,6 +762,9 @@ describe("ServiceAdvisorHome", () => {
     expect(html).toContain("Service Advisor Workbook");
     expect(html).not.toContain("Management Workbook");
     expect(html).toContain("Today&#x27;s Command");
+    expect(html.indexOf("Search work &amp; payment history")).toBeGreaterThan(-1);
+    expect(html).toContain("Payments · All dates");
+    expect(html.indexOf("Search work &amp; payment history")).toBeLessThan(html.indexOf("Today&#x27;s Command"));
     expect(html).toContain("Today’s Execution");
     expect(html).toContain("Work selected focus items first. Review attached risks when they affect delivery.");
     expect(html).toContain("Other Attention");

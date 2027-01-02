@@ -7,6 +7,7 @@ import { createStaffDayRepository } from "@/server/repositories/staff-day-reposi
 import { listRepairOrders } from "@/server/repair-order/service";
 import { currentWorkdayBoardDate, getCooWorkbook, getStaffWorkbook, getStaffWorkbookSummaries } from "@/server/services/workday-workbook";
 import { getWorkspaceDefinition, getWorkspaceKey, getWorkspaceWorkbookLabel, type WorkspaceKey } from "@/server/auth/navigation";
+import { workSearchGroups } from "@/lib/workbook-search";
 import { prisma } from "@/server/db/client";
 import { isManager } from "@/server/policies/access";
 import { normalizeBoardDate } from "@/server/validation/board-date";
@@ -15,6 +16,7 @@ type AdvisorActionKind = "AUTHORIZATION" | "PROMISE_RISK" | "PARTS_DELAY" | "CUS
 type MorningPrioritySourceType = "APPOINTMENT" | "DUTY" | "REPAIR_ORDER" | "TASK";
 type WorkbookSearchHistoryItem = {
   action: string;
+  readOnly?: boolean;
   context: string;
   description: string;
   href: string;
@@ -254,17 +256,21 @@ function workbookVisibilityWhere(actor: AuthenticatedUser) {
     : { userId: actor.id };
 }
 
-async function buildWorkbookSearchHistory(actor: AuthenticatedUser, todayKey: string): Promise<WorkbookSearchHistoryItem[]> {
+export async function buildWorkbookSearchHistory(actor: AuthenticatedUser, todayKey: string, query?: string, page = 0): Promise<WorkbookSearchHistoryItem[]> {
+  const groups = query ? workSearchGroups(query) : [];
+  const search = <T,>(fields: (term: string) => T[]) => groups.map(group => ({ OR: group.flatMap(fields) }));
+  const contains = (term: string) => ({ contains: term, mode: "insensitive" as const });
+  const limit = query ? 31 : 60;
   const since = new Date(`${todayKey}T00:00:00.000Z`);
   since.setUTCDate(since.getUTCDate() - 45);
   const workbookWhere = {
     ...workbookVisibilityWhere(actor),
-    boardDay: { date: { gte: since } }
+    ...(query ? {} : { boardDay: { date: { gte: since } } })
   };
   const taskWhere = isManager(actor)
-    ? { boardDay: { date: { gte: since } } }
+    ? (query ? {} : { boardDay: { date: { gte: since } } })
     : {
-        boardDay: { date: { gte: since } },
+        ...(query ? {} : { boardDay: { date: { gte: since } } }),
         OR: [
           { assignedUserId: actor.id },
           { createdByUserId: actor.id },
@@ -272,22 +278,24 @@ async function buildWorkbookSearchHistory(actor: AuthenticatedUser, todayKey: st
           { collaborators: { some: { userId: actor.id } } }
         ]
       };
-  const [quickUpdates, checklistItems, dailyFocusItems, reportSeeds, tasks] = await Promise.all([
+  const [quickUpdates, checklistItems, dailyFocusItems, ordinarySeeds, tasks, receipts] = await Promise.all([
     prisma.workdayQuickUpdate.findMany({
       orderBy: [{ createdAt: "desc" }, { id: "asc" }],
       select: {
         id: true,
         text: true,
         person: true,
+        phoneNumber: true,
         company: true,
         dueWindow: true,
         category: true,
         followUpNeeded: true,
         convertedTaskId: true,
-        workbook: { select: { boardDay: { select: { date: true } }, scope: true, user: { select: { name: true } } } }
+        workbook: { select: { boardDay: { select: { date: true } }, scope: true, user: { select: { id: true, name: true } } } }
       },
-      take: 60,
-      where: { workbook: workbookWhere }
+      take: limit,
+      skip: query ? page * 30 : 0,
+      where: { workbook: workbookWhere, AND: search(term => [{ text: contains(term) }, { person: contains(term) }, { phoneNumber: contains(term) }, { company: contains(term) }, { dueWindow: contains(term) }]) }
     }),
     prisma.workdayChecklistItem.findMany({
       orderBy: [{ createdAt: "desc" }, { id: "asc" }],
@@ -299,10 +307,11 @@ async function buildWorkbookSearchHistory(actor: AuthenticatedUser, todayKey: st
         done: true,
         status: true,
         convertedTaskId: true,
-        workbook: { select: { boardDay: { select: { date: true } }, scope: true, user: { select: { name: true } } } }
+        workbook: { select: { boardDay: { select: { date: true } }, scope: true, user: { select: { id: true, name: true } } } }
       },
-      take: 60,
-      where: { workbook: workbookWhere }
+      take: limit,
+      skip: query ? page * 30 : 0,
+      where: { workbook: workbookWhere, AND: search(term => [{ text: contains(term) }, { update: contains(term) }, { riskNote: contains(term) }]) }
     }),
     prisma.workdayDailyFocusItem.findMany({
       orderBy: [{ createdAt: "desc" }, { id: "asc" }],
@@ -313,10 +322,11 @@ async function buildWorkbookSearchHistory(actor: AuthenticatedUser, todayKey: st
         status: true,
         supportNeeded: true,
         convertedTaskId: true,
-        workbook: { select: { boardDay: { select: { date: true } }, scope: true, user: { select: { name: true } } } }
+        workbook: { select: { boardDay: { select: { date: true } }, scope: true, user: { select: { id: true, name: true } } } }
       },
-      take: 60,
-      where: { workbook: workbookWhere }
+      take: limit,
+      skip: query ? page * 30 : 0,
+      where: { workbook: workbookWhere, AND: search(term => [{ outcome: contains(term) }, { progressUpdate: contains(term) }, { supportNeeded: contains(term) }]) }
     }),
     prisma.workdayReportSeed.findMany({
       orderBy: [{ createdAt: "desc" }, { id: "asc" }],
@@ -326,10 +336,12 @@ async function buildWorkbookSearchHistory(actor: AuthenticatedUser, todayKey: st
         detail: true,
         status: true,
         sourceHref: true,
-        workbook: { select: { boardDay: { select: { date: true } }, scope: true, user: { select: { name: true } } } }
+        reviewNote: true,
+        workbook: { select: { boardDay: { select: { date: true } }, scope: true, user: { select: { id: true, name: true } } } }
       },
-      take: 60,
-      where: { workbook: workbookWhere }
+      take: limit,
+      skip: query ? page * 30 : 0,
+      where: { workbook: workbookWhere, NOT: { title: { startsWith: "Money received -", mode: "insensitive" } }, AND: search(term => [{ title: contains(term) }, { detail: contains(term) }, { reviewNote: contains(term) }]) }
     }),
     prisma.task.findMany({
       orderBy: [{ createdAt: "desc" }, { id: "asc" }],
@@ -345,12 +357,29 @@ async function buildWorkbookSearchHistory(actor: AuthenticatedUser, todayKey: st
         checklistItems: { orderBy: { sortOrder: "asc" }, select: { label: true }, take: 8 },
         comments: { orderBy: { createdAt: "desc" }, select: { body: true }, take: 5 }
       },
-      take: 80,
-      where: taskWhere
+      take: query ? 31 : 80,
+      skip: query ? page * 30 : 0,
+      where: { ...taskWhere, AND: search(term => [{ id: contains(term) }, { title: contains(term) }, { description: contains(term) }, { customerReference: contains(term) }, { vehicleReference: contains(term) }, { checklistItems: { some: { label: contains(term) } } }, { comments: { some: { body: contains(term) } } }]) }
+    }),
+    prisma.workdayReportSeed.findMany({
+      orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+      select: {
+        id: true,
+        title: true,
+        detail: true,
+        status: true,
+        sourceHref: true,
+        reviewNote: true,
+        workbook: { select: { boardDay: { select: { date: true } }, scope: true, user: { select: { id: true, name: true } } } }
+      },
+      take: limit,
+      skip: query ? page * 30 : 0,
+      where: { workbook: workbookWhere, title: { startsWith: "Money received -", mode: "insensitive" }, AND: search(term => [{ title: contains(term) }, { detail: contains(term) }, { reviewNote: contains(term) }]) }
     })
   ]);
 
-  return [
+  const reportSeeds = [...receipts, ...ordinarySeeds];
+  const results = [
     ...quickUpdates.map((item): WorkbookSearchHistoryItem => {
       const date = item.workbook.boardDay.date;
       const context = [
@@ -359,11 +388,15 @@ async function buildWorkbookSearchHistory(actor: AuthenticatedUser, todayKey: st
         item.workbook.user.name,
         item.convertedTaskId ? "Converted to task" : "Not converted to task"
       ].join(" · ");
+      const own = item.workbook.user.id === actor.id;
+      const scope = item.workbook.scope === "STAFF" ? "MY" : "COO";
+      const reportHref = `/vehicles/coo-workbook/drafts${boardDateHrefSuffix(date)}&workbookScope=COO`;
       return {
-        action: item.convertedTaskId ? "Open task" : "Open quick update",
-        context,
+        action: own ? "Open source" : "Review staff report",
+        context: `${context} · ${item.workbook.user.name}`,
+        readOnly: !own,
         description: item.text,
-        href: item.convertedTaskId ? `/tasks/${item.convertedTaskId}` : `/vehicles/coo-workbook/quick-update${boardDateHrefSuffix(date)}`,
+        href: own && item.convertedTaskId ? `/tasks/${item.convertedTaskId}` : own ? `/vehicles/coo-workbook/quick-update${boardDateHrefSuffix(date)}&workbookScope=${scope}` : reportHref,
         id: `history-quick-${item.id}`,
         kind: "Workbook History",
         ...(item.convertedTaskId ? {} : {
@@ -377,7 +410,7 @@ async function buildWorkbookSearchHistory(actor: AuthenticatedUser, todayKey: st
             workflowArea: inferWorkbookHistoryWorkflowArea(`${item.text} ${item.category} ${item.company}`)
           }
         }),
-        searchText: buildSearchText(item.text, item.person, item.company, item.dueWindow, item.category, context),
+        searchText: buildSearchText(item.text, item.person, item.phoneNumber, item.company, item.dueWindow, item.category, context),
         title: item.text,
         tone: item.followUpNeeded || !item.convertedTaskId ? "yellow" : "blue"
       };
@@ -390,11 +423,15 @@ async function buildWorkbookSearchHistory(actor: AuthenticatedUser, todayKey: st
         item.done ? "Done" : item.status === "RED" ? "Blocked" : item.status === "YELLOW" ? "Needs update" : "Open",
         item.convertedTaskId ? "Converted to task" : "Workbook item"
       ].join(" · ");
+      const own = item.workbook.user.id === actor.id;
+      const scope = item.workbook.scope === "STAFF" ? "MY" : "COO";
+      const reportHref = `/vehicles/coo-workbook/drafts${boardDateHrefSuffix(date)}&workbookScope=COO`;
       return {
-        action: item.convertedTaskId ? "Open task" : "Open checklist",
-        context,
+        action: own ? "Open source" : "Review staff report",
+        context: `${context} · ${item.workbook.user.name}`,
+        readOnly: !own,
         description: item.update || item.riskNote || item.text,
-        href: item.convertedTaskId ? `/tasks/${item.convertedTaskId}` : `/vehicles/coo-workbook/checklist${boardDateHrefSuffix(date)}`,
+        href: own && item.convertedTaskId ? `/tasks/${item.convertedTaskId}` : own ? `/vehicles/coo-workbook/checklist${boardDateHrefSuffix(date)}&workbookScope=${scope}` : reportHref,
         id: `history-checklist-${item.id}`,
         kind: "Workbook History",
         ...(item.convertedTaskId ? {} : {
@@ -421,11 +458,15 @@ async function buildWorkbookSearchHistory(actor: AuthenticatedUser, todayKey: st
         item.status.replaceAll("_", " ").toLocaleLowerCase(),
         item.convertedTaskId ? "Converted to task" : "Workbook item"
       ].join(" · ");
+      const own = item.workbook.user.id === actor.id;
+      const scope = item.workbook.scope === "STAFF" ? "MY" : "COO";
+      const reportHref = `/vehicles/coo-workbook/drafts${boardDateHrefSuffix(date)}&workbookScope=COO`;
       return {
-        action: item.convertedTaskId ? "Open task" : "Open action plan",
-        context,
+        action: own ? "Open source" : "Review staff report",
+        context: `${context} · ${item.workbook.user.name}`,
+        readOnly: !own,
         description: item.progressUpdate || item.supportNeeded || item.outcome,
-        href: item.convertedTaskId ? `/tasks/${item.convertedTaskId}` : `/vehicles/coo-workbook/action-plan${boardDateHrefSuffix(date)}`,
+        href: own && item.convertedTaskId ? `/tasks/${item.convertedTaskId}` : own ? `/vehicles/coo-workbook/action-plan${boardDateHrefSuffix(date)}&workbookScope=${scope}` : reportHref,
         id: `history-focus-${item.id}`,
         kind: "Workbook History",
         ...(item.convertedTaskId ? {} : {
@@ -451,13 +492,17 @@ async function buildWorkbookSearchHistory(actor: AuthenticatedUser, todayKey: st
         item.workbook.scope === "STAFF" ? "Staff Report Seed" : "COO Report Seed",
         item.status.replaceAll("_", " ").toLocaleLowerCase()
       ].join(" · ");
+      const own = item.workbook.user.id === actor.id;
+      const scope = item.workbook.scope === "STAFF" ? "MY" : "COO";
+      const reportHref = `/vehicles/coo-workbook/drafts${boardDateHrefSuffix(date)}&workbookScope=COO`;
       return {
-        action: item.sourceHref ? "Open source" : "Open report seed",
-        context,
+        action: own ? "Open source" : "Review staff report",
+        context: `${context} · ${item.workbook.user.name}`,
+        readOnly: !own || /^Money received\s*-/i.test(item.title),
         description: item.detail,
-        href: item.sourceHref ?? `/vehicles/coo-workbook/report-seeds${boardDateHrefSuffix(date)}`,
+        href: own ? (item.sourceHref && !/^Money received\s*-/i.test(item.title) ? item.sourceHref : `/vehicles/coo-workbook/report-seeds${boardDateHrefSuffix(date)}&workbookScope=${scope}#report-seed-${item.id}`) : reportHref,
         id: `history-seed-${item.id}`,
-        kind: "Workbook History",
+        kind: /^Money received\s*-/i.test(item.title) ? "Workbook receipt" : "Workbook History",
         resume: {
           boardDate: date.toISOString().slice(0, 10),
           description: `Resumed from ${context}. ${item.detail}`,
@@ -467,7 +512,7 @@ async function buildWorkbookSearchHistory(actor: AuthenticatedUser, todayKey: st
           title: item.title,
           workflowArea: inferWorkbookHistoryWorkflowArea(`${item.title} ${item.detail}`)
         },
-        searchText: buildSearchText(item.title, item.detail, item.status, context),
+        searchText: buildSearchText(item.title, item.detail, item.reviewNote, item.status, context),
         title: item.title,
         tone: item.status === "CARRIED_OVER" ? "yellow" : "blue"
       };
@@ -493,7 +538,8 @@ async function buildWorkbookSearchHistory(actor: AuthenticatedUser, todayKey: st
         tone: task.status === "COMPLETED" ? "green" : task.status === "BLOCKED" ? "red" : "blue"
       };
     })
-  ].slice(0, 160);
+  ];
+  return query ? results : results.slice(0, 160);
 }
 
 async function buildCollaboratingTasks(actor: AuthenticatedUser, todayKey: string): Promise<CollaboratingTaskItem[]> {
@@ -892,7 +938,7 @@ export async function getServiceAdvisorWorkspace(actor: AuthenticatedUser, board
     getStaffWorkbook(actor, todayKey),
     isManager(actor) ? getStaffWorkbookSummaries(actor, todayKey) : Promise.resolve([]),
     buildMorningPrioritySources(actor, todayKey, workspaceKey),
-    buildWorkbookSearchHistory(actor, todayKey),
+    Promise.resolve([] as WorkbookSearchHistoryItem[]),
     buildCollaboratingTasks(actor, todayKey)
   ]);
   const morningPrioritySources = finishMorningPrioritySources([

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { AuthenticatedUser } from "@/server/auth/store";
-import { getServiceAdvisorWorkspace } from "@/server/advisor-workspace/service";
+import { buildWorkbookSearchHistory, getServiceAdvisorWorkspace } from "@/server/advisor-workspace/service";
 import { prisma } from "@/server/db/client";
 
 const actor: AuthenticatedUser = {
@@ -100,7 +100,7 @@ describe("getServiceAdvisorWorkspace", () => {
   });
 
   it("returns tasks where the staff member is a collaborator", async () => {
-    vi.mocked(prisma.task.findMany).mockImplementation(async (args) => {
+    vi.mocked(prisma.task.findMany).mockImplementation((args) => Promise.resolve((() => {
       const where = args?.where as { collaborators?: unknown } | undefined;
       if (!where?.collaborators) return [];
       return [
@@ -122,7 +122,7 @@ describe("getServiceAdvisorWorkspace", () => {
           workflowArea: "SALES"
         }
       ] as never;
-    });
+    })()) as never);
 
     const result = await getServiceAdvisorWorkspace(actor);
 
@@ -136,5 +136,39 @@ describe("getServiceAdvisorWorkspace", () => {
     });
     expect(result.collaboratingTasks[0].searchText).toContain("deliver sold vehicles");
     expect(result.collaboratingTasks[0].searchText).toContain("hassan");
+  });
+});
+
+
+describe("historical workbook payment search", () => {
+  const receipt = {
+    id: "old-receipt", title: "Money received - $1,250.00 - Sample Customer",
+    detail: "Received from: Sample Customer\nPayment method: Cash", status: "INCLUDED", reviewNote: "", sourceHref: null,
+    workbook: { boardDay: { date: new Date("2025-01-01T00:00:00Z") }, scope: "STAFF", user: { id: actor.id, name: actor.name } }
+  };
+  it("queries before limits without a 45-day restriction and retains staff scope", async () => {
+    vi.mocked(prisma.workdayReportSeed.findMany).mockImplementation(args => Promise.resolve(args?.where?.title ? [receipt] : []) as never);
+    const results = await buildWorkbookSearchHistory(actor, "2026-08-10", "customer sample payments");
+    expect(results.find(item => item.id === "history-seed-old-receipt")).toMatchObject({
+      kind: "Workbook receipt", readOnly: true,
+      href: "/vehicles/coo-workbook/report-seeds?date=2025-01-01&workbookScope=MY#report-seed-old-receipt"
+    });
+    const args = vi.mocked(prisma.workdayReportSeed.findMany).mock.calls.at(-1)?.[0];
+    expect(args?.where?.workbook).toEqual({ userId: actor.id });
+    expect(args?.take).toEqual(31);
+    expect(args?.skip).toEqual(0);
+    await buildWorkbookSearchHistory(actor, "2026-08-10", "payments", 2);
+    expect(vi.mocked(prisma.workdayReportSeed.findMany).mock.calls.at(-1)?.[0]?.skip).toEqual(60);
+    expect(args?.where?.AND).toHaveLength(3);
+    expect(JSON.stringify(args?.where?.AND)).toContain("sample");
+  });
+  it("keeps other staff receipts read-only in a manager search", async () => {
+    vi.mocked(prisma.workdayReportSeed.findMany).mockImplementation(args => Promise.resolve(args?.where?.title ? [receipt] : []) as never);
+    const manager = { ...actor, id: "manager", roles: ["General Manager"] };
+    const results = await buildWorkbookSearchHistory(manager, "2026-08-10", "sample");
+    expect(results.find(item => item.id === "history-seed-old-receipt")).toMatchObject({
+      readOnly: true, action: "Review staff report",
+      href: "/vehicles/coo-workbook/drafts?date=2025-01-01&workbookScope=COO"
+    });
   });
 });
