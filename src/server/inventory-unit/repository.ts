@@ -1,3 +1,4 @@
+import { consignmentIssue, normalizeSourceDetails } from "@/lib/acquisition-source-details";
 import { InventoryUnitLifecycleStage, Prisma, type InventoryUnitOperatingState, type PrismaClient } from "@prisma/client";
 import { prisma } from "@/server/db/client";
 import { describeVehicleCustodySelection } from "@/lib/vehicle-use-custody";
@@ -95,7 +96,7 @@ export function createInventoryUnitRepository(database: PrismaClient = prisma) {
         id: true, locationId: true, closedAt: true,
         titleReadiness: { orderBy: { version: "desc" }, take: 1, select: { status: true } },
         vehicle: { select: { color: true, specificationSnapshot: true, odometerObservations: {
-          where: { organizationId, status: "ACCEPTED", observedAt: { lte: now } },
+          where: { organizationId, status: { in: ["ACCEPTED", "CORRECTED"] }, observedAt: { lte: now } },
           orderBy: [{ observedAt: "desc" }, { id: "desc" }], take: 1,
           select: { reading: true, unit: true, observedAt: true },
         } } },
@@ -162,11 +163,17 @@ export function createInventoryUnitRepository(database: PrismaClient = prisma) {
       return executeInventoryMutation(database, command, async (tx, version) => {
         const vehicleScope = JSON.stringify([command.organizationId, "OPEN_INVENTORY_UNIT", data.vehicleId]);
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${vehicleScope}))`;
-        const vehicle = await tx.vehicle.findFirst({ where: { id: data.vehicleId, organizationId: command.organizationId, status: "ACTIVE", mergedIntoVehicleId: null }, select: { id: true, vin: true, registryRelationships: { where: { relationshipType: { in: ["DEALERSHIP_OWNED", "TRADE_IN", "CONSIGNMENT"] }, effectiveFrom: { lte: data.financialAcquiredAt }, OR: [{ effectiveTo: null }, { effectiveTo: { gte: data.financialAcquiredAt } }] }, select: { id: true } } } });
+        const vehicle = await tx.vehicle.findFirst({ where: { id: data.vehicleId, organizationId: command.organizationId, status: "ACTIVE", mergedIntoVehicleId: null }, select: { id: true, vin: true, registryRelationships: { where: { relationshipType: { in: ["DEALERSHIP_OWNED", "TRADE_IN", "CONSIGNMENT"] }, effectiveFrom: { lte: data.financialAcquiredAt }, OR: [{ effectiveTo: null }, { effectiveTo: { gte: data.financialAcquiredAt } }] }, select: { id: true, relationshipType:true } } } });
         if (!vehicle) throw new Error("Inventory vehicle must be active in the canonical registry.");
-        if (data.intakeDraftRequired) {
-          const intake = await tx.inventoryIntakeRevision.findFirst({ where: { organizationId: command.organizationId, vehicleId: data.vehicleId }, orderBy: { version: "desc" }, select: { status: true, inventoryUnitId: true } });
+        if (vehicle.registryRelationships.some(rel=>data.acquisitionSource==="CONSIGNMENT"?rel.relationshipType && rel.relationshipType!=="CONSIGNMENT":rel.relationshipType==="CONSIGNMENT")) throw Error("Existing vehicle ownership conflicts with the acquisition source. Review registry relationships.");
+        if (data.intakeDraftRequired || data.acquisitionSource==="CONSIGNMENT") {
+          const intake = await tx.inventoryIntakeRevision.findFirst({ where: { organizationId: command.organizationId, vehicleId: data.vehicleId }, orderBy: { version: "desc" }, select: { status: true, inventoryUnitId: true, details: true } });
           if (!intake || intake.status !== "DRAFT" || intake.inventoryUnitId !== null) throw new Error("Save a new acquisition intake draft before opening its inventory cycle.");
+          if(data.acquisitionSource==="CONSIGNMENT") {
+            const raw=intake.details as Record<string,unknown>;
+            if(raw.source!=="CONSIGNMENT" || raw.acquiredOn!==data.financialAcquiredAt.toISOString().slice(0,10)) throw Error("Match the consignment draft and acquisition date before opening inventory.");
+            const issue=consignmentIssue("CONSIGNMENT",normalizeSourceDetails(raw.sourceDetails,"CONSIGNMENT"),typeof raw.purchaseCents==="number"?raw.purchaseCents:null,String(raw.acquiredOn??""),new Date().toISOString().slice(0,10)); if(issue) throw Error(issue);
+          }
         }
         const [location, owner, openUnit] = await Promise.all([tx.location.findFirst({ where: { id: data.locationId, organizationId: command.organizationId }, select: { id: true } }), tx.user.findFirst({ where: { id: data.ownerUserId, isActive: true }, select: { id: true } }), tx.inventoryUnit.findFirst({ where: { organizationId: command.organizationId, vehicleId: data.vehicleId, closedAt: null }, select: { id: true } })]);
         if (!location) throw new Error("Inventory location does not belong to the organization."); if (!owner) throw new Error("Inventory owner must be an active user."); if (openUnit) throw new Error("Vehicle already has an open inventory unit.");

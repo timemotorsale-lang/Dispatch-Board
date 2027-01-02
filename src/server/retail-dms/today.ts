@@ -12,7 +12,7 @@ import { retailOwnedDraftWhere, retailVisibleDraftWhere } from "./workbench-scop
 import { savedDealSummary } from "@/lib/deal-saved-summary";
 import { record } from "@/lib/deal-dashboard-enterprise";
 import { isDealUnwindPending } from "@/lib/saved-deal-status";
-import { RETAIL_FINANCE_PATHWAYS } from "@/features/retail-dms/routes";
+import { RETAIL_FINANCE_PATHWAYS, RETAIL_PRODUCT_PATHWAYS } from "@/features/retail-dms/routes";
 
 type Scope = NonNullable<Awaited<ReturnType<typeof getRetailDmsAccess>>>;
 
@@ -22,7 +22,7 @@ async function ownActions(user: AuthenticatedUser, scope: Scope, area?: RetailWo
   if (!resolveCrmNextAccess(user, { ownDeals: true }).allowed || !canUseOwnDeals(user)) return null;
   const deals = await prisma.dealDeskDraft.findMany({
     where: { ...retailOwnedDraftWhere(scope), status: area === "products" ? "IN_PROGRESS" : { in: ["IN_PROGRESS", "PENDING"] },
-      ...(area === "financing" ? { pathway: { in: Object.keys(RETAIL_FINANCE_PATHWAYS) } } : area === "products" ? { pathway: "bhph" } : {}) },
+      ...(area === "financing" ? { pathway: { in: Object.keys(RETAIL_FINANCE_PATHWAYS) } } : area === "products" ? { pathway: { in: [...RETAIL_PRODUCT_PATHWAYS] } } : {}) },
     select: {
       id: true, dealNumber: true, customerId: true, customerName: true, vehicleReference: true,
       updatedAt: true, pathway: true, snapshot: true, revision: true, status: true, statusHistory: true,

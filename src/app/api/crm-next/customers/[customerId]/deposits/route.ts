@@ -15,6 +15,11 @@ export async function GET(request: Request, { params }: Context) {
   try {
     const scope = await depositScope(await getCurrentUser(), (await params).customerId);
     const query = new URL(request.url).searchParams;
+    if (query.has("reservationVehicleId")) {
+      const vehicleId = query.get("reservationVehicleId")?.trim() ?? "";
+      if (!vehicleId || vehicleId.length > 100) throw new DepositError("Select a valid vehicle.");
+      return NextResponse.json({ vehicles: await findDepositVehicles(scope, "", vehicleId) }, { headers });
+    }
     if (query.has("vehicleSearch")) return NextResponse.json({ vehicles: await findDepositVehicles(scope, query.get("vehicleSearch") ?? "") }, { headers });
     if (query.has("printPreview")) {
       const receipt = await getDepositReceipt(scope, query.get("printPreview") ?? "");

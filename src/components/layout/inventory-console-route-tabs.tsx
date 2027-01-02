@@ -15,6 +15,7 @@ import {
   Wallet,
   Tags,
   ArrowLeftRight,
+  FileText,
 } from "lucide-react";
 import Link from "next/link";
 
@@ -25,6 +26,7 @@ const globalTabs: Tab[] = [
   { href: "/vehicles/inventory", label: "Inventory Lifecycle", icon: RefreshCw, activePaths: ["/vehicles/control-tower", "/vehicles/acquisition-appraisal", "/vehicles/inventory-to-frontline", "/vehicles/disposition-wholesale", "/vehicles/retail-completion", "/vehicles/workflow-operations"] },
   { href: "/vehicles/registry", label: "Find Vehicle", icon: Search },
   { href: "/vehicles/workflows/add-vehicle", label: "Add Vehicle", icon: Plus },
+  { href: "/vehicles/forms", label: "Forms & Documents", icon: FileText },
   { href: "/vehicles/coo-workbook", label: "Inventory Workbook", icon: ClipboardList },
   { href: "/vehicles/import-export", label: "Import / Export", icon: ArrowLeftRight },
   { href: "/vehicles/outside-vendors", label: "Outside Vendors", icon: Building2 },
@@ -61,7 +63,7 @@ export function InventoryConsoleRouteTabs({ allowedHrefs = [], pathname, searchP
     { href: `/vehicles/${encodeURIComponent(vehicleId)}/pricing`, label: "Pricing & Margin", icon: Tags, matchExact: true },
   ] : [];
   const permittedPaths = allowedHrefs.map(href => href.split("?")[0]);
-  const visibleGlobalTabs = showFullNavigation ? globalTabs : globalTabs.filter(tab => permittedPaths.some(path => path === tab.href || tab.activePaths?.includes(path)) || (tab.href === "/vehicles/import-export" && permittedPaths.includes("/vehicles/inventory")));
+  const visibleGlobalTabs = showFullNavigation ? globalTabs : globalTabs.filter(tab => permittedPaths.some(path => path === tab.href || tab.activePaths?.includes(path)) || (["/vehicles/import-export", "/vehicles/forms"].includes(tab.href) && permittedPaths.includes("/vehicles/inventory")));
   const returnHref = sourceReturn && sourceReturn !== here ? sourceReturn : pathname === "/vehicles" ? "" : "/vehicles";
 
   return <nav className="inventory-console-route-tabs" aria-label="Inventory Console page navigation">

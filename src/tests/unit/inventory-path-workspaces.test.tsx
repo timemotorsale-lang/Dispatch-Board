@@ -17,7 +17,7 @@ const item = { id: "unit-1", inventoryNumber: "333586", lifecycleStage: "PURCHAS
 const detail = { ...item, stateEvents: [] };
 const initial = { items: [item], page: 1, pageSize: 25, total: 1, totalPages: 1 };
 const options = { vehicles: [], users: [ { ...item.ownerUser, email: "test@example.test" } ], locations: [item.location] };
-const journey = { vehicle: item.vehicle, unit: { ...item, ownerUser: item.ownerUser, locationId: item.location.id }, access: { inventory: true, costs: true, pricing: true, repair: true, evidence: true }, proposal: { priceCents: 2899500, stale: false }, costs: { incurredCents: 2400000, estimatedCents: 25000 }, blocked: false, frontline: null, steps: [{ id: "intake", label: "Acquisition & Intake", status: "Confirmed", href: "/vehicles/vehicle-1/intake" }, { id: "frontline", label: "Frontline release", status: "Not started", href: "/vehicles/inventory-to-frontline?vehicleId=vehicle-1" }], intake: { status: "CONFIRMED", pendingItems: [], handoff: { condition: "Runs and drives. Cosmetic inspection complete.", keys: 2, odometer: 42227, odometerUnit: "MILES", pendingNotes: "Photos and final readiness review remain.", documents: "Purchase receipt recorded." } } } as unknown as VehicleJourneyModel;
+const journey = { vehicle: { ...item.vehicle, color: "White", version: 2 }, odometer: { reading: 42227, unit: "MILES", observationId: "reading-1", source: "REGISTRY" }, canEditVehicleFacts: true, unit: { ...item, ownerUser: item.ownerUser, locationId: item.location.id }, access: { inventory: true, costs: true, pricing: true, repair: true, evidence: true }, proposal: { priceCents: 2899500, stale: false }, costs: { incurredCents: 2400000, estimatedCents: 25000 }, blocked: false, frontline: null, steps: [{ id: "intake", label: "Acquisition & Intake", status: "Confirmed", href: "/vehicles/vehicle-1/intake" }, { id: "frontline", label: "Frontline release", status: "Not started", href: "/vehicles/inventory-to-frontline?vehicleId=vehicle-1" }], intake: { status: "CONFIRMED", pendingItems: [], handoff: { condition: "Runs and drives. Cosmetic inspection complete.", keys: 2, odometer: 42227, odometerUnit: "MILES", pendingNotes: "Photos and final readiness review remain.", documents: "Purchase receipt recorded." } } } as unknown as VehicleJourneyModel;
 
 function review(name: string, html: string, cssFile: string, styles: Record<string, string>) {
   const output = process.env.INVENTORY_REVIEW_OUTPUT;
@@ -78,9 +78,36 @@ describe("inventory path workspaces", () => {
     expect(html).toContain('value="vehicle-1"');
     expect(html).toContain('disabled="" type="submit">Open workflow');
   });
+  it("shows saved intake draft mileage and missing color without giving read-only staff correction controls", () => {
+    const html = renderToStaticMarkup(<FrontlinePreparationWorkspace journey={{ ...journey, vehicle: { ...journey.vehicle, color: null }, odometer: { reading: 183000, unit: "MILES", observationId: null, source: "DRAFT" }, canEditVehicleFacts: false, intake: { status: "DRAFT", handoff: null, pendingItems: [] } }} costs={null} pricing={null} documents={[]}/>);
+    expect(html).toContain("183,000 miles (intake draft)");
+    expect(html).toContain("Color not recorded");
+    expect(html).not.toContain("Edit mileage");
+    expect(html).not.toContain("Add color");
+  });
+  it.each(["Vehicle Info", "Media", "Marketing"] as const)("shares the vehicle forms URL between the header and menu for %s", (initialTab) => {
+    const html = renderToStaticMarkup(<FrontlinePreparationWorkspace journey={journey} initialTab={initialTab} costs={null} pricing={null} documents={[]}/>);
+    const links = [...html.matchAll(/href="([^"]*\/forms\?[^"]*)"/g)].map(match => match[1].replaceAll("&amp;", "&"));
+    expect(links).toHaveLength(2);
+    expect(links[0]).toBe(links[1]);
+    const url = new URL(links[0], "https://inventory.invalid");
+    expect(url.pathname).toBe("/vehicles/vehicle-1/forms");
+    expect(url.searchParams.get("inventoryUnitId")).toBe("unit-1");
+    expect(url.searchParams.get("returnTo")).toBe("/vehicles/vehicle-1/details" + (initialTab === "Vehicle Info" ? "" : "?tab=" + initialTab.toLowerCase()));
+    expect(html.match(/<nav aria-label="Vehicle tools">[\s\S]*?<\/nav>/)?.[0]).toContain("Forms &amp; Documents");
+  });
+  it("keeps catalog actions unavailable when the selected vehicle has no inventory cycle", () => {
+    const html = renderToStaticMarkup(<FrontlinePreparationWorkspace journey={{...journey, unit: null}} costs={null} pricing={null} documents={[]}/>);
+    expect(html).not.toContain("Forms &amp; Documents");
+  });
   it("presents real preparation data without declaring the vehicle released", () => {
     const html = renderToStaticMarkup(<FrontlinePreparationWorkspace journey={journey} costs={null} pricing={null} documents={[]}/>);
-    expect(html).toContain("2024 Toyota RAV4");
+    expect(html).toContain("2024 Toyota RAV4 · White");
+    expect(html).toContain("42,227 miles");
+    expect(html).toContain("Edit color");
+    expect(html).toContain("Edit mileage");
+    expect(html).toContain("Deposit / reservation review");
+    expect(html.match(/retail-completion\?vehicleId=vehicle-1/g)).toHaveLength(1);
     expect(html).toContain("Preparation required");
     expect(html).toContain("$28,995.00");
     expect(html).toContain("Release Review");

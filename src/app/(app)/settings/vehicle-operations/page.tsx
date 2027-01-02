@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { SettingsWorkspaceNav } from "@/features/settings/settings-workspace-nav";
 import { VehicleOperationsFoundationPanel } from "@/features/settings/vehicle-operations-foundation-panel";
 import { requireCurrentUser } from "@/server/auth/current-user";
@@ -15,5 +16,5 @@ export default async function VehicleOperationsFoundationPage() {
     loadError = error instanceof Error ? error.message : "Unable to load Vehicle Operations foundation.";
   }
   if (!model) return <section className="page-stack"><div className="notice notice-danger"><p>{loadError}</p></div></section>;
-  return <section className="settings-workspace"><SettingsWorkspaceNav active="vehicle-operations" /><div className="settings-stage"><div className="page-copy settings-page-copy"><span className="eyebrow">Protected settings</span><h1>Vehicle Operations command foundation</h1><p>Monitor command durability, outbox delivery, projection freshness, and controlled rollout.</p></div><VehicleOperationsFoundationPanel initialModel={model} /></div></section>;
+  return <section className="settings-workspace"><SettingsWorkspaceNav active="vehicle-operations" /><div className="settings-stage"><div className="page-copy settings-page-copy"><span className="eyebrow">Protected settings</span><h1>Vehicle Operations command foundation</h1><p>Monitor command durability, outbox delivery, projection freshness, and controlled rollout.</p></div><p><Link href="/vehicles/forms">TMS Forms Catalog</Link> · Select a vehicle to manage shared print packs for its location.</p><VehicleOperationsFoundationPanel initialModel={model} /></div></section>;
 }

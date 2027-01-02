@@ -1,3 +1,13 @@
+// Shared browser/server limits: the existing governed evidence store remains authoritative.
+export const SALES_PHOTO_LIMIT = 64;
+export const SALES_VIDEO_LIMIT = 5;
+export const SALES_PHOTO_MAX_BYTES = 10 * 1024 * 1024;
+export const SALES_VIDEO_MAX_BYTES = 24 * 1024 * 1024;
+export const SALES_VIDEO_TYPES = ["video/mp4", "video/webm"] as const;
+export function isSalesVideoType(type: unknown): boolean {
+  return SALES_VIDEO_TYPES.some(allowed => allowed === type);
+}
+
 export type SalesMediaItem = { id: string; name: string; contentType: string; bytes: number; status: string; href: string | null };
 export type IntakeMediaItem = SalesMediaItem & { reusable: boolean };
 export type SalesMediaModel = { vehicleId: string; version: number; canManage: boolean; items: SalesMediaItem[]; intakeItems?: IntakeMediaItem[] };

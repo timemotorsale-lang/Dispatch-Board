@@ -97,6 +97,7 @@ export type CrmNextSearchGroup = {
   href: string;
   count: number;
   safety: string;
+  results?: { id: string; label: string; secondary: string; href: string; customerId?: string }[];
 };
 
 function emptyDealPrefill(): CrmNextCustomer360["dealPrefill"] {
@@ -303,7 +304,7 @@ export type CrmNextCommandCenter = {
   revenue: { monthToDate: string; trend: string };
   nextActions: Array<{ id: string; label: string; detail: string; impact: CrmNextAttentionLevel; href: string }>;
   customers: CrmNextCustomer360[];
-  search: { activeQuery: string; queryPlaceholder: string; groups: CrmNextSearchGroup[] };
+  search: { activeQuery: string; queryPlaceholder: string; groups: CrmNextSearchGroup[]; state?: "READY" | "EMPTY" | "UNAVAILABLE" };
   timeline: CrmNextTimelineEvent[];
   sales: {
     leads: CrmNextSalesRecord[];
@@ -2394,6 +2395,11 @@ function searchGroupsFromUnifiedCrm(search: UnifiedCrmGlobalSearchReadModel): Cr
     description: group.results.slice(0, 3).map((result) => result.label).join(" · ") || "No matching source records.",
     href: resultHref(group.results[0]),
     count: group.count,
+    results: group.results.map(result => ({
+      id: result.id, label: result.label, secondary: result.secondary, href: resultHref(result),
+      customerId: result.entity === "customer" ? result.id : result.entity === "contact"
+        ? /^\/crm\/customers\/([a-zA-Z0-9_-]+)$/.exec(result.href)?.[1] : undefined
+    })),
     safety: "Live read-only result from existing Customer search. Open the source record to execute approved work."
   }));
 }
@@ -2615,7 +2621,8 @@ export async function getCrmNextOperationalCommandCenter(
     ...model,
     search: {
       ...model.search,
-      activeQuery: searchQuery
+      activeQuery: searchQuery,
+      ...(searchQuery ? { groups: [], state: "UNAVAILABLE" as const } : {})
     }
   };
   const statuses: CrmNextSourceReadStatus[] = [];
@@ -2659,7 +2666,7 @@ export async function getCrmNextOperationalCommandCenter(
     const search = await (dependencies.searchReader ?? searchUnifiedCrm)(
       actor,
       {
-        limit: 12,
+        limit: searchQuery ? 25 : 12,
         q: searchQuery || "customer"
       },
       crmNextSearchReadOptions(dependencies.now)
@@ -2669,7 +2676,8 @@ export async function getCrmNextOperationalCommandCenter(
       ...model,
       search: {
         ...model.search,
-        groups: search.groups.length ? searchGroupsFromUnifiedCrm(search) : model.search.groups
+        groups: searchQuery || search.groups.length ? searchGroupsFromUnifiedCrm(search) : model.search.groups,
+        state: search.state
       },
       summary: typeof opportunityCount === "number"
         ? updateSummaryMetric(model.summary, "Deals in Progress", {

@@ -18,6 +18,7 @@ export default async function CrmNextSearchPage({ searchParams }: CrmNextSearchP
 
   const params = await searchParams;
   const model = await getCrmNextOperationalCommandCenter(user, { searchQuery: params?.q });
-  const activeAccounts = params?.q?.trim() ? await getActiveCustomerAccountTypes(user, model.customers.map(candidate => candidate.id)).catch(() => ({})) : {};
+  const customerIds = [...new Set(model.search.groups.flatMap(group => group.results ?? []).flatMap(result => result.customerId ? [result.customerId] : []))];
+  const activeAccounts = params?.q?.trim() && customerIds.length ? await getActiveCustomerAccountTypes(user, customerIds).catch(() => ({})) : {};
   return <CrmNextSearchView model={model} returnAction={params?.returnAction} activeAccounts={activeAccounts} />;
 }

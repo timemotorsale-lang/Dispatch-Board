@@ -1,3 +1,4 @@
+import { consignmentIssue, normalizeSourceDetails } from "@/lib/acquisition-source-details";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import type { AuthenticatedUser } from "@/server/auth/store";
 import { prisma } from "@/server/db/client";
@@ -21,7 +22,7 @@ async function context(actor: AuthenticatedUser | null, vehicleId: string, input
   const grants = await createEnterpriseCommandRepository(database).listCapabilityGrants(user.id, organizationId);
   // Check intake authority before reading acquisition or financial details.
   assertIntakeAccess({ actor: user, grants, locationId: null, now });
-  const vehicle = await database.vehicle.findFirst({ where: { id: vehicleId, organizationId, status: "ACTIVE", mergedIntoVehicleId: null }, include: { custodyEvents: { where: { occurredAt: { lte: now } }, orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }, { id: "desc" }], take: 1 }, odometerObservations: { where: { status: "ACCEPTED", observedAt: { lte: now } }, orderBy: [{ observedAt: "desc" }, { id: "desc" }], take: 1 } } });
+  const vehicle = await database.vehicle.findFirst({ where: { id: vehicleId, organizationId, status: "ACTIVE", mergedIntoVehicleId: null }, include: { custodyEvents: { where: { occurredAt: { lte: now } }, orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }, { id: "desc" }], take: 1 }, odometerObservations: { where: { status: { in: ["ACCEPTED", "CORRECTED"] }, observedAt: { lte: now } }, orderBy: [{ observedAt: "desc" }, { id: "desc" }], take: 1 } } });
   if (!vehicle) throw new Error("Intake vehicle was not found.");
   const unit = await database.inventoryUnit.findFirst({ where: { vehicleId, organizationId, closedAt: null }, include: { location: { select: { name: true } } } });
   const locationId = unit?.locationId ?? vehicle.custodyEvents[0]?.locationId ?? null;
@@ -39,6 +40,7 @@ export async function getVehicleIntake(actor: AuthenticatedUser | null, vehicleI
   const purchase = c.unit ? await c.database.inventoryUnitCost.findMany({ where: { organizationId: c.organizationId, inventoryUnitId: c.unit.id, category: "ACQUISITION", status: { notIn: ["VOID", "REVERSED"] } } }) : [];
   const supportedPurchase = purchase.length && purchase.every(row => row.currency === "USD" && row.status === purchase[0].status && ["INCURRED", "ESTIMATED"].includes(row.status));
   const details: IntakeDetails = eligible ? eligible.details as unknown as IntakeDetails : { source: text(specs.acquisitionSource), seller: "", boughtFrom: "", buyer: "", acquiredOn: c.unit?.financialAcquiredAt.toISOString().slice(0, 10) ?? "", reference: "", priceStatus: "PENDING", purchaseCents: null, proposedPriceCents: null, whereabouts: text(specs.externalLocation) || text(specs.whereabouts) || c.unit?.location.name || "", odometer: reading?.reading ?? null, odometerUnit: reading?.unit ?? "MILES", condition: text(specs.existingDamage), keys: typeof specs.keyCount === "number" ? specs.keyCount : null, titleStatus: "PENDING", documents: "", pendingNotes: "" };
+  if (details.odometer == null && reading) { details.odometer = reading.reading; details.odometerUnit = reading.unit; }
   if (!eligible && supportedPurchase) { details.purchaseCents = purchase.reduce((sum, row) => sum + row.amountCents, 0); details.priceStatus = purchase[0].status; details.reference = purchase.map(row => row.reference).filter(Boolean).join("; ").slice(0, 160); }
   if (!eligible) {
     details.condition = [initialCondition, text(specs.existingDamage)].filter(Boolean).join(". ").slice(0, 1000);
@@ -47,12 +49,28 @@ export async function getVehicleIntake(actor: AuthenticatedUser | null, vehicleI
   if (!["AUCTION", "TRADE", "DIRECT_PURCHASE", "DEALER_TRANSFER", "CONSIGNMENT", "OTHER"].includes(details.source)) details.source = "";
   const canPrice = evaluatePricingAccess({ actor: c.user, grants: c.grants, locationId: c.locationId, now: c.now }).allowed;
   const canManageInventory = evaluateVehicleCapability({ actor: c.user, capability: "INVENTORY_ACQUISITION_MANAGE", grants: c.grants, locationId: c.locationId, now: c.now }).allowed;
-  return { vehicle: { id: vehicleId, vehicleNumber: c.vehicle.vehicleNumber, vin: c.vehicle.vin, stockNumber: c.vehicle.stockNumber, color: c.vehicle.color, year: c.vehicle.year, make: c.vehicle.make, model: c.vehicle.model }, unit: c.unit ? { id: c.unit.id, inventoryNumber: c.unit.inventoryNumber, version: c.unit.version, operatingState: c.unit.operatingState, stateReason: c.unit.stateReason } : null, version: latest?.version ?? 0, status: eligible?.status ?? "NOT_STARTED", details, pendingItems: intakePending(details), canPrice, canManageInventory, purchaseRecords: purchase.map(row => ({ id: row.id, amountCents: row.amountCents, status: row.status, currency: row.currency, reference: row.reference })) };
+  const canEditVehicleFacts = evaluateVehicleCapability({ actor: c.user, capability: "VEHICLE_COMMAND_EXECUTE", grants: c.grants, locationId: c.locationId, now: c.now }).allowed && (input.enforceRollout === false || await createEnterpriseCommandRepository(c.database).listFeatureFlags(c.organizationId).then(flags => evaluateVehicleOperationsFeature(flags, "VEHICLE_REGISTRY", c.user.id, c.locationId).executable).catch(() => false));
+  return { vehicle: { id: vehicleId, vehicleNumber: c.vehicle.vehicleNumber, vin: c.vehicle.vin, stockNumber: c.vehicle.stockNumber, color: c.vehicle.color, version: c.vehicle.version, year: c.vehicle.year, make: c.vehicle.make, model: c.vehicle.model }, unit: c.unit ? { id: c.unit.id, inventoryNumber: c.unit.inventoryNumber, version: c.unit.version, operatingState: c.unit.operatingState, stateReason: c.unit.stateReason } : null, version: latest?.version ?? 0, status: eligible?.status ?? "NOT_STARTED", details, pendingItems: intakePending(details), canPrice, canManageInventory, canEditVehicleFacts, vehicleFactsLocationId: c.locationId, purchaseRecords: purchase.map(row => ({ id: row.id, amountCents: row.amountCents, status: row.status, currency: row.currency, reference: row.reference })) };
 }
 export type VehicleIntakeModel = Awaited<ReturnType<typeof getVehicleIntake>>;
 
 export async function saveVehicleIntake(actor: AuthenticatedUser | null, vehicleId: string, value: unknown, input: Dependencies & { initialReceivingLocationId?: string } = {}) {
   const c = await context(actor, vehicleId, input), data = normalizeIntake(value, c.now);
+  // Old clients omit the optional source payload. Preserve only same cycle, source and revision.
+  const prior = await c.database.inventoryIntakeRevision.findFirst({where:{organizationId:c.organizationId,vehicleId,version:data.expectedVersion}});
+  const priorDetails=prior && (prior.inventoryUnitId===null || prior.inventoryUnitId===c.unit?.id) && prior.version===data.expectedVersion ? object(prior.details):{};
+  if (!data.details.sourceDetails && priorDetails.source===data.details.source && priorDetails.sourceDetails) data.details.sourceDetails=normalizeSourceDetails(priorDetails.sourceDetails,data.details.source);
+  data.pendingItems=intakePending(data.details);
+  const recordedSource=text(priorDetails.source) || text(object(object(c.vehicle.specificationSnapshot).specifications).acquisitionSource);
+  if (c.unit && recordedSource && recordedSource!==data.details.source && [recordedSource,data.details.source].includes("CONSIGNMENT")) throw Error("Consignment ownership differs from the existing inventory cycle. Review the cycle with the inventory manager.");
+  if (c.unit && (!recordedSource || recordedSource!==data.details.source) && data.details.source==="CONSIGNMENT") {
+    const relationships=await c.database.vehicleRelationship.findMany({where:{organizationId:c.organizationId,vehicleId,relationshipType:{in:["DEALERSHIP_OWNED","TRADE_IN","CONSIGNMENT"]},effectiveFrom:{lte:c.now},OR:[{effectiveTo:null},{effectiveTo:{gte:c.now}}]},select:{relationshipType:true}});
+    if(!relationships.some(rel=>rel.relationshipType==="CONSIGNMENT") || relationships.some(rel=>rel.relationshipType!=="CONSIGNMENT")) throw Error("Review registry consignment authority before changing the source.");
+  }
+  if (data.status==="CONFIRMED" && data.details.source==="CONSIGNMENT" && (data.details.sourceDetails || !c.unit)) {
+    const issue=consignmentIssue(data.details.source,data.details.sourceDetails,data.details.purchaseCents,data.details.acquiredOn,c.now.toISOString().slice(0,10)); if(issue) throw Error(issue);
+  }
+  if (data.details.source==="CONSIGNMENT" && data.details.purchaseCents!==null) throw Error("Consignment is not a purchase cost.");
   const locationId = c.locationId ?? (data.status === "DRAFT" ? input.initialReceivingLocationId ?? null : null);
   if (locationId !== c.locationId) assertIntakeAccess({ actor: c.user, grants: c.grants, locationId, now: c.now });
   if (input.undoImportRevisionId) {

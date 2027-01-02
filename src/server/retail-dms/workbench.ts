@@ -23,7 +23,7 @@ const selection = {
   ownerUserId: true, id: true, revision: true, dealNumber: true, status: true, updatedAt: true, customerId: true,
   customerName: true, vehicleReference: true, pathway: true, organizationId: true,
   snapshot: true, statusHistory: true, continuity: { select: { customerId: true, vehicleId: true,
-    inventoryUnit: { select: { vehicleId: true, inventoryNumber: true } } } }
+    inventoryUnit: { select: { id: true, vehicleId: true, inventoryNumber: true, closedAt: true } } } }
 } satisfies Prisma.DealDeskDraftSelect;
 type Draft = Prisma.DealDeskDraftGetPayload<{ select: typeof selection }>;
 
@@ -139,7 +139,7 @@ export async function readRetailWorkbench(user: AuthenticatedUser, id: string) {
   const finalIds = own ? [] : await getRetailSharedCashDraftIds(user, undefined, id);
   const stillVisible = await prisma.dealDeskDraft.findFirst({ where: { ...retailVisibleDraftWhere(scope, finalIds), id, revision: draft.revision }, select: { id: true } });
   if (!stillVisible) return null;
-  return { id, revision: draft.revision, pathwayId: draft.pathway, delivery, dealNumber: draft.dealNumber, status: draft.status, updatedAt: draft.updatedAt, owner: owner?.name ?? "Former staff member", own, operationsAllowed, cashTerms,
+  return { id, inventoryVehicleId: draft.continuity.vehicleId, inventoryUnitId: draft.continuity.inventoryUnit.id, revision: draft.revision, pathwayId: draft.pathway, delivery, dealNumber: draft.dealNumber, status: draft.status, updatedAt: draft.updatedAt, owner: owner?.name ?? "Former staff member", own, operationsAllowed, cashTerms,
     pathway: isSalesDocumentPathway(draft.pathway) ? SALES_DOCUMENT_PATHWAYS[draft.pathway] : draft.pathway,
     buyer: draft.customerName, vehicle: draft.vehicleReference, stock: draft.continuity.inventoryUnit.inventoryNumber,
     terms: summary.structure, highlights: own ? summary.highlights : summary.highlights.filter(item => item.label !== "Payment entered on worksheet" && item.label !== "Worksheet balance"), termsError: summary.error, trade, promise: savedPromises(snapshot, draft.pathway),

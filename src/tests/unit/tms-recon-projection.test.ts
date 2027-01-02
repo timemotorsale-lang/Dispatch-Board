@@ -168,7 +168,7 @@ describe("TMS Recon read-only board projection",()=>{
     const target=row("z-special",{origin:"CUSTOMER_REPAIR",vehicle:{year:2019,make:"Honda",model:"Pilot",color:"Blue",vin:"5FNYF6H59KB012345",stockNumber:"STOCK77"},customerName:"Synthetic Customer",ownerUser:{id:"owner",name:"Service Advisor"},repairJobs:[{status:"IN_PROGRESS",qcFailedAt:null,qcPassedAt:null,partDemands:[],dispatches:[{technicianUserId:"tech",technicianUser:{name:"Assigned Technician"}}]}]});
     const rows=[...Array.from({length:210},(_,i)=>row(String(i),{vehicle:{year:2020,make:"Ford",model:"Fusion",vin:null,stockNumber:null}})),target];
     expect(projectReconBoard(rows,now).cards.some(card=>card.id===target.id)).toBe(false);
-    for(const q of ["2019 honda PILOT","RO-z-special","5fnyf6h59kb012345","012345","stock77","Synthetic Customer","Service Advisor","Assigned Technician","2019 technician","2019 blue"]) {
+    for(const q of ["2019 honda PILOT","2019 Honda Pilot 5FNYF6H59KB012345","2020 Honda Pilot 5FNYF6H59KB012345","RO-z-special","5fnyf6h59kb012345","012345","stock77","Synthetic Customer","Service Advisor","Assigned Technician","2019 technician","2019 blue"]) {
       const found=projectReconBoard(rows,now,{query:{q},page:9,canViewIdentity:()=>true});
       expect(found.scopeTotal).toBe(211);expect(found.total).toBe(1);expect(found.page).toBe(1);
       expect(found.cards.map(card=>card.id)).toEqual(["z-special"]);
@@ -177,6 +177,7 @@ describe("TMS Recon read-only board projection",()=>{
     }
     expect(projectReconBoard(rows,now,{query:{q:"2019 Ford"}}).total).toBe(0);
     expect(projectReconBoard(rows,now,{query:{q:"5fnyf6h59kb012345"}}).total).toBe(0);
+    expect(projectReconBoard(rows,now,{query:{q:"2020 Honda Pilot 5FNYF6H59KB012345"}}).total).toBe(0);
   });
   it("filters by scoped owner and actual staged/active technician assignments with exact aggregate counts",()=>{
     const mine=row("mine",{ownerUser:{id:"me",name:"Myself"},origin:"CUSTOMER_REPAIR"});

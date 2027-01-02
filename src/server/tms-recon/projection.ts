@@ -168,6 +168,9 @@ function matchesSearch(row:ReconSource,card:ReconCard, query:string|undefined) {
     .filter((item):item is string=>typeof item==="string").map(field=>field.toLowerCase());
   // A year token means an exact model year where the token matches year;
   // it can still be an exact/partial identifier, as staff may search without context.
+  // An exact visible VIN is authoritative even if the typed description is stale.
+  const vins = [...new Set(tokens.filter(token => /^[a-hj-npr-z0-9]{17}$/.test(token)))];
+  if (vins.length === 1 && card.vin?.toLowerCase() === vins[0]) return true;
   return tokens.every(token=>fields.some(field=>field.includes(token)));
 }
 const actionStages:Record<ShopReconStageCode,{label:string;resolver:string}> = {

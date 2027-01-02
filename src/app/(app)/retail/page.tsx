@@ -2,7 +2,8 @@ import { CalendarDays, CarFront, ChevronRight, ClipboardList, ContactRound, File
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { RetailHomeSearch, RetailToolDirectory, RetailWorklist } from "@/features/retail-dms/retail-home";
-import { RETAIL_DMS_DESTINATIONS, RETAIL_DMS_HREF, RETAIL_FINANCE_PATHWAYS } from "@/features/retail-dms/routes";
+import { ProductsWorkspace } from "@/features/retail-dms/products-workspace";
+import { RETAIL_DMS_DESTINATIONS, RETAIL_DMS_HREF, RETAIL_FINANCE_PATHWAYS, type RetailDirectoryTool } from "@/features/retail-dms/routes";
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
 import { requireCurrentUser } from "@/server/auth/current-user";
 import { resolveCrmNextAccess } from "@/server/crm-next/access";
@@ -13,9 +14,12 @@ import { evaluateVehicleCapability } from "@/server/enterprise-command/vehicle-c
 import { canCreateAppointment, canUseOwnDeals, canViewFullBoard } from "@/server/policies/access";
 import { getRetailDmsAccess } from "@/server/retail-dms/access";
 import { readRetailHome, searchRetailHome } from "@/server/retail-dms/home";
+import { inventoryAddHref } from "@/lib/inventory-add-navigation";
+import { allowedInventoryAddLocations } from "@/server/inventory-unit/inventory-add-access";
+import { retailClaimsTool } from "@/server/retail-dms/claims-navigation";
 import styles from "./retail.module.css";
 
-export default async function RetailDmsPage({ searchParams }: { searchParams?: Promise<{ view?: string; q?: string; area?: string }> }) {
+export default async function RetailDmsPage({ searchParams }: { searchParams?: Promise<{ view?: string; q?: string; area?: string; productsTab?: string }> }) {
   const [user, params] = await Promise.all([requireCurrentUser(RETAIL_DMS_HREF), searchParams]);
   const access = await getRetailDmsAccess(user);
   if (!access) notFound();
@@ -36,6 +40,7 @@ export default async function RetailDmsPage({ searchParams }: { searchParams?: P
   const inventorySearchAllowed = inventoryAllowed && grants !== null &&
     [null, access.locationId].every(locationId => ["id", "inventoryNumber", "lifecycleStage", "year", "make", "model", "vin", "vehicleNumber", "stockNumber"].every(field =>
       evaluateVehicleCapability({ actor: user, capability: "INVENTORY_UNIT_VIEW", locationId, now: new Date(), grants, requestedFields: [field] }).allowed));
+  const inventoryAddAllowed = inventoryAllowed && (await allowedInventoryAddLocations(user, [access.locationId]).catch((): string[] => [])).length > 0;
   const inventoryHref = RETAIL_DMS_DESTINATIONS.inventory + "?" + new URLSearchParams({ locationId: access.locationId });
   const appointmentHref = "/appointments?view=board&localDate=" + home.date;
   const canSchedule = canCreateAppointment({ actor: user, locationAccess: home.calendar, ownerUserId: user.id });
@@ -53,6 +58,7 @@ export default async function RetailDmsPage({ searchParams }: { searchParams?: P
   const shortcuts = [
     { title: "Start deal", icon: Plus, href: "/crm-next/deals/start?new=1", allowed: crmDeals, primary: true },
     { title: "Add prospect", icon: UserPlus, href: "/crm-next/pipeline?intake=1", allowed: intake?.organizationId === access.organizationId },
+    { title: "Add inventory vehicle", icon: Plus, href: inventoryAddHref(access.locationId, true), allowed: inventoryAddAllowed },
     { title: "Find vehicle", icon: CarFront, href: inventoryHref + "&layout=detail", allowed: inventoryAllowed },
     { title: "Schedule visit", icon: CalendarDays, href: "/appointments?action=new&returnTo=%2Fretail", allowed: canSchedule },
   ].filter(tool => tool.allowed);
@@ -61,7 +67,8 @@ export default async function RetailDmsPage({ searchParams }: { searchParams?: P
   const rows = area === "financing" ? home.rows.filter(row => row.finance) : area === "products" ? home.rows.flatMap(row => row.productsHref
     ? [{ ...row, href: row.productsHref, action: "Open products", attention: false, next: "Review optional products on this deal" }] : []) : home.rows;
   const label = area === "financing" ? "Financing" : area === "products" ? "Products & accessories" : undefined;
-  const directory = [...tools, ...shortcuts,
+  const claimsTool = retailClaimsTool(user, access.organizationId);
+  const directory: RetailDirectoryTool[] = [...(claimsTool ? [claimsTool] : []), ...tools, ...shortcuts,
     ...(canViewFullBoard(user) ? [{ title: "My tasks", href: "/my-tasks" }] : []),
     ...(inventoryAllowed ? [{ title: "All inventory records", href: inventoryHref + "&view=all" }] : []),
     ...(home.calendar ? [{ title: "Appointment calendar", href: "/appointments?view=calendar" }] : [])];
@@ -78,7 +85,7 @@ export default async function RetailDmsPage({ searchParams }: { searchParams?: P
         const tool = tools.find(entry => entry.title === title);
         return tool && <Link key={title} href={tool.href} prefetch={false} aria-current={!results && label === title ? "page" : undefined}>{title}</Link>;
       })}
-      <RetailToolDirectory tools={directory.map(({ title, href }) => ({ title, href }))} />
+      <RetailToolDirectory tools={directory.map(({ title, href, keywords }) => ({ title, href, keywords }))} />
     </nav>
       {results ? <section className={styles.panel} aria-labelledby="retail-results">
         <div className={styles.panelHeader}><h2 id="retail-results">Search results</h2><Link href={home.store ? "/retail?view=store" : "/retail"}>Back to work</Link></div>
@@ -94,10 +101,10 @@ export default async function RetailDmsPage({ searchParams }: { searchParams?: P
           <Link href={home.store ? "/retail?view=store" : "/retail"}>Back to work</Link>
           {area === "financing" && Object.entries(RETAIL_FINANCE_PATHWAYS).map(([pathway, name]) =>
             <Link key={pathway} prefetch={false} href={"/crm-next/deals/start?" + new URLSearchParams({ new: "1", pathway })}>Start {name.toLowerCase()}</Link>)}
-          {area === "products" && <span>Optional products are available on in-progress BHPH deals.</span>}
+
         </nav>}
-        <RetailWorklist key={area ?? "work"} rows={rows} date={home.date} viewerKey={access.userId + ":" + access.locationId}
-          store={home.store} canSeeStore={home.canSeeStore} incomplete={home.incomplete} area={area ?? undefined} title={label} />
+        {area === "products" ? <ProductsWorkspace key={home.store ? "store" : "mine"} initialTab={params?.productsTab} dealRows={rows} store={home.store} canSeeStore={home.canSeeStore} incomplete={home.incomplete} /> : <RetailWorklist key={area ?? "work"} rows={rows} date={home.date} viewerKey={access.userId + ":" + access.locationId}
+          store={home.store} canSeeStore={home.canSeeStore} incomplete={home.incomplete} area={area ?? undefined} title={label} />}
       </>}
   </div>;
 }

@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { orderUnifiedTimelineItems } from "@/server/services/unified-timeline-service";
 
-export const VEHICLE_EVIDENCE_MAX_BYTES = 10 * 1024 * 1024;
-export const VEHICLE_EVIDENCE_CONTENT_TYPES = ["application/pdf", "image/jpeg", "image/png", "image/webp", "text/plain", "video/mp4"] as const;
-export const SALES_PHOTO_LIMIT = 40;
-export const SALES_VIDEO_LIMIT = 5;
+import { isSalesVideoType, SALES_PHOTO_MAX_BYTES, SALES_VIDEO_MAX_BYTES, SALES_VIDEO_TYPES } from "./sales-media-domain";
+export { SALES_PHOTO_LIMIT, SALES_VIDEO_LIMIT } from "./sales-media-domain";
+
+export const VEHICLE_EVIDENCE_MAX_BYTES = SALES_PHOTO_MAX_BYTES;
+export const VEHICLE_EVIDENCE_CONTENT_TYPES = ["application/pdf", "image/jpeg", "image/png", "image/webp", "text/plain", ...SALES_VIDEO_TYPES] as const;
 export const VEHICLE_EVIDENCE_CATEGORIES = ["PHOTO", "INSPECTION", "REPAIR", "TITLE", "WARRANTY", "CUSTOMER_APPROVAL", "DELIVERY", "OTHER"] as const;
 export const VEHICLE_EVIDENCE_ACCESS_LEVELS = ["INTERNAL", "RESTRICTED"] as const;
 
@@ -32,12 +33,12 @@ function oneOf<T extends string>(value: unknown, allowed: readonly T[], label: s
   return result;
 }
 
-function parseBase64(value: unknown) {
-  const encoded = required(value, "Base64 file content", Math.ceil(VEHICLE_EVIDENCE_MAX_BYTES * 1.4));
+function parseBase64(value: unknown, maximumBytes = VEHICLE_EVIDENCE_MAX_BYTES) {
+  const encoded = required(value, "Base64 file content", Math.ceil(maximumBytes / 3) * 4);
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded) || encoded.length % 4 !== 0) throw new Error("File content must be valid base64.");
   const content = Buffer.from(encoded, "base64");
   if (!content.length) throw new Error("Evidence files cannot be empty.");
-  if (content.length > VEHICLE_EVIDENCE_MAX_BYTES) throw new Error("Evidence files cannot exceed 10 MB.");
+  if (content.length > maximumBytes) throw new Error(`Evidence files cannot exceed ${maximumBytes / 1024 / 1024} MB.`);
   return content;
 }
 
@@ -56,6 +57,44 @@ function retention(value: unknown, now: Date) {
   return date;
 }
 
+// Require an actual EBML header whose DocType child identifies WebM. Matroska
+// shares the magic bytes but must not be accepted as video/webm.
+function webmSignature(content: Buffer): boolean {
+  if (content.length < 5 || content.readUInt32BE(0) !== 0x1a45dfa3) return false;
+  function vint(offset: number, preserveMarker: boolean) {
+    const first = content[offset];
+    if (!first) return null;
+    let length = 1;
+    let marker = 0x80;
+    while (!(first & marker)) { length++; marker >>= 1; }
+    if (length > 4 || offset + length > content.length) return null;
+    let value = preserveMarker ? first : first & (marker - 1);
+    for (let i = 1; i < length; i++) value = value * 256 + content[offset + i];
+    return { length, value };
+  }
+  const header = vint(4, false);
+  if (!header || header.value > 4096) return false;
+  const end = 4 + header.length + header.value;
+  if (end > content.length) return false;
+  let offset = 4 + header.length;
+  let webm = false;
+  while (offset < end) {
+    const id = vint(offset, true);
+    if (!id) return false;
+    offset += id.length;
+    const size = vint(offset, false);
+    if (!size) return false;
+    offset += size.length;
+    if (offset + size.value > end) return false;
+    if (id.value === 0x4282) {
+      if (webm || content.subarray(offset, offset + size.value).toString("ascii") !== "webm") return false;
+      webm = true;
+    }
+    offset += size.value;
+  }
+  return webm;
+}
+
 export type EvidenceScanResult = { malwareStatus: "CLEAN" | "DETECTED"; malwareScanner: string; reasonCode: string };
 
 export function scanVehicleEvidence(content: Buffer, contentType: string): EvidenceScanResult {
@@ -70,7 +109,8 @@ export function scanVehicleEvidence(content: Buffer, contentType: string): Evide
     "image/jpeg": (buffer) => buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff,
     "image/png": (buffer) => buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
     "image/webp": (buffer) => buffer.length >= 12 && buffer.subarray(0, 4).toString("ascii") === "RIFF" && buffer.subarray(8, 12).toString("ascii") === "WEBP",
-    "video/mp4": (buffer) => buffer.length >= 12 && buffer.subarray(4, 8).toString("ascii") === "ftyp" && ["isom", "iso2", "mp41", "mp42", "avc1", "M4V "].includes(buffer.subarray(8, 12).toString("ascii")),
+    "video/mp4": (buffer) => buffer.length >= 12 && buffer.subarray(4, 8).toString("ascii") === "ftyp" && ["isom", "iso2", "iso5", "iso6", "mp41", "mp42", "avc1", "M4V "].includes(buffer.subarray(8, 12).toString("ascii")),
+    "video/webm": webmSignature,
     "text/plain": () => !prefix.includes(0)
   };
   if (!signatures[contentType]?.(content)) return { malwareStatus: "DETECTED", malwareScanner: "BUILTIN_SIGNATURE_BASELINE_V1", reasonCode: "CONTENT_TYPE_SIGNATURE_MISMATCH" };
@@ -81,10 +121,11 @@ export function normalizeEvidenceUpload(value: unknown, now: Date) {
   const raw = object(value, "Evidence upload");
   const contentType = String(raw.contentType ?? "").trim().toLowerCase() as (typeof VEHICLE_EVIDENCE_CONTENT_TYPES)[number];
   if (!VEHICLE_EVIDENCE_CONTENT_TYPES.includes(contentType)) throw new Error("Content type is invalid.");
-  const content = parseBase64(raw.contentBase64);
   const salesMedia = String(raw.subjectType ?? "").trim().toUpperCase() === "SALES_MEDIA";
-  if (contentType === "video/mp4" && !salesMedia) throw new Error("Video uploads must use the sales media collection.");
-  if (salesMedia && (!contentType.startsWith("image/") && contentType !== "video/mp4")) throw new Error("Sales media must be a photo or MP4 video.");
+  const video = isSalesVideoType(contentType);
+  if (video && !salesMedia) throw new Error("Video uploads must use the sales media collection.");
+  if (salesMedia && !contentType.startsWith("image/") && !video) throw new Error("Sales media must be a photo or MP4/WebM video.");
+  const content = parseBase64(raw.contentBase64, salesMedia && video ? SALES_VIDEO_MAX_BYTES : VEHICLE_EVIDENCE_MAX_BYTES);
   if (salesMedia && (String(raw.relationship ?? "SUPPORTS").toUpperCase() !== "SUPPORTS" || String(raw.subjectId ?? raw.vehicleId) !== String(raw.vehicleId) || String(raw.accessLevel ?? "INTERNAL").toUpperCase() !== "INTERNAL")) throw new Error("Sales media must belong to the selected vehicle with internal access.");
   const scan = scanVehicleEvidence(content, contentType);
   return {

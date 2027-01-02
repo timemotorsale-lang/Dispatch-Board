@@ -101,6 +101,17 @@ describe.skipIf(process.env.RUN_LABOR_STAGING_INTEGRATION !== "1")("isolated com
       return { actor, organizationId, location, request, options: { database: prisma, organizationId, enforceRollout: false, now: () => now } };
     }
 
+    const detailsOnly = await fixture("intake-details");
+    const requestWithFacts = { ...detailsOnly.request, color: "Silver", interiorColor: "Black", details: { ...detailsOnly.request.details, keys: 0, proposedPriceCents: 1699500, sourceDetails:{source:"DIRECT_PURCHASE",fields:{sellerAddress:"Synthetic acquisition address"}} } };
+    const added = await saveCompactIntake(detailsOnly.actor, requestWithFacts, detailsOnly.options);
+    const stored = await snapshot(prisma, detailsOnly.organizationId);
+    expect(stored.vehicles).toHaveLength(1);
+    expect(stored.vehicles[0]).toMatchObject({ id: added.result.vehicleId, color: "Silver", specificationSnapshot: expect.objectContaining({ specifications: expect.objectContaining({ interiorColor: "Black" }) }) });
+    expect(stored.revisions.find(row => row.status === "CONFIRMED")).toMatchObject({ details: expect.objectContaining({ keys: 0, proposedPriceCents: 1699500, sourceDetails:{source:"DIRECT_PURCHASE",fields:{sellerAddress:"Synthetic acquisition address"}} }) });
+    expect(stored.orders).toHaveLength(0);
+    expect(await saveCompactIntake(detailsOnly.actor, requestWithFacts, detailsOnly.options)).toMatchObject({ duplicate: true, result: added.result });
+    expect(await snapshot(prisma, detailsOnly.organizationId)).toEqual(stored);
+
     const canonical = await fixture("canonical");
     const vehicle = await prisma.vehicle.create({ data: { organizationId: canonical.organizationId, vehicleNumber: `SYNTHETIC-${randomUUID()}`, vin: canonical.request.vin, vinRaw: canonical.request.vin, vinState: "VALID", vinValidationSource: "SYNTHETIC_CHECK_DIGIT", year: 2017, make: "Synthetic", model: "Canonical reuse proof" } });
     await prisma.vehicleRelationship.create({ data: { organizationId: canonical.organizationId, vehicleId: vehicle.id, relationshipType: "DEALERSHIP_OWNED", effectiveFrom: ownershipEffectiveFrom, sourceCode: "SYNTHETIC_ISOLATED_PROOF", sourceReference: canonical.request.idempotencyKey, notes: "Synthetic effective ownership for compact intake proof" } });
@@ -259,10 +270,11 @@ describe.skipIf(process.env.RUN_LABOR_STAGING_INTEGRATION !== "1")("isolated com
     const routineRequest = { details: rollback.request.details, status: "CONFIRMED", expectedVersion: recovered.result.intakeVersion, expectedUnitVersion: recovered.result.unitVersion, idempotencyKey: `${rollback.request.idempotencyKey}-routine-no-reason` };
     const routine = await saveVehicleIntake(rollback.actor, recovered.result.vehicleId, routineRequest, rollback.options);
     const routineState = await snapshot(prisma, rollback.organizationId);
-    const revision = routineState.revisions.find(row => row.id === routine.result.id);
+    const routineId = (routine.result as {id:string}).id;
+    const revision = routineState.revisions.find(row => row.id === routineId);
     expect(revision).toMatchObject({ reason: "Confirm acquisition intake.", actorUserId: rollback.actor.id, status: "CONFIRMED" });
     const audit = routineState.audits.find(row => row.subjectId === recovered.result.vehicleId && row.reason === "Confirm acquisition intake.");
-    expect(audit).toMatchObject({ actorUserId: rollback.actor.id, eventType: "CONFIRM_INVENTORY_INTAKE_COMPLETED", priorValue: expect.objectContaining({ id: expect.any(String) }), newValue: expect.objectContaining({ id: routine.result.id }) });
+    expect(audit).toMatchObject({ actorUserId: rollback.actor.id, eventType: "CONFIRM_INVENTORY_INTAKE_COMPLETED", priorValue: expect.objectContaining({ id: expect.any(String) }), newValue: expect.objectContaining({ id: routineId }) });
     expect(routineState.costs).toEqual(recoveredState.costs);
     expect(routineState.orders).toEqual(recoveredState.orders);
     expect(await saveVehicleIntake(rollback.actor, recovered.result.vehicleId, routineRequest, rollback.options)).toMatchObject({ duplicate: true, result: routine.result });

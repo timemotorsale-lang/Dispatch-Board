@@ -213,6 +213,13 @@ describe.skipIf(!databaseIntegrationEnabled)("Unified CRM UCRM-050 global search
           search: (await import("@/server/repositories/unified-crm-global-search-repository")).createUnifiedCrmGlobalSearchRepository().search
         }
       });
+      const repository = { ...repositoryScope, search: (await import("@/server/repositories/unified-crm-global-search-repository")).createUnifiedCrmGlobalSearchRepository(prisma).search };
+      for (const q of ["ZephyrLane", "Lane Zephyr", "2019 Honda Accord 1HGCV1F1XKA033428"]) {
+        const found = await searchUnifiedCrm(manager, { q, limit: 25 }, { mode: "REVIEW", now: () => now, repository });
+        expect(found.groups.flatMap(group => group.results).map(result => result.id)).toContain(q.startsWith("2019") ? vehicleId : customerId);
+      }
+      const hidden = await searchUnifiedCrm(seller, { q: "HiddenZephyr", limit: 25 }, { mode: "REVIEW", now: () => now, repository });
+      expect(hidden.groups.flatMap(group => group.results).map(result => result.id)).not.toContain(hiddenCustomerId);
       const managerModel = await searchUnifiedCrm(manager, { q: "Zephyr", limit: 25 }, {
         mode: "REVIEW",
         now: () => now,

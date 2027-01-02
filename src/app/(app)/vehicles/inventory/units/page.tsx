@@ -5,6 +5,8 @@ import { InventoryUnitFoundationWorkspace } from "@/features/inventory/inventory
 import { inventoryWorklistScope, inventoryWorklistSearch } from "@/lib/inventory-worklist";
 import { requireCurrentUser } from "@/server/auth/current-user";
 import { prisma } from "@/server/db/client";
+import { inventoryAddHref } from "@/lib/inventory-add-navigation";
+import { allowedInventoryAddLocations } from "@/server/inventory-unit/inventory-add-access";
 import { getInventoryUnitCreateOptions, getInventoryUnitDetail, listInventoryUnits } from "@/server/inventory-unit/service";
 
 type PageProps = { searchParams?: Promise<Record<string, string | string[] | undefined>> };
@@ -26,6 +28,8 @@ export default async function InventoryUnitsPage({ searchParams }: PageProps) {
       throw error;
     }) : Promise.resolve(null),
   ]);
+  const addLocations = await allowedInventoryAddLocations(user, options.locations.map(location => location.id)).catch((): string[] => []);
+  const addHref = addLocations.length ? inventoryAddHref(filters.locationId && addLocations.includes(filters.locationId) ? filters.locationId : undefined) : undefined;
   const image = initialSelected?.desk?.canViewMedia && !initialSelected.closedAt
     ? await prisma.vehicleEvidenceLink.findFirst({
       where: {
@@ -38,5 +42,5 @@ export default async function InventoryUnitsPage({ searchParams }: PageProps) {
     }).catch(() => null) : null;
   const photo = image ? `/api/vehicle-evidence/${encodeURIComponent(image.evidenceObjectId)}/content` : null;
   const key = JSON.stringify([inventoryUnitId, initialSelected?.version, initialSelected?.locationId, vehicleId, returnTo]);
-  return <InventoryUnitFoundationWorkspace key={key} initial={JSON.parse(JSON.stringify(initial))} initialSelected={JSON.parse(JSON.stringify(initialSelected))} initialView={view} layout={layout} selectionPhoto={photo} sort={sort} initialVehicleId={vehicleId} initialInventoryUnitId={inventoryUnitId} returnTo={returnTo} options={JSON.parse(JSON.stringify(options))} />;
+  return <InventoryUnitFoundationWorkspace key={key} initial={JSON.parse(JSON.stringify(initial))} initialSelected={JSON.parse(JSON.stringify(initialSelected))} initialView={view} layout={layout} selectionPhoto={photo} sort={sort} initialVehicleId={vehicleId} initialInventoryUnitId={inventoryUnitId} returnTo={returnTo} options={JSON.parse(JSON.stringify(options))} addInventoryHref={addHref} />;
 }

@@ -1,3 +1,4 @@
+import { interiorColorFromSnapshot, specificationRecord } from "@/lib/inventory-intake-intelligence";
 import { Prisma, type PrismaClient } from "@prisma/client";
 
 import { prisma } from "@/server/db/client";
@@ -210,6 +211,18 @@ export function createVehicleRegistryRepository(database: PrismaClient = prisma)
         // Refresh only existing open task display references; identity edits never create or reassign tasks.
         await tx.task.updateMany({ where: { vehicleId: vehicle.id, status: { not: "COMPLETED" }, repairOrderLinks: { some: { organizationId: command.organizationId, repairOrderId: order.id } } }, data: { vehicleReference: repairOrderVehicleReference(vehicle) } });
         return { previous: current, result: { ...vehicle, repairOrderId: order.id, identityChanged: true } };
+      });
+    },
+    fillInteriorColor(command: EnterpriseCommandCommitInput, interiorColor: string, now: Date) {
+      return executeRegistryMutation(database, command, async (tx, version) => {
+        const previous = await tx.vehicle.findFirstOrThrow({ where: { id: command.subjectId, organizationId: command.organizationId, status: "ACTIVE", mergedIntoVehicleId: null }, select: { id: true, version: true, vin: true, specificationSnapshot: true } });
+        if (previous.version !== command.expectedVersion || interiorColorFromSnapshot(previous.specificationSnapshot)) throw new EnterpriseCommandConflictError("Interior color or vehicle changed; reload before saving.", "VERSION_CONFLICT");
+        const snapshot = specificationRecord(previous.specificationSnapshot);
+        if (snapshot.vin && snapshot.vin !== previous.vin) throw new EnterpriseCommandConflictError("Vehicle specifications belong to another VIN; review before saving.", "VERSION_CONFLICT");
+        const saved = { ...snapshot, vin: previous.vin, provider: snapshot.provider ?? "STAFF_CONFIRMED", specifications: { ...specificationRecord(snapshot.specifications), interiorColor }, fieldOrigins: { ...specificationRecord(snapshot.fieldOrigins), interiorColor: { source: "STAFF_OBSERVED", authority: "STAFF_OBSERVATION", confirmedAt: now.toISOString() } } };
+        const result = await tx.vehicle.updateMany({ where: { id: previous.id, organizationId: command.organizationId, version: previous.version }, data: { specificationSnapshot: json(saved), version } });
+        if (result.count !== 1) throw new EnterpriseCommandConflictError("Vehicle changed; reload before saving.", "VERSION_CONFLICT");
+        return { previous: previous.specificationSnapshot, result: { id: previous.id, interiorColor, version } };
       });
     },
     correctColor(command: EnterpriseCommandCommitInput, color: string) {

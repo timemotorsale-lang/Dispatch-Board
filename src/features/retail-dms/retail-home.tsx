@@ -4,6 +4,7 @@ import { CalendarDays, ChevronRight, ClipboardList, Search, Tag } from "lucide-r
 import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { groupRetailWork, type RetailWorkRow } from "./home-model";
+import { matchesRetailTool, type RetailDirectoryTool } from "./routes";
 import styles from "@/app/(app)/retail/retail.module.css";
 
 const changed = "retail-opened-changed";
@@ -41,9 +42,9 @@ export function RetailHomeSearch({ query, store }: { query: string; store: boole
   </form>;
 }
 
-export function RetailToolDirectory({ tools }: { tools: { title: string; href: string }[] }) {
+export function RetailToolDirectory({ tools }: { tools: RetailDirectoryTool[] }) {
   const [query, setQuery] = useState("");
-  const matches = tools.filter(tool => tool.title.toLowerCase().includes(query.trim().toLowerCase()));
+  const matches = tools.filter(tool => matchesRetailTool(tool, query));
   return <details className={styles.directory}>
     <summary>All tools</summary>
     <div className={styles.directoryContents}>

@@ -50,13 +50,13 @@ export async function listCustomerDeposits(scope: Scope) {
     ...row, needsInventoryIntake: row.kind === "RESERVATION" && !row.refundedAt && !trackedVins.has(row.vin ?? "")
   })), canRecord: scope.manage };
 }
-export async function findDepositVehicles(scope: Scope, query: string) {
+export async function findDepositVehicles(scope: Scope, query: string, exactVehicleId?: string) {
   if (!scope.manage) throw new DepositError("A manager must select the deposit vehicle.", 403);
-  if (query.trim().length < 2) return [];
+  if (!exactVehicleId && query.trim().length < 2) return [];
   const tokens = query.trim().slice(0, 60).split(/\s+/).filter(token => /[a-z0-9]/i.test(token)).slice(0, 12);
-  if (!tokens.length) return [];
+  if (!exactVehicleId && !tokens.length) return [];
   const vehicles = await prisma.vehicle.findMany({
-    where: { ...vehicleWhere(scope.organizationId), salesDeposits: { none: { refundedAt: null } }, AND: tokens.map(token => {
+    where: { ...vehicleWhere(scope.organizationId), ...(exactVehicleId ? { id: exactVehicleId } : {}), salesDeposits: { none: { refundedAt: null } }, AND: tokens.map(token => {
       const match = { contains: token, mode: "insensitive" } as const;
       return { OR: [
         { vin: match }, { stockNumber: match }, { vehicleNumber: match }, { make: match }, { model: match }, { color: match },

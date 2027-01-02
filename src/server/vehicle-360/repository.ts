@@ -2,8 +2,8 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import { EnterpriseCommandConflictError, type EnterpriseCommandInput } from "@/server/enterprise-command/domain";
 import type { EnterpriseCommandCommitInput } from "@/server/enterprise-command/repository";
 import { prisma } from "@/server/db/client";
-import { SALES_PHOTO_LIMIT, SALES_VIDEO_LIMIT, sortVehicleTimeline, type Vehicle360TimelineItem } from "./domain";
-import { orderSalesMedia, validateSalesMediaOrder } from "./sales-media-domain";
+import { sortVehicleTimeline, type Vehicle360TimelineItem } from "./domain";
+import { isSalesVideoType, SALES_PHOTO_LIMIT, SALES_VIDEO_LIMIT, orderSalesMedia, validateSalesMediaOrder } from "./sales-media-domain";
 import { inferVehiclePhotoAngle } from "@/lib/vehicle-photo-coverage";
 import { repairOrderAttachmentSubject } from "@/lib/repair-order-attachments";
 
@@ -90,8 +90,8 @@ export function createVehicle360Repository(database: PrismaClient = prisma) {
         if (data.subjectType === "SALES_MEDIA") {
           await lockSalesVehicle(tx, command.organizationId, data.vehicleId);
           const collection = await readSalesCollection(tx, command.organizationId, data.vehicleId);
-          const video = data.contentType === "video/mp4";
-          if (collection.items.filter(item => (item.contentType === "video/mp4") === video).length >= (video ? SALES_VIDEO_LIMIT : SALES_PHOTO_LIMIT)) throw new Error(video ? "A vehicle can have at most 5 sales videos." : "A vehicle can have at most 40 sales photos.");
+          const video = isSalesVideoType(data.contentType);
+          if (collection.items.filter(item => isSalesVideoType(item.contentType) === video).length >= (video ? SALES_VIDEO_LIMIT : SALES_PHOTO_LIMIT)) throw new Error(video ? `A vehicle can have at most ${SALES_VIDEO_LIMIT} sales videos.` : `A vehicle can have at most ${SALES_PHOTO_LIMIT} sales photos.`);
         }
         const version = await currentAggregateVersion(tx, command);
         const quarantined = data.malwareStatus !== "CLEAN";

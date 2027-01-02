@@ -7,6 +7,11 @@ import { getVehicleCosts, getVehiclePricing } from "@/server/inventory-unit/serv
 import { getVehicle360, getVehicleSalesMedia } from "@/server/vehicle-360/service";
 import { FrontlinePreparationWorkspace } from "@/features/inventory/frontline-preparation-workspace";
 import { getVehicleIntake } from "@/server/inventory-unit/intake-service";
+import { canUseOwnDeals } from "@/server/policies/access";
+import { canManageDeals } from "@/server/sales-documents/dashboard-operations";
+import { depositScope } from "@/server/crm-next/customer-sales-deposits";
+import { resolveCrmNextAccess } from "@/server/crm-next/access";
+import { evaluateUnifiedCrmCustomerReadPolicy } from "@/server/policies/unified-crm-customer-read";
 import { prisma } from "@/server/db/client";
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
 
@@ -39,11 +44,13 @@ export default async function VehicleDetailsPage({ params, searchParams }: { par
     prisma.vehicle.findFirst({ where: { id, organizationId: INITIAL_ORGANIZATION.id }, select: { vin: true } }).then(vehicle =>
       prisma.customerSalesDeposit.findFirst({ where: { organizationId: INITIAL_ORGANIZATION.id, refundedAt: null, OR: [
         { vehicleId: id }, ...(vehicle?.vin ? [{ kind: "RESERVATION", vin: { equals: vehicle.vin.trim(), mode: "insensitive" as const } }] : [])
-      ] }, select: { id: true } }))
+      ] }, select: { id: true, customerId: true } }))
   ]);
+  const depositAccess = Boolean(canUseOwnDeals(user) && resolveCrmNextAccess(user).allowed && evaluateUnifiedCrmCustomerReadPolicy(user).recordScope);
+  const depositHoldCustomerId = depositHold?.customerId && depositAccess ? await depositScope(user, depositHold.customerId).then(scope => scope.customerId).catch(() => null) : null;
   const captureHref = await canCaptureForVehicle(user, id) ? vehicleCaptureHref(id, `/vehicles/${encodeURIComponent(id)}/details`) : undefined;
   return <>
     {depositHold && <p role="status">Held by a customer deposit. Do not offer this vehicle to another customer.</p>}
-    <FrontlinePreparationWorkspace captureHref={captureHref} journey={JSON.parse(JSON.stringify(journey))} pricing={JSON.parse(JSON.stringify(pricing))} costs={JSON.parse(JSON.stringify(costs))} documents={media.documents} mediaUnavailable={!media.available} intake={JSON.parse(JSON.stringify(intake))} recordContext={JSON.parse(JSON.stringify(media.context))} salesMedia={salesMedia} initialTab={query?.tab === "media" ? "Media" : "Vehicle Info"} initialMediaKind={query?.purpose === "intake" ? "intake" : "photos"}/>
+    <FrontlinePreparationWorkspace depositAccess={depositAccess} canStartReservation={depositAccess && canManageDeals(user)} hasDepositHold={Boolean(depositHold)} depositHoldCustomerId={depositHoldCustomerId} captureHref={captureHref} journey={JSON.parse(JSON.stringify(journey))} pricing={JSON.parse(JSON.stringify(pricing))} costs={JSON.parse(JSON.stringify(costs))} documents={media.documents} mediaUnavailable={!media.available} intake={JSON.parse(JSON.stringify(intake))} recordContext={JSON.parse(JSON.stringify(media.context))} salesMedia={salesMedia} initialTab={query?.tab === "marketing" ? "Marketing" : query?.tab === "media" ? "Media" : "Vehicle Info"} initialMediaKind={query?.purpose === "intake" ? "intake" : "photos"}/>
   </>;
 }

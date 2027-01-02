@@ -37,6 +37,7 @@ import { useRouter } from "next/navigation";
 import { type CSSProperties, useEffect, useId, useRef, useState } from "react";
 
 import { TimeMotorSalesLogo } from "@/components/brand/time-motor-sales-logo";
+import { matchesWorkSearch } from "@/lib/workbook-search";
 import { buildCrmWorkbookPlan } from "@/lib/workday-workbook-crm-integration";
 import type { ServiceAdvisorWorkspaceModel } from "@/server/advisor-workspace/service";
 import receiptLogo from "../../../public/brand/time-motor-sales-horizontal.png";
@@ -465,6 +466,7 @@ type WorkbookSearchResume = {
   workflowArea: "ADMIN" | "COLLECTIONS" | "GENERAL_MANAGER" | "INVENTORY" | "MARKETING" | "SALES" | "SERVICE_ADVISOR" | "SHOP";
 };
 type SearchableWorkItem = {
+  readOnly?: boolean;
   action: string;
   context: string;
   description: string;
@@ -863,7 +865,26 @@ export function CooDailyWorkbook({ compact = false, closedRepairOrderId = null, 
   const [manualReportItems, setManualReportItems] = useState<ManualReportItemDraft[]>([{ category: "UPDATE", detail: "", id: "manual-1", relatedContext: "", title: "" }]);
   const [expandedManualReportItemId, setExpandedManualReportItemId] = useState<string | null>(null);
   const [workSearchQuery, setWorkSearchQuery] = useState("");
+  const [historySearch, setHistorySearch] = useState<{ query: string; items: SearchableWorkItem[]; error?: string; limited?: boolean; paymentSearchUnavailable?: boolean; page: number } | null>(null);
+  const [loadingMoreHistory, setLoadingMoreHistory] = useState(false);
+  const [moreHistoryError, setMoreHistoryError] = useState<string | null>(null);
   const [searchActionId, setSearchActionId] = useState<string | null>(null);
+  useEffect(() => {
+    const query = workSearchQuery.trim();
+    if (query.length < 2) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await fetch(`/api/coo-workbook/search?q=${encodeURIComponent(query)}`, { signal: controller.signal });
+        if (!response.ok) throw new Error("History search is unavailable.");
+        const data = await response.json() as { items: SearchableWorkItem[]; limited: boolean; paymentSearchUnavailable?: boolean };
+        if (!controller.signal.aborted) setHistorySearch({ query, page: 0, items: data.items, limited: data.limited, paymentSearchUnavailable: data.paymentSearchUnavailable });
+      } catch {
+        if (!controller.signal.aborted) setHistorySearch({ query, page: 0, items: [], error: "History search failed. Clear and retry." });
+      }
+    }, 250);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [workSearchQuery]);
   const [bringForwardSearch, setBringForwardSearch] = useState("");
   const [bringForwardType, setBringForwardType] = useState<BringForwardCandidate["sourceType"] | "ALL">("ALL");
   const [saving, setSaving] = useState(false);
@@ -1340,7 +1361,8 @@ export function CooDailyWorkbook({ compact = false, closedRepairOrderId = null, 
       description: item.detail,
       href: reportSeedRecordHref(item),
       id: `search-seed-${item.id}`,
-      kind: "Report Seed",
+      readOnly: /^Money received\s*-/i.test(item.title),
+      kind: /^Money received\s*-/i.test(item.title) ? "Workbook receipt" : "Report Seed",
       resume: {
         boardDate: model.boardDate,
         description: `Converted from ${activeWorkbookLabel} Report Seed. ${item.detail}`,
@@ -1354,12 +1376,35 @@ export function CooDailyWorkbook({ compact = false, closedRepairOrderId = null, 
       title: item.title,
       tone: item.status === "CARRIED_OVER" ? "yellow" : "blue"
     })),
-    ...(model.workbookSearchHistory ?? [])
+    // Historical records are searched on demand, before database result limits.
   ];
-  const normalizedWorkSearch = workSearchQuery.trim().toLocaleLowerCase();
-  const workSearchResults = normalizedWorkSearch
-    ? searchableWorkItems.filter((item) => item.searchText.includes(normalizedWorkSearch)).slice(0, 8)
+  const normalizedWorkSearch = workSearchQuery.trim();
+  const historyReady = historySearch?.query === normalizedWorkSearch;
+  const historyLoading = normalizedWorkSearch.length >= 2 && !historyReady;
+  const workSearchResults = normalizedWorkSearch.length >= 2
+    ? [...(historyReady ? historySearch.items : []), ...searchableWorkItems.filter(item => matchesWorkSearch(item.searchText, normalizedWorkSearch))]
+        .filter((item, index, all) => all.findIndex(other => other.id.replace(/^search-/, "history-") === item.id.replace(/^search-/, "history-")) === index)
     : [];
+  async function loadMoreWorkSearch() {
+    if (!historyReady || !historySearch.limited || loadingMoreHistory) return;
+    const query = normalizedWorkSearch;
+    const page = historySearch.page + 1;
+    setLoadingMoreHistory(true);
+    setMoreHistoryError(null);
+    try {
+      const response = await fetch(`/api/coo-workbook/search?q=${encodeURIComponent(query)}&page=${page}`);
+      if (!response.ok) throw new Error("Could not load more results.");
+      const data = await response.json() as { items: SearchableWorkItem[]; limited: boolean; paymentSearchUnavailable?: boolean };
+      if (data.paymentSearchUnavailable) throw new Error("Collections search unavailable. Retry to avoid skipping payment records.");
+      setHistorySearch(previous => {
+        if (previous?.query !== query || previous.page !== page - 1) return previous;
+        const ids = new Set(previous.items.map(item => item.id));
+        return { ...previous, items: [...previous.items, ...data.items.filter(item => !ids.has(item.id))], limited: data.limited, page };
+      });
+    } catch (error) {
+      setMoreHistoryError(error instanceof Error ? error.message : "Could not load more results.");
+    } finally { setLoadingMoreHistory(false); }
+  }
   const workSearchTaskHref = workSearchQuery.trim()
     ? cooTaskIntakeHref({
       brief: `Review and create the right follow-up for: ${workSearchQuery.trim()}`,
@@ -4399,6 +4444,89 @@ export function CooDailyWorkbook({ compact = false, closedRepairOrderId = null, 
       </div>
     </header>
 
+    <section className="advisor-coo-work-search" aria-label="Search work & payment history">
+      <header>
+        <div>
+          <strong>Search work & payment history</strong>
+          <small>Workbook history & authorized Collections · name, payment, amount, receipt, reference, VIN, stock #, task or note.</small>
+        </div>
+        <span>{historyLoading ? "Searching history…" : normalizedWorkSearch.length >= 2 ? `${workSearchResults.length} match${workSearchResults.length === 1 ? "" : "es"}` : "Ready"}</span>
+      </header>
+      <label className="advisor-coo-search-box">
+        <Search />
+        <input
+          aria-label="Search COO work"
+          onChange={(event) => { setMoreHistoryError(null); setWorkSearchQuery(event.target.value); }}
+          placeholder="Try customer name, payment, $250, receipt number, VIN or stock #"
+          type="search"
+          maxLength={160}
+          value={workSearchQuery}
+        />
+        {workSearchQuery ? <button onClick={() => { setMoreHistoryError(null); setHistorySearch(null); setWorkSearchQuery(""); }} type="button">Clear</button> : null}
+      </label>
+      <div className="advisor-coo-search-actions">
+        <button type="button" aria-pressed={normalizedWorkSearch.toLowerCase() === "payments"} onClick={() => { setMoreHistoryError(null); setWorkSearchQuery("payments"); }}>Payments · All dates</button>
+      </div>
+      {normalizedWorkSearch.length >= 2 ? <div className="advisor-coo-search-results">
+        {historyReady && historySearch.error ? <p role="alert">{historySearch.error} Current work matches are shown below.</p> : null}
+        {historyReady && historySearch.paymentSearchUnavailable ? <p role="alert">Collections payment search unavailable. Workbook matches are shown.</p> : null}
+        {historyReady && historySearch.limited ? <p role="status">More matches exist. Load more or narrow by name, amount or reference.</p> : null}
+        {workSearchResults.length ? workSearchResults.map((item) => {
+          const existingFocus = findExistingSearchFocus(item);
+          return <article className={item.tone} key={item.id}>
+            <a className="advisor-coo-search-summary" href={item.href.includes("workbookScope=") ? item.href : scopedWorkbookHref(item.href)}>
+              <span><b>{item.kind}</b><strong>{item.title}</strong><small>{item.context}</small><small>{item.description}</small></span>
+              <em>{item.action}</em>
+            </a>
+            {item.readOnly || (item.href.includes("workbookScope=") && !item.href.includes(`workbookScope=${effectiveWorkbookView === "MY" ? "MY" : "COO"}`)) ? <details><summary>View record details</summary><p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{item.description}</p></details> : <div className="advisor-coo-search-actions">
+              {existingFocus ? (
+                <a href={scopedWorkbookHref("/vehicles/coo-workbook/effectiveness-pilot#start-the-day")}>Open existing focus</a>
+              ) : (
+                <button
+                  disabled={Boolean(searchActionId || convertingId) || isClosed}
+                  onClick={() => void addSearchResultToWorkbook(item, "FOCUS")}
+                  type="button"
+                >
+                  {searchActionId === `FOCUS:${item.id}` ? "Adding..." : "Add to Today’s Focus"}
+                </button>
+              )}
+              <button
+                disabled={Boolean(searchActionId || convertingId) || isClosed}
+                onClick={() => void addSearchResultToWorkbook(item, "CHECKLIST")}
+                type="button"
+              >
+                {searchActionId === `CHECKLIST:${item.id}` ? "Adding..." : "Add checklist"}
+              </button>
+              <button
+                disabled={Boolean(searchActionId || convertingId) || isClosed}
+                onClick={() => void carrySearchResultForward(item)}
+                type="button"
+              >
+                {searchActionId === `CARRY:${item.id}` ? "Marking..." : "Carry over"}
+              </button>
+              {item.resume ? (
+                <button
+                  className="primary"
+                  disabled={Boolean(searchActionId || convertingId)}
+                  onClick={() => void resumeSearchResultAsTask(item)}
+                  type="button"
+                >
+                  {convertingId === item.id ? "Resuming..." : "Resume as task"}
+                </button>
+              ) : null}
+            </div>}
+          </article>;
+        }) : historyLoading ? <p role="status">Searching saved work and receipts…</p> : historyReady && historySearch.error ? null : <div className="advisor-coo-search-empty">
+          <span>No matching visible records. Try a shorter name, amount, receipt reference or alternate keyword. This is not proof that a payment was never received.</span>
+          <Link href={workSearchTaskHref}>Create task from search</Link>
+        </div>}
+      </div> : null}
+      {historyReady && moreHistoryError ? <p role="alert">{moreHistoryError}</p> : null}
+      {historyReady && historySearch.limited ? <div className="advisor-coo-search-actions">
+        <button disabled={loadingMoreHistory || historySearch.paymentSearchUnavailable} onClick={() => void loadMoreWorkSearch()} type="button">{loadingMoreHistory ? "Loading…" : "Load more results"}</button>
+      </div> : null}
+    </section>
+
     <WorkbookAppointmentFlow date={model.boardDate} workbook={activeWorkbook} pendingWork={dailyPursePendingWork} generating={saving} onGenerateReport={() => generateReportDraft("DAILY")} />
     <section className="advisor-coo-workflow-guide" aria-label="Workbook workflow guide">
       <article>
@@ -4473,78 +4601,6 @@ export function CooDailyWorkbook({ compact = false, closedRepairOrderId = null, 
         </a>) : <p><CheckCircle2 /> Nothing is waiting in this area right now.</p>}
       </div>
     </section> : null}
-
-    <section className="advisor-coo-work-search" aria-label="Find task, ticket, vehicle, or customer">
-      <header>
-        <div>
-          <strong>Find task, ticket, vehicle, or customer</strong>
-          <small>Search by VIN, stock #, repair order, customer, appointment, checklist, or update note.</small>
-        </div>
-        <span>{normalizedWorkSearch ? `${workSearchResults.length} match${workSearchResults.length === 1 ? "" : "es"}` : "Ready"}</span>
-      </header>
-      <label className="advisor-coo-search-box">
-        <Search />
-        <input
-          aria-label="Search COO work"
-          onChange={(event) => setWorkSearchQuery(event.target.value)}
-          placeholder="Try a VIN like 1G1ZE5SX1JF103855, RO, stock #, customer, or task..."
-          type="search"
-          value={workSearchQuery}
-        />
-        {workSearchQuery ? <button onClick={() => setWorkSearchQuery("")} type="button">Clear</button> : null}
-      </label>
-      {normalizedWorkSearch ? <div className="advisor-coo-search-results">
-        {workSearchResults.length ? workSearchResults.map((item) => {
-          const existingFocus = findExistingSearchFocus(item);
-          return <article className={item.tone} key={item.id}>
-            <a className="advisor-coo-search-summary" href={scopedWorkbookHref(item.href)}>
-              <span><b>{item.kind}</b><strong>{item.title}</strong><small>{item.context}</small><small>{item.description}</small></span>
-              <em>{item.action}</em>
-            </a>
-            <div className="advisor-coo-search-actions">
-              {existingFocus ? (
-                <a href={scopedWorkbookHref("/vehicles/coo-workbook/effectiveness-pilot#start-the-day")}>Open existing focus</a>
-              ) : (
-                <button
-                  disabled={Boolean(searchActionId || convertingId) || isClosed}
-                  onClick={() => void addSearchResultToWorkbook(item, "FOCUS")}
-                  type="button"
-                >
-                  {searchActionId === `FOCUS:${item.id}` ? "Adding..." : "Add to Today’s Focus"}
-                </button>
-              )}
-              <button
-                disabled={Boolean(searchActionId || convertingId) || isClosed}
-                onClick={() => void addSearchResultToWorkbook(item, "CHECKLIST")}
-                type="button"
-              >
-                {searchActionId === `CHECKLIST:${item.id}` ? "Adding..." : "Add checklist"}
-              </button>
-              <button
-                disabled={Boolean(searchActionId || convertingId) || isClosed}
-                onClick={() => void carrySearchResultForward(item)}
-                type="button"
-              >
-                {searchActionId === `CARRY:${item.id}` ? "Marking..." : "Carry over"}
-              </button>
-              {item.resume ? (
-                <button
-                  className="primary"
-                  disabled={Boolean(searchActionId || convertingId)}
-                  onClick={() => void resumeSearchResultAsTask(item)}
-                  type="button"
-                >
-                  {convertingId === item.id ? "Resuming..." : "Resume as task"}
-                </button>
-              ) : null}
-            </div>
-          </article>;
-        }) : <div className="advisor-coo-search-empty">
-          <span>No matching work found on this board. If this is still work that needs attention, create a task from the search and keep moving.</span>
-          <Link href={workSearchTaskHref}>Create task from search</Link>
-        </div>}
-      </div> : null}
-    </section>
 
     <section className="advisor-coo-landing-grid" aria-label={`${activeWorkbookLabel} daily execution workspace`}>
       <article className="advisor-coo-attention-now">

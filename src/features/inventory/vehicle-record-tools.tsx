@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRef, useState } from "react";
-import { MoreVertical, ArrowRight, FilePlus2, Banknote, Gauge, ShoppingCart, Wrench } from "lucide-react";
+import { MoreVertical, ArrowRight, FilePlus2, FileText, Banknote, Gauge, ShoppingCart, Wrench } from "lucide-react";
 import styles from "./frontline-preparation-workspace.module.css";
 
 export type VehicleRecordContext = {
@@ -11,7 +11,7 @@ export type VehicleRecordContext = {
   available: boolean;
 };
 
-export function VehicleTools({ vehicleId, reconHref, allowReconNavigation }: { vehicleId: string; reconHref?: string; allowReconNavigation?: () => boolean }) {
+export function VehicleTools({ vehicleId, reconHref, formsHref, allowReconNavigation, onOpenDeposit }: { vehicleId: string; reconHref?: string; formsHref?: string; allowReconNavigation?: () => boolean; onOpenDeposit?: () => void }) {
   const menu = useRef<HTMLDetailsElement>(null);
   const id = encodeURIComponent(vehicleId);
   const actions = [
@@ -20,16 +20,16 @@ export function VehicleTools({ vehicleId, reconHref, allowReconNavigation }: { v
     { label: "Start Desk", href: `/crm-next/deals/start?${new URLSearchParams({ vehicleId, pathway: "finance", new: "1" })}`, icon: FilePlus2 },
     { label: "Start As-Is Sale", href: `/vehicles/${id}/sale?mode=as-is`, icon: ShoppingCart },
     { label: "Mark as Sold / review", href: `/vehicles/retail-completion?vehicleId=${id}`, icon: ShoppingCart },
-    { label: "Deposit / reservation review", href: `/vehicles/retail-completion?vehicleId=${id}`, icon: Banknote },
     { label: "View Appraisal Info", href: `/vehicles/acquisition-appraisal?vehicleId=${id}`, icon: Gauge },
-    { label: "Vehicle record", href: `/vehicles/360/${id}`, icon: ArrowRight }
+    { label: "Vehicle record", href: `/vehicles/360/${id}`, icon: ArrowRight },
+    ...(formsHref ? [{ label: "Forms & Documents", href: formsHref, icon: FileText }] : [])
   ];
   return <details ref={menu} className={styles.tools} onKeyDown={event => {
     if (event.key === "Escape") { event.preventDefault(); if (menu.current) { menu.current.open = false; menu.current.querySelector("summary")?.focus(); } }
   }}><summary aria-label="More vehicle tools" title="More vehicle tools"><MoreVertical size={18}/></summary><nav aria-label="Vehicle tools">{actions.map(({ label, href, icon: Icon }) => <Link key={label} href={href} onNavigate={event => {
-    if (href === reconHref && allowReconNavigation?.() === false) { event.preventDefault(); return; }
+    if ((href === reconHref || href === formsHref) && allowReconNavigation?.() === false) { event.preventDefault(); return; }
     if (menu.current) menu.current.open = false;
-  }}><Icon size={16}/>{label}</Link>)}<button type="button" disabled title="Vehicle deletion is not supported by the governed inventory workflow">Mark as Deleted (unavailable)</button><button type="button" disabled title="A customer-safe public vehicle preview is not connected">Show Customer View (unavailable)</button></nav></details>;
+  }}><Icon size={16}/>{label}</Link>)}{onOpenDeposit && <button type="button" onClick={() => { if (menu.current) menu.current.open = false; onOpenDeposit(); }}><Banknote size={16}/>Deposit / reservation review</button>}<button type="button" disabled title="Vehicle deletion is not supported by the governed inventory workflow">Mark as Deleted (unavailable)</button><button type="button" disabled title="A customer-safe public vehicle preview is not connected">Show Customer View (unavailable)</button></nav></details>;
 }
 
 export function VehicleLogs({ context }: { context: VehicleRecordContext | null }) {

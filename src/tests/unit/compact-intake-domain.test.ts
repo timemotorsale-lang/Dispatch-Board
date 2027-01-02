@@ -14,6 +14,19 @@ describe("compact intake contract", () => {
     expect(normalizeCompactIntake({ ...input, vehicleId: undefined, vin: "1hgcm82633a004352", year: 2003, make: "Honda", model: "Accord", ownershipConfirmed: true }, now)).toMatchObject({ vehicleId: null, vin: "1HGCM82633A004352", year: 2003 });
   });
 
+  it("normalizes color, zero keys and starting asking price without converting unknowns to zero", () => {
+    expect(normalizeCompactIntake({ ...input, color: " Silver ", interiorColor: " Black ", details: { ...details, keys: 0, proposedPriceCents: 1699500 } }, now)).toMatchObject({ color: "Silver", interiorColor: "Black", details: { keys: 0, proposedPriceCents: 1699500 } });
+    expect(normalizeCompactIntake({ ...input, details: { ...details, keys: null, proposedPriceCents: null } }, now).details).toMatchObject({ keys: null, proposedPriceCents: null });
+    expect(() => normalizeCompactIntake({ ...input, color: "x".repeat(101) }, now)).toThrow();
+    expect(() => normalizeCompactIntake({ ...input, interiorColor: "x".repeat(101) }, now)).toThrow();
+    expect(() => normalizeCompactIntake({ ...input, details: { ...details, keys: 1.5 } }, now)).toThrow();
+    expect(() => normalizeCompactIntake({ ...input, details: { ...details, proposedPriceCents: -1 } }, now)).toThrow();
+  });
+  it("requires signed consignment facts and prevents cross-source data", () => {
+    expect(()=>normalizeCompactIntake({...input,details:{...details,source:"CONSIGNMENT",purchaseCents:null,priceStatus:"PENDING"}},now)).toThrow("Consignment");
+    expect(()=>normalizeCompactIntake({...input,details:{...details,source:"TRADE",sourceDetails:{source:"AUCTION",fields:{auctionName:"Synthetic"}}}},now)).toThrow("match the selected source");
+    expect(normalizeCompactIntake({...input,details:{...details,source:"DIRECT_PURCHASE",sourceDetails:{source:"DIRECT_PURCHASE",fields:{sellerAddress:" Synthetic address "}}}},now).details.sourceDetails).toEqual({source:"DIRECT_PURCHASE",fields:{sellerAddress:"Synthetic address"}});
+  });
   it("preserves missing purchase amount as explicitly pending", () => {
     expect(normalizeCompactIntake({ ...input, details: { ...details, purchaseCents: null, priceStatus: "PENDING", reference: "", pendingNotes: "Acquisition owner will confirm invoice amount" } }, now).details).toMatchObject({ purchaseCents: null, priceStatus: "PENDING", reference: "" });
   });

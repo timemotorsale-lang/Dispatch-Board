@@ -101,17 +101,34 @@ describe("compact Retail DMS worklist", () => {
     expect(grouped.map(group => group.rows.map(item => item.id))).toEqual([["due"], ["other"], ["recent"]]);
   });
 
-  it("links owned financing and BHPH products to exact sections, but keeps a pending unwind in review", async () => {
+  it("links owned financing and supported product paths to exact sections, but keeps a pending unwind in review", async () => {
     const draft = { number: 42, buyer: "Buyer", vehicle: "Vehicle", owner: "Staff", updatedAt: at, termsError: "" };
     m.today.mockResolvedValue({ actions: fulfilled([
       { ...draft, id: "loan", pathway: "bhph", pending: false },
       { ...draft, id: "pending", pathway: "finance", pending: true, unwindPending: true },
+      { ...draft, id: "outside 42", pathway: "outside-finance-one-pay", pending: false },
+      { ...draft, id: "direct", pathway: "finance", pending: false },
+      { ...draft, id: "cash", pathway: "retail-sale", pending: false },
+      { ...draft, id: "lease", pathway: "lease-to-own", pending: false },
+      { ...draft, id: "wholesale", pathway: "wholesale", pending: false },
+      { ...draft, id: "pending-outside", pathway: "outside-finance-one-pay", pending: true },
+      { ...draft, id: "pending-bhph", pathway: "bhph", pending: true },
+      { ...draft, id: "unwind", pathway: "bhph", pending: false, unwindPending: true },
     ]), shared: fulfilled(null), decisions: fulfilled(null) });
     const { rows } = await readRetailHome(actor, scope, false, at, "financing");
     expect(rows[0]).toMatchObject({ href: "/crm-next/deals/start?draftId=loan&section=terms", recordHref: "/retail/deals/loan",
       productsHref: "/crm-next/deals/start?draftId=loan&section=terms&focus=products", finance: true });
     expect(rows[1]).toMatchObject({ href: "/retail/deals/pending", attention: true, next: "Review the pending unwind" });
-    expect(rows[1].productsHref).toBeUndefined();
-    expect(groupRetailWork(rows, day, ["deal:pending"])[0].rows).toEqual([rows[1]]);
+    const outside = rows.find(row => row.id === "deal:outside 42");
+    expect(outside).toMatchObject({
+      href: "/crm-next/deals/start?draftId=outside+42&section=terms",
+      productsHref: "/crm-next/deals/start?draftId=outside+42&section=terms#outside-optional-products",
+      finance: true,
+    });
+    for (const id of ["pending", "direct", "cash", "lease", "wholesale", "pending-outside", "pending-bhph", "unwind"]) {
+      expect(rows.find(row => row.id === "deal:" + id)).toBeDefined();
+      expect(rows.find(row => row.id === "deal:" + id)?.productsHref).toBeUndefined();
+    }
+    expect(groupRetailWork(rows, day, ["deal:pending"])[0].rows.map(row => row.id)).toEqual(["deal:pending", "deal:pending-outside", "deal:pending-bhph"]);
   });
 });
