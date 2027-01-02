@@ -1416,14 +1416,12 @@ export function CrmNextSearchView({ model, returnAction, activeAccounts = {} }: 
   const attention = model.attention ?? [];
   const search = model.search ?? { activeQuery: "", groups: [], queryPlaceholder: "Search customers, vehicles, deals, communications, or work." };
   const hasVerifiedCustomers = customers.length > 0;
-  const searchTokens = search.activeQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const matchingCustomers = searchTokens.length
-    ? customers.filter((customer) => {
-      const attentionItem = attention.find((item) => item.customerId === customer.id);
-      const searchText = [customerSearchKeywords(customer, attentionItem), ...(activeAccounts[customer.id] ?? []).map(type => activeAccountLabels[type])].join(" ").toLowerCase();
-      return searchTokens.every((token) => searchText.includes(token));
-    })
-    : [];
+  const submitted = Boolean(search.activeQuery.trim());
+  const results = search.groups.flatMap(group => group.results ?? []);
+  const matchedCustomers = [...new Map(results.filter(result => result.customerId).map(result => [result.customerId!, result])).values()];
+  const actionCustomers = submitted
+    ? matchedCustomers.map(result => ({ id: result.customerId!, name: result.label, nextAction: result.secondary }))
+    : customers.slice(0, 6);
   return (
     <CrmNextFrame active="search" userName={model.userName}>
       <Topbar defaultQuery={search.activeQuery} returnAction={actionId} />
@@ -1448,21 +1446,37 @@ export function CrmNextSearchView({ model, returnAction, activeAccounts = {} }: 
             </div>
           </header>
           <div>
-            {hasVerifiedCustomers ? customers.slice(0, 6).map((customer) => (
+            {actionCustomers.length ? actionCustomers.map((customer) => (
               <Link className={styles.returnActionCustomer} href={crmNextActionHref(actionId, customer.id)} key={customer.id}>
                 <strong>{customer.name}</strong>
                 <span>{customer.nextAction}</span>
                 <small>Continue {actionLabel}</small>
               </Link>
             )) : (
-              <CrmNextEmptyCustomerSourcePanel actionId={actionId} />
+              submitted ? <p>{search.state === "UNAVAILABLE" ? "Search is unavailable. Try again before continuing." : "No matching customer to continue with. Try another name or customer number."}</p> : <CrmNextEmptyCustomerSourcePanel actionId={actionId} />
             )}
           </div>
         </section>
       ) : null}
-      {!actionId && !hasVerifiedCustomers ? <CrmNextEmptyCustomerSourcePanel /> : null}
+      {!submitted && !actionId && !hasVerifiedCustomers ? <CrmNextEmptyCustomerSourcePanel /> : null}
       <section className={styles.searchGroups} aria-label="Customer record search results">
-        {search.groups.map((group) => {
+        {submitted && search.state === "UNAVAILABLE" && <p role="alert">Search is unavailable. Try again; this is not a confirmed no-match result.</p>}
+        {submitted && search.state !== "UNAVAILABLE" && !results.length && <p role="status">No matching records in your authorized scope. Try a shorter name, VIN, or customer number.</p>}
+        {submitted && results.length > 0 && <p role="status">{results.length} matching records shown (up to 25 results).</p>}
+        {submitted ? search.groups.filter(group => group.results?.length).map(group => (
+          <article className={styles.card} key={group.id}>
+            <header><h2>{group.label}</h2><span className={styles.pill}>{group.count}</span></header>
+            {group.results?.map(result => {
+              const customer = customers.find(item => item.id === result.customerId);
+              return <div key={result.id}>
+                <Link href={actionId && result.customerId ? crmNextActionHref(actionId, result.customerId) : result.href}>{result.label}</Link>
+                <p>{result.secondary}</p>
+                {customer && <><CustomerContactDetails surface="crm-next" autoReveal customerId={customer.id} phone={customer.phone} email={customer.email} /><p>{attention.find(item => item.customerId === customer.id)?.nextAction ?? customer.nextAction}</p></>}
+                {result.customerId && !!activeAccounts[result.customerId]?.length && <p>{activeAccounts[result.customerId].map(type => <span className={styles.pill} key={type}>{activeAccountLabels[type]}</span>)}</p>}
+              </div>;
+            })}
+          </article>
+        )) : search.groups.map((group) => {
           const isCustomerGroup = group.id.includes("customer");
           const href = actionId && isCustomerGroup
             ? customers[0]
@@ -1480,17 +1494,6 @@ export function CrmNextSearchView({ model, returnAction, activeAccounts = {} }: 
               <header><h2>{group.label}</h2><span className={styles.pill}>{count}</span></header>
               <p>{description}</p>
             </Link>
-          );
-        })}
-        {matchingCustomers.map((customer) => {
-          const attentionItem = attention.find((item) => item.customerId === customer.id);
-          return (
-            <article className={styles.card} key={`customer-${customer.id}`}>
-              <header><h2><Link href={actionId ? crmNextActionHref(actionId, customer.id) : customer360Href(customer.id)}>{customer.name}</Link></h2><span className={styles.pill}>Customer</span></header>
-              {!!activeAccounts[customer.id]?.length && <p>{activeAccounts[customer.id].map(type => <span className={styles.pill} key={type}>{activeAccountLabels[type]}</span>)}</p>}
-              <CustomerContactDetails surface="crm-next" autoReveal customerId={customer.id} phone={customer.phone} email={customer.email} />
-              <p>{attentionItem?.nextAction ?? customer.nextAction}</p>
-            </article>
           );
         })}
       </section>

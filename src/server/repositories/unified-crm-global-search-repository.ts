@@ -35,11 +35,11 @@ function scopePredicate(alias: string, scope: UnifiedCrmCustomerRecordScope, vie
 }
 
 function searchPattern(q: string) {
-  return `%${q.replace(/[%_\\]/g, "\\$&")}%`;
+  return `%${q.replace(/[!%_]/g, "!$&")}%`;
 }
 
-function matchPredicate(fields: Prisma.Sql[], pattern: string) {
-  return Prisma.join(fields.map((field) => Prisma.sql`${field} ILIKE ${pattern} ESCAPE '\'`), " OR ");
+function matchPredicate(fields: Prisma.Sql[], tokens: string[]) {
+  return Prisma.join(tokens.map(token => Prisma.sql`(${Prisma.join(fields.map(field => Prisma.sql`${field} ILIKE ${searchPattern(token)} ESCAPE '!'`), " OR ")})`), " AND ");
 }
 
 export function createUnifiedCrmGlobalSearchRepository(
@@ -59,6 +59,8 @@ export function createUnifiedCrmGlobalSearchRepository(
     },
     async search(input) {
       const pattern = searchPattern(input.q);
+      const tokens = input.q.trim().split(/\s+/).filter(Boolean);
+      const compact = input.q.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
       const customerScope = scopePredicate("c", input.recordScope, input.viewerUserId);
       const opportunityScope = scopePredicate("o", input.recordScope, input.viewerUserId);
       const quoteScope = input.recordScope.kind === "ORGANIZATION"
@@ -80,7 +82,7 @@ export function createUnifiedCrmGlobalSearchRepository(
             c."customerNumber" AS secondary,
             '/crm/customers/' || c.id AS href,
             CASE
-              WHEN c."customerNumber" ILIKE ${pattern} ESCAPE '\' THEN 'customer number'
+              WHEN c."customerNumber" ILIKE ${pattern} ESCAPE '!' THEN 'customer number'
               ELSE 'customer name'
             END AS "matchedOn",
             c."updatedAt"
@@ -89,7 +91,8 @@ export function createUnifiedCrmGlobalSearchRepository(
             AND c."archivedAt" IS NULL
             AND c."mergedIntoCustomerId" IS NULL
             AND ${customerScope}
-            AND (${matchPredicate([Prisma.sql`c."displayName"`, Prisma.sql`c."customerNumber"`], pattern)})
+            AND ((${matchPredicate([Prisma.sql`c."displayName"`, Prisma.sql`c."customerNumber"`], tokens)})
+              OR (${compact.length >= 3} AND regexp_replace(lower(c."displayName"), '[^[:alnum:]]', '', 'g') LIKE ${searchPattern(compact)} ESCAPE '!'))
 
           UNION ALL
 
@@ -107,7 +110,8 @@ export function createUnifiedCrmGlobalSearchRepository(
             AND c."archivedAt" IS NULL
             AND c."mergedIntoCustomerId" IS NULL
             AND ${customerScope}
-            AND cp."normalizedValue" ILIKE ${pattern} ESCAPE '\'
+            AND (${matchPredicate([Prisma.sql`cp."normalizedValue"`, Prisma.sql`c."displayName"`], tokens)})
+            AND (${Prisma.join(tokens.map(token => Prisma.sql`cp."normalizedValue" ILIKE ${searchPattern(token)} ESCAPE '!'`), " OR ")})
 
           UNION ALL
 
@@ -118,7 +122,7 @@ export function createUnifiedCrmGlobalSearchRepository(
             o."opportunityNumber" AS secondary,
             '/crm/opportunities/' || o.id AS href,
             CASE
-              WHEN o."opportunityNumber" ILIKE ${pattern} ESCAPE '\' THEN 'opportunity number'
+              WHEN o."opportunityNumber" ILIKE ${pattern} ESCAPE '!' THEN 'opportunity number'
               ELSE 'opportunity title'
             END AS "matchedOn",
             o."updatedAt"
@@ -126,7 +130,7 @@ export function createUnifiedCrmGlobalSearchRepository(
           WHERE o."organizationId" = ${input.organizationId}
             AND o."archivedAt" IS NULL
             AND ${opportunityScope}
-            AND (${matchPredicate([Prisma.sql`o.title`, Prisma.sql`o."opportunityNumber"`], pattern)})
+            AND (${matchPredicate([Prisma.sql`o.title`, Prisma.sql`o."opportunityNumber"`], tokens)})
 
           UNION ALL
 
@@ -144,7 +148,7 @@ export function createUnifiedCrmGlobalSearchRepository(
           WHERE q."organizationId" = ${input.organizationId}
             AND q."archivedAt" IS NULL
             AND ${quoteScope}
-            AND q."quoteNumber" ILIKE ${pattern} ESCAPE '\'
+            AND q."quoteNumber" ILIKE ${pattern} ESCAPE '!'
 
           UNION ALL
 
@@ -162,7 +166,7 @@ export function createUnifiedCrmGlobalSearchRepository(
           WHERE l."organizationId" = ${input.organizationId}
             AND l."archivedAt" IS NULL
             AND ${linkScope}
-            AND (${matchPredicate([Prisma.sql`t.title`, Prisma.sql`l."titleSnapshot"`, Prisma.sql`t."vehicleReference"`, Prisma.sql`t."customerReference"`], pattern)})
+            AND (${matchPredicate([Prisma.sql`t.title`, Prisma.sql`l."titleSnapshot"`, Prisma.sql`t."vehicleReference"`, Prisma.sql`t."customerReference"`], tokens)})
 
           UNION ALL
 
@@ -180,7 +184,7 @@ export function createUnifiedCrmGlobalSearchRepository(
           WHERE l."organizationId" = ${input.organizationId}
             AND l."archivedAt" IS NULL
             AND ${linkScope}
-            AND (${matchPredicate([Prisma.sql`a.title`, Prisma.sql`a."appointmentNumber"`, Prisma.sql`l."titleSnapshot"`], pattern)})
+            AND (${matchPredicate([Prisma.sql`a.title`, Prisma.sql`a."appointmentNumber"`, Prisma.sql`l."titleSnapshot"`], tokens)})
 
           UNION ALL
 
@@ -199,7 +203,7 @@ export function createUnifiedCrmGlobalSearchRepository(
           WHERE v."organizationId" = ${input.organizationId}
             AND v."mergedIntoVehicleId" IS NULL
             AND ${vehicleScope}
-            AND (${matchPredicate([Prisma.sql`v."vehicleNumber"`, Prisma.sql`v.vin`, Prisma.sql`v."stockNumber"`, Prisma.sql`v.make`, Prisma.sql`v.model`], pattern)})
+            AND (${matchPredicate([Prisma.sql`v."vehicleNumber"`, Prisma.sql`v.vin`, Prisma.sql`v."stockNumber"`, Prisma.sql`v.year::text`, Prisma.sql`v.make`, Prisma.sql`v.model`], tokens)})
 
           UNION ALL
 
@@ -216,10 +220,10 @@ export function createUnifiedCrmGlobalSearchRepository(
           WHERE l."organizationId" = ${input.organizationId}
             AND l."archivedAt" IS NULL
             AND ${linkScope}
-            AND (${matchPredicate([Prisma.sql`l."titleSnapshot"`, Prisma.sql`l."repairOrderNumberSnapshot"`, Prisma.sql`l."repairJobNumberSnapshot"`], pattern)})
+            AND (${matchPredicate([Prisma.sql`l."titleSnapshot"`, Prisma.sql`l."repairOrderNumberSnapshot"`, Prisma.sql`l."repairJobNumberSnapshot"`], tokens)})
         )
         SELECT entity, id, label, secondary, href, "matchedOn", "updatedAt"
-        FROM results
+        FROM (SELECT DISTINCT entity, id, label, secondary, href, "matchedOn", "updatedAt" FROM results) unique_results
         ORDER BY
           CASE entity
             WHEN 'customer' THEN 1
@@ -231,6 +235,8 @@ export function createUnifiedCrmGlobalSearchRepository(
             WHEN 'vehicle' THEN 7
             ELSE 8
           END,
+          CASE WHEN lower(label) = lower(${input.q}) THEN 0
+            WHEN entity = 'customer' AND ${compact.length >= 3} AND regexp_replace(lower(label), '[^[:alnum:]]', '', 'g') = ${compact} THEN 0 ELSE 1 END,
           "updatedAt" DESC NULLS LAST,
           id ASC
         LIMIT ${input.limit}

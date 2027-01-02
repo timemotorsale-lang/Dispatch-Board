@@ -1057,7 +1057,7 @@ describe("CRM Next pages", () => {
       }],
       search: {
         activeQuery: "asmaa",
-        groups: [{ count: 1, description: "Asmaa Mohamed Salah", href: "/crm-next/customers/customer-asmaa", id: "live-customer", label: "Customers", safety: "Live read-only result." }],
+        groups: [{ count: 1, description: "Asmaa Mohamed Salah", href: "/crm-next/customers/customer-asmaa", id: "live-customer", label: "Customers", safety: "Live read-only result.", results: [{ id: "customer-asmaa", customerId: "customer-asmaa", label: "Asmaa Mohamed Salah", secondary: "CUS-ASMAA", href: "/crm-next/customers/customer-asmaa" }] }],
         queryPlaceholder: "Search customers, vehicles, deals, communications, or work."
       },
       userName: "Customer Console Page User"
@@ -1068,6 +1068,27 @@ describe("CRM Next pages", () => {
     expect(markup).toContain("Asmaa Mohamed Salah");
     expect(markup).toContain('href="/crm-next/customers/customer-asmaa"');
     expect(markup).toContain("Review customer record");
+  });
+
+  it("uses authoritative search results even outside the browse list and never offers an unrelated pending-action customer", () => {
+    const model = {
+      userName: "Test User", customers: [],
+      search: { activeQuery: "syntheticname", state: "READY", queryPlaceholder: "Search records", groups: [
+        { id: "live-customer", label: "Customers", count: 1, description: "", href: "/crm-next/customers/older", safety: "", results: [
+          { id: "older", customerId: "older", label: "Synthetic Name", secondary: "CUS-OLDER", href: "/crm-next/customers/older" }
+        ] }
+      ] }
+    } as unknown as CrmNextCommandCenter;
+    const markup = renderToStaticMarkup(<CrmNextSearchView model={model} />);
+    expect(markup).toContain("Synthetic Name");
+    expect(markup).toContain('href="/crm-next/customers/older"');
+    expect(markup).toContain("1 matching records shown");
+    const empty = renderToStaticMarkup(<CrmNextSearchView model={{ ...model, search: { ...model.search, state: "EMPTY", groups: [] } }} />);
+    expect(empty).toContain("No matching records");
+    expect(empty).not.toContain("Synthetic Name");
+    const failed = renderToStaticMarkup(<CrmNextSearchView model={{ ...model, search: { ...model.search, state: "UNAVAILABLE", groups: [] } }} />);
+    expect(failed).toContain("Search is unavailable");
+    expect(failed).not.toContain("No matching records");
   });
 
   it("reflects a saved terminal workbench outcome on Customer 360", () => {

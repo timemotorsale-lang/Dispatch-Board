@@ -23,11 +23,22 @@ export function normalizeOperationalSearch(input: { limit?: unknown; query?: unk
 }
 
 export function scoreOperationalSearchResult(query: string, fields: Record<string, string | null | undefined>) {
-  const needle = query.trim().toLowerCase(); let score = 0; const matchedFields: string[] = [];
-  for (const [field, raw] of Object.entries(fields)) {
-    const value = raw?.trim().toLowerCase(); if (!value || !value.includes(needle)) continue;
-    matchedFields.push(field); score += value === needle ? 100 : value.startsWith(needle) ? 60 : 25;
-    if (["vin", "stockNumber", "vehicleNumber", "customerNumber", "repairOrderNumber", "jobNumber", "appointmentNumber", "partNumber", "purchaseOrderNumber", "taskId", "claimNumber", "claimId"].includes(field)) score += 20;
+  const needle = query.trim().toLowerCase();
+  const tokens = needle.split(/\s+/).filter(Boolean);
+  const compact = /^[\p{L}\p{N}]{3,}$/u.test(needle) ? needle : null;
+  const entries = Object.entries(fields).map(([field, raw]) => [field, raw?.trim().toLowerCase() ?? ""] as const);
+  const compactMatch = compact && fields.displayName?.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "").includes(compact);
+  if (compactMatch && !tokens.every(token => entries.some(([, value]) => value.includes(token)))) return { matchedFields: ["displayName"], score: 60 };
+  if (!tokens.length || !tokens.every(token => entries.some(([, value]) => value.includes(token)))) return { matchedFields: [], score: 0 };
+  const matchedFields: string[] = [];
+  let score = 0;
+  for (const [field, value] of entries) {
+    const matching = tokens.filter(token => value.includes(token));
+    if (!matching.length) continue;
+    matchedFields.push(field);
+    score += matching.reduce((total, token) => total + (value === token ? 100 : value.startsWith(token) ? 60 : 25), 0);
+    if (tokens.length > 1 && value === needle) score += 100;
+    if (["vin", "vinRaw", "stockNumber", "vehicleNumber", "customerNumber", "repairOrderNumber", "jobNumber", "appointmentNumber", "partNumber", "purchaseOrderNumber", "taskId", "claimNumber", "claimId"].includes(field)) score += 20;
   }
   return { matchedFields, score };
 }

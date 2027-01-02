@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { buildControlledVehiclePackage, normalizeKnowledgeDraft, normalizeOperationalSearch, rankOperationalSearchResults, renderControlledPrint, scoreOperationalSearchResult } from "@/server/vehicle-discovery/domain";
 
+describe("cross-field search", () => {
+  it("requires every token across record fields, irrespective of order", () => {
+    const fields = { year: "2019", make: "Honda", model: "Pilot", vin: "5FNYF6H59KB012345" };
+    expect(scoreOperationalSearchResult("Pilot 2019 HONDA 5fnyf6h59kb012345", fields).score).toBeGreaterThan(0);
+    expect(scoreOperationalSearchResult("2019 Ford", fields).score).toBe(0);
+    expect(scoreOperationalSearchResult("syntheticname", { displayName: "Synthetic Name" }).score).toBeGreaterThan(0);
+  });
+});
 describe("enterprise discovery, knowledge, and controlled output domain", () => {
   it("normalizes bounded search and ranks exact identifiers above contains matches", () => {
     expect(normalizeOperationalSearch({ query: "  RO-101  ", limit: 500, types: "vehicle,repair_order,invalid" })).toEqual({ query: "RO-101", limit: 100, types: ["VEHICLE", "REPAIR_ORDER"] });
