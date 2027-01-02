@@ -23,5 +23,13 @@ export const RETAIL_DMS_DESTINATIONS = {
   customers: "/crm-next/customers",
   deals: "/crm-next/deals",
   paperwork: "/sales-documents",
-  leads: "/crm-next/pipeline"
+  leads: "/crm-next/pipeline",
+  claims: "/vehicles/claims-desk"
 } as const;
+
+export type RetailDirectoryTool = { title: string; href: string; keywords?: readonly string[] };
+
+export function matchesRetailTool(tool: RetailDirectoryTool, query: string): boolean {
+  const searchable = [tool.title, ...(tool.keywords ?? [])].join(" ").toLowerCase();
+  return query.toLowerCase().trim().split(/\s+/).filter(Boolean).every(term => searchable.includes(term));
+}

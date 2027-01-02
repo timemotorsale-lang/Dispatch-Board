@@ -74,6 +74,27 @@ test.describe("Retail DMS on an isolated, seeded preview", () => {
     await expect(page.getByRole("link", { name: /Deal #/ })).toHaveAttribute("href", "/retail/deals/retail-dms-preview-cash");
   });
 
+  test("manager can find the existing claims workflow from Retail DMS and return", async ({ page }) => {
+    test.skip(mode !== "on", "Requires enabled pilot.");
+    await signIn(page, manager);
+    await page.goto("/retail");
+    const tools = page.getByRole("navigation", { name: "Retail DMS tools" });
+    await tools.getByText("All tools", { exact: true }).click();
+    const findTool = tools.getByRole("searchbox", { name: "Find a tool" });
+    await findTool.fill("adjuster");
+    const claims = tools.getByRole("link", { name: "Insurance claims", exact: true });
+    await expect(claims).toBeVisible();
+    await expect(claims).toHaveAttribute("href", "/vehicles/claims-desk");
+    await claims.focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/vehicles\/claims-desk$/);
+    await expect(page.getByRole("heading", { name: "Claim Desk", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Find claims", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Start claim", exact: true })).toBeVisible();
+    await page.locator(".ccc-topbar").getByRole("link", { name: "Retail DMS", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Retail DMS", exact: true })).toBeVisible();
+  });
+
   test("sales non-pilot and mechanic cannot enter directly", async ({ browser }) => {
     test.skip(mode !== "on", "Requires enabled pilot.");
     for (const email of ["jordan.sales@local.test", "casey.mechanic@local.test"]) {

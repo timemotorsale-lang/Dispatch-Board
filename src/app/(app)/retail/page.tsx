@@ -3,7 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { RetailHomeSearch, RetailToolDirectory, RetailWorklist } from "@/features/retail-dms/retail-home";
 import { ProductsWorkspace } from "@/features/retail-dms/products-workspace";
-import { RETAIL_DMS_DESTINATIONS, RETAIL_DMS_HREF, RETAIL_FINANCE_PATHWAYS } from "@/features/retail-dms/routes";
+import { RETAIL_DMS_DESTINATIONS, RETAIL_DMS_HREF, RETAIL_FINANCE_PATHWAYS, type RetailDirectoryTool } from "@/features/retail-dms/routes";
 import { INITIAL_ORGANIZATION } from "@/server/appointments/location-foundation";
 import { requireCurrentUser } from "@/server/auth/current-user";
 import { resolveCrmNextAccess } from "@/server/crm-next/access";
@@ -16,6 +16,7 @@ import { getRetailDmsAccess } from "@/server/retail-dms/access";
 import { readRetailHome, searchRetailHome } from "@/server/retail-dms/home";
 import { inventoryAddHref } from "@/lib/inventory-add-navigation";
 import { allowedInventoryAddLocations } from "@/server/inventory-unit/inventory-add-access";
+import { retailClaimsTool } from "@/server/retail-dms/claims-navigation";
 import styles from "./retail.module.css";
 
 export default async function RetailDmsPage({ searchParams }: { searchParams?: Promise<{ view?: string; q?: string; area?: string; productsTab?: string }> }) {
@@ -66,7 +67,8 @@ export default async function RetailDmsPage({ searchParams }: { searchParams?: P
   const rows = area === "financing" ? home.rows.filter(row => row.finance) : area === "products" ? home.rows.flatMap(row => row.productsHref
     ? [{ ...row, href: row.productsHref, action: "Open products", attention: false, next: "Review optional products on this deal" }] : []) : home.rows;
   const label = area === "financing" ? "Financing" : area === "products" ? "Products & accessories" : undefined;
-  const directory = [...tools, ...shortcuts,
+  const claimsTool = retailClaimsTool(user, access.organizationId);
+  const directory: RetailDirectoryTool[] = [...(claimsTool ? [claimsTool] : []), ...tools, ...shortcuts,
     ...(canViewFullBoard(user) ? [{ title: "My tasks", href: "/my-tasks" }] : []),
     ...(inventoryAllowed ? [{ title: "All inventory records", href: inventoryHref + "&view=all" }] : []),
     ...(home.calendar ? [{ title: "Appointment calendar", href: "/appointments?view=calendar" }] : [])];
@@ -83,7 +85,7 @@ export default async function RetailDmsPage({ searchParams }: { searchParams?: P
         const tool = tools.find(entry => entry.title === title);
         return tool && <Link key={title} href={tool.href} prefetch={false} aria-current={!results && label === title ? "page" : undefined}>{title}</Link>;
       })}
-      <RetailToolDirectory tools={directory.map(({ title, href }) => ({ title, href }))} />
+      <RetailToolDirectory tools={directory.map(({ title, href, keywords }) => ({ title, href, keywords }))} />
     </nav>
       {results ? <section className={styles.panel} aria-labelledby="retail-results">
         <div className={styles.panelHeader}><h2 id="retail-results">Search results</h2><Link href={home.store ? "/retail?view=store" : "/retail"}>Back to work</Link></div>
